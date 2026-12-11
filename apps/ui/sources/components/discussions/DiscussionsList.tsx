@@ -1,6 +1,6 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
-import { FlatList, Pressable, ScrollView, View } from 'react-native';
+import { FlatList, Platform, Pressable, ScrollView, View, type FlatListProps } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
@@ -29,7 +29,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLUMN_HEAD_LIST_HEADER_STYLE, HAPPIER_PAGE_METRICS, renderHappierColumnHeadListHeader, useHappierColumnScrollHead } from '@happier-dev/plugin-ui/presentation';
 import { CollectionList, CollectionListGroupLabel, CollectionRowOrder, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { PaneSectionHeader } from '@/components/ui/lists/PaneSectionHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -233,6 +233,20 @@ export function DiscussionsList(props: Readonly<{
     }
     return <DiscussionsListReady address={props.address} scope={props.scope} anchor={props.anchor} accountLifetime={binding} presentation={props.presentation ?? 'pane'} surface={props.surface ?? 'plane'} footer={props.footer ?? null} />;
 }
+
+/**
+ * The column's rows. On the web the column's head scrolls with them, its title row pinned (owner 2026-12-10: one scroll
+ * per sidebar column); elsewhere the head stands above them.
+ */
+const DiscussionsColumnRows = React.forwardRef(function DiscussionsColumnRows(
+    props: Omit<FlatListProps<DiscussionListItem>, 'ListHeaderComponent'> & Readonly<{ ListHeaderComponent?: React.ReactElement | null }>,
+    ref: React.Ref<FlatList<DiscussionListItem>>,
+) {
+    const head = useHappierColumnScrollHead(Platform.OS === 'web');
+    return <FlatList<DiscussionListItem> {...props} ref={ref}
+        ListHeaderComponent={head ? renderHappierColumnHeadListHeader(head, props.ListHeaderComponent) : props.ListHeaderComponent}
+        ListHeaderComponentStyle={head ? HAPPIER_COLUMN_HEAD_LIST_HEADER_STYLE : props.ListHeaderComponentStyle} />;
+});
 
 const DISCUSSIONS_PHONE_PAGE = Object.freeze({ backTestID: 'discussions-column:back', rowMark: 'chats-circle' as const });
 
@@ -687,8 +701,9 @@ function DiscussionsListReady(props: Readonly<{
                 phonePage={props.surface === 'page' ? DISCUSSIONS_PHONE_PAGE : null}
                 title={t('session.collaboration.discussion.title')}
                 // The title names the space and opens its menu (R9, the Sessions title chevron).
-                titleControl={spaceHeader.titleControl}
-                strip={<>{spaceHeader.strip}{spaceHeader.overlays}</>}
+                // The space's form portals from the title, so it takes no band under it.
+                titleControl={<>{spaceHeader.titleControl}{spaceHeader.overlays}</>}
+                strip={spaceHeader.strip}
                 // The column's frame, not its rows, holds the bar: it floats over the column's bottom while the rows scroll.
                 footer={selectionBar}
                 conditions={spaceHeader.conditionRow}
@@ -713,18 +728,19 @@ function DiscussionsListReady(props: Readonly<{
                 create={createDiscussion}
                 scrollContent={whole ? <View style={collectionListStyles.stateLine}>{whole}</View> : (
                     <View style={styles.root} testID="session-discussion-activity-list">
-                        {stale && reason ? (
-                            <View style={collectionListStyles.stateLine}>
-                                <SurfaceFreshnessLine
-                                    testID="session-conversations-freshness"
-                                    reason={reason}
-                                    tone={status === 'offline' ? 'neutral' : 'warning'}
-                                    action={retry}
-                                />
-                            </View>
-                        ) : null}
-                        <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><FlatList
+                        <CollectionRowSelectionScope store={selectionStore} onReveal={revealSelectionRow}><DiscussionsColumnRows
                             ref={listRef}
+                            // Under the column's head, scrolling with the rows.
+                            ListHeaderComponent={stale && reason ? (
+                                <View style={collectionListStyles.stateLine}>
+                                    <SurfaceFreshnessLine
+                                        testID="session-conversations-freshness"
+                                        reason={reason}
+                                        tone={status === 'offline' ? 'neutral' : 'warning'}
+                                        action={retry}
+                                    />
+                                </View>
+                            ) : null}
                             onScrollToIndexFailed={revealUnmeasuredRow}
                             style={styles.list}
                             contentContainerStyle={styles.listContent}

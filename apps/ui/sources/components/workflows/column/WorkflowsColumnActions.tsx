@@ -112,6 +112,9 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
 
     return (
         <View ref={addAnchorRef} collapsable={false} style={styles.row}>
+            {/* A creating column's "⋯" held only Run settings, now in its view options (owner 2026-12-10): the "⋯" stays
+                only where New trigger lives in it too. */}
+            {props.canCreate ? null : (
             <DropdownMenu
                 testID="workflows-column:more:menu"
                 open={moreOpen}
@@ -141,6 +144,7 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                     />
                 )}
             />
+            )}
             {props.canCreate ? <View>
                 <DropdownMenu
                     testID="workflows-column:add:menu"
@@ -172,7 +176,8 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                             iconName="plus"
                             accessibilityLabel={t('workflows.destination.addAccessibility')}
                             tooltip={t('workflows.destination.addAccessibility')}
-                            variant="plain"
+                            // The column's New (owner 2026-12-10): the one raised round control ending the title row.
+                            variant="raised"
                             interactiveTargetEdgesPx={BAND_EDGES}
                             onPress={toggle}
                         />

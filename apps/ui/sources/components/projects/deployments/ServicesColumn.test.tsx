@@ -639,6 +639,9 @@ describe('Services column grouping (owner 2026-11-16 10:20Z: All Â· By project Â
     const onGroupingChange = vi.fn();
     const controller = controllerFor(ITEMS);
     const { screen } = await render(controller, { kind: 'all' }, vi.fn(), 'services-column:project:source-shop', { onGroupingChange });
+    // The grouping is a row of the column's one View options popover (owner 2026-12-10), not a title-row segment.
+    expect(screen.root.findAll((node) => node.props.testIDPrefix === 'services-column:grouping')).toHaveLength(0);
+    await screen.pressByTestIdAsync('services-column:view-menu');
     const control = switchOf(screen);
     expect(control.props.tabs.map((tab: { id: string }) => tab.id)).toEqual(['all', 'project', 'type']);
     expect(control.props.activeTabId).toBe('project');

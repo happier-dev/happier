@@ -1581,7 +1581,11 @@ function ItemRow(props: ItemProps & Readonly<{
         ? MENU_ROW_METRICS.iconGlyphSizePx
         : pageRowMetrics
             ? pageRowMetrics.iconGlyphPx
-            : ITEM_ICON_GLYPH_SIZE[resolvedIconDensity];
+            // A navigation column's compact row takes the column's own glyph on its glyph axis (owner 2026-12-10:
+            // every sidebar row glyph 14 on one icon column), whatever list or group draws it.
+            : inCollectionColumn && resolvedIconDensity === 'compact'
+                ? HAPPIER_COLLECTION_LIST_METRICS.rowGlyph
+                : ITEM_ICON_GLYPH_SIZE[resolvedIconDensity];
     // The container must not clip a glyph that is now taller than the nominal box.
     const resolvedIconBoxSize = isMenuRow
         ? MENU_ROW_METRICS.iconBoxSizePx

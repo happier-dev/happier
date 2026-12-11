@@ -3,6 +3,8 @@ import { ScrollView, View, StyleProp, ViewStyle, Platform, ScrollViewProps, Styl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BASE_CONTENT_PADDING_BOTTOM } from '@/components/ui/lists/pageListBottomPadding';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
+import { HappierColumnScrollHeadContext, useHappierColumnScrollHead } from '@happier-dev/plugin-ui/presentation';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ListPresentationProvider, SCROLL_CONTENT_EDGE_CLIP, useContainedPageGutterPx, type ListPresentation } from './listPresentation';
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
 import { usePageContentBackgroundColor } from './usePageContentBackgroundColor';
@@ -114,6 +116,10 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
     });
     const { onWheel: pageOnWheel, ...pageHandlers } = page.handlers;
     const containedGutterPx = useContainedPageGutterPx();
+    // A navigation column's head (`HappierCollectionList` with `scrollContent`): this column's one scroller draws it
+    // first, the lead scrolling away and the title row sticking at the top (owner 2026-12-10, web).
+    const presented = useLayoutPresentationActive();
+    const columnHead = useHappierColumnScrollHead(isWeb && scrollViewProps.horizontal !== true && presented);
 
     const setRefs = React.useCallback((node: ScrollView | null) => {
         internalRef.current = node;
@@ -154,7 +160,10 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
             <RoundButtonSizeScope size="normal">{children}</RoundButtonSizeScope>
         </PageFrame>
     ) : children;
-    const content = page.isolate(listContent);
+    const content = <HappierColumnScrollHeadContext.Provider value={null}>
+        {columnHead ? <>{columnHead.lead}{columnHead.renderHead(true)}{columnHead.below}</> : null}
+        {page.isolate(listContent)}
+    </HappierColumnScrollHeadContext.Provider>;
     return page.provide(keyboardAware ? (
         <KeyboardAwareScrollView {...scrollProps}>{content}</KeyboardAwareScrollView>
     ) : (

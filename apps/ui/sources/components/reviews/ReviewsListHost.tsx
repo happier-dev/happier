@@ -1,7 +1,7 @@
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HostCollection as Collection, useHappierCollection, type CollectionAnatomy, type CollectionRowActions } from '@happier-dev/plugin-ui';
 import { HAPPIER_PAGE_METRICS, type HappierCollectionGrouping, type HappierCollectionWindow } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewListItemV1, ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -18,7 +18,10 @@ import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layou
 import { useSideChatLauncherReservePx } from '@/components/sessions/sideChat/sideChatLauncherReserve';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
-import { CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionList, CollectionSearchToggle } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { ActionListSection } from '@/components/ui/lists/ActionListSection';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { HomeReachabilityGate } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -219,8 +222,10 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     const homeNotice = surface === 'hub' ? null : <HomeReachabilityGate variant="line" presentation="inline"
         relevantServerIds={relevantServerIds}>{null}</HomeReachabilityGate>;
     const startWithReviews = scope && list.items?.length ? startReview : undefined;
+    if (surface === 'column') return <CoreCollectionScope>
+        <ReviewsColumnList view={view} add={add} notices={<>{homeNotice}{list.items?.length ? failure : null}</>}>{collection}</ReviewsColumnList>
+    </CoreCollectionScope>;
     if (surface !== 'home') return <CoreCollectionScope>
-        {surface === 'column' ? <ReviewsControls view={view} layout="column" add={add} /> : null}
         {homeNotice}{list.items?.length ? failure : null}{collection}
     </CoreCollectionScope>;
     // The latest of the column's current rows: a Review its view or search leaves out never stays open here.
@@ -289,13 +294,60 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
 type ReviewsAdd = Readonly<{ start: () => void; importSaved: () => void; opener: React.MutableRefObject<(() => void) | null> }>;
 
 /**
- * The list's one set of controls; its draft narrows the page and the column alike. Wide, they make one line under the
+ * The Reviews column: the one column header every sidebar column shares (owner 2026-12-10) over its rows. The saved
+ * view is the title; search behind its magnifier ends in the funnel; View options opens the same filter editor; the "+"
+ * opens the two ways to add. The spaces take the band under the title, and the notices stand under the head.
+ */
+function ReviewsColumnList({ view, add, notices, children }: Readonly<{
+    view: ReviewsCollectionView; add?: ReviewsAdd; notices: React.ReactNode; children: React.ReactNode;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    const header = useReviewsSpaceHeader(view, 'reviews-space', 'section');
+    const { searchQuery, setSearchQuery } = view;
+    const search = React.useMemo(() => ({
+        value: searchQuery, onChangeText: setSearchQuery, placeholder: t('reviewWalkthrough.collection.search'),
+        testID: 'reviews:search', collapsible: true, trailing: header.filterButton,
+    }), [header.filterButton, searchQuery, setSearchQuery]);
+    const openFilters = header.openFilters;
+    const viewOptions = React.useMemo(() => (
+        <CollectionColumnsMenuTrigger testID="reviews:view-menu" iconName="sliders-horizontal" label={t('sessionsList.viewOptions')}>
+            <ActionListSection actions={[{ id: 'filter', testID: 'reviews:view-menu:filter', label: t('sessionsList.spacesFilter'),
+                icon: <Icon name="funnel-simple" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onPress: openFilters }]} />
+        </CollectionColumnsMenuTrigger>
+    ), [openFilters, theme.colors.text.secondary]);
+    const addItems = useReviewsAddItems();
+    const addMenu = add ? <CollectionAddMenu testID="reviews:add-menu" triggerTestID="reviews:add" label={t('reviewWalkthrough.collection.add')}
+        items={addItems} showCategoryTitles={false} openerRef={add.opener}
+        onSelect={id => (id === 'import' ? add.importSaved : add.start)()} /> : undefined;
+    const searchScope = searchQuery.trim() ? <Text testID="reviews:search-scope" style={styles.searchScope}>
+        {t('reviewWalkthrough.collection.filteredWithinLoaded')}</Text> : null;
+    const conditions = header.conditionRow != null || searchScope !== null || notices != null
+        ? <>{header.conditionRow}{searchScope}{notices}</> : null;
+    // The space form portals from the title's anchor, so it rides with the title and takes no band.
+    const titleControl = <>{header.titleControl}{header.overlays}</>;
+    return <CollectionList testID="reviews:column-list" titleControl={titleControl} search={search} viewOptions={viewOptions}
+        {...(addMenu ? { headerAction: addMenu } : {})}
+        strip={header.strip} conditions={conditions}
+        scrollContent={children} />;
+}
+
+function useReviewsAddItems(): readonly DropdownMenuItem[] {
+    return React.useMemo((): readonly DropdownMenuItem[] => [
+        { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview'),
+            subtitle: t('reviewWalkthrough.collection.startReviewPurpose') },
+        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
+            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') },
+    ], []);
+}
+
+/**
+ * The page's one set of controls; its draft narrows the page and the column alike. Wide, they make one line under the
  * page's title. Narrow (lab list-home-390, and the Reviews column at the head of its rows): the saved view leads, with
  * the filter, search and the "+" beside it and the spaces on their own line, all on the list's text edge. With two ways
  * to add, the "+" opens their menu rather than guessing (Start a review, Import saved review).
  */
 function ReviewsControls({ view, layout, add }: Readonly<{
-    view: ReviewsCollectionView; layout: 'wide' | 'narrow' | 'column'; add?: ReviewsAdd;
+    view: ReviewsCollectionView; layout: 'wide' | 'narrow'; add?: ReviewsAdd;
 }>): React.ReactElement {
     const narrow = layout !== 'wide';
     // The phone's title band stands in the Side Chat launcher's corner, so its trailing "+" ends before the launcher.
@@ -305,12 +357,7 @@ function ReviewsControls({ view, layout, add }: Readonly<{
     // On a phone the saved view is the page's title; in the column it heads the rows under the shell's own title.
     const header = useReviewsSpaceHeader(view, 'reviews-space', layout === 'narrow' ? 'page' : 'section');
     const [searchOpen, setSearchOpen] = React.useState(false);
-    const addItems = React.useMemo((): readonly DropdownMenuItem[] => [
-        { id: 'start', testID: 'reviews:start', title: t('reviewWalkthrough.detail.startReview'),
-            subtitle: t('reviewWalkthrough.collection.startReviewPurpose') },
-        { id: 'import', testID: 'reviews:import', title: t('reviewWalkthrough.collection.importSavedReview'),
-            subtitle: t('reviewWalkthrough.collection.importSavedReviewPurpose') },
-    ], []);
+    const addItems = useReviewsAddItems();
     const searching = searchOpen || view.searchQuery.length > 0;
     const closeSearch = React.useCallback(() => { setSearchOpen(false); view.setSearchQuery(''); }, [view]);
     const searchToggle = <CollectionSearchToggle testID="reviews:search-toggle" accessibilityLabel={t('reviewWalkthrough.collection.search')}

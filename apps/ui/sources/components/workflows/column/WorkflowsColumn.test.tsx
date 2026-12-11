@@ -397,6 +397,10 @@ describe('WorkflowsColumn', () => {
             // The one app clock words the time (34a1cd1dc10): the sidebar, table, card and History read the same.
             ?.props.subtitle).toBe(`workflows.triggers.summary.everyDayAt(time=${(await import('../triggers/triggerSchedule')).formatClockTime({ hour: 9, minute: 0 })})`);
         expect(screen.findByTestId('workflows-column:trigger:digest-switch')).toBeNull();
+        // Line 2 says what starts it, so its start glyph is not repeated at the row's end (owner 2026-12-10).
+        const accountRowGlyphs = screen.findAll(node => node.props?.testID === 'workflows-column:library:account-trigger:digest')[0]!
+            .findAll(node => node.props?.name === 'clock');
+        expect(accountRowGlyphs).toHaveLength(0);
         // A saved workflow opens its editor; an Account Workflow opens its settings where it stands.
         await screen.pressByTestIdAsync(`workflows-column:library:${definitionId}`);
         expect(routerPush).toHaveBeenCalledWith(createWorkflowDefinitionRoute(definitionId));

@@ -46,6 +46,8 @@ import { DeploymentEnvironmentRowMenu, DeploymentEnvironmentStateMark, Deploymen
 import { usePinnedEnvironmentIds } from '@/sync/domains/workspaces/projectAccountRows';
 import { setServicesColumnGrouping, useServicesColumnGrouping, type ServicesColumnGrouping } from '@/sync/domains/state/servicesColumnUiState';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { CollectionColumnsMenuTrigger } from '@/components/ui/lists/collection/CollectionColumnsMenu';
+import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ServicesColumnTypeSections } from './ServicesColumnTypeSections';
 import { pinProjectService } from '@/sync/ops/actions/projectWorkspaceActions';
 import { deploymentEnvironmentRowFact, deploymentEnvironmentRunsOnMachine } from './rows/deploymentEnvironmentRowFact';
@@ -431,7 +433,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
     testID: 'services-column:list',
     surface: 'plane',
     title: t('projects.deployments.services.title'),
-    titleAccessory: <ServicesColumnGroupingSwitch grouping={props.grouping} onChange={props.onGroupingChange} />,
+    viewOptions: <ServicesColumnViewOptions grouping={props.grouping} onChange={props.onGroupingChange} />,
     // A count speaks only once the whole list is known (no "0", no count of one page); a saved view counts what it keeps.
     count: complete && items.length > 0 ? (space?.narrowing ? space.matchedCount : items.length) : undefined,
     create: props.create,
@@ -603,8 +605,28 @@ function namesItsProject(environment: string, project: string): boolean {
 }
 
 /**
+ * The column's one View options popover (owner 2026-12-10): the grouping lives there, not in the title row.
+ */
+const ServicesColumnViewOptions = React.memo(function ServicesColumnViewOptions(props: Readonly<{
+  grouping: ServicesColumnGrouping;
+  onChange: (grouping: ServicesColumnGrouping) => void;
+}>) {
+  return (
+    <CollectionColumnsMenuTrigger testID="services-column:view-menu" iconName="sliders-horizontal" label={t('sessionsList.viewOptions')}>
+      <ActionListSection actions={[{
+        id: 'grouping',
+        testID: 'services-column:view-menu:grouping',
+        label: t('projects.deployments.services.groupingTitle'),
+        right: <ServicesColumnGroupingSwitch grouping={props.grouping} onChange={props.onChange} />,
+        rightElementOutsidePressable: true,
+      }]} />
+    </CollectionColumnsMenuTrigger>
+  );
+});
+
+/**
  * All · By project · By type (owner 2026-11-16 10:20Z): the Session list's icon segmented control (`SegmentedTabBar`,
- * compact, a radiogroup) in the column's title row, before Search and "+".
+ * compact, a radiogroup), a row of the column's View options.
  */
 const ServicesColumnGroupingSwitch = React.memo(function ServicesColumnGroupingSwitch(props: Readonly<{
   grouping: ServicesColumnGrouping;

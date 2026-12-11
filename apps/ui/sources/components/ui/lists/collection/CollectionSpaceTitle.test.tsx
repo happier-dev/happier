@@ -60,6 +60,8 @@ describe('spaces switch in the title menu', () => {
         await screen.pressByTestIdAsync('space-title');
         await vi.waitFor(() => expect(screen.findByTestId('space-menu-show-spaces')).not.toBeNull());
         expect(menuIds(screen)).toEqual(expect.arrayContaining(['space-menu:a', 'space-menu-edit', 'space-menu-manage']));
+        // New view lives here, not as a "+" on the strip (owner 2026-12-10: one New per header).
+        expect(menuIds(screen)).toContain('space-menu-new');
         await screen.pressByTestIdAsync('space-menu-show-spaces');
         await vi.waitFor(() => expect(onSetSpacesEnabled).toHaveBeenCalledWith(false));
     });

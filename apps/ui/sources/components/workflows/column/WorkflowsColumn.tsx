@@ -9,7 +9,8 @@ import { WorkflowCollectionSelection, workflowSelectionScopeKey } from '../libra
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionList, CollectionListGroupLabel, CollectionNavigationRow, CollectionRowOrder, CollectionRows, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
@@ -63,7 +64,7 @@ import { useSettingRevealRequested } from '@/components/settings/shell/SettingRo
 import { collectionSpaceSettingRefs } from '@/components/settings/session/collectionSpaceSettings';
 import { readOpenWorkflowDefinition } from './workflowsColumnModel';
 import { WorkflowLibraryFreshness } from '../library/WorkflowLibraryFreshness';
-import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
+import { isWorkflowEventsPath, WORKFLOWS_EVENTS_ROUTE, WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_RUN_SETTINGS_ROUTE, WORKFLOWS_RUNS_ROUTE } from '../workflowsRoutes';
 
 const LazyAccountTriggersSection = retryableLazy(() =>
     import('@/components/workflows/triggers/AccountTriggersSection').then((m) => ({ default: m.AccountTriggersSection })),
@@ -222,7 +223,6 @@ type WorkflowsColumnTabChrome = Readonly<{
     conditionsHead?: React.ReactNode;
     conditionRow?: React.ReactNode;
     overlays?: React.ReactNode;
-    filterButton?: React.ReactNode;
     viewMenu?: React.ReactNode;
 }>;
 
@@ -240,25 +240,36 @@ const WorkflowsColumnDefinitionsPanel = React.memo(function WorkflowsColumnDefin
     const rowDisplay = React.useMemo(() => ({ lines: display.lines, details: resolveWorkflowRowDetails(display.details),
         stored: display.details, pluginDetails: extensions.details }), [display.details, display.lines, extensions.details]);
     const { searchQuery, setSearchQuery } = libraryView;
+    // The funnel ends the field it narrows (as Sessions' and the phone page's): the header keeps one view-options control.
     const search = React.useMemo(() => ({
         value: searchQuery, onChangeText: setSearchQuery,
         placeholder: t('workflows.destination.searchPlaceholder'), testID: 'workflows-column:search',
-    }), [searchQuery, setSearchQuery]);
+        trailing: header.filterButton,
+    }), [header.filterButton, searchQuery, setSearchQuery]);
+    const router = useRouter();
+    const { theme } = useUnistyles();
+    const openFilters = header.openFilters;
+    // One view-options popover (owner 2026-12-10): Filter…, the display choices, then what the "⋯" held.
     const viewMenu = React.useMemo(() => (
         <CollectionColumnsMenuTrigger testID="workflows-column:view-menu" iconName="sliders-horizontal" label={t('workflows.destination.columns.view')}>
+            <ActionListSection actions={[{ id: 'filter', testID: 'workflows-column:view-menu:filter', label: t('sessionsList.spacesFilter'),
+                icon: <Icon name="funnel-simple" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onPress: openFilters }]} />
             <WorkflowsViewLines lines={display.lines} onChange={display.setLines} testIDPrefix="workflows-column:view-menu:lines" />
             <WorkflowsViewRowDetails choices={workflowRowDetailChoices(display.details, extensions.details)} onChange={display.setDetail}
                 testIDPrefix="workflows-column:view-menu:detail" />
             <WorkflowsViewNewSection onPress={libraryView.workflowSections.create} testID="workflows-column:view-menu:new-section" />
+            <ActionListSection actions={[{ id: 'settings', testID: 'workflows-column:more:settings', label: t('workflows.destination.runSettings'),
+                icon: <Icon name="gear" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+                onPress: () => router.push(WORKFLOWS_RUN_SETTINGS_ROUTE as never) }]} />
         </CollectionColumnsMenuTrigger>
-    ), [display.details, display.lines, display.setDetail, display.setLines, extensions.details, libraryView.workflowSections.create]);
+    ), [display.details, display.lines, display.setDetail, display.setLines, extensions.details, libraryView.workflowSections.create,
+        openFilters, router, theme.colors.text.secondary]);
     const chrome = React.useMemo<WorkflowsColumnTabChrome>(() => ({
         titleControl: header.titleControl,
         search,
         strip: header.strip,
         conditionRow: header.conditionRow,
         overlays: header.overlays,
-        filterButton: header.filterButton,
         viewMenu,
     }), [header, search, viewMenu]);
     React.useLayoutEffect(() => {
@@ -282,7 +293,8 @@ const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(pr
     const search = React.useMemo(() => ({
         value: runSearchQuery, onChangeText: setRunSearchQuery,
         placeholder: t('workflows.destination.display.searchRuns'), testID: 'workflows-column:runs-search',
-    }), [runSearchQuery, setRunSearchQuery]);
+        trailing: runHeader.filterButton,
+    }), [runHeader.filterButton, runSearchQuery, setRunSearchQuery]);
     const viewMenu = React.useMemo(() => (
         <WorkflowRunsViewMenu groupBy={runs.display.groupBy} onGroupBy={runs.display.setGroupBy} trigger="icon" testID="workflows-column:runs-view-menu"
             rows={{ lines: runs.display.lines, onLines: runs.display.setLines,
@@ -294,7 +306,6 @@ const WorkflowsColumnRunsPanel = React.memo(function WorkflowsColumnRunsPanel(pr
         strip: runHeader.strip,
         conditionRow: runHeader.conditionRow,
         overlays: runHeader.overlays,
-        filterButton: runHeader.filterButton,
         viewMenu,
     }), [runHeader, search, viewMenu]);
     React.useLayoutEffect(() => {
@@ -362,12 +373,12 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
         accessibilityLabel={t('workflows.tabsAccessibility.savedRuns')}
         compact
         segmentSizing="content"
-        // Labelled, as the lab's column draws it (scene 8 review 12): the three views read by name, not by glyph alone.
-        iconPlacement="leading"
+        // Glyphs alone (owner 2026-12-10): each view names itself in its tooltip and accessible name.
+        iconPlacement="only"
         tabs={[
-            { id: 'definitions', label: t('workflows.title'), icon: <Icon name="tree-structure" size={15} color={theme.colors.text.secondary} /> },
-            { id: 'runs', label: t('workflows.tabs.runs'), icon: <Icon name="play-circle" size={15} color={theme.colors.text.secondary} /> },
-            { id: 'events', label: t('workflows.tabs.events'), icon: <Icon name="pulse" size={15} color={theme.colors.text.secondary} /> },
+            { id: 'definitions', label: t('workflows.title'), icon: <Icon name="tree-structure" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> },
+            { id: 'runs', label: t('workflows.tabs.runs'), icon: <Icon name="play-circle" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> },
+            { id: 'events', label: t('workflows.tabs.events'), icon: <Icon name="pulse" size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> },
         ]}
         activeTabId={props.view}
         onSelectTab={props.onSelectView}
@@ -389,7 +400,8 @@ const WorkflowsColumnList = React.memo(function WorkflowsColumnList(props: Reado
         </>}
         // What is on, under the search it narrows (DESIGN.md "One filter pattern").
         conditions={activeChrome?.conditionRow ?? null}
-        headerAction={<View style={styles.headerActions}>{activeChrome?.filterButton ?? null}{activeChrome?.viewMenu ?? null}{props.headerAction}</View>}
+        viewOptions={activeChrome?.viewMenu ?? null}
+        headerAction={props.headerAction}
         // Both lists stay built once shown and the switch only presents one: a switch never rebuilds a list.
         scrollContent={<>
             <RetainedPanelSurface isActive={definitions} hiddenMode="activity" testID="workflows-column:definitions">
@@ -697,8 +709,8 @@ const styles = StyleSheet.create((theme) => ({
     // The band packs from the title's leading text edge, like every column's (SHELL-ACCEPT-1117): the switch follows the strip.
     viewBandStrip: { paddingTop: theme.space.s4, minWidth: 0 },
     grow: { flexGrow: 1 },
-    headerActions: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-    freshness: { paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset, paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
+    // The state line already stands on the column rows' text edge (the column's row scope): no second inset of its own.
+    freshness: { paddingBottom: HAPPIER_COLLECTION_LIST_METRICS.groupLabelFirstPaddingTop },
     // The column's row inset, so the line's edges sit on the rows' edges.
     stale: { paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.rowInset, paddingTop: theme.space.s4 },
     // A column section's state is the one in-list state line, on the rows' content edge.

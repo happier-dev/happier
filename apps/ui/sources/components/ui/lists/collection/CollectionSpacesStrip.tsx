@@ -11,7 +11,6 @@ import type {
   CollectionSpaceIconV1,
 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 
-import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ContextMenu } from '@/components/ui/forms/dropdown/ContextMenu';
 import { t } from '@/text';
 import { ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -54,9 +53,6 @@ const rejectReorder = async () => false;
 
 /** An overflowing strip fades the tabs at the edge that hides more (the composer chip rail's mask), so a cut-off space reads as more, not as the end. */
 const STRIP_FADE_PX = HAPPIER_COLLECTION_SPACES_STRIP_METRICS.fadePx;
-
-/** The + hit area stays out of the list title above it (`top: 0`), splits the strip's 2 px gap to the last tab (`leading: 1`) and ends at its drawn edge below (`bottom: 0`: the group label's own controls under the strip already reach up to it). */
-const ADD_BUTTON_EDGES_PX = { leading: 1, trailing: 8, top: 0, bottom: 0 } as const;
 
 const stylesheet = StyleSheet.create(() => ({
   tabs: {
@@ -106,8 +102,8 @@ export function renderCollectionSpacesStripTabs(
 const EDIT_ITEM = 'edit';
 
 /**
- * Core's spaces strip (lab `clspaces`): plugin-ui's strip with one glyph per saved space on the ink selection fill,
- * then + New space. The list title names the selected space, so the strip carries no words. With a pointer a tab
+ * Core's spaces strip (lab `clspaces`): plugin-ui's strip with one glyph per saved space on the ink selection fill.
+ * New space lives in the column title menu (one New per header). The list title names the selected space, so the strip carries no words. With a pointer a tab
  * drags sideways to a new place (the shared flat reorder, horizontal); on touch and from the keyboard the same
  * reorder lives in Manage spaces.
  */
@@ -118,8 +114,6 @@ export const CollectionSpacesStrip = React.memo(function CollectionSpacesStrip(
     items: readonly CollectionSpacesStripItem[];
     selectedId: string;
     onSelect: (spaceId: string) => void;
-    addLabel: string;
-    onAdd?: () => void;
     /** The list's space writer; dragging a tab submits the same reorder intent as Manage spaces. */
     reorder?: Readonly<{
       entityKind: CollectionEntityKindV1;
@@ -209,21 +203,6 @@ export const CollectionSpacesStrip = React.memo(function CollectionSpacesStrip(
       reducedMotion={reducedMotion}
       wrapList={wrapList}
       wrapTab={wrapTab}
-      add={props.onAdd ? (
-        <IconButton
-          testID={`${props.testIDPrefix}-add`}
-          accessibilityLabel={props.addLabel}
-          tooltip={props.addLabel}
-          variant="plain"
-          size={28}
-          iconSize={ICON_SIZE.xs}
-          // The title above reaches the strip's 4 px inset itself; the + takes half the gap to the last tab
-          // and the free space beside it.
-          interactiveTargetEdgesPx={ADD_BUTTON_EDGES_PX}
-          iconName="plus"
-          onPress={props.onAdd}
-        />
-      ) : null}
     />
     {onEditSpace ? (
       <ContextMenu

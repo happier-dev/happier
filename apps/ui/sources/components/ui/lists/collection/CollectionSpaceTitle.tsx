@@ -141,6 +141,13 @@ export const CollectionSpaceTitle = React.memo(function CollectionSpaceTitle(
               title: t('sessionsList.spacesEdit'),
               category: 'actions',
             },
+            // A new view starts from the current one, as Save as does; the strip draws no "+" of its own.
+            {
+              id: SAVE_AS_ITEM,
+              testID: `${props.testIDPrefix}-menu-new`,
+              title: t('sessionsList.spacesNew'),
+              category: 'actions',
+            },
           ]),
       ...(props.spacesEnabled === null ? [] : [{
         id: SHOW_SPACES_ITEM,

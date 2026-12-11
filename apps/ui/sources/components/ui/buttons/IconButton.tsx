@@ -30,11 +30,13 @@ import { useActionTooltip, WebActionTooltip } from './ActionTooltip';
 import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { shadowLevelStyle } from '@/shadowElevation';
 
 const DEFAULT_SIZE = HAPPIER_ICON_BUTTON_SIZE;
 
 export type IconButtonTone = 'default' | 'primary' | 'danger';
-export type IconButtonVariant = 'outlined' | 'plain';
+/** `raised`: a column's one create control, round on a lighter fill in a hairline ring with the control shadow. */
+export type IconButtonVariant = 'outlined' | 'plain' | 'raised';
 /**
  * A borderless resting fill, for a compact transport where the buttons themselves are the
  * object (a call's Mute · End): `neutral` is a quiet well, `danger` the tinted terminal action,
@@ -233,6 +235,9 @@ export function IconButton(props: Readonly<{
     const size = props.size ?? rowControl?.sizePx ?? DEFAULT_SIZE;
     const iconSize = props.iconSize ?? (props.size === undefined && rowControl ? rowControl.glyphPx : resolveIconButtonGlyphSize(size));
     const variant = props.fill ? 'well' : props.variant ?? 'outlined';
+    // The control ladder's first step: the very soft cast a raised create control sits on (owner 2026-12-10).
+    const raisedShadowLevel = theme.colors.shadowLevels[1];
+    const raisedShadow = React.useMemo(() => shadowLevelStyle(raisedShadowLevel), [raisedShadowLevel]);
     const fillColor = props.fill === 'danger'
         ? theme.colors.state.danger.background
         : props.fill === 'primary'
@@ -245,7 +250,8 @@ export function IconButton(props: Readonly<{
     }>) => resolveHappierIconButtonChrome({
         ...state, size, variant, selectedBackground: props.selectedBackground, reducedMotion: readReducedMotionPreference(),
         colors: fillColor === null ? {
-            background: paintColor(theme.colors.surface.inset),
+            // Raised sits one step lighter than the plane: the bordered-control fill (`edge.fill`, as RoundButton's secondary).
+            background: paintColor(variant === 'raised' ? theme.colors.edge.fill : theme.colors.surface.inset),
             border: theme.colors.border.default,
             hover: paintColor(theme.colors.surface.selected),
             pressed: paintColor(theme.colors.surface.pressed),
@@ -384,6 +390,7 @@ export function IconButton(props: Readonly<{
                     testID={props.testID ? `${props.testID}-surface` : undefined}
                     style={[
                         chrome(state).surface,
+                        variant === 'raised' ? raisedShadow : null,
                         props.surfaceRadius == null ? null : { borderRadius: props.surfaceRadius },
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'button', part: 'root', state: surfaceState } : undefined),
                     ]}

@@ -6,8 +6,16 @@ import {
 } from '@legendapp/list/react-native';
 import { Platform, StyleSheet, type ViewStyle } from 'react-native';
 
-import { usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { HappierColumnScrollHeadContext, useHappierColumnScrollHead } from '@happier-dev/plugin-ui/presentation';
+import { useLayoutPresentationActive, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { flattenWebStyle } from '@/utils/web/flattenWebStyle';
+import {
+    COLUMN_HEAD_ITEM_COUNT,
+    COLUMN_HEAD_STICKY_INDICES,
+    createColumnHeadItem,
+    shiftColumnHeadIndexFunctions,
+    type ColumnHeadItem,
+} from '../columnHeadItems';
 import { normalizeVirtualizedListProps } from '../normalizeVirtualizedListProps';
 import type {
     VirtualizedListProps,
@@ -65,6 +73,12 @@ function LegendListBackendInner<T>(
     ref: React.ForwardedRef<VirtualizedListRef>,
 ): React.ReactElement {
     const { shared, virtualization } = normalizeVirtualizedListProps(props);
+    // A navigation column's head (`HappierCollectionList` offering its title row): the column's one vertical list on the
+    // web draws it among its items, the title row pinned at the top and its further lines scrolling with the rows.
+    const presented = useLayoutPresentationActive();
+    const columnHead = useHappierColumnScrollHead(Platform.OS === 'web' && shared.horizontal !== true && presented);
+    const columnHeadShiftRef = React.useRef(0);
+    columnHeadShiftRef.current = columnHead ? COLUMN_HEAD_ITEM_COUNT : 0;
     // Legend owns fixed sizing through `getFixedItemSize` and clipping through
     // its recycler. It also forwards unknown web props to its DOM scroll owner,
     // so FlatList-only props are consumed here. Native ScrollView lifecycle
@@ -120,7 +134,7 @@ function LegendListBackendInner<T>(
     const [focusedItemKey, setFocusedItemKey] = React.useState<string | null>(null);
 
     React.useImperativeHandle(ref, (): VirtualizedListRef => ({
-        scrollToIndex: (params) => innerRef.current?.scrollToIndex(params),
+        scrollToIndex: (params) => innerRef.current?.scrollToIndex({ ...params, index: params.index + columnHeadShiftRef.current }),
         scrollToOffset: (params) => innerRef.current?.scrollToOffset(params),
         scrollToEnd: (params) => innerRef.current?.scrollToEnd(params),
         getScrollableNode: () => innerRef.current?.getScrollableNode(),
@@ -199,6 +213,31 @@ function LegendListBackendInner<T>(
         }}>{renderRow(info)}</div>;
     }, [cellRef, keyExtractor, renderRow]);
     const renderItem = Platform.OS === 'web' ? renderWebItem : renderRow;
+    const columnHeadItem = React.useMemo(() => columnHead ? createColumnHeadItem('head', columnHead.renderHead(false)) : null, [columnHead]);
+    const ListHeader = legendShared.ListHeaderComponent;
+    const ListEmpty = legendShared.ListEmptyComponent;
+    const dataEmpty = (legendShared.data?.length ?? 0) === 0;
+    const columnBelowItem = React.useMemo(() => columnHead ? createColumnHeadItem('below', <>
+        {columnHead.below}
+        {renderListSlot(ListHeader)}
+        {dataEmpty ? renderListSlot(ListEmpty) : null}
+    </>) : null, [ListEmpty, ListHeader, columnHead?.below, dataEmpty]);
+    const { getItemType, getFixedItemSize, getEstimatedItemSize, estimatedItemSize } = virtualization;
+    const { onViewableItemsChanged } = legendShared;
+    const columnHeadFunctions = React.useMemo(() => columnHeadItem ? shiftColumnHeadIndexFunctions<T>({
+        keyExtractor, getItemType, getFixedItemSize, getEstimatedItemSize, estimatedItemSize, renderItem,
+        renderHeadItem: renderColumnHeadItem, onViewableItemsChanged,
+    }) : null, [columnHeadItem !== null, estimatedItemSize, getEstimatedItemSize, getFixedItemSize, getItemType,
+        keyExtractor, onViewableItemsChanged, renderItem]);
+    // Legend keeps the viewability callback it mounted with, while the head's items can arrive after mount (the claim
+    // settles in a layout effect): route it through the current shift so the caller never sees the head's indices.
+    const viewableItemsChangedRef = React.useRef(onViewableItemsChanged);
+    viewableItemsChangedRef.current = columnHeadFunctions?.onViewableItemsChanged ?? onViewableItemsChanged;
+    const routeViewableItemsChanged = React.useCallback<NonNullable<typeof onViewableItemsChanged>>(
+        (info) => viewableItemsChangedRef.current?.(info), []);
+    const columnHeadData = React.useMemo(() => columnHeadItem && columnBelowItem
+        ? [columnHeadItem, columnBelowItem, ...(legendShared.data ?? [])] as readonly (T | ColumnHeadItem)[]
+        : null, [columnBelowItem, columnHeadItem, legendShared.data]);
     const alwaysRender = React.useMemo(() => {
         if (!focusedItemKey) {
             return retainedItemKeys ? { keys: [...retainedItemKeys] } : undefined;
@@ -245,13 +284,36 @@ function LegendListBackendInner<T>(
         onStartReachedThreshold: virtualization.onStartReachedThreshold,
         renderItem,
         data: legendShared.data,
+        onViewableItemsChanged: onViewableItemsChanged === undefined ? undefined : routeViewableItemsChanged,
+        ...(columnHeadFunctions && columnHeadData && columnHead ? {
+            ...columnHeadFunctions,
+            onViewableItemsChanged: onViewableItemsChanged === undefined ? undefined : routeViewableItemsChanged,
+            data: columnHeadData,
+            stickyHeaderIndices: COLUMN_HEAD_STICKY_INDICES,
+            ListHeaderComponent: columnHead.lead,
+            ListEmptyComponent: undefined,
+            ...(legendShared.initialScrollIndex === undefined ? {}
+                : { initialScrollIndex: legendShared.initialScrollIndex + COLUMN_HEAD_ITEM_COUNT }),
+        } : {}),
     } as unknown as LegendListProps<T>;
 
     // While its retained surface is hidden Legend keeps the last presented props, so a data change there
     // never re-lays out the list against a hidden viewport; current props flow in when it is shown again.
     const presentedLegendProps = usePresentedValue(legendProps);
 
-    return <LegendList {...presentedLegendProps} ref={innerRef} />;
+    // The head is this list's to draw: a list among its rows never claims it again.
+    return <HappierColumnScrollHeadContext.Provider value={null}>
+        <LegendList {...presentedLegendProps} ref={innerRef} />
+    </HappierColumnScrollHeadContext.Provider>;
+}
+
+function renderListSlot(slot: React.ComponentType<unknown> | React.ReactElement | null | undefined): React.ReactNode {
+    if (slot == null) return null;
+    return React.isValidElement(slot) ? slot : React.createElement(slot as React.ComponentType<unknown>);
+}
+
+function renderColumnHeadItem(item: ColumnHeadItem): React.ReactElement {
+    return <>{item.node}</>;
 }
 
 export const LegendListBackend = React.forwardRef(LegendListBackendInner) as <T>(

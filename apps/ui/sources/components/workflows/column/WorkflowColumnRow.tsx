@@ -59,10 +59,14 @@ export const WorkflowColumnRow = React.memo(function WorkflowColumnRow(
 ) {
   const { lines, details, stored, pluginDetails } = React.useContext(WorkflowColumnRowDisplayContext);
   const facts = React.useMemo(() => readWorkflowLibraryRowFacts(props.row), [props.row]);
-  const marks = details.icons ? readWorkflowLibraryRowMarks(facts, props.row) : [];
   const trigger = !details.trigger ? null
     : facts.state === 'unavailable' ? (props.fallbackLine ?? facts.triggerLine)
       : (readWorkflowLibraryLineTrigger(facts) ?? props.fallbackLine ?? null);
+  // One signal per fact (owner 2026-12-10): while line 2 says what starts the workflow, its start glyph (the clock,
+  // the play mark) is not repeated at the row's end; what it uses (its Agents) still stands there.
+  const startSaid = lines > 1 && trigger !== null;
+  const marks = !details.icons ? []
+    : readWorkflowLibraryRowMarks(facts, props.row).filter(mark => !(startSaid && mark.kind === 'trigger'));
   const pluginContext = lines === 1 ? null : readCollectionPluginDetails(pluginDetails, stored, props.row, 'context');
   const pluginMark = readCollectionPluginDetails(pluginDetails, stored, props.row, 'mark');
   const line = lines === 1 ? null : [trigger, pluginContext].filter(Boolean).join(' · ') || null;

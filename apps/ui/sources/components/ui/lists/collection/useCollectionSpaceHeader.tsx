@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { neighbourHappierCollectionSpaceId } from '@happier-dev/plugin-ui/presentation';
+import { hasHappierCollectionSpacesStrip, neighbourHappierCollectionSpaceId } from '@happier-dev/plugin-ui/presentation';
 import { View } from 'react-native';
 import type { CollectionConditionBindings } from '@happier-dev/plugin-ui/components';
 import type {
@@ -264,8 +264,9 @@ export function useCollectionSpaceHeader<
       })),
     [view.spaces],
   );
-  // No saved space draws no strip at all: an empty strip still took a band's gap under the title (Workflows phone).
-  const strip = view.spacesEnabled && stripItems.length > 0 ? (
+  // A strip the owner would not draw (fewer than two spaces) takes no band either: an empty strip still took a band's gap
+  // under the title (Workflows phone, the Reviews column).
+  const strip = view.spacesEnabled && hasHappierCollectionSpacesStrip(stripItems.length) ? (
         <CollectionSpaceSwipeZone testID={`${testIDPrefix}-strip-swipe`} {...swipeProps}>
         <CollectionSpacesStrip
           testIDPrefix={`${testIDPrefix}-strip`}
@@ -273,8 +274,6 @@ export function useCollectionSpaceHeader<
           items={stripItems}
           selectedId={view.selectedSpaceId}
           onSelect={select}
-          addLabel={t('sessionsList.spacesNew')}
-          onAdd={openSaveAs}
           reorder={stripReorder}
           onEditSpace={editSpace}
           {...(input.wrapTabTarget ? { wrapTabTarget: input.wrapTabTarget } : {})}

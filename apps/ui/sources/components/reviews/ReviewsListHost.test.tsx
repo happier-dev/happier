@@ -269,8 +269,12 @@ describe('/reviews live host', () => {
             node.children.map(child => typeof child === 'string' ? child : textIn(child as never)).join('');
         try {
             // The list's own controls stand at the head of the column it narrows; the page beside it holds none.
-            await waitForHomeGovernance(() => expect(inRegion('test:shell-column', 'reviews:scope-line')).toBe(true));
-            expect(inRegion('test:page', 'reviews:scope-line')).toBe(false);
+            // They are the shared column header: search, view options (Filter… inside) and add, beside the column title.
+            await waitForHomeGovernance(() => expect(inRegion('test:shell-column', 'reviews:view-menu')).toBe(true));
+            expect(inRegion('test:shell-column', 'reviews:column-list')).toBe(true);
+            expect(inRegion('test:shell-column', 'reviews:search:toggle')).toBe(true);
+            expect(inRegion('test:page', 'reviews:view-menu')).toBe(false);
+            expect(inRegion('test:shell-column', 'reviews:scope-line')).toBe(false);
             expect(inRegion('test:page', 'reviews:list')).toBe(false);
             if (!hasReviews) {
                 await waitForHomeGovernance(() => expect(inRegion('test:page', 'reviews:empty:start')).toBe(true));
@@ -303,7 +307,11 @@ describe('/reviews live host', () => {
                     || node.findAll(child => child.props.testID === `reviews:column:row:${id}`).length > 0));
             await waitForHomeGovernance(() => expect([...new Set(selectedRows())]).toEqual(['latest']));
             // Narrowing the column opens the latest Review that still matches; a filtered-out one never stays open.
-            await screen.pressByTestIdAsync('reviews:search-toggle');
+            // The filters are one section of the column's View options (the funnel also ends the open field).
+            await screen.pressByTestIdAsync('reviews:view-menu');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('reviews:view-menu:filter')).not.toBeNull());
+            await screen.pressByTestIdAsync('reviews:view-menu');
+            await screen.pressByTestIdAsync('reviews:search:toggle');
             await act(async () => { screen.changeTextByTestId('reviews:search', 'Exact older'); });
             await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:column:row:latest')).toBeNull());
             await waitForHomeGovernance(() => expect(textIn(region('test:page'))).toContain('Exact older'));

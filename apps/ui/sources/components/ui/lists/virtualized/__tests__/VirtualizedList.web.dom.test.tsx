@@ -15,6 +15,7 @@ import { CollectionList } from '../../collection/CollectionList';
 import { DiffFilesListView, type DiffFilesListViewHandle } from '@/components/ui/code/diff/DiffFilesListView';
 import { installClampedWebScrollGeometry, readVirtualizedWebRowTop } from '@/dev/testkit/legend/webScrollGeometry';
 import { useScmDiffExpandedKeys } from '@/components/workspaces/scm/review/useScmDiffExpandedKeys';
+import { HappierColumnScrollHeadContext, type HappierColumnOffer, type HappierColumnScrollHeadParts } from '@happier-dev/plugin-ui/presentation';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 
@@ -251,6 +252,178 @@ describe('VirtualizedList web DOM integration', () => {
         expect(window.getComputedStyle(content).paddingTop).toBe('12px');
         expect(window.getComputedStyle(content).paddingLeft).toBe('18px');
         expect(window.getComputedStyle(content).paddingBottom).toBe('8px');
+    });
+
+    it('scrolls a column head with its rows: the title row pinned first, the caller keeping its own indices', async () => {
+        const listRef = React.createRef<import('../virtualizedListTypes').VirtualizedListRef>();
+        let held = 0;
+        const offer: HappierColumnOffer<HappierColumnScrollHeadParts> = {
+            value: {
+                lead: <div data-testid="lead" />,
+                renderHead: (pinned) => <div data-testid="title" data-row-height="36" data-pinned={String(pinned)} />,
+                below: <div data-testid="band" data-row-height="20" />,
+            },
+            claim: () => { held += 1; return () => { held -= 1; }; },
+        };
+        const renderedIndices: number[] = [];
+        const viewableIndices: Array<number | null> = [];
+        await act(async () => {
+            root.render(
+                <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                    <HappierColumnScrollHeadContext.Provider value={offer}>
+                        <VirtualizedList
+                            ref={listRef}
+                            data={[{ id: 'a' }, { id: 'b' }]}
+                            estimatedItemSize={56}
+                            keyExtractor={(item) => item.id}
+                            ListHeaderComponent={<div data-testid="own-header" />}
+                            onViewableItemsChanged={({ viewableItems }) => {
+                                viewableIndices.push(...viewableItems.map((token) => token.index));
+                            }}
+                            renderItem={({ item, index }) => {
+                                renderedIndices.push(index);
+                                return <div data-row-height="56" data-testid={`row-${item.id}`} />;
+                            }}
+                        />
+                    </HappierColumnScrollHeadContext.Provider>
+                </div>,
+            );
+        });
+        await flushLegendWork();
+
+        // The list holds the offer and draws every part once: the lead as its header, then the title row, the further
+        // lines with the caller's own header, and the rows, top to bottom.
+        expect(held).toBe(1);
+        for (const id of ['lead', 'title', 'band', 'own-header', 'row-a', 'row-b']) {
+            expect(container.querySelectorAll(`[data-testid="${id}"]`), id).toHaveLength(1);
+        }
+        const scroller = container.querySelector<HTMLElement>('.legend-list-content-container')!.parentElement!;
+        const top = (id: string) => readVirtualizedWebRowTop(container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!, scroller);
+        expect(top('title')).toBeLessThan(top('band'));
+        expect(top('band')).toBeLessThan(top('row-a'));
+        expect(top('row-a')).toBeLessThan(top('row-b'));
+        expect(top('own-header')).toBeGreaterThanOrEqual(top('band'));
+        expect(top('own-header')).toBeLessThan(top('row-a'));
+        // Legend pins the item holding the title row; the head does not pin itself inside it.
+        expect(container.querySelector('[data-testid="title"]')?.getAttribute('data-pinned')).toBe('false');
+        // The caller's rows keep their own indices: it never sees the head's items.
+        expect(new Set(renderedIndices)).toEqual(new Set([0, 1]));
+        expect(viewableIndices.filter((index) => index !== 0 && index !== 1)).toEqual([]);
+        await act(async () => root.render(<div id="virtualized-list-host" />));
+        expect(held).toBe(0);
+    });
+
+    // Live 2026-12-10 (Sessions → Workflows → Sessions): the re-presented list drew one commit without its claimed head,
+    // so its own header flipped into Legend's header slot and back, and Legend's header-size adjustment moved the reader
+    // 155 px (scrollTop 300 → 143). The head is the list's from its first presented render.
+    it('keeps a column head and its own header in place when a retained column is presented again', async () => {
+        let headerMounts = 0;
+        let headless = 0;
+        function OwnHeader() {
+            React.useLayoutEffect(() => { headerMounts += 1; }, []);
+            return <div data-testid="own-header" data-row-height="150" />;
+        }
+        function Title() {
+            return <div data-testid="title" data-row-height="36" />;
+        }
+        function Column(props: Readonly<{ presented: boolean }>) {
+            const [claims, setClaims] = React.useState(0);
+            const claim = React.useCallback(() => {
+                setClaims((count) => count + 1);
+                return () => setClaims((count) => count - 1);
+            }, []);
+            const offer: HappierColumnOffer<HappierColumnScrollHeadParts> = {
+                value: { lead: null, renderHead: () => <Title />, below: <div data-testid="band" data-row-height="20" /> },
+                claim,
+            };
+            return (
+                <div style={{ display: props.presented ? 'flex' : 'none', flexDirection: 'column' }}>
+                    <PluginSurfaceFocusEligibilityProvider active={props.presented}>
+                        {/* The offerer's own copy while nothing holds its head (CollectionList draws it above the rows). */}
+                        {claims > 0 ? null : <div data-testid="offerer-head" />}
+                        <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                            <HappierColumnScrollHeadContext.Provider value={offer}>
+                                <VirtualizedList
+                                    data={Array.from({ length: 60 }, (_, index) => ({ id: String(index) }))}
+                                    estimatedItemSize={56}
+                                    keyExtractor={(item) => item.id}
+                                    ListHeaderComponent={<OwnHeader />}
+                                    renderItem={({ item }) => <div data-row-height="56" data-testid={`row-${item.id}`} />}
+                                />
+                            </HappierColumnScrollHeadContext.Provider>
+                        </div>
+                    </PluginSurfaceFocusEligibilityProvider>
+                </div>
+            );
+        }
+        const render = async (presented: boolean) => {
+            await act(async () => root.render(<Column presented={presented} />));
+            await flushLegendWork();
+        };
+        const observer = new MutationObserver(() => {
+            if (container.querySelector('[data-testid="offerer-head"]') === null
+                && container.querySelector('[data-testid="title"]') === null) headless += 1;
+        });
+
+        // Legend's position adjustments (the header-size one moved the live reader); afterEach restores `scrollBy`.
+        const adjustments: number[] = [];
+        Object.defineProperty(HTMLElement.prototype, 'scrollBy', {
+            configurable: true,
+            value(options: ScrollToOptions) { adjustments.push(options.top ?? 0); },
+        });
+        await render(true);
+        expect(container.querySelectorAll('[data-testid="title"]')).toHaveLength(1);
+        const mountsWhilePresented = headerMounts;
+        await render(false);
+        headerMounts = mountsWhilePresented;
+        adjustments.length = 0;
+        observer.observe(container, { childList: true, subtree: true });
+        await render(true);
+        observer.disconnect();
+
+        // The list's own header stays in the cell under the title row: it never moves into Legend's header and back.
+        expect(adjustments.filter((top) => top !== 0)).toEqual([]);
+        expect(headerMounts - mountsWhilePresented).toBe(0);
+        expect(headless).toBe(0);
+        expect(container.querySelectorAll('[data-testid="title"]')).toHaveLength(1);
+        expect(container.querySelector('[data-testid="offerer-head"]')).toBeNull();
+    });
+
+    it('keeps a column head\'s list bounded to its viewport and its rows mounted when the head\'s height changes', async () => {
+        const rows = Array.from({ length: 2_000 }, (_, index) => ({ id: String(index) }));
+        const offerOf = (bandHeight: number): HappierColumnOffer<HappierColumnScrollHeadParts> => ({
+            value: {
+                lead: null,
+                renderHead: () => <div data-testid="title" data-row-height="36" />,
+                below: <div data-testid="band" data-row-height={String(bandHeight)} />,
+            },
+            claim: () => () => undefined,
+        });
+        const list = (offer: HappierColumnOffer<HappierColumnScrollHeadParts> | null) => (
+            <div id="virtualized-list-host" style={{ display: 'flex', flexDirection: 'column', height: 400 }}>
+                <HappierColumnScrollHeadContext.Provider value={offer}>
+                    <VirtualizedList data={rows} estimatedItemSize={56} keyExtractor={(item) => item.id}
+                        renderItem={({ item }) => <div data-row-height="56" data-testid={`row-${item.id}`} />} />
+                </HappierColumnScrollHeadContext.Provider>
+            </div>
+        );
+        const mountedRows = () => container.querySelectorAll('[data-testid^="row-"]').length;
+        await act(async () => root.render(list(null)));
+        await flushLegendWork();
+        const withoutHead = mountedRows();
+        await act(async () => root.render(<div id="virtualized-list-host" />));
+
+        const first = offerOf(20);
+        await act(async () => root.render(list(first)));
+        await flushLegendWork();
+        // Census: the head adds no rows beyond the viewport window a plain list mounts (2,000 rows in the data).
+        expect(mountedRows()).toBeLessThanOrEqual(withoutHead);
+        expect(mountedRows()).toBeLessThan(60);
+        const rowBefore = container.querySelector('[data-testid="row-0"]');
+        // The band under the title grows (a notice arrives): the rows move down, they are not remounted.
+        await act(async () => root.render(list({ ...first, value: { ...first.value, below: <div data-testid="band" data-row-height="80" /> } })));
+        await flushLegendWork();
+        expect(container.querySelector('[data-testid="row-0"]')).toBe(rowBefore);
     });
 
     it('applies content padding with React Native array order and explicit-side precedence', async () => {

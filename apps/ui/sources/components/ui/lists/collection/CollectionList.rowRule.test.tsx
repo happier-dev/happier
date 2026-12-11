@@ -26,6 +26,7 @@ import {
   CollectionListGroupLabel,
   CollectionNavigationRow,
   CollectionRows,
+  CollectionShellColumnScope,
 } from './CollectionList';
 
 const noop = () => {};
@@ -149,6 +150,22 @@ describe("the rule between a column's rows (owner 2026-11-15: inset hairlines in
 
   it('draws none for a row no list orders', async () => {
     const screen = await renderScreen(<CollectionNavigationRow testID="row-0" title="Row 0" selected={false} onPress={noop} />);
+    try {
+      expect(screen.tree.root.findAll((node) => node.props?.testID === 'happier-list-row-rule')).toHaveLength(0);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('draws none in the app shell\'s sidebar column, where rows part by space alone (owner 2026-12-10)', async () => {
+    const screen = await renderScreen(
+      <CollectionShellColumnScope>
+        <CollectionList title="Workflows">
+          <CollectionRows>{rows(null, 4)}</CollectionRows>
+          {rows(null, 2).map((row, index) => React.cloneElement(row, { key: `own-${index}`, testID: `own-${index}` }))}
+        </CollectionList>
+      </CollectionShellColumnScope>,
+    );
     try {
       expect(screen.tree.root.findAll((node) => node.props?.testID === 'happier-list-row-rule')).toHaveLength(0);
     } finally {

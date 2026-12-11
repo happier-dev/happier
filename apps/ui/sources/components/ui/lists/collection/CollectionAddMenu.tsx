@@ -30,7 +30,8 @@ export const CORE_COLLECTION_ADD_MENU_HOST: HappierCollectionAddMenuHost<Dropdow
       accessibilityLabel={props.label}
       tooltip={props.label}
       tooltipHidden={props.open}
-      variant="plain"
+      // Every collection's "+" is the one New: round, raised (owner 2026-12-10).
+      variant="raised"
       // Sits in a header's action row beside the page's ⋯: their finger frames split the row's gap.
       interactiveTargetGapPx={HEADER_ACTIONS_GAP_PX}
       disabled={props.disabled}

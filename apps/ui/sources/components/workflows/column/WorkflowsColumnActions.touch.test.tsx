@@ -21,7 +21,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 it('keeps the band actions off the title block under the band: sideways flush, below only into the band padding', async () => {
   vi.stubGlobal('navigator', { maxTouchPoints: 1 });
-  const screen = await renderScreen(<WorkflowsColumnActions canCreate />);
+  // A creating column's actions are its "+" alone (its "⋯" moved into view options); a non-creating one keeps the "⋯".
+  const screen = await renderScreen(<><WorkflowsColumnActions canCreate /><WorkflowsColumnActions canCreate={false} /></>);
   for (const testID of ['workflows-column:add', 'workflows-column:more']) {
     const area = await layoutHitArea(() => screen.findHostByTestId(testID), { width: 28, height: 28 });
     expect(area.insets).not.toEqual({ top: 0, bottom: 0, left: 0, right: 0 });

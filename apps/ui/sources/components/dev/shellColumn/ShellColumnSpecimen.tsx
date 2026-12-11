@@ -105,8 +105,6 @@ function ShellColumnFrame(props: Readonly<{ frame: Frame }>) {
         items={SPACES}
         selectedId={space}
         onSelect={setSpace}
-        addLabel="New space"
-        onAdd={NOOP}
       />
     ) : undefined;
   return (

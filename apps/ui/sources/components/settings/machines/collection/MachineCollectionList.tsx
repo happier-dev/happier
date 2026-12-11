@@ -141,7 +141,7 @@ export const AddMachineMenu = React.memo(function AddMachineMenu(props: Readonly
                     iconName="plus"
                     accessibilityLabel={t('settings.addMachine')}
                     tooltip={t('settings.addMachine')}
-                    variant="plain"
+                    variant="raised"
                     onPress={toggle}
                 />
             )}

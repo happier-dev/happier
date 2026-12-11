@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Platform, View, type StyleProp, type ViewStyle } from 'react-native';
+import { resolveSidebarPaint } from '@/components/navigation/shell/appRail/sidebarPaint';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
     HAPPIER_COLLECTION_LIST_ROW_STYLE,
@@ -29,7 +30,7 @@ import {
     HappierStatusCompactContext,
 } from '@happier-dev/plugin-ui/presentation';
 
-import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
+import { COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX, CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
@@ -250,6 +251,12 @@ const collectionListHost: HappierCollectionListHost = {
             {...(props.anchorRef === undefined ? {} : { anchorRef: props.anchorRef as React.RefObject<View | null> })}
             {...(props.testID === undefined ? {} : { testID: props.testID })}
             {...(props.autoFocus ? { autoFocus: true } : {})}
+            {...(props.onKeyPress === undefined ? {} : { onKeyPress: props.onKeyPress as React.ComponentProps<typeof CompactSearchField>['onKeyPress'] })}
+            {...(props.onBlur === undefined ? {} : { onBlur: props.onBlur as () => void })}
+            {...(props.onClose === undefined ? {} : {
+                // The close, then the funnel that ends the field (as the Sessions field draws them).
+                trailing: <><CollectionSearchClose testID={props.testID} onClose={props.onClose} />{props.trailing}</>,
+            })}
         />
     ),
     // A column's Search icon, drawn like the Sessions header's and the filter beside it; selected while open.
@@ -259,6 +266,22 @@ const collectionListHost: HappierCollectionListHost = {
     useSurfaceStyle: useCollectionListSurfaceStyle,
     useGroupGlyphColor: useCollectionListGroupGlyphColor,
 };
+
+/** The close inside a title-row search field's well: it clears the query and gives the row back to the title. */
+function CollectionSearchClose(props: Readonly<{ testID?: string; onClose: () => void }>) {
+    return (
+        <IconButton
+            {...(props.testID === undefined ? {} : { testID: `${props.testID}:close` })}
+            accessibilityLabel={t('common.close')}
+            tooltip={t('common.close')}
+            variant="plain"
+            size={COMPACT_SEARCH_FIELD_CLOSE_BUTTON_SIZE_PX}
+            iconSize={ICON_SIZE.xs}
+            iconName="x"
+            onPress={props.onClose}
+        />
+    );
+}
 
 /** A column's search toggle: the shell title row's control, as every header control. */
 const COLLECTION_SEARCH_TOGGLE_CONTROL = TITLE_ROW_HEADER_CONTROL;
@@ -273,10 +296,7 @@ function CollectionTitleRowControls(props: Readonly<{ children: React.ReactNode 
  * The title row's magnifier: a collection's own, and a main screen that is a page rather than a list (People,
  * Settings) draws the same one beside its title.
  */
-export function CollectionSearchToggle(props: React.ComponentProps<NonNullable<HappierCollectionListHost['SearchToggle']>> & Readonly<{
-    /** Receives the toggle, so closing the field can hand focus back to it. */
-    controlRef?: React.ComponentProps<typeof IconButton>['controlRef'];
-}>) {
+export function CollectionSearchToggle(props: React.ComponentProps<NonNullable<HappierCollectionListHost['SearchToggle']>>) {
     const control = useHeaderControlMetrics(COLLECTION_SEARCH_TOGGLE_CONTROL);
     return (
         <IconButton
@@ -319,6 +339,21 @@ function useCollectionListGroupGlyphColor(): string {
 
 const collectionListPlaneHost: HappierCollectionListHost = {
     ...collectionListHost, surfaceStyle: PLANE_SURFACE, useSurfaceStyle: useCollectionListPlaneSurfaceStyle,
+};
+
+/**
+ * The app shell's column (`CollectionShellColumnScope`): on the web its head scrolls with its rows, the title row stuck
+ * at the top on the column's own paint, with the divider rule fading in once rows pass under it (owner, 2026-12-10).
+ */
+function useShellColumnHeadStyle() {
+    const { theme } = useUnistyles();
+    const ground = resolveSidebarPaint(theme, 'root').background.color;
+    const ruleColor = theme.colors.border.divider;
+    return React.useMemo(() => ({ surface: { backgroundColor: ground }, ruleColor }), [ground, ruleColor]);
+}
+
+const collectionListShellColumnHost: HappierCollectionListHost = {
+    ...collectionListPlaneHost, scrollHead: { useStyle: useShellColumnHeadStyle },
 };
 
 /** A list on a phone: its group labels read as section labels (`groupTitleTouch`). */
@@ -383,8 +418,13 @@ export const COLLECTION_LIST_SEARCH_THRESHOLD = 8;
  * `surface="plane"` is the list as a navigation column on the shell's plane; its rows are
  * {@link CollectionNavigationRow}s (the plane's selected chip).
  */
-export const CollectionList = React.memo(function CollectionList(props: Omit<HappierCollectionListProps, 'host'> & Readonly<{
+export const CollectionList = React.memo(function CollectionList(props: Omit<HappierCollectionListProps, 'host' | 'createAction'> & Readonly<{
     surface?: 'page' | 'plane';
+    /**
+     * The column's one view-options popover (its filter, display and more sections), before New on the title row. It
+     * gives the row to an open search; `headerAction` (an add menu) or `create` stays beside the field as New.
+     */
+    viewOptions?: React.ReactNode;
     /**
      * The list is the whole phone page (a main screen: Boards, Discussions). Its head line stands under the status
      * bar, empty on a main screen and carrying the Back on a page it pushes (`usePhoneDestinationBack`).
@@ -403,7 +443,7 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
      */
     create?: PageCreateAction | null;
 }>) {
-    const { surface: ownSurface, toolsInsetPx, phonePage, create, headerAction, children, ...listRest } = props;
+    const { surface: ownSurface, toolsInsetPx, phonePage, create, headerAction, viewOptions, children, ...listRest } = props;
     usePublishPageCreateAction(create ?? null);
     const shellColumnSurface = React.useContext(CollectionShellColumnSurfaceContext);
     const railColumn = React.useContext(CollectionRailColumnContext);
@@ -443,6 +483,7 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
                     } : null}
                     create={create ?? null}
                     {...(headerAction === undefined ? {} : { createTrigger: headerAction })}
+                    {...(viewOptions == null ? {} : { actions: viewOptions })}
                     {...(strip != null || stripLines != null || titleAccessory != null ? { band: <>{strip}{stripLines}{titleAccessory}</> } : {})}
                     {...(conditions == null ? {} : { conditions })}
                 />
@@ -458,9 +499,11 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
         <CollectionPhonePageRowsContext.Provider value={pageRows}>
             {phonePage ? <CollectionPhonePageBack backTestID={phonePage.backTestID} /> : null}
             <HappierCollectionList
-                host={surface === 'plane' ? collectionListPlaneHost : phonePage || largeTitle ? collectionListPhonePageHost : collectionListHost}
+                host={surface === 'plane' ? (shellColumnSurface !== undefined ? collectionListShellColumnHost : collectionListPlaneHost)
+                    : phonePage || largeTitle ? collectionListPhonePageHost : collectionListHost}
                 {...(resolvedToolsInsetPx === undefined ? {} : { toolsInsetPx: resolvedToolsInsetPx })}
-                {...(createAction === undefined ? {} : { headerAction: <CollectionTitleRowControls>{createAction}</CollectionTitleRowControls> })}
+                {...(viewOptions == null ? {} : { headerAction: <CollectionTitleRowControls>{viewOptions}</CollectionTitleRowControls> })}
+                {...(createAction === undefined ? {} : { createAction: <CollectionTitleRowControls>{createAction}</CollectionTitleRowControls> })}
                 {...listProps}
             />
         </CollectionPhonePageRowsContext.Provider>
@@ -523,11 +566,15 @@ function orderCollectionColumnRows(children: React.ReactNode): React.ReactNode {
 
 /**
  * A row's place in its list, for a list that renders its rows itself (a virtualized column): whether another row of
- * its section follows, and whether that row is the selected one. Rows read it to draw the one list-row rule.
+ * its section follows, and whether that row is the selected one. Rows read it to draw the one list-row rule, which the
+ * shell's sidebar column leaves out.
  */
 export function CollectionRowOrder(props: Readonly<{ followed: boolean; precedesSelected: boolean; children: React.ReactNode }>) {
+    // The app shell's sidebar column parts its rows by space alone (owner 2026-12-10, as Linear's and Capy's sidebars):
+    // its rows are left unordered, so none draws the list-row rule. Pages and phone lists keep it.
+    const sidebarColumn = React.useContext(CollectionShellColumnSurfaceContext) !== undefined;
     return (
-        <HappierListRowFollowedContext.Provider value={props.followed}>
+        <HappierListRowFollowedContext.Provider value={sidebarColumn ? null : props.followed}>
             <HappierListRowPrecedesSelectedContext.Provider value={props.precedesSelected}>
                 {props.children}
             </HappierListRowPrecedesSelectedContext.Provider>
@@ -541,8 +588,11 @@ function CollectionPhonePageBack(props: Readonly<{ backTestID: string }>) {
     return <PhonePageBackLine control={back} page />;
 }
 
-/** The header "+": the list's create action, drawn like the column's search toggle beside it. */
-/** A page that is not a list draws the same "+" on its title row (People). */
+/**
+ * The column header's New: the list's create action, the one raised round control that ends every column's title row
+ * (owner 2026-12-10, as Linear's sidebar New): a fill a step lighter than the plane in a hairline ring. Sessions' New
+ * draws it too, and a page that is not a list draws the same one on its title row (People).
+ */
 export function CollectionCreateButton(props: Readonly<{ create: PageCreateAction }>) {
     const control = useHeaderControlMetrics(COLLECTION_SEARCH_TOGGLE_CONTROL);
     return (
@@ -551,7 +601,7 @@ export function CollectionCreateButton(props: Readonly<{ create: PageCreateActio
             accessibilityLabel={props.create.label}
             tooltip={props.create.label}
             shortcutCommandId="session.new"
-            variant="plain"
+            variant="raised"
             size={control.sizePx}
             iconSize={control.glyphPx}
             iconName="plus"
@@ -863,9 +913,9 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
         />
     );
     // Multi-selectable rows keep their own long-press handler and remain draggable while not in selection mode.
+    // The carried card, Open in menu and composer chip name the row by its own title, not its page's.
     const rowNode = props.href
         ? (props.multiSelection
-            // The carried card, Open in menu and composer chip name the row by its own title, not its page's.
             ? <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined} dragSource={!selection.isSelectionMode}>{row}</WorkspaceDestinationRow>
             : <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined}>{actions => React.cloneElement(row, { onLongPress: actions.openMenu })}</WorkspaceDestinationRow>)
         : row;
