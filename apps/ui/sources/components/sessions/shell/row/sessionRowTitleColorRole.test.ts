@@ -34,7 +34,7 @@ describe('resolveSessionRowTitleColorRole', () => {
     });
 
     it('softens a read title that needs the person under the default policy: its dot says it (owner 2026-12-10)', () => {
-        const needsYou = { state: 'action_required', bucket: 'needs_you', tone: 'warning', word: 'Needs you', attentionType: 'decision' } as const;
+        const needsYou = { state: 'action_required', bucket: 'needs_you', tone: 'attention', word: 'Needs you', attentionType: 'decision' } as const;
         expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: needsYou, titleTone: 'emphasized' })).toBe('secondary');
         expect(resolveSessionRowTitleColorRole({ mode: 'attentionOnly', selected: false, isSessionActive: true, status: needsYou, titleTone: 'emphasized', unread: true })).toBe('primary');
         expect(resolveSessionRowTitleColorRole({ mode: 'activityAndAttention', selected: false, isSessionActive: true, status: needsYou, titleTone: 'emphasized' })).toBe('secondary');

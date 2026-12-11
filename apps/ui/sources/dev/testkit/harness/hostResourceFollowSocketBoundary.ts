@@ -42,6 +42,7 @@ export function createHostResourceFollowSocketBoundary(params: Readonly<{
                     throw new Error(`Unexpected Machine RPC ${call.method}`);
                 }
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(call.params);
+                if (!request.executionAuthorization) throw new Error('Unexpected Machine RPC without an execution authorization');
                 const actionId = request.executionAuthorization.binding.actionId;
                 const requestId = call.requestId;
                 const subscriptionId = readSubscriptionId(call.params);

@@ -38,6 +38,7 @@ import {
     type PluginMachineExecutionOriginV1} from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
+import type { PluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } from '@/sync/domains/plugins/ui/projectionUnion';
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
@@ -1958,7 +1959,7 @@ describe('plugin contributed Action controller', () => {
         const initial = snapshot([action({
             id: CLIENT_REGISTERED_LOCAL_ID, occurrenceId: 'client-registered-occurrence', scopes: ['global'], placementBindings: ['commandPalette', 'secondary'],
             inputSchema: declaration.inputSchema as PluginJsonSchemaV2,
-            inputHints: normalizePluginActionInputHintsV2(declaration.inputHints, declaration.inputSchema) ?? null,
+            inputHints: normalizePluginActionInputHintsV2(declaration.inputHints as PluginActionInputHintsV2 | undefined, declaration.inputSchema) ?? null,
         })], { pluginId: CLIENT_REGISTERED_PLUGIN_ID });
         const current: PluginContributedActionCurrentSnapshot = {
             ...initial, pluginUiProjection: fixture.projection, resolveContributedAction: () => fixture.action,

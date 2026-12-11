@@ -171,7 +171,7 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: P
     return { served, head, row, bytes, reference, artifacts };
 }
 
-async function serveReviewHome(route: (request: ServedHomeRequest) => Response | undefined) {
+async function serveReviewHome(route: (request: ServedHomeRequest) => Response | Promise<Response | undefined> | undefined) {
     const served = await serveActionHomes({
         homes: [{ key: 'owner', serverUrl: 'https://review-view.test', accountId: 'owner' }],
         route: request => route(request) ?? createEmptyAccountBootstrapHttpResponse(

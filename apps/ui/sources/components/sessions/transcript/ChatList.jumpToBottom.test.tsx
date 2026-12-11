@@ -185,7 +185,7 @@ describe('ChatList (jump-to-bottom)', () => {
             const index = legendProps.data!.findIndex((item, itemIndex) => legendProps.keyExtractor?.(item, itemIndex) === streamedRowKey);
             expect(index).toBeGreaterThanOrEqual(0);
             const previous = list.getState().sizeAtIndex(index);
-            legendProps.onItemSizeChanged?.({ index, previous, size: previous + scroller.scrollHeight - previousContentHeight });
+            legendProps.onItemSizeChanged?.({ index, previous, size: previous + scroller.scrollHeight - previousContentHeight, itemKey: streamedRowKey, itemData: legendProps.data![index] });
         });
 
         expect(screen.getTextContent()).toContain('Third streamed line');

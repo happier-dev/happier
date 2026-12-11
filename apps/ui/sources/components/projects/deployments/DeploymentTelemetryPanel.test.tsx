@@ -2313,7 +2313,7 @@ describe('Environment Telemetry capability views', () => {
       expect(windows).toHaveLength(2);
       const [before, after] = windows;
       expect(before!.until).toBe(releaseStart);
-      expect(before!.until - before!.since).toBe(after!.until - after!.since);
+      expect(before!.until! - before!.since!).toBe(after!.until! - after!.since!);
       await screen.pressByTestIdAsync(`${testId}.back-to-trend`);
       await screen.pressByTestIdAsync(`${testId}.clear-all`);
       await waitForHomeGovernance(() => {
