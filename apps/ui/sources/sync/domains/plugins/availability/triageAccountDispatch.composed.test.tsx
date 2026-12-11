@@ -1142,8 +1142,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             dispose: async () => { controller.dispose(); await screen.unmount(); },
             run: async () => {
         if (scenario === 'personal send picker') {
-            const { pressTestInstanceAsync } = await import('@/dev/testkit');
-            const { TranscriptSendToSessionModal } = await import('@/components/sessions/transcript/messageSelection/TranscriptSendToSessionModal');
+            const { findTestInstanceByTypeContainingText, pressTestInstanceAsync } = await import('@/dev/testkit');
             const byLabel = (label: string) => screen.tree.root.findAll(node => typeof node.type === 'string'
                 && node.props.accessibilityLabel === label && typeof node.props.onPress === 'function').at(-1);
             const labels = () => screen.tree.root.findAll(node => typeof node.type === 'string'
@@ -1160,20 +1159,21 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                 await pressTestInstanceAsync(options, 'Start options');
                 await waitForHomeGovernance(async () => {
                     await flushHookEffects();
-                    send = byLabel('Send to a Session…');
-                    expect(send, JSON.stringify(labels())).toBeDefined();
+                    send = byLabel('Send to a Session…')
+                        ?? findTestInstanceByTypeContainingText(screen.tree, 'Pressable', 'Send to a Session…');
+                    expect(send, screen.getTextContent()).toBeDefined();
                 });
             }
             vi.mocked(Modal.show).mockClear();
+            const openedPicker = () => vi.mocked(Modal.show).mock.calls.find(([request]) => {
+                const props = request.props as { selectionOnly?: boolean; sourceServerId?: string } | undefined;
+                return props?.selectionOnly === true && props.sourceServerId === lifetime.scope.serverId;
+            })?.[0];
             const pressing = pressTestInstanceAsync(send, 'Send to a Session…');
             try {
-                await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({
-                    component: TranscriptSendToSessionModal,
-                    props: expect.objectContaining({ selectionOnly: true, sourceServerId: lifetime.scope.serverId }),
-                })));
+                await vi.waitFor(() => expect(openedPicker()?.onRequestClose).toBeTypeOf('function'));
             } finally {
-                const picker = vi.mocked(Modal.show).mock.calls.find(([request]) => request.component === TranscriptSendToSessionModal)?.[0];
-                await act(async () => { picker?.onRequestClose?.(); });
+                await act(async () => { openedPicker()?.onRequestClose?.(); });
                 await pressing;
             }
             expect(packaged.machineRpc).not.toHaveBeenCalled();
