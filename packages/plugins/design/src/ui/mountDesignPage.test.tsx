@@ -466,7 +466,7 @@ it('keeps only the active Figma import diagnostics and retires them with the pag
     expect(diagnostics()).toEqual([]);
 });
 
-it('H-R4-1 inserts a PNG through the own-Account Design image write, never a guest Artifact write that asks for approval', async () => {
+it('H-R4-1 inserts a PNG and its new layer through one own-Account Design edit', async () => {
     const { root, context, artifact, discussions } = studioFixture(1440);
     const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aezQAAAAASUVORK5CYII='), char => char.charCodeAt(0));
     vi.stubGlobal('URL', Object.assign(class extends URL {}, {
@@ -486,9 +486,6 @@ it('H-R4-1 inserts a PNG through the own-Account Design image write, never a gue
         if (id === 'artifact.get') return { artifact };
         if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
         if (id === DESIGN_ACTION_IDS.commentsList) return discussions;
-        if (id === DESIGN_ACTION_IDS.assetsAdd) {
-            return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, assetIds: ['asset'] };
-        }
         if (id === DESIGN_ACTION_IDS.edit) {
             return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 3 }, frameRevision: 2, rebased: false, createdIds: ['img-1'], inverse: [] };
         }
@@ -509,10 +506,10 @@ it('H-R4-1 inserts a PNG through the own-Account Design image write, never a gue
     await act(async () => imageInput.dispatchEvent(new Event('change', { bubbles: true })));
     expect(request.mock.calls.some(([op]) => op.operation === 'artifact.blob.stage')).toBe(false);
     expect(executeAction.mock.calls.some(([id]) => id === 'artifact.update')).toBe(false);
-    expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.assetsAdd, expect.objectContaining({
-        ref: expect.objectContaining({ artifactId: 'work' }), mime: 'image/png', data: expect.any(String),
+    expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.objectContaining({
+        ref: expect.objectContaining({ artifactId: 'work' }), image: { mime: 'image/png', data: expect.any(String) },
     }), expect.anything());
-    expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.edit, expect.anything(), expect.anything());
+    expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.assetsAdd)).toBe(false);
 });
 
 it('wires fetchPublicReviewDiscussions through owner-admitted discussion.list so rotated/revoked link history loads in Studio', async () => {
