@@ -254,9 +254,10 @@ export function editWorkflowTriggerDraft(draft: WorkflowTriggerDraft, edit: Work
  * what the row reads; a saved plugin-event trigger keeps its private configuration in its envelope.
  * Its row editor reads that exact envelope and uses the canonical Event setup flow to reconfigure it.
  */
-export type WorkflowTriggerRowModel =
+export type WorkflowTriggerRowModel = (
     | Readonly<{ kind: 'saved'; key: string; triggerId: AutomationTriggerId; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean; changed: boolean }>
-    | Readonly<{ kind: 'new'; key: string; clientId: string; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean }>;
+    | Readonly<{ kind: 'new'; key: string; clientId: string; trigger: ScheduleCarrier; schedule: WorkflowScheduleTrigger | null; enabled: boolean }>
+) & Readonly<{ payloadSchema: PluginJsonSchemaV2 | null }>;
 
 export type WorkflowScheduleTrigger = Extract<AutomationTriggerDefinition, Readonly<{ kind: 'schedule' }>>;
 
@@ -278,6 +279,9 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
             key: `saved:${saved.id}`,
             triggerId: saved.id,
             trigger: source,
+            payloadSchema: update?.payloadSchema !== undefined ? update.payloadSchema
+                : source.kind === 'pluginEvent' && saved.kind === 'pluginEvent' && sameStrictJsonValue(saved.eventRef, source.eventRef)
+                    ? saved.payloadSchema ?? null : null,
             schedule: readSchedule(source),
             enabled: update?.enabled ?? saved.enabled,
             changed: update !== undefined,
@@ -289,6 +293,7 @@ export function projectWorkflowTriggerRows(set: WorkflowTriggerSetV1 | null, dra
             key: `new:${add.clientId}`,
             clientId: add.clientId,
             trigger: add.trigger,
+            payloadSchema: add.payloadSchema ?? null,
             schedule: readSchedule(add.trigger),
             enabled: add.trigger.enabled,
         });
@@ -303,8 +308,6 @@ export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, d
 }> {
     const triggerEvents: WorkflowTriggerEventDeclarationV1[] = [];
     const intendedTriggers: WorkflowIntendedTriggerV1[] = [];
-    const savedById = new Map(set?.triggers.map(trigger => [trigger.id, trigger]));
-    const addedById = new Map(draft.adds.map(add => [add.clientId, add]));
     for (const row of projectWorkflowTriggerRows(set, draft)) {
         const trigger = row.trigger;
         if (trigger.kind === 'action' && 'phase' in trigger) {
@@ -313,10 +316,7 @@ export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, d
             continue;
         }
         if (trigger.kind !== 'pluginEvent') continue;
-        const edit = row.kind === 'saved' ? draft.updates[row.triggerId] : addedById.get(row.clientId);
-        const saved = row.kind === 'saved' ? savedById.get(row.triggerId) : undefined;
-        triggerEvents.push({ event: trigger.eventRef, payloadSchema: edit?.payloadSchema !== undefined ? edit.payloadSchema
-            : saved?.kind === 'pluginEvent' && sameStrictJsonValue(saved.eventRef, trigger.eventRef) ? saved.payloadSchema ?? null : null });
+        triggerEvents.push({ event: trigger.eventRef, payloadSchema: row.payloadSchema });
         if ('observationTransport' in trigger) {
             intendedTriggers.push({ kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport });
         } else if (row.kind === 'saved' && set) {

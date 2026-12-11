@@ -2,6 +2,9 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
+import { Item } from '@/components/ui/lists/Item';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import {
   DropdownMenu,
@@ -18,6 +21,7 @@ import {
   WorkflowSentenceUnit,
   WorkflowSentenceWord,
 } from '../sentence/WorkflowSentenceChip';
+import { listWorkflowEventPayloadFields } from '../editor/workflowConditionValueOptions';
 import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
@@ -44,6 +48,7 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   /** The trigger's own rows from the When card (`WorkflowTriggerBlock`), opened from its detail chip. */
   renderRows: () => React.ReactNode;
   payloadless?: boolean;
+  readInputSchema?: () => PluginJsonSchemaV2 | null;
   renderOutput?: () => React.ReactNode;
 }>;
 
@@ -200,6 +205,7 @@ export function WorkflowTriggerSentenceLines(
                   renderRows={line.renderRows}
                   compact={rows}
                   payloadless={line.payloadless}
+                  readInputSchema={line.readInputSchema}
                   renderOutput={line.renderOutput}
                 />
               </WorkflowSentenceUnit>
@@ -297,6 +303,7 @@ function WorkflowSentenceRowsChip(
     renderRows: () => React.ReactNode;
     compact: boolean;
     payloadless?: boolean;
+    readInputSchema?: () => PluginJsonSchemaV2 | null;
     renderOutput?: () => React.ReactNode;
   }>,
 ) {
@@ -320,7 +327,7 @@ function WorkflowSentenceRowsChip(
       compact={props.compact}
       anchorRef={anchorRef}
       onClose={close}
-      inputPane={props.payloadless ? null : <Text style={styles.rows}>{t('workflows.run.stepIo.noValues')}</Text>}
+      inputPane={props.payloadless ? null : <WorkflowTriggerInputPane readSchema={props.readInputSchema} />}
       outputPane={props.renderOutput?.() ?? <Text style={styles.rows}>{t('workflows.run.stepIo.noRunValue')}</Text>}
       settings={<TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
         {props.payloadless ? <Text style={styles.rows}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
@@ -345,6 +352,15 @@ function WorkflowSentenceRowsChip(
       {portal === null ? overlay : null}
     </>
   );
+}
+
+function WorkflowTriggerInputPane({ readSchema }: Readonly<{ readSchema?: () => PluginJsonSchemaV2 | null }>) {
+  const fields = listWorkflowEventPayloadFields(readSchema?.() ?? null);
+  return fields.length === 0
+    ? <Text style={styles.rows}>{t('workflows.run.stepIo.noValues')}</Text>
+    : <ItemGroup title={t('workflows.run.stepIo.input')}>
+        {fields.map(field => <Item key={JSON.stringify(field.path)} title={field.title} subtitle={field.typeLabel ?? undefined} mode="info" />)}
+      </ItemGroup>;
 }
 
 const styles = StyleSheet.create((theme) => ({

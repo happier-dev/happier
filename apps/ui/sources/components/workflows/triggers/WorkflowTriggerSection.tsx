@@ -5,6 +5,8 @@ import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { readOfflineAutomationEventName } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
@@ -43,7 +45,7 @@ import {
     readNextScheduledRunRefreshAtMs,
 } from './formatTriggerSummary';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
-import { readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
+import { isSessionLifecycleWhen, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
@@ -207,6 +209,13 @@ function LegacyWorkflowTriggerSummary(props: Readonly<{ legacy: NonNullable<Retu
 
 /** A trigger that is not complete yet (no Session or Event chosen): held beside the draft, never in it. */
 type PendingStart = WorkflowTriggerIncomplete['pending'][number];
+
+function readTriggerInputSchema(when: TriggerWhenValue | null, retained?: WorkflowTriggerRowModel['payloadSchema']) {
+    if (when === null) return retained ?? null;
+    if (when.kind === 'pluginEvent') return when.payloadSchema === undefined ? retained ?? null : when.payloadSchema;
+    if (when.kind === 'action') return createWorkflowActionTriggerEventDeclarationV1(when.phase).payloadSchema;
+    return isSessionLifecycleWhen(when) ? AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 : null;
+}
 
 /**
  * **When it runs** (owner 11-15; lab round 1116 `trig-card-*`, `btrig-v-*`): every trigger of this
@@ -499,6 +508,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         change(removeWorkflowTriggerRow(props.draft, rowRef(row)));
                     },
                     payloadless: when?.kind === 'schedule',
+                    readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     renderRows: () => blocks[index] };
             }),
@@ -507,6 +517,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 onSelectStart: (id) => selectStart(item.when, id, (next) => editPending(item.clientId, next)),
                 onRemove: () => removePending(item.clientId),
                 payloadless: item.when.kind === 'schedule',
+                readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
         ];
         return (

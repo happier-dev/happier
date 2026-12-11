@@ -61,8 +61,7 @@ function encodePathKey(path: readonly (string | number)[]): string {
 }
 
 /** Enumerate authored property names; the Event schema owner decides which are scalar operands. */
-function indexEventFields(declaration: WorkflowTriggerEventDeclarationV1): IndexedEventFields {
-  const payloadSchema = declaration.payloadSchema;
+function indexEventFields(payloadSchema: PluginJsonSchemaV2 | null): IndexedEventFields {
   if (payloadSchema === null) return EMPTY_INDEXED_EVENT_FIELDS;
   const cached = eventFieldsByPayloadSchema.get(payloadSchema);
   if (cached !== undefined) return cached;
@@ -92,8 +91,16 @@ function indexEventFields(declaration: WorkflowTriggerEventDeclarationV1): Index
   return indexed;
 }
 
-function eventFields(declaration: WorkflowTriggerEventDeclarationV1): readonly EventFieldEntry[] {
-  return indexEventFields(declaration).list;
+export function listWorkflowEventPayloadFields(payloadSchema: PluginJsonSchemaV2 | null) {
+  return indexEventFields(payloadSchema).list.map(field => {
+    const facts = eventFieldFacts(field.schema);
+    return {
+      path: field.path,
+      title: field.schema.title ?? field.path.map(part => formatWorkflowFieldLabel(part)).join(' · '),
+      facts,
+      typeLabel: typeLabelFor(facts),
+    };
+  });
 }
 
 function eventFieldFacts(schema: PluginJsonSchemaV2): WorkflowConditionValueFacts {
@@ -199,7 +206,7 @@ export function resolveWorkflowConditionValueFacts(
       const targetKey = encodePathKey(reference.path);
       for (const candidate of triggerEvents) {
         if (!sameStrictJsonValue(candidate.event, reference.event)) continue;
-        const field = indexEventFields(candidate).byPathKey.get(targetKey);
+        const field = indexEventFields(candidate.payloadSchema).byPathKey.get(targetKey);
         if (field !== undefined) return eventFieldFacts(field.schema);
       }
       return UNKNOWN;
@@ -295,15 +302,14 @@ export function listWorkflowConditionValueOptions(
   const stepResults = t('workflows.input.stepResults');
   const eventIds = new Set<string>();
   for (const declaration of presentation?.triggerEvents ?? []) {
-    for (const field of eventFields(declaration)) {
+    for (const field of listWorkflowEventPayloadFields(declaration.payloadSchema)) {
       const reference: WorkflowValueReference = { kind: 'trigger_event', event: declaration.event, path: field.path };
       const id = JSON.stringify(reference);
       if (eventIds.has(id)) continue;
       eventIds.add(id);
-      const facts = eventFieldFacts(field.schema);
-      events.push({ id, title: field.schema.title ?? field.path.map(part => formatWorkflowFieldLabel(part)).join(' · '),
+      events.push({ id, title: field.title,
         category: formatWorkflowTriggerEventLabel(declaration.event), group: t('workflows.tabs.events'),
-        reference, facts, typeLabel: typeLabelFor(facts) });
+        reference, facts: field.facts, typeLabel: field.typeLabel });
     }
   }
   const producers = listWorkflowProducerOptions(

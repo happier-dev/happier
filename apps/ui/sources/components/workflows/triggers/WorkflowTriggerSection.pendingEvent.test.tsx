@@ -89,3 +89,30 @@ it('keeps an unresolved event starter distinct from a scheduled workflow', async
   expect(screen.findAllByTestId(`example-trigger:new:${clientId}-starts.trigger`).map(node => node.props.accessibilityLabel))
     .toContain(`${t('workflows.triggers.card.when')}: Pull request checks failed`);
 });
+
+
+it('shows only this trigger’s declared input fields when its details open', async () => {
+  const screen = await renderScreen(
+    <WorkflowTriggerSection
+      testIDPrefix="event" presentation="sentence" set={null}
+      draft={{ adds: [{ clientId: 'repository-update', trigger: {
+        kind: 'pluginEvent', enabled: true, eventRef: { pluginId: 'test.forge', localId: 'updated' },
+        sourceInstanceId: 'repository', sourceContractVersion: 1, sourceConfig: {},
+        displayLabel: 'Repository', filter: null, maximumObservationAgeMs: null,
+        observationTransport: { kind: 'socket', watcherMaterializationRef: {
+          machineId: 'event-machine', pluginId: 'test.forge', materializationId: 'repo-watcher',
+        } },
+      }, payloadSchema: { type: 'object', properties: {
+        branch: { title: 'Declared branch', type: 'string' },
+        content: { title: 'Undeclared scalar', type: 'object' },
+      } } }], updates: {}, removes: [] }}
+      onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()} stepsUnsaved
+      whereTarget={null} whereSummary={null} inputs={[]}
+    />,
+  );
+  try {
+    await screen.pressByTestIdAsync('event-sentence-trigger:new:repository-update-detail');
+    expect(screen.getTextContent()).toContain('Declared branch');
+    expect(screen.getTextContent()).not.toContain('Undeclared scalar');
+  } finally { await screen.unmount(); }
+});
