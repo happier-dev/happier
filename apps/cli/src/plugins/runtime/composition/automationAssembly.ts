@@ -20,7 +20,10 @@ import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/cry
 import { createAutomationEventActionExecutor } from '../automations/automationEventActionExecutor';
 import { MachinePresenceReadResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
-import type { PluginEventAutomationHistoryGapResetActionResultV1 } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
+import type {
+    PluginEventAutomationHistoryGapResetActionInputV1,
+    PluginEventAutomationHistoryGapResetActionResultV1,
+} from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
 import { createAutomationEventWatcherBroker, type AutomationEventWatcherBindingInput } from '../automations/automationEventWatcherBroker';
 import type { TeamCredentialWatcherTransport } from '@/providers/broker/teamCredentialWatcherClient';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
@@ -251,6 +254,15 @@ export function assembleAutomationRuntime(input: Readonly<{
         return computeCanonicalDomainSeparatedDigest('happier.mcp.event.subscription.v1',
             [definition.automationId, definition.triggerId, String(definition.triggerRevision), sourceIdentity]);
     }
+    function readMcpHistoryGapTransport(selector: PluginEventAutomationHistoryGapResetActionInputV1) {
+        for (const { definition } of mcpDefinitions.values()) {
+            const { automationId, triggerId, triggerRevision, sourceSelectorId, observationTransport } = definition;
+            if (automationId === selector.automationId && triggerId === selector.triggerId
+                && triggerRevision === selector.triggerRevision && sourceSelectorId === selector.sourceSelectorId
+                && observationTransport.kind !== 'durablePush') return observationTransport.kind;
+        }
+        return null;
+    }
     async function acknowledgeMcpHistoryGap(
         definition: AutomationEventSourceDefinitionV1,
         signal: AbortSignal,
@@ -258,7 +270,7 @@ export function assembleAutomationRuntime(input: Readonly<{
     ): Promise<PluginEventAutomationHistoryGapResetActionResultV1> {
         signal.throwIfAborted();
         const config = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(definition.sourceConfig);
-        if (!config.success || definition.observationTransport.kind !== 'checkpointedPull') return { kind: 'stale' };
+        if (!config.success || definition.observationTransport.kind === 'durablePush') return { kind: 'stale' };
         const subscriptionId = mcpEventSubscriptionId(definition, buildMcpEventSourceIdentity(config.data));
         const active = mcpDefinitions.get(subscriptionId);
         if (!active || active.definition.sourceSelectorId !== definition.sourceSelectorId
@@ -592,6 +604,7 @@ export function assembleAutomationRuntime(input: Readonly<{
         refreshActivatedPlugin,
         resolveAdoptedDefinitionSet,
         resolveHistoryGapSource,
+        readMcpHistoryGapTransport,
         acknowledgeMcpHistoryGap,
         async discoverMcpEventCatalog(
             params: Omit<ProjectMcpEventsToAutomationCatalogParams, 'events'> & Readonly<{ signal?: AbortSignal }>,

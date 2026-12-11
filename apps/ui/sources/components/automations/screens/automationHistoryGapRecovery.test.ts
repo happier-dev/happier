@@ -228,6 +228,7 @@ function readEventTrigger(
 
 function eligibleEvent(
     occurrenceId = 'github-occurrence-a',
+    transport: 'checkpointedPull' | 'socket' = 'checkpointedPull',
 ): DaemonContributionRegistryProjectionAutomationEligibleEventV1 {
     return DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
         event: {
@@ -242,7 +243,7 @@ function eligibleEvent(
                 eligible: true,
                 source: {
                     sourceContractVersion: 1,
-                    supportedObservationTransports: ['checkpointedPull'],
+                    supportedObservationTransports: [transport],
                     sourceConfigSchema: { type: 'object', additionalProperties: false },
                     setupActionRef: { pluginId: PLUGIN_ID, localId: 'automations/setup' },
                     historyGapResetActionRef: { pluginId: PLUGIN_ID, localId: ACTION_LOCAL_ID },
@@ -528,9 +529,10 @@ describe('automation history-gap recovery status', () => {
         }), TRIGGER_ID)).toBeNull();
     });
 
-    it('dispatches only the exact current recovery Action with host-filled source identity', async () => {
-        const event = eligibleEvent();
-        let currentAutomation = automation();
+    it.each(['checkpointedPull', 'socket'] as const)('dispatches the exact recovery Action with host-filled source identity for %s', async transport => {
+        const event = eligibleEvent(undefined, transport);
+        const observation = { kind: transport, watcher: null } as const;
+        let currentAutomation = automation({ triggers: [eventTrigger({ observation })] });
 
         await expect(recoverAutomationHistoryGap({
             eligibleEvent: event,
@@ -554,6 +556,7 @@ describe('automation history-gap recovery status', () => {
 
         currentAutomation = automation({
             triggers: [eventTrigger({
+                observation,
                 sourceStatus: eventSourceStatus({ state: 'baselined', code: null, revision: 5 }),
             })],
         });

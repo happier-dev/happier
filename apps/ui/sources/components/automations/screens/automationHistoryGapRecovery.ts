@@ -86,7 +86,7 @@ function readPluginEventTrigger(
 
 /**
  * The status/store owner may retain historical source rows, but this detail
- * action is meaningful only for the definition's exact current pull source.
+ * action is meaningful only for the definition's exact current Machine watcher.
  */
 export function readAutomationHistoryGapRecoveryStatus(
     automation: AutomationDefinitionListItem | null | undefined,
@@ -94,7 +94,7 @@ export function readAutomationHistoryGapRecoveryStatus(
 ): AutomationEventSourceStatusV1 | null {
     const trigger = readPluginEventTrigger(automation, triggerId);
     if (!automation || !automation.enabled || !trigger?.enabled) return null;
-    if (trigger.observation.kind !== 'checkpointedPull') return null;
+    if (trigger.observation.kind === 'durablePush') return null;
     const status = trigger.sourceStatus;
     if (
         !status
@@ -148,7 +148,7 @@ export function readAutomationHistoryGapRecoveryEligibleEvent(params: Readonly<{
         const declaredAction = candidate.event.automation.source.historyGapResetActionRef;
         return action !== undefined
             && declaredAction !== undefined
-            && candidate.event.automation.source.supportedObservationTransports.includes('checkpointedPull')
+            && candidate.event.automation.source.supportedObservationTransports.includes(trigger.observation.kind)
             && pluginSourceCustodyV1Equal(
                 status.reporterSourceCustody,
                 candidate.event.sourceCustody,

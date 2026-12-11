@@ -1141,12 +1141,12 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     return adopted;
   }
 
-  async function readExactCheckpointedPullProjection(
+  async function readExactWatcherProjection(
     selector: NonNullable<AutomationEventSourcesListInputV1['definition']>,
     signal: AbortSignal,
     knownRevision?: string,
   ): Promise<AutomationEventAdoptedDefinitionPublicProjectionResultV1> {
-    if (params.transport.kind !== 'checkpointedPull') return { kind: 'unavailable' };
+    if (params.transport.kind === 'durablePush') return { kind: 'unavailable' };
     const refreshed = await joinAdoptedSnapshotRefresh(signal);
     if (refreshed.kind === 'discarded') {
       return refreshed.reason === 'conflict'
@@ -1158,7 +1158,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
 
     const { definition } = snapshot.definitionsByAdmissionKey.get(admissionKey(selector)) ?? {};
     const transport = definition?.observationTransport;
-    const selected = definition !== undefined && transport?.kind === 'checkpointedPull'
+    const selected = definition !== undefined && transport?.kind === params.transport.kind
       && sameMaterialization(transport.watcherMaterializationRef, params.caller) ? definition : undefined;
     if (!await isCurrent(signal, snapshot.accountCurrentness)) return { kind: 'unavailable' };
     if (selected !== undefined && knownRevision === snapshot.revision && refreshed.kind === 'unchanged') {
@@ -1207,9 +1207,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     },
     async readCurrentCheckpointedPullSource(request) {
       const reset = PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse(request.reset);
-      if (!reset.success) return null;
+      if (!reset.success || params.transport.kind !== 'checkpointedPull') return null;
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
-      const projection = await readExactCheckpointedPullProjection(reset.data, signal);
+      const projection = await readExactWatcherProjection(reset.data, signal);
       return projection.kind === 'page' ? projection.definitions[0] ?? null : null;
     },
     async listPublicProjection(request) {
@@ -1220,7 +1220,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         || !sameTransport(request.input.transport, params.transport)
       ) return { kind: 'unavailable' };
       if (request.input.definition !== undefined) {
-        return readExactCheckpointedPullProjection(request.input.definition, signal, request.input.knownRevision);
+        return readExactWatcherProjection(request.input.definition, signal, request.input.knownRevision);
       }
       let snapshot: AdoptedSnapshot | null;
       let sourceSetReadopted = false;

@@ -117,15 +117,6 @@ return z.strictObject({
       message: 'durablePush requires exactly one webhook contribution reference',
     });
   }
-  if (!value.source.supportedObservationTransports.includes('checkpointedPull')
-    && !supportsDurablePush
-    && value.source.historyGapResetActionRef !== undefined) {
-    context.addIssue({
-      code: "custom",
-      path: ['source', 'historyGapResetActionRef'],
-      message: 'history-gap recovery requires checkpointedPull or durablePush observation support',
-    });
-  }
   const purposeBindings = value.source.connectedAccountPurposeBindings ?? [];
   if (purposeBindings.length > 0 && value.source.supportedObservationTransports.includes('checkpointedPull')
     && value.source.historyGapResetActionRef === undefined) {

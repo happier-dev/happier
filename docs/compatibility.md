@@ -9,6 +9,11 @@ RPC. Load matching 0.3 development Home and daemon versions for Machine renewal
 because earlier development daemons reject the new fields. No database migration
 or stored occurrence identity change is required.
 
+For MCP streams with a replay cursor, an Event may declare the existing
+history-gap recovery Action for socket observation. Use matching 0.3 development
+Home, daemon and UI source. Earlier development readers rejected a socket-only
+declaration carrying that Action. Earlier stored socket observations still load,
+and the exact recovery selector and saved cursor format are unchanged.
 
 ## Machine grant access classes (unreleased 0.3)
 

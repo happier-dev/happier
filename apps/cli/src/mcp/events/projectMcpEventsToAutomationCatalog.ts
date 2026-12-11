@@ -149,7 +149,7 @@ export function projectMcpEventsToAutomationCatalog(
     // The eligible catalog requires a transport we can actually configure.
     if (transports.length === 0) continue;
     const supportsDurablePush = transports.includes('durablePush');
-    const supportsHistoryGapReset = transports.includes('checkpointedPull');
+    const supportsHistoryGapReset = transports.some(transport => transport !== 'durablePush');
     const inputSchema = parseOptionalJsonSchema(event.inputSchema);
     const payloadSchema = buildUntrustedEventSchema(parseOptionalJsonSchema(event.payloadSchema));
     const sourceConfigSchema = buildSourceConfigSchema(params.serverId, event.name, inputSchema);

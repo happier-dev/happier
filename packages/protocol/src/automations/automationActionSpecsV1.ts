@@ -248,7 +248,7 @@ export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.str
   checkpointRetirementCandidates: z.optional(z.array(AutomationEventCheckpointRetirementCandidateV1Schema).check(z.minLength(1), z.maxLength(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE), z.superRefine(addDuplicateCheckpointRetirementCandidateIssues))),
 }).check(z.superRefine((value, context) => {
   if (value.definition !== undefined && (
-    value.transport.kind !== 'checkpointedPull'
+    value.transport.kind === 'durablePush'
     || value.source !== undefined
     || value.cursor !== undefined
     || value.catalogRefresh !== undefined
@@ -257,7 +257,7 @@ export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.str
     context.addIssue({
       code: 'custom',
       path: ['definition'],
-      message: 'Exact definitions require a checkpointed pull without catalog paging or reconciliation options',
+      message: 'Exact definitions require a Machine watcher without catalog paging or reconciliation options',
     });
   }
   if (value.cursor !== undefined && value.knownRevision !== undefined) {

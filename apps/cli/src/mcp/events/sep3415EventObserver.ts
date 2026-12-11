@@ -807,17 +807,23 @@ export function createSep3415EventObserverManager(
     let historyGapAt: number | null = null;
     let pendingGapStatus: Promise<void> | undefined;
     let acknowledgement: Promise<void> | undefined;
-    function reportPollStatus(status: Pick<Sep3415ObserverStatusEvent, 'state' | 'code' | 'cursor'>) {
+    function reportStatus(status: Omit<Sep3415ObserverStatusEvent, 'subscriptionId' | 'sourceIdentity' | 'observedAt'>) {
       if (acknowledgement) return;
       const source = { subscriptionId: spec.subscriptionId, sourceIdentity };
       if (historyGapAt === null) {
         void options.onStatus?.({ ...source, ...status });
         return;
       }
-      pendingGapStatus = Promise.resolve(options.onStatus?.({
+      pendingGapStatus ??= Promise.resolve(options.onStatus?.({
         ...source, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
-      }, signal));
+      }, signal)).finally(() => { pendingGapStatus = undefined; });
       return pendingGapStatus;
+    }
+    function reportHistoryGap() {
+      // The provider may resume delivering retained events while the person
+      // still needs to acknowledge the missing history.
+      historyGapAt ??= now();
+      return reportStatus({ state: 'attention', code: 'historyGap', cursor: lastCursor });
     }
     retainServerCatalogWatcher(spec, transport);
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
@@ -1038,19 +1044,11 @@ export function createSep3415EventObserverManager(
                     },
                   }
                   : {}),
-                onTruncated: (cursor) => {
-                  options.onStatus?.({
-                    subscriptionId: spec.subscriptionId,
-                    sourceIdentity,
-                    state: 'attention',
-                    code: 'historyGap',
-                    cursor: cursor ?? lastCursor,
-                  });
+                onTruncated: () => {
+                  void reportHistoryGap();
                 },
                 onRecoverableError: (error) => {
-                  options.onStatus?.({
-                    subscriptionId: spec.subscriptionId,
-                    sourceIdentity,
+                  void reportStatus({
                     state: 'attention',
                     code: 'recoverableEventError',
                     cursor: lastCursor,
@@ -1071,12 +1069,7 @@ export function createSep3415EventObserverManager(
             currentStreamHandle = handle;
             markOpen();
             backoffMs = initialBackoffMs;
-            options.onStatus?.({
-              subscriptionId: spec.subscriptionId,
-              sourceIdentity,
-              state: 'observing',
-              cursor: lastCursor,
-            });
+            void reportStatus({ state: 'observing', cursor: lastCursor });
             signalInitialReady();
             armHeartbeatWatchdog();
 
@@ -1099,13 +1092,7 @@ export function createSep3415EventObserverManager(
           }
 
           if (signal.aborted) break;
-          options.onStatus?.({
-            subscriptionId: spec.subscriptionId,
-            sourceIdentity,
-            state: 'backingOff',
-            code: 'admissionUnavailable',
-            cursor: lastCursor,
-          });
+          void reportStatus({ state: 'backingOff', code: 'admissionUnavailable', cursor: lastCursor });
           await abortableDelay(backoffMs, signal);
           backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
         }
@@ -1133,10 +1120,9 @@ export function createSep3415EventObserverManager(
               if (signal.aborted) break;
 
               backoffMs = initialBackoffMs;
-              // The provider may resume delivering retained events while the person
-              // still needs to acknowledge the missing history.
-              if (result.truncated && historyGapAt === null) historyGapAt = now();
-              const gapReport = reportPollStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
+              const gapReport = result.truncated
+                ? reportHistoryGap()
+                : reportStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
               if (gapReport) await gapReport;
 
               const persistedCursor = lastCursor;
@@ -1177,7 +1163,7 @@ export function createSep3415EventObserverManager(
               await abortableDelay(nextDelayMs, signal);
             } catch {
               if (signal.aborted) break;
-              const gapReport = reportPollStatus({ state: 'backingOff', code: 'admissionUnavailable', cursor: lastCursor });
+              const gapReport = reportStatus({ state: 'backingOff', code: 'admissionUnavailable', cursor: lastCursor });
               if (gapReport) await gapReport;
               await abortableDelay(backoffMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
@@ -1198,13 +1184,12 @@ export function createSep3415EventObserverManager(
       async acknowledgeHistoryGap(invocationSignal, reportBaseline) {
         const recoverySignal = AbortSignal.any([signal, invocationSignal]);
         recoverySignal.throwIfAborted();
-        if (spec.mode !== 'poll') return { kind: 'stale' };
         while (acknowledgement) {
           await raceWithAbort(acknowledgement.catch(() => undefined), recoverySignal);
           recoverySignal.throwIfAborted();
         }
         if (historyGapAt === null) return { kind: 'noHistoryGap' };
-        // Polling already owns the safe replay cursor. The operator settles
+        // Observation owns the safe replay cursor. The operator settles
         // the diagnostic without moving the cursor past an unsettled event.
         acknowledgement = (async () => {
           if (pendingGapStatus) await raceWithAbort(pendingGapStatus, recoverySignal);

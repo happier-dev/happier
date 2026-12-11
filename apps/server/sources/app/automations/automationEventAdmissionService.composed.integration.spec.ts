@@ -4300,6 +4300,7 @@ describe("Automation Event admission", () => {
         const declaration = declareMachineMcpEvents({
             sources: [{ id: source.serverId, title: "Release server", descriptors: [descriptor] }],
             cliRoot: fileURLToPath(cli), version: PLUGIN_VERSION,
+            readHistoryGapTransport: () => "checkpointedPull",
             acknowledgeHistoryGap: async () => ({ kind: "noHistoryGap" }),
         });
         if (!declaration) throw new Error("Missing Machine MCP manifest");

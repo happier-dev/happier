@@ -300,10 +300,7 @@ describe('Automation event V1 contracts', () => {
     }).success).toBe(true);
   });
 
-  it('admits a session-socket observation declaration without checkpoint-only roles', () => {
-    // A session-bound socket source observes through its own long-lived
-    // provider session; it has no ordered pull checkpoint, so it may not
-    // declare the checkpointed recovery role.
+  it('admits socket observations with optional source-declared history recovery', () => {
     expect(PluginEventAutomationDeclarationV1Schema.parse({
       v: 1,
       eligible: true,
@@ -334,7 +331,7 @@ describe('Automation event V1 contracts', () => {
           localId: 'baseline-history-gap',
         },
       },
-    }).success).toBe(false);
+    }).success).toBe(true);
 
     const socketObservation = {
       kind: 'socket' as const,
@@ -793,6 +790,23 @@ describe('Automation event V1 contracts', () => {
     expect(AutomationEventSourcesListInputV1Schema.safeParse({
       transport: { kind: 'checkpointedPull' },
       knownRevision: '9223372036854775808',
+    }).success).toBe(false);
+  });
+
+  it('looks up an exact socket watcher definition without expanding it into a catalog read', () => {
+    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'socket' },
+      definition,
+    }).success).toBe(true);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'socket' },
+      definition,
+      cursor: 'a'.repeat(43),
+    }).success).toBe(false);
+    expect(AutomationEventSourcesListInputV1Schema.safeParse({
+      transport: { kind: 'durablePush' },
+      definition,
     }).success).toBe(false);
   });
 

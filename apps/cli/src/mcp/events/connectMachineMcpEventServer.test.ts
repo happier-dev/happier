@@ -72,7 +72,10 @@ describe('Machine MCP event source custody', () => {
                         expect(registry.declarationContributes.activationTargets.find(target => target.pluginId === recovery?.pluginId)
                             ?.manifest.contributes.actions.find(action => action.id === recovery?.localId))
                             .toMatchObject({ surfaces: ['plugin'], dangerLevel: 'writesLocal' });
-                        expect(events.filter(entry => entry.event.automation.source.historyGapResetActionRef)).toHaveLength(1);
+                        const streamSource = events.find(entry =>
+                            entry.event.identity.localId === buildMcpEventContributionLocalId('release-server', 'release.finished'));
+                        expect(streamSource?.event.automation.source.historyGapResetActionRef).toEqual(recovery);
+                        expect(events.filter(entry => entry.event.automation.source.historyGapResetActionRef)).toHaveLength(2);
                         await registry.activateContributionsOnDemand(events.map(({ setupAction }) => ({
                             pluginId: setupAction.identity.pluginId, family: 'actions', localId: setupAction.identity.localId,
                         })));

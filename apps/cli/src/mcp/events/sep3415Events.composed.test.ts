@@ -385,6 +385,74 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
+  it('keeps a truncated push source actionable across a healthy reconnect without moving its cursor on acknowledgement', async () => {
+    const subscriptionId = 'trig-stream-gap';
+    const eventName = 'pr.opened';
+    const streamRequests: Array<{ requestId: string | number; cursor?: string | null }> = [];
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [{ name: eventName, delivery: ['push'] }],
+      onStreamRequest: ({ cursor }, requestId) => streamRequests.push({ requestId, cursor }),
+    });
+    const checkpointStore = createInMemoryCheckpointStore();
+    await checkpointStore.saveCursor(subscriptionId, 'cur-before-gap');
+    const transport = createMcpClientSep3415Transport(pair.client);
+    const admitted: string[] = [];
+    const statuses: Sep3415ObserverStatusEvent[] = [];
+    const manager = createSep3415EventObserverManager({
+      resolveTransport: () => transport,
+      checkpointStore,
+      admitOccurrence: async ({ eventId }) => {
+        admitted.push(eventId);
+        return { kind: 'checkpointSafe' };
+      },
+      onStatus: (status) => { statuses.push(status); },
+    });
+    const subscribeMeta = (requestId: string | number) => ({ 'io.modelcontextprotocol/subscriptionId': String(requestId) });
+
+    try {
+      await manager.reconcileSubscriptions([{
+        subscriptionId, serverId: 'github-mcp', eventName, mode: 'stream', initialBackoffMs: 1,
+      }]);
+      await vi.waitFor(() => expect(streamRequests).toHaveLength(1));
+      const firstMeta = subscribeMeta(streamRequests[0]!.requestId);
+      await pair.server.notification({
+        method: 'notifications/events/active',
+        params: { truncated: true, cursor: 'cur-unverified-gap', _meta: firstMeta },
+      });
+      await vi.waitFor(() => expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' }));
+      const observedAt = statuses.at(-1)?.observedAt;
+      expect(checkpointStore.cursors.get(subscriptionId)).toBe('cur-before-gap');
+
+      await pair.server.notification({ method: 'notifications/events/terminated', params: { _meta: firstMeta } });
+      await vi.waitFor(() => expect(streamRequests).toHaveLength(2));
+      const reconnect = streamRequests[1]!;
+      expect(reconnect.cursor).toBe('cur-before-gap');
+      const secondMeta = subscribeMeta(reconnect.requestId);
+      await pair.server.notification({
+        method: 'notifications/events/active',
+        params: { truncated: false, cursor: 'cur-before-gap', _meta: secondMeta },
+      });
+      await pair.emitEventNotification({
+        eventId: 'evt-retained', name: eventName, timestamp: '2026-12-09T12:00:00.000Z',
+        data: { pr: 101 }, cursor: 'cur-retained',
+      }, { relatedRequestId: reconnect.requestId });
+      await vi.waitFor(() => expect(checkpointStore.cursors.get(subscriptionId)).toBe('cur-retained'));
+      expect(admitted).toEqual(['evt-retained']);
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap', observedAt });
+      expect(observedAt).toEqual(expect.any(Number));
+      const checkpointWrites = [...checkpointStore.saveCalls];
+      const reportBaseline = vi.fn(async () => {});
+      const signal = new AbortController().signal;
+      await expect(manager.acknowledgeHistoryGap(subscriptionId, signal, reportBaseline)).resolves.toEqual({ kind: 'baselined' });
+      await expect(manager.acknowledgeHistoryGap(subscriptionId, signal, reportBaseline)).resolves.toEqual({ kind: 'noHistoryGap' });
+      expect(reportBaseline).toHaveBeenCalledOnce();
+      expect(checkpointStore.saveCalls).toEqual(checkpointWrites);
+    } finally {
+      await manager.dispose();
+      await pair.close();
+    }
+  });
+
   it('delivers events/poll occurrences, surfaces truncated: true gap visibly, and handles null cursor emit-only streams', async () => {
     let pollStep = 0;
     const pollCursorsSeen: Array<string | null | undefined> = [];
@@ -1782,14 +1850,15 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('adopts a Machine MCP source and settles each retained gap through its installed Action', async () =>
+  it.each(['poll', 'push'] as const)('adopts a %s MCP source and settles retained gaps through its installed Action', async delivery =>
     withConfiguredDaemonTestHome({ prefix: 'mcp-history-gap-' }, async () => {
     const machineId = 'mcp-event-machine';
     await updateMachineRegistration(() => ({ machineId }));
     const accountId = 'mcp-event-account';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
     const sourceConfig = { serverId: 'release-server', eventName: 'release.published' };
-    const descriptor = { name: sourceConfig.eventName, delivery: ['poll'] } satisfies McpEventDefinitionV1;
+    const descriptor = { name: sourceConfig.eventName, delivery: [delivery] } satisfies McpEventDefinitionV1;
+    const transportKind = delivery === 'poll' ? 'checkpointedPull' : 'socket';
     const event = projectMcpEventsToAutomationCatalog({
       serverId: sourceConfig.serverId, events: [descriptor],
     })[0]!.event;
@@ -1814,8 +1883,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     let opens = 0;
     const pollCursors: Array<string | null | undefined> = [];
     const secondGap = Promise.withResolvers<McpEventsPollResult>();
+    const firstStream = Promise.withResolvers<{ cursor?: string | null; requestId: string | number }>();
     const pair = await createStubSep3415McpPair({
       listEvents: () => [descriptor],
+      onStreamRequest: ({ cursor }, requestId) => firstStream.resolve({ cursor, requestId }),
       pollEvents({ name, cursor }) {
         pollCursors.push(cursor);
         if (pollCursors.length === 2) return { events: [], cursor, hasMore: true };
@@ -1853,7 +1924,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
           eventDeclarationRelease: { release: { pluginId, version: configuration.currentCliVersion }, archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
           definitions: present ? [{
             ...selector, eventRef: event.identity, sourceContractVersion: 1, payloadSchema: event.payloadSchema,
-            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller.materialization },
+            observationTransport: { kind: transportKind, watcherMaterializationRef: caller.materialization },
             storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
               mode: 'plain', binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef: event.identity },
               definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig,
@@ -1908,11 +1979,20 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       present = true;
       revision += 1;
       invalidate();
+      if (delivery === 'push') {
+        const { cursor, requestId } = await firstStream.promise;
+        expect(cursor).toBeNull();
+        const _meta = { 'io.modelcontextprotocol/subscriptionId': String(requestId) };
+        await pair.server.notification({ method: 'notifications/events/active', params: { truncated: true, _meta } });
+        await pair.server.notification({ method: 'notifications/events/event', params: {
+          eventId: 'release-1', name: sourceConfig.eventName, timestamp: '2026-12-09T13:00:00.000Z',
+          data: { tag: 'v1.0.0' }, cursor: 'cur-release', _meta,
+        } });
+      }
       await vi.waitFor(() => {
-        expect({
-          opens, pollCursors: pollCursors.slice(0, 3), admissions: admitted.length,
-          homeGets: get.mock.calls.map(([url]) => url), homePosts: post.mock.calls.map(([url]) => url),
-        }).toMatchObject({ opens: 1, pollCursors: [null, 'cur-release', 'cur-release'], admissions: 1 });
+        expect({ opens, admissions: admitted.length, checkpoints: [...checkpointStore.cursors.values()] })
+          .toEqual({ opens: 1, admissions: 1, checkpoints: ['cur-release'] });
+        if (delivery === 'poll') expect(pollCursors.slice(0, 3)).toEqual([null, 'cur-release', 'cur-release']);
         expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
       });
       const firstGapReportedAt = statuses.at(-1)?.lastObservedAt;
@@ -1932,6 +2012,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       });
       await expect(invoke(selector, admittedRequester('other-account', true)))
         .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
+      await expect(invoke({ ...selector, triggerRevision: 2 }, admittedRequester('other-account', true)))
+        .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
       await expect(invoke(selector, admittedRequester(accountId, false)))
         .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
       expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
@@ -1940,15 +2022,17 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
       expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
       await expect(invoke(selector)).resolves.toMatchObject({ status: 'executed', value: { kind: 'noHistoryGap' } });
-      secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false });
-      await vi.waitFor(() => {
-        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
-        expect(statuses.at(-1)?.lastObservedAt).toBeGreaterThan(firstGapReportedAt ?? 0);
-        expect([...checkpointStore.cursors.values()]).toEqual(['cur-after-second-gap']);
-      });
-      await expect(invoke(selector, admittedRequester(accountId, true)))
-        .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
-      expect(statuses.filter(status => status.state === 'baselined')).toHaveLength(2);
+      if (delivery === 'poll') {
+        secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false });
+        await vi.waitFor(() => {
+          expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+          expect(statuses.at(-1)?.lastObservedAt).toBeGreaterThan(firstGapReportedAt ?? 0);
+          expect([...checkpointStore.cursors.values()]).toEqual(['cur-after-second-gap']);
+        });
+        await expect(invoke(selector, admittedRequester(accountId, true)))
+          .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+        expect(statuses.filter(status => status.state === 'baselined')).toHaveLength(2);
+      }
 
       present = false;
       revision += 1;

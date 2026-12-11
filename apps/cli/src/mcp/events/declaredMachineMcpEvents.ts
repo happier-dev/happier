@@ -5,6 +5,7 @@ import {
     PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
     PluginEventAutomationHistoryGapResetActionInputV1Schema,
     PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
+    type PluginEventAutomationHistoryGapResetActionInputV1,
     type PluginEventAutomationHistoryGapResetActionResultV1,
 } from '@happier-dev/plugin-sdk/events';
 import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
@@ -46,6 +47,7 @@ export function declareMachineMcpEvents(input: Readonly<{
     sources: ReturnType<typeof readDeclaringMachineMcpEventSources>;
     cliRoot: string;
     version: string;
+    readHistoryGapTransport(selector: PluginEventAutomationHistoryGapResetActionInputV1): 'checkpointedPull' | 'socket' | null;
     acknowledgeHistoryGap(
         definition: AutomationEventSourceDefinitionV1,
         signal: AbortSignal,
@@ -79,7 +81,10 @@ export function declareMachineMcpEvents(input: Readonly<{
     const events = new Map(declarations.map(declaration => [declaration.entry.event.identity.localId, declaration]));
     if (events.size === 0) return null;
     const hasWebhook = [...events.values()].some(entry => entry.webhook);
-    const hasCheckpointedPull = [...events.values()].some(entry => entry.source.historyGapResetActionRef);
+    const hasHistoryGapRecovery = declarations.some(entry => entry.source.historyGapResetActionRef);
+    const defaultHistoryGapTransport =
+        declarations.some(entry => entry.source.supportedObservationTransports.includes('checkpointedPull'))
+            ? 'checkpointedPull' : 'socket';
     const plugin = definePlugin({
         id: pluginId, version: input.version, displayName: 'MCP Events', entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [], configuration: { automationEventSources: true } },
@@ -101,15 +106,17 @@ export function declareMachineMcpEvents(input: Readonly<{
                     });
                 },
             }])),
-            ...(hasCheckpointedPull ? { [DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID]: {
+            ...(hasHistoryGapRecovery ? { [DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID]: {
                 title: 'Acknowledge an MCP event history gap',
                 execution: { target: 'daemon' } as const, surfaces: ['plugin'] as const, dangerLevel: 'writesLocal' as const,
                 inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
                 resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
                 async run(raw: unknown, { services, signal }: PluginInvocationContext): Promise<PluginEventAutomationHistoryGapResetActionResultV1> {
                     const selector = PluginEventAutomationHistoryGapResetActionInputV1Schema.parse(raw);
+                    // Even a missing selector goes through the requester's scoped exact lookup.
+                    const kind = input.readHistoryGapTransport(selector) ?? defaultHistoryGapTransport;
                     const current = await services.actions.execute('automation.event.sources.list', {
-                        transport: { kind: 'checkpointedPull' }, definition: selector,
+                        transport: { kind }, definition: selector,
                     }, { signal });
                     if (isPluginActionApprovalRequestCreated(current) || current.kind !== 'page'
                         || current.nextCursor !== null || current.definitions.length !== 1) return { kind: 'stale' };

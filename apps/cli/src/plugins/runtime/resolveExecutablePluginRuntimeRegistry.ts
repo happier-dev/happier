@@ -804,6 +804,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const cliRoot = mcpEventSources.length > 0 ? packagedRuntimeRoot?.root ?? dirname(resolveCliRuntimeAssetPath('package.json')) : null;
     const machineMcpEvents = cliRoot ? declareMachineMcpEvents({
         sources: mcpEventSources, cliRoot, version: configuration.currentCliVersion,
+        readHistoryGapTransport: (...args) => automationAssembly.readMcpHistoryGapTransport(...args),
         acknowledgeHistoryGap: (...args) => automationAssembly.acknowledgeMcpHistoryGap(...args),
     }) : null;
     if (machineMcpEvents) contributes = createMergedContributionRegistry(machineMcpEvents.contributes, contributes);
