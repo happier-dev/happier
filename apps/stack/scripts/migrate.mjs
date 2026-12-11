@@ -176,27 +176,37 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   });
 
   const toFilesDir = targetLayout.publicFilesDir;
+  let filesCopyFailed = false;
   if (includeFiles) {
-    await cp(fromFilesDir, toFilesDir, { recursive: true, force: true });
+    try {
+      await cp(fromFilesDir, toFilesDir, { recursive: true, force: true });
+    } catch {
+      filesCopyFailed = true;
+      process.exitCode = 1;
+    }
   }
 
+  const fileSummary = filesCopyFailed
+    ? `[migrate] Copy the public files separately from ${fromFilesDir} to ${toFilesDir}.`
+    : includeFiles ? `[migrate] files: copied from ${fromFilesDir} to ${toFilesDir}` : '[migrate] files: skipped';
   printResult({
     json,
     data: {
-      ok: true,
+      ok: !filesCopyFailed,
+      ...(filesCopyFailed ? { error: 'public_files_copy_failed' } : {}),
       fromStack,
       toStack,
       snapshotDbDir,
       migrated: migratedCounts,
-      filesMirrored: Boolean(includeFiles),
+      filesMirrored: includeFiles && !filesCopyFailed,
     },
     text: [
-      `[migrate] ok`,
+      filesCopyFailed ? '[migrate] database copy committed. Public file copy failed.' : '[migrate] ok',
       `[migrate] from: ${fromStack} (${fromFlavor})`,
       `[migrate] to:   ${toStack} (${toFlavor})`,
       `[migrate] pglite snapshot dir: ${snapshotDbDir}`,
       `[migrate] messages: ${migratedCounts.messages}`,
-      includeFiles ? `[migrate] files: copied from ${fromFilesDir} to ${toFilesDir}` : `[migrate] files: skipped`,
+      fileSummary,
     ].join('\n'),
   });
 }

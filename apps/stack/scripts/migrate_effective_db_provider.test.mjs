@@ -202,6 +202,19 @@ test('light-to-server installs and pins the source master secret', { skip: proce
   assert.equal(await readEnvValueFromFile(fixture.toEnvPath, 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE'), fixture.targetSecretPath);
 });
 
+test('light-to-server reports the committed database when the optional public file copy fails', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  const result = await runMigration(fixture, '--include-files');
+
+  assert.equal(await readFile(fixture.copiedSessionPath, 'utf8'), 'copied');
+  assert.equal(result.code, 1);
+  const outcome = JSON.parse(result.stdout);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.error, 'public_files_copy_failed');
+  assert.equal(outcome.migrated.sessions, 1);
+  assert.equal(outcome.filesMirrored, false);
+});
+
 test('light-to-server preserves the startup signing and storage keyrings with their previous keys', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0);
   const signing = { active: { id: 'auth-current', secret: 'auth-current-secret' },

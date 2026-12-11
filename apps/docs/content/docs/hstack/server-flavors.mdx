@@ -129,6 +129,7 @@ hstack migrate light-to-server --from-stack=main --to-stack=full1 --include-file
 ```
 
 For an external S3 destination, copy public files to the configured bucket separately.
+If the optional public file copy fails after the database commits, the command exits with an error and reports the committed migration. Complete the public file copy separately.
 
 Notes:
 - This preserves IDs (session URLs remain valid on the target server).
