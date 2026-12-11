@@ -14,7 +14,7 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 
-import { runHostedMonitorProbe } from './hostedWorkerExecution';
+import type { probeHomeMonitor } from './homeMonitorProbe';
 import { BUNDLED_HOME_MONITOR_DAEMON_SUBJECT, BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere,
     homeMonitorPresenceMachineWhere, isMachineBoundHomeMonitor, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 import { subscribeHomeMonitorWake } from './homeMonitorWake';
@@ -27,7 +27,7 @@ export function startHomeMonitorWorker(options: Readonly<{
     redisEnabled?: boolean;
     now?: () => number;
     arm?: (at: number, wake: () => void) => () => void;
-    http?: Parameters<typeof runHostedMonitorProbe>[1]['http'];
+    http?: Parameters<typeof probeHomeMonitor>[1]['http'];
 }> = {}) {
     if (!readServerConfig(process.env, SERVER_CONFIG.HAPPIER_HOME_MONITOR_WORKER_ENABLED)) {
         return { settled: async () => {}, stop: async () => {} };
@@ -147,7 +147,7 @@ export function startHomeMonitorWorker(options: Readonly<{
         }
         const { definition } = state;
         let lastAcceptedAt: Date | null | undefined;
-        let machinePresence: Parameters<typeof runHostedMonitorProbe>[1]['machinePresence'];
+        let machinePresence: Parameters<typeof probeHomeMonitor>[1]['machinePresence'];
         let threshold = Math.max(2, definition.consecutiveFailuresBeforeAlerting);
         if (definition.kind === 'heartbeat') {
             const receipt = await db.pluginWebhookEndpoint.findFirst({
@@ -161,7 +161,8 @@ export function startHomeMonitorWorker(options: Readonly<{
                 where: homeMonitorPresenceMachineWhere(accountId, definition.target.machineId), select: { active: true, lastActiveAt: true },
             });
         }
-        const outcome = await runHostedMonitorProbe(definition, {
+        const { probeHomeMonitor } = await import('./homeMonitorProbe');
+        const outcome = await probeHomeMonitor(definition, {
             now, signal: controller.signal, lastAcceptedAt: lastAcceptedAt?.getTime(), machinePresence, http: options.http,
         });
         const status = outcome.status === 'unavailable' ? 'unknown' : outcome.status;

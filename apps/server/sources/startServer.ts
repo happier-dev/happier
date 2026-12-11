@@ -456,24 +456,31 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
                     "SERVER_ROLE=worker requires Redis socket adapter enabled (set REDIS_URL and HAPPIER_SOCKET_ADAPTER=redis-streams) so worker pushes can fan out to connected API sockets",
                 );
             }
-            const [
-                { createRedisStreamsRoomEmitter },
-                { registerSessionHumanPresenceAccessChangePublisher },
-                { eventRouter },
-            ] = await Promise.all([
-                import('@/app/events/createRedisStreamsRoomEmitter'),
-                import('@/app/session/humanPresence/sessionHumanPresenceAccessChanges'),
-                import('@/app/events/eventRouter'),
-            ]);
-            // Background workers should publish into rooms without joining the Socket.IO cluster as a fetchSockets peer.
-            const workerRoomEmitter = createRedisStreamsRoomEmitter({
-                maxLen: socketAdapterConfig.redisStreamsOptions.maxLen,
-                streamName: socketAdapterConfig.redisStreamsOptions.streamName,
-            });
-            eventRouter.setIo(workerRoomEmitter);
-            // Access transitions this process commits (directory reconciliation)
-            // must still reach the API nodes that own human presence rooms.
-            registerSessionHumanPresenceAccessChangePublisher(workerRoomEmitter);
+            const needsEventRouter = workerRoles.size > 0;
+            const needsHumanPresencePublisher = workerRoles.has('runtime_worker')
+                || workerRoles.has('connection_worker');
+            if (needsEventRouter || needsHumanPresencePublisher) {
+                const { createRedisStreamsRoomEmitter } = await import('@/app/events/createRedisStreamsRoomEmitter');
+                // Background workers should publish into rooms without joining the Socket.IO cluster as a fetchSockets peer.
+                const workerRoomEmitter = createRedisStreamsRoomEmitter({
+                    maxLen: socketAdapterConfig.redisStreamsOptions.maxLen,
+                    streamName: socketAdapterConfig.redisStreamsOptions.streamName,
+                });
+                const [routerMod, presenceMod] = await Promise.all([
+                    needsEventRouter ? import('@/app/events/connectionEventRouter') : Promise.resolve(null),
+                    needsHumanPresencePublisher
+                        ? import('@/app/session/humanPresence/sessionHumanPresenceAccessChanges')
+                        : Promise.resolve(null),
+                ]);
+                if (routerMod) {
+                    routerMod.eventRouter.setIo(workerRoomEmitter);
+                }
+                if (presenceMod) {
+                    // Access transitions this process commits (directory reconciliation)
+                    // must still reach the API nodes that own human presence rooms.
+                    presenceMod.registerSessionHumanPresenceAccessChangePublisher(workerRoomEmitter);
+                }
+            }
 
             if (workerRoles.has('connection_worker')) await startPresenceConsumer();
         }

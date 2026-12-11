@@ -55,9 +55,24 @@ const COMMON_HTTP_STATUS_STRINGS: Readonly<Record<number, string>> = Object.free
     503: '503',
 });
 
-type CachedHttpMetricHandles = Readonly<{
-    record: (duration: number) => void;
-}>;
+class CachedHttpMetricHandles {
+    readonly baseCounter: FastCounterHandle;
+    readonly baseHistogram: FastHistogramHandle;
+    readonly hotCounter: FastCounterHandle | null;
+    readonly hotHistogram: FastHistogramHandle | null;
+
+    constructor(
+        baseCounter: FastCounterHandle,
+        baseHistogram: FastHistogramHandle,
+        hotCounter: FastCounterHandle | null,
+        hotHistogram: FastHistogramHandle | null,
+    ) {
+        this.baseCounter = baseCounter;
+        this.baseHistogram = baseHistogram;
+        this.hotCounter = hotCounter;
+        this.hotHistogram = hotHistogram;
+    }
+}
 
 // Bounded by finite registered Fastify route templates × HTTP methods × status codes
 // (unmatched paths share one 'unmatched' route label).
@@ -123,21 +138,7 @@ function getCachedHttpMetricHandles(method: string, route: string, statusCode: n
     const hotLabels = family ? { family, method, route, status } : null;
     const hotCounter = hotLabels ? bindFastCounterLabels(httpHotEndpointRequestsCounter, hotLabels) : null;
     const hotHistogram = hotLabels ? bindFastHistogramLabels(httpHotEndpointRequestDurationHistogram, hotLabels) : null;
-    const entry: CachedHttpMetricHandles = hotCounter !== null && hotHistogram !== null
-        ? {
-            record(duration: number): void {
-                baseCounter.inc();
-                baseHistogram.observe(duration);
-                hotCounter.inc();
-                hotHistogram.observe(duration);
-            },
-        }
-        : {
-            record(duration: number): void {
-                baseCounter.inc();
-                baseHistogram.observe(duration);
-            },
-        };
+    const entry = new CachedHttpMetricHandles(baseCounter, baseHistogram, hotCounter, hotHistogram);
     if (httpMetricLabelsCacheCount < MAX_CACHED_HTTP_METRIC_LABELS) {
         if (slot === undefined) {
             slot = {};
@@ -190,7 +191,13 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
             recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
         }
 
-        getCachedHttpMetricHandles(method, route, reply.statusCode).record(duration);
+        const handles = getCachedHttpMetricHandles(method, route, reply.statusCode);
+        handles.baseCounter.inc();
+        handles.baseHistogram.observe(duration);
+        if (handles.hotCounter !== null) {
+            handles.hotCounter.inc();
+            handles.hotHistogram!.observe(duration);
+        }
         done();
     });
 

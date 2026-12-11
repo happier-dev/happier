@@ -1,5 +1,4 @@
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
-import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -9,31 +8,17 @@ import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudA
     readHostedDataViewDeliveryForClaim, readNextCloudAutomationRunDeadline, retainCloudSocialPublicationReceipt,
     settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
-import { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage,
-    type CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
-import { createHostedGrowthStore } from '@/app/growth/growthStore';
-import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
-import { mintDataViewSecretUseInTx, mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import type { CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
-import { readHostedWorkerMaterialInTx, readHostedWorkerSavedSecretInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { acquireHostedQualifiedCredential } from '@/app/growth/hostedQualifiedConnectedAccount';
-import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
-import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
-import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
-import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import type { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
+import type { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import type { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
+import type { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
-import { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 import { db } from '@/storage/db';
-import { runHostedAnalyticsViewSource } from '@/app/dataViews/hostedAnalyticsViewSource';
-import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
-import { runHostedDatabaseViewSource } from '@/app/dataViews/hostedDatabaseViewSource';
-import { runArmedHostedDataViewAlert, runArmedHostedDataViewDigest } from './hostedWorkerExecution';
-import { freezeHostedDataViewReport, readHostedDataViewReport } from '@/app/dataViews/hostedDataViewReport';
-import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
-import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
 
 type GscSyncJob = Readonly<{
     requesterAccountId: string;
@@ -63,7 +48,8 @@ function growthFailure(error: unknown, signal: AbortSignal) {
     } as const;
 }
 
-function growthPurpose(value: string): GrowthWorkerSecretPurpose | null {
+async function growthPurpose(value: string): Promise<GrowthWorkerSecretPurpose | null> {
+    const { HostedWorkerSecretPurposeV1Schema } = await import('@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1');
     const parsed = HostedWorkerSecretPurposeV1Schema.safeParse(value);
     return parsed.success && parsed.data.startsWith('growth_') ? parsed.data as GrowthWorkerSecretPurpose : null;
 }
@@ -81,11 +67,15 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv; redisEnabl
 }
 
 function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
-    const hostedAnalyticsService = createHostedAnalyticsService(env);
+    let hostedAnalyticsServicePromise: Promise<ReturnType<typeof createHostedAnalyticsService>> | undefined;
+    const getHostedAnalyticsService = () => hostedAnalyticsServicePromise ??= import('@/app/deployments/hostedAnalyticsService')
+        .then(({ createHostedAnalyticsService }) => createHostedAnalyticsService(env));
+    let growthMediaDeliveryPromise: Promise<ReturnType<typeof startHostedGrowthMediaDelivery>> | undefined;
+    const getGrowthMediaDelivery = () => growthMediaDeliveryPromise ??= import('@/app/growth/hostedGrowthMediaDelivery')
+        .then(({ startHostedGrowthMediaDelivery }) => startHostedGrowthMediaDelivery(env));
     const concurrency = readServerConfig(env, SERVER_CONFIG.HAPPIER_GROWTH_WORKER_CONCURRENCY);
     const controller = new AbortController();
     const running = new Set<Promise<unknown>>();
-    const { issueGrowthMediaDeliveryGrant, acquireMediaBody } = startHostedGrowthMediaDelivery(env);
     const workerId = randomUUID();
     const dueJobs = new Set<Promise<void>>();
     const activeOccurrences = new Map<string, AbortController>();
@@ -123,6 +113,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const progress = crawlProgress.current;
                 if (progress && progress.usedPages > progress.persistedPages) {
                     const usedPages = progress.usedPages;
+                    const { recordCloudSeoCrawlPageProgress } = await import('@/app/automations/automationCloudGrowthUsage');
                     if (!await recordCloudSeoCrawlPageProgress(progress.attempt, usedPages, signal)) {
                         occurrence.abort();
                         return;
@@ -148,6 +139,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
             cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
                 () => { void heartbeat(); }, { unref: true });
             if (claim.jobKind === 'seo_crawl') {
+                const [
+                    { reconcileStoppedCloudSeoCrawlPages, recordCloudSeoCrawlPageProgress, reserveCloudGrowthOccurrenceUsage },
+                    { selectVerifiedCloudGrowthJob },
+                ] = await Promise.all([
+                    import('@/app/automations/automationCloudGrowthUsage'),
+                    import('@/app/growth/verifiedCloudGrowthJobs'),
+                ]);
                 const attempt = { runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt };
                 const result = await run(signal, async attemptSignal => {
                     const reservation = await reserveCloudGrowthOccurrenceUsage(attempt, env, attemptSignal);
@@ -235,8 +233,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 if (delivery.kind === 'ready' && delivery.retry) {
                     let outcome;
                     if (delivery.intent === 'alert') {
+                        const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
                         outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, signal });
                     } else {
+                        const [{ readHostedDataViewReport }, { runArmedHostedDataViewDigest }] = await Promise.all([
+                            import('@/app/dataViews/hostedDataViewReport'),
+                            import('./hostedWorkerExecution'),
+                        ]);
                         const report = readHostedDataViewReport(view, new Uint8Array(delivery.retry));
                         outcome = report ? await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report, signal })
                             : { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };
@@ -251,9 +254,26 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 const digestScheduledFor = delivery.kind === 'ready' && delivery.intent === 'digest' ? claim.causeScheduledFor : undefined;
                 let result;
                 if (view.sourceKind === 'analytics_view') {
+                    const [{ runHostedAnalyticsViewSource }, hostedAnalyticsService] = await Promise.all([
+                        import('@/app/dataViews/hostedAnalyticsViewSource'),
+                        getHostedAnalyticsService(),
+                    ]);
                     result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision, analyticsService: hostedAnalyticsService,
                         requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt, alertSeries, digestScheduledFor });
                 } else if (view.sourceKind === 'database_query') {
+                    const [
+                        { mintDataViewSecretUseInTx },
+                        { readHostedWorkerSavedSecretInTx },
+                        { readHomeConfigEnv },
+                        { readHostedDatabaseNetworkPolicy },
+                        { runHostedDatabaseViewSource },
+                    ] = await Promise.all([
+                        import('@/app/account/savedSecrets/admittedSecretUse'),
+                        import('@/app/account/savedSecrets/savedSecretResourceService'),
+                        import('@/app/home/settings/homeSettings'),
+                        import('@/app/home/settings/hostedDatabaseNetworkPolicy'),
+                        import('@/app/dataViews/hostedDatabaseViewSource'),
+                    ]);
                     const credential = await inTx(async tx => {
                         const minted = await mintDataViewSecretUseInTx(tx, {
                             runId: claim.runId, requesterAccountId: claim.requesterAccountId,
@@ -284,8 +304,13 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                 if (!result.body.ok) {
                     outcome = { kind: 'failed' as const, errorCode: result.body.code };
                 } else if (delivery.kind === 'ready' && delivery.intent === 'alert') {
+                    const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
                     outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, series: result.body.metricSeries, signal });
                 } else if (delivery.kind === 'ready') {
+                    const [{ freezeHostedDataViewReport }, { runArmedHostedDataViewDigest }] = await Promise.all([
+                        import('@/app/dataViews/hostedDataViewReport'),
+                        import('./hostedWorkerExecution'),
+                    ]);
                     const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, new Uint8Array(result.body.projectionCiphertext), result.body.metricSeries);
                     if (report) {
                         projection = { ciphertext: report.ciphertext, rowCount: result.body.rowCount };
@@ -379,12 +404,22 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
         publish: ({ claim, workerId, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
                 if (!claim.recoveryOnly) {
+                    const { reserveCloudGrowthOccurrenceUsage } = await import('@/app/automations/automationCloudGrowthUsage');
                     const reservation = await reserveCloudGrowthOccurrenceUsage({
                         runId: claim.runId, accountId: claim.requesterAccountId, workerId, attempt: claim.attempt,
                     }, env, attemptSignal);
                     if (!reservation.ok) return reservation;
                 }
                 try {
+                    const [
+                        { executeClaimedScheduledSocial },
+                        { acquireHostedSocialCredential },
+                        { issueGrowthMediaDeliveryGrant, acquireMediaBody },
+                    ] = await Promise.all([
+                        import('./hostedScheduledSocialExecution'),
+                        import('@/app/growth/hostedSocialCredential'),
+                        getGrowthMediaDelivery(),
+                    ]);
                     const value = await executeClaimedScheduledSocial({
                         claim, env,
                         signal: attemptSignal,
@@ -392,7 +427,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                         issueGrowthMediaDeliveryGrant,
                         acquireMediaBody,
                         async acquireGrant(row, purpose, acquisitionSignal) {
-                            const selectedPurpose = growthPurpose(purpose);
+                            const selectedPurpose = await growthPurpose(purpose);
                             if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
                             const credential = await acquireHostedSocialCredential({
                                 requesterAccountId: claim.requesterAccountId,
@@ -430,6 +465,19 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
 /** Execute one consented Search Console sync for the requester's Cloud site. */
 async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: AbortSignal,
     attempt: CloudGrowthAttempt): Promise<GscSyncResult> {
+    const [
+        { selectVerifiedCloudGrowthJob },
+        { createHostedGrowthStore },
+        { mintGrowthWorkerSecretUseInTx },
+        { readHostedWorkerMaterialInTx },
+        { reserveCloudGrowthOccurrenceUsage },
+    ] = await Promise.all([
+        import('@/app/growth/verifiedCloudGrowthJobs'),
+        import('@/app/growth/growthStore'),
+        import('@/app/account/savedSecrets/admittedSecretUse'),
+        import('@/app/account/savedSecrets/savedSecretResourceService'),
+        import('@/app/automations/automationCloudGrowthUsage'),
+    ]);
     const entry = selectVerifiedCloudGrowthJob('gsc_sync');
     const parsed = entry.input.safeParse({ kind: 'gsc_sync', gscProperty: job.gscProperty, secret: job.secret });
     if (!parsed.success) return { ok: false, error: 'invalid_input' };
@@ -458,6 +506,11 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
         const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
         let accessToken: string;
         if ('ref' in grant.value) {
+            const [{ gscServiceRef }, { exchangeGscOAuthGrant, readGscOAuthWebClient }, { acquireHostedQualifiedCredential }] = await Promise.all([
+                import('@happier-dev/plugins-seo/identity'),
+                import('@/app/growth/gscOAuth'),
+                import('@/app/growth/hostedQualifiedConnectedAccount'),
+            ]);
             const ref = grant.value.ref;
             if (ref.service.pluginId !== gscServiceRef.pluginId || ref.service.localId !== gscServiceRef.localId
                 || ref.accountId !== job.connectedAccountId) {

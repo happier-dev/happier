@@ -119,34 +119,22 @@ function updateHashBytes(hash: Hash, bytes: Uint8Array | null | undefined) {
     hash.update(';');
 }
 
-function updateHashArtifactMeta(hash: Hash, artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }) {
-    hash.update(JSON.stringify([
-        artifact.id,
-        artifact.kind,
-        artifact.kindHint ?? null,
-        artifact.ownerAccountId,
-        artifact.ownerDisplayName ?? null,
-        artifact.access,
-        artifact.publicAudience,
-        artifact.sharedTeamIds ?? null,
-        artifact.sharedWithTeamScope ?? null,
-        artifact.encryptionMode ?? null,
-        artifact.headerVersion,
-        artifact.bodyVersion,
-        artifact.seq,
-        artifact.createdAt.getTime(),
-        artifact.updatedAt.getTime(),
-        artifact.storedSizeBytes ?? null,
-        'availability' in artifact ? artifact.availability : null,
-    ]));
-    hash.update('|');
+function formatArtifactBytesFingerprint(bytes: Uint8Array | null | undefined): string {
+    if (bytes === undefined) return 'u';
+    if (bytes === null) return 'n';
+    const len = bytes.byteLength;
+    if (len === 0) return 'b0';
+    const mid = len >>> 1;
+    return `b${len}:${bytes[0]}:${bytes[len > 1 ? 1 : 0]}:${bytes[mid]}:${bytes[len > 2 ? len - 2 : 0]}:${bytes[len - 1]}`;
+}
+
+function formatArtifactMetaEntry(artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }): string {
+    const sharedTeams = artifact.sharedTeamIds === undefined ? '' : artifact.sharedTeamIds.join(',');
+    let out = `${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}|${artifact.publicAudience}|${sharedTeams}|${artifact.sharedWithTeamScope ?? ''}|${artifact.encryptionMode ?? ''}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${artifact.storedSizeBytes ?? ''}|${'availability' in artifact ? artifact.availability : ''}`;
     if (!('availability' in artifact)) {
-        updateHashBytes(hash, artifact.header);
-        updateHashBytes(hash, artifact.body);
-        updateHashBytes(hash, artifact.provenance);
-        updateHashBytes(hash, artifact.provenanceDataEncryptionKey);
-        updateHashBytes(hash, artifact.dataEncryptionKey);
+        out += `|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}`;
     }
+    return out;
 }
 
 function computeArtifactListPageEtag(
@@ -154,47 +142,28 @@ function computeArtifactListPageEtag(
     wrapped: boolean,
     includeCoverage: boolean,
 ): string {
-    const hash = createHash('sha256');
-    hash.update(wrapped ? 'w1|' : 'w0|');
+    let acc = wrapped ? 'w1|' : 'w0|';
     if (wrapped) {
-        hash.update(page.hasUnclassified ? 'u1|' : 'u0|');
+        acc += page.hasUnclassified ? 'u1|' : 'u0|';
         if (includeCoverage) {
-            hash.update(JSON.stringify(page.coverage ?? null));
-            hash.update('|');
+            acc += `${JSON.stringify(page.coverage ?? null)}|`;
         }
     }
-    hash.update(`n${page.items.length}|`);
-    for (const item of page.items) {
-        updateHashArtifactMeta(hash, item);
+    const items = page.items;
+    acc += `n${items.length}`;
+    for (let i = 0; i < items.length; i += 1) {
+        acc += `;${formatArtifactMetaEntry(items[i]!)}`;
     }
-    return `"${hash.digest('hex')}"`;
+    return `"${createHash('sha256').update(acc).digest('hex')}"`;
 }
 
+/** Internal test hook for verifying artifact list ETag single-pass hashing & mutation invalidation. */
+export const computeArtifactListPageEtagForTest = computeArtifactListPageEtag;
+
 function computeArtifactReadEtag(artifact: Parameters<typeof projectArtifactHttpRead>[0]): string {
-    const hash = createHash('sha256');
-    hash.update(JSON.stringify([
-        artifact.id,
-        artifact.kind,
-        artifact.kindHint ?? null,
-        artifact.ownerAccountId,
-        artifact.ownerDisplayName ?? null,
-        artifact.access,
-        artifact.publicAudience,
-        artifact.sharedTeamIds ?? null,
-        artifact.encryptionMode,
-        artifact.headerVersion,
-        artifact.bodyVersion,
-        artifact.seq,
-        artifact.createdAt.getTime(),
-        artifact.updatedAt.getTime(),
-    ]));
-    hash.update('|');
-    updateHashBytes(hash, artifact.header);
-    updateHashBytes(hash, artifact.body);
-    updateHashBytes(hash, artifact.provenance);
-    updateHashBytes(hash, artifact.provenanceDataEncryptionKey);
-    updateHashBytes(hash, artifact.dataEncryptionKey);
-    return `"${hash.digest('hex')}"`;
+    const sharedTeams = artifact.sharedTeamIds === undefined ? '' : artifact.sharedTeamIds.join(',');
+    const acc = `ar1|${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}|${artifact.publicAudience}|${sharedTeams}|${artifact.encryptionMode}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}`;
+    return `"${createHash('sha256').update(acc).digest('hex')}"`;
 }
 
 function computeArtifactRevisionsEtag(

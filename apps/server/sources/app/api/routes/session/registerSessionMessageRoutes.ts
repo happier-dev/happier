@@ -2,7 +2,75 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectSessionTurnWaitingCompatibility, projectSessionTurnWaitingHttpResponse } from '@/app/clientCompatibility/sessionTurnWaitingCompatibility';
 import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
-import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
+import { makeHttpEntityTag, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
+
+/**
+ * Computes a deterministic structural strong ETag for ordinary transcript pages directly
+ * from authoritative row metadata and content fingerprints, avoiding full-body JSON.stringify
+ * and 42 KB SHA-256 on unconditional reads while returning 304 with zero serialization on hits.
+ * Returns null for projection/tool-output pages so the caller falls back to single-pass serialized ETag.
+ */
+export function computeSessionMessagePageStructuralEtag(
+    sessionId: string,
+    body: Readonly<{
+        messages: readonly Readonly<Record<string, unknown>>[];
+        hasMore: boolean;
+        nextBeforeSeq: number | null;
+        nextAfterSeq: number | null;
+        publicationBlocked?: boolean;
+        externalShareableSnapshot?: unknown;
+        activity?: unknown;
+    }>,
+): string | null {
+    if (body.externalShareableSnapshot !== undefined || body.activity !== undefined) {
+        return null;
+    }
+    const messages = body.messages;
+    const len = messages.length;
+    let acc = `sm1|${sessionId}|${body.hasMore ? 1 : 0}|${body.nextBeforeSeq ?? ''}|${body.nextAfterSeq ?? ''}|${body.publicationBlocked ? 1 : 0}|${len}`;
+    for (let i = 0; i < len; i += 1) {
+        const m = messages[i]!;
+        if (m.toolOutputPart !== undefined) return null;
+        acc += `|${String(m.id)}:${String(m.seq)}:${String(m.updatedAt)}:${String(m.createdAt)}:${m.localId == null ? '' : String(m.localId)}:${m.sidechainId == null ? '' : String(m.sidechainId)}:${m.messageRole == null ? '' : String(m.messageRole)}`;
+        if (m.sourceCreatedAt !== undefined) acc += `:sc${String(m.sourceCreatedAt)}`;
+        if (m.sourceUpdatedAt !== undefined) acc += `:su${String(m.sourceUpdatedAt)}`;
+        if (m.pendingOwnsTranscript === true) acc += ':p1';
+        if (m.externalShareableActor !== undefined) acc += `:ea${String(m.externalShareableActor)}`;
+        const toa = m.toolOutputAvailability as { status?: string; days?: number } | undefined;
+        if (toa !== undefined) {
+            acc += toa.status === 'expired' ? `:te${toa.days ?? ''}` : `:t${toa.status ?? ''}`;
+        }
+        const actor = m.accountActor as { id?: string; displayName?: string | null; username?: string | null; avatar?: unknown } | null | undefined;
+        if (actor != null) {
+            acc += `:a${actor.id ?? ''},${actor.displayName ?? ''},${actor.username ?? ''}`;
+            if (actor.avatar != null) acc += `,${JSON.stringify(actor.avatar)}`;
+        }
+        const ref = m.messageActionReference as { version?: number; token?: string; ref?: string } | undefined;
+        if (ref !== undefined) {
+            acc += `:mr${ref.version ?? ''}:${ref.token ?? ref.ref ?? ''}`;
+        }
+        if (m.reactions !== undefined) acc += `:rx${JSON.stringify(m.reactions)}`;
+        if (m.deliveryResolution !== undefined) acc += `:dr${JSON.stringify(m.deliveryResolution)}`;
+        if (m.followDeliveryProjection !== undefined) acc += `:fd${JSON.stringify(m.followDeliveryProjection)}`;
+        if (m.transcriptObservationProvenance !== undefined) acc += `:tp${JSON.stringify(m.transcriptObservationProvenance)}`;
+        if (m.surfaceItemReference !== undefined) acc += `:sr${JSON.stringify(m.surfaceItemReference)}`;
+        if (m.inputAdmissionReceipt !== undefined) acc += `:ir${JSON.stringify(m.inputAdmissionReceipt)}`;
+        const content = m.content as { t?: string; c?: string; v?: unknown } | undefined;
+        if (content && content.t === 'encrypted' && typeof content.c === 'string') {
+            const c = content.c;
+            const cLen = c.length;
+            if (cLen <= 64) {
+                acc += `:ce${cLen}:${c}`;
+            } else {
+                const mid = cLen >>> 1;
+                acc += `:ce${cLen}:${c.slice(0, 24)}:${c.slice(mid, mid + 16)}:${c.slice(cLen - 24)}`;
+            }
+        } else if (content !== undefined) {
+            acc += `:cp${JSON.stringify(content)}`;
+        }
+    }
+    return makeHttpEntityTag(acc);
+}
 import { z } from "zod/mini";
 import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionHistoricalTranscriptImportV3Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -530,15 +598,15 @@ export function registerSessionMessageRoutes(app: Fastify) {
     }, async (request, reply) => {
         const result = await readSessionMessagePage({ userId: request.userId, sessionId: request.params.sessionId, authentication: readSessionAccessAuthenticationFromRequest(request), query: request.query, previewRequest: request });
         if (result.status === 200) {
+            const structuralEtag = computeSessionMessagePageStructuralEtag(request.params.sessionId, result.body);
+            if (structuralEtag !== null) {
+                return sendJsonWithHttpEntityTag(request, reply, result.body, structuralEtag);
+            }
             const projectedForValidator = projectSessionTurnWaitingCompatibility(
                 result.body,
                 readAccountStoredContentCompatibilityForHttpRequest(request),
             );
-            const etag = makeHttpEntityTag(JSON.stringify(projectedForValidator));
-            reply.header('etag', etag);
-            if (matchesHttpIfNoneMatch(request.headers['if-none-match'], etag)) {
-                return reply.code(304).send(undefined);
-            }
+            return sendJsonWithHttpEntityTag(request, reply, projectedForValidator);
         }
         return reply.code(result.status).send(result.body);
     });

@@ -3,13 +3,13 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
-import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
+
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { warn } from '@/utils/logging/log';
 
-import { runHostedApiDeployment } from './hostedWorkerExecution';
+
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
 import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 
@@ -30,6 +30,7 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
     try {
+        const { runHostedApiDeployment } = await import('./hostedWorkerExecution');
         const run = await runHostedApiDeployment(job, AbortSignal.any([signal, deadline]), fetchProvider);
         deadline.throwIfAborted();
         if (!run.ok) {
@@ -48,9 +49,12 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
     const environmentRemoved = await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
         ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
     });
-    if (environmentRemoved && !(await finishHostedAnalyticsEnvironmentErasure(job.environmentId, process.env))) {
-        warn({ module: 'hostedAnalytics', environmentId: job.environmentId },
-            'Environment analytics erasure remains pending after hosted teardown');
+    if (environmentRemoved) {
+        const { finishHostedAnalyticsEnvironmentErasure } = await import('@/app/deployments/hostedAnalyticsService');
+        if (!(await finishHostedAnalyticsEnvironmentErasure(job.environmentId, process.env))) {
+            warn({ module: 'hostedAnalytics', environmentId: job.environmentId },
+                'Environment analytics erasure remains pending after hosted teardown');
+        }
     }
 }
 

@@ -1,0 +1,411 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import fastify from "fastify";
+import type { ZodTypeProvider } from "fastify-type-provider-zod";
+import { z } from "zod/mini";
+import { Counter, Histogram } from "prom-client";
+
+import {
+    makeHttpEntityTag,
+    matchesHttpIfNoneMatch,
+    sendJsonWithHttpEntityTag,
+} from "@/app/api/utils/httpEntityTag";
+import {
+    admitImmutableResponse,
+    enableSchemaValidation,
+    orderAsDeclared,
+    stringifyAsDeclared,
+} from "@/app/api/utils/enableSchemaValidation";
+import { enableMonitoring } from "@/app/api/utils/enableMonitoring";
+import {
+    bindFastCounterLabels,
+    bindFastHistogramLabels,
+    optimizeZeroLabelHistogram,
+    register,
+} from "@/app/monitoring/metrics/registry";
+import { createManagedPostgresClientForTest } from "@/storage/prismaDriverAdapters";
+
+const SERVER_SRC_ROOT = resolve(__dirname, "../..");
+
+describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
+    it("T1: sendJsonWithHttpEntityTag serializes at most once on 200, zero times on precomputed-etag 304, and preserves schema validation", async () => {
+        const schema = z.strictObject({
+            id: z.string(),
+            count: z.number(),
+            items: z.array(z.strictObject({ k: z.string(), v: z.number() })),
+        });
+        const app = fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+
+        let payload: unknown = {
+            items: [{ v: 1, k: "a" }, { v: 2, k: "b" }],
+            count: 2,
+            id: "doc-1",
+        };
+        app.get("/auto-etag", {
+            schema: { response: { 200: schema, 304: z.undefined() } },
+        }, async (request, reply) => {
+            return sendJsonWithHttpEntityTag(request, reply, payload);
+        });
+
+        app.get("/precomputed-etag", {
+            schema: { response: { 200: schema, 304: z.undefined() } },
+        }, async (request, reply) => {
+            return sendJsonWithHttpEntityTag(request, reply, payload, "\"fixed-etag-v1\"");
+        });
+
+        try {
+            await app.ready();
+
+            const warm = await app.inject("/auto-etag");
+            expect(warm.statusCode).toBe(200);
+            expect(warm.headers["content-type"]).toContain("application/json");
+            const etag = warm.headers.etag as string;
+            expect(etag).toMatch(/^"[0-9a-f]{64}"$/);
+            expect(warm.body).toBe(JSON.stringify({ id: "doc-1", count: 2, items: [{ k: "a", v: 1 }, { k: "b", v: 2 }] }));
+
+            const stringifySpy = vi.spyOn(JSON, "stringify");
+            try {
+                const res200 = await app.inject("/auto-etag");
+                expect(res200.statusCode).toBe(200);
+                expect(res200.headers.etag).toBe(etag);
+                expect(res200.body).toBe(warm.body);
+                expect(stringifySpy).toHaveBeenCalledTimes(0);
+            } finally {
+                stringifySpy.mockRestore();
+            }
+
+            for (const header of [etag, `W/${etag}`, `"other", ${etag}`, "*"]) {
+                const res304 = await app.inject({
+                    method: "GET",
+                    url: "/auto-etag",
+                    headers: { "if-none-match": header },
+                });
+                expect(res304.statusCode, header).toBe(304);
+                expect(res304.body).toBe("");
+                expect(res304.headers.etag).toBe(etag);
+            }
+
+            const pre304Spy = vi.spyOn(JSON, "stringify");
+            try {
+                const res304 = await app.inject({
+                    method: "GET",
+                    url: "/precomputed-etag",
+                    headers: { "if-none-match": "\"fixed-etag-v1\"" },
+                });
+                expect(res304.statusCode).toBe(304);
+                expect(res304.body).toBe("");
+                expect(pre304Spy).toHaveBeenCalledTimes(0);
+            } finally {
+                pre304Spy.mockRestore();
+            }
+
+            payload = { id: "doc-1", count: "not-a-number", items: [] };
+            const badRes = await app.inject("/auto-etag");
+            expect(badRes.statusCode).toBe(500);
+
+            const headers: Record<string, unknown> = {};
+            let sentStatus = 200;
+            let sentBody: unknown;
+            const mockReply = {
+                header(k: string, v: unknown) { headers[k] = v; return this; },
+                code(c: number) { sentStatus = c; return this; },
+                send(b: unknown) { sentBody = b; return this; },
+            };
+            const immutable = admitImmutableResponse(z.strictObject({ ok: z.literal(true) }), { ok: true });
+            sendJsonWithHttpEntityTag({ headers: {} }, mockReply as any, immutable);
+            expect(sentStatus).toBe(200);
+            expect(sentBody).toBe(immutable);
+            expect(headers.etag).toBe(makeHttpEntityTag("{\"ok\":true}"));
+            expect(matchesHttpIfNoneMatch(undefined, "\"abc\"")).toBe(false);
+            expect(matchesHttpIfNoneMatch("\"abc\"", "\"abc\"")).toBe(true);
+            expect(matchesHttpIfNoneMatch("W/\"abc\"", "\"abc\"")).toBe(true);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("T2: registerSessionMessageRoutes structural ETag avoids full-body JSON.stringify and invalidates on every message/reaction/actor mutation", { timeout: 60_000 }, async () => {
+        const mod = await import("@/app/api/routes/session/registerSessionMessageRoutes") as Record<string, unknown>;
+        const computeEtag = mod.computeSessionMessagePageStructuralEtag as
+            | ((sessionId: string, body: Record<string, unknown>) => string | null)
+            | undefined;
+        expect(typeof computeEtag).toBe("function");
+
+        const makeBasePage = () => ({
+            messages: [
+                {
+                    id: "m-2",
+                    seq: 2,
+                    content: { t: "encrypted", c: "A".repeat(24) + "M".repeat(600) + "Z".repeat(24) },
+                    localId: "loc-2",
+                    messageRole: "agent",
+                    createdAt: 1_700_000_002_000,
+                    updatedAt: 1_700_000_002_000,
+                    accountActor: null,
+                    messageActionReference: { version: 1, token: "tok-2" },
+                },
+                {
+                    id: "m-1",
+                    seq: 1,
+                    content: { t: "plain", v: { role: "user", text: "hello world" } },
+                    localId: "loc-1",
+                    messageRole: "user",
+                    createdAt: 1_700_000_001_000,
+                    updatedAt: 1_700_000_001_000,
+                    accountActor: { id: "acc-1", displayName: "Alice", username: "alice", avatar: null },
+                    messageActionReference: { version: 1, token: "tok-1" },
+                },
+            ],
+            hasMore: true,
+            nextBeforeSeq: 1,
+            nextAfterSeq: null,
+        });
+
+        const base = makeBasePage();
+        const baseEtag = computeEtag!("sess-1", base);
+        expect(baseEtag).toMatch(/^"[0-9a-f]{64}"$/);
+        expect(computeEtag!("sess-1", makeBasePage())).toBe(baseEtag);
+
+        // Encrypted-only page must do ZERO JSON.stringify calls
+        const encOnlyPage = {
+            messages: [makeBasePage().messages[0]],
+            hasMore: true,
+            nextBeforeSeq: 2,
+            nextAfterSeq: null,
+        };
+        const stringifySpy = vi.spyOn(JSON, "stringify");
+        try {
+            const encEtag = computeEtag!("sess-1", encOnlyPage);
+            expect(encEtag).toMatch(/^"[0-9a-f]{64}"$/);
+            expect(stringifySpy).toHaveBeenCalledTimes(0);
+        } finally {
+            stringifySpy.mockRestore();
+        }
+
+        const mutations: Array<[string, (p: any) => void]> = [
+            ["new message appended", (p) => { p.messages.unshift({ ...p.messages[0], id: "m-3", seq: 3 }); }],
+            ["message deleted", (p) => { p.messages.pop(); }],
+            ["encrypted ciphertext nonce/prefix changed (same ms, same len)", (p) => { p.messages[0].content.c = "B" + p.messages[0].content.c.slice(1); }],
+            ["encrypted ciphertext tag/suffix changed (same ms, same len)", (p) => { p.messages[0].content.c = p.messages[0].content.c.slice(0, -1) + "Y"; }],
+            ["encrypted ciphertext middle changed (same ms, same len)", (p) => { const c = p.messages[0].content.c; const mid = c.length >>> 1; p.messages[0].content.c = c.slice(0, mid) + "Q" + c.slice(mid + 1); }],
+            ["plain content mutated (same ms)", (p) => { p.messages[1].content.v.text = "hello world!"; }],
+            ["updatedAt changed", (p) => { p.messages[0].updatedAt += 1; }],
+            ["reaction added (same ms)", (p) => { p.messages[0].reactions = [{ emoji: "👍", count: 1, viewerReacted: true }]; }],
+            ["actor displayName edited (same ms)", (p) => { p.messages[1].accountActor.displayName = "Alice Cooper"; }],
+            ["toolOutputAvailability changed", (p) => { p.messages[0].toolOutputAvailability = { status: "available" }; }],
+            ["toolOutputAvailability expired", (p) => { p.messages[0].toolOutputAvailability = { status: "expired", days: 7 }; }],
+            ["hasMore changed", (p) => { p.hasMore = false; }],
+            ["nextBeforeSeq changed", (p) => { p.nextBeforeSeq = null; }],
+            ["pendingOwnsTranscript changed", (p) => { p.messages[1].pendingOwnsTranscript = true; }],
+        ];
+        for (const [label, mutate] of mutations) {
+            const mutated = makeBasePage();
+            mutate(mutated);
+            const nextEtag = computeEtag!("sess-1", mutated);
+            expect(nextEtag, `mutation must invalidate ETag: ${label}`).not.toBe(baseEtag);
+        }
+
+        expect(computeEtag!("sess-1", { ...makeBasePage(), externalShareableSnapshot: { turns: [] } })).toBeNull();
+        expect(computeEtag!("sess-1", { ...makeBasePage(), activity: { thinking: true } })).toBeNull();
+        const withToolPart = makeBasePage();
+        (withToolPart.messages[0] as any).toolOutputPart = { t: "plain", v: "ok" };
+        expect(computeEtag!("sess-1", withToolPart)).toBeNull();
+    });
+
+    it("T3: artifactsRoutes ETag avoids per-artifact JSON.stringify and invalidates on every artifact mutation", { timeout: 60_000 }, async () => {
+        const mod = await import("@/app/api/routes/artifacts/artifactsRoutes") as Record<string, unknown>;
+        const computeListEtag = mod.computeArtifactListPageEtagForTest as
+            | ((page: any, wrapped: boolean, includeCoverage: boolean) => string)
+            | undefined;
+        expect(typeof computeListEtag).toBe("function");
+
+        const makeItem = (i: number) => ({
+            id: `art-${i}`,
+            kind: "note",
+            kindHint: null,
+            ownerAccountId: "acc-1",
+            ownerDisplayName: "Alice",
+            access: "owner",
+            publicAudience: "none",
+            sharedTeamIds: undefined,
+            sharedWithTeamScope: undefined,
+            encryptionMode: "e2ee",
+            headerVersion: 1,
+            bodyVersion: 2,
+            seq: 10 + i,
+            createdAt: new Date(1_700_000_000_000),
+            updatedAt: new Date(1_700_000_001_000),
+            storedSizeBytes: 512,
+            header: new Uint8Array([1, 2, 3, 4, i]),
+            body: undefined,
+            provenance: null,
+            provenanceDataEncryptionKey: null,
+            dataEncryptionKey: new Uint8Array([9, 8, 7, i]),
+        });
+
+        const page = { items: [makeItem(1), makeItem(2)], hasUnclassified: false };
+        const stringifySpy = vi.spyOn(JSON, "stringify");
+        let baseEtag: string;
+        try {
+            baseEtag = computeListEtag!(page, false, false);
+            expect(baseEtag).toMatch(/^"[0-9a-f]{64}"$/);
+            expect(stringifySpy).toHaveBeenCalledTimes(0);
+        } finally {
+            stringifySpy.mockRestore();
+        }
+
+        const muts: Array<[string, (p: any) => void]> = [
+            ["headerVersion bumped", (p) => { p.items[0].headerVersion += 1; }],
+            ["bodyVersion bumped", (p) => { p.items[0].bodyVersion += 1; }],
+            ["seq bumped", (p) => { p.items[0].seq += 1; }],
+            ["updatedAt bumped", (p) => { p.items[0].updatedAt = new Date(1_700_000_002_000); }],
+            ["header bytes swapped (same ms/version)", (p) => { p.items[0].header = new Uint8Array([99, 2, 3, 4, 1]); }],
+            ["DEK bytes rotated (same ms/version)", (p) => { p.items[0].dataEncryptionKey = new Uint8Array([9, 8, 7, 99]); }],
+            ["storedSizeBytes changed", (p) => { p.items[0].storedSizeBytes = 1024; }],
+            ["kind changed", (p) => { p.items[0].kind = "doc"; }],
+            ["item added", (p) => { p.items.push(makeItem(3)); }],
+        ];
+        for (const [label, fn] of muts) {
+            const copy = { items: [makeItem(1), makeItem(2)], hasUnclassified: false };
+            fn(copy);
+            expect(computeListEtag!(copy, false, false), label).not.toBe(baseEtag);
+        }
+    });
+
+    it("T4: worker role startup & growth/deployment/monitor workers defer heavy job-only imports", () => {
+        const growthSrc = readFileSync(resolve(SERVER_SRC_ROOT, "app/workers/growthWorker.ts"), "utf8");
+        const deploySrc = readFileSync(resolve(SERVER_SRC_ROOT, "app/workers/deploymentWorker.ts"), "utf8");
+        const monitorSrc = readFileSync(resolve(SERVER_SRC_ROOT, "app/workers/homeMonitorWorker.ts"), "utf8");
+        const startSrc = readFileSync(resolve(SERVER_SRC_ROOT, "startServer.ts"), "utf8");
+
+        const hasRuntimeStaticImport = (src: string, specifier: string): boolean => {
+            const lines = src.split("\n");
+            for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith("import ")) continue;
+                if (trimmed.startsWith("import type ")) continue;
+                if (trimmed.includes(`'${specifier}'`) || trimmed.includes(`"${specifier}"`)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        for (const forbidden of [
+            "./hostedScheduledSocialExecution",
+            "@/app/dataViews/hostedDatabaseViewSource",
+            "@/app/dataViews/hostedAnalyticsViewSource",
+            "@/app/deployments/hostedAnalyticsService",
+            "./hostedWorkerExecution",
+            "@/app/growth/hostedGrowthMediaDelivery",
+        ]) {
+            expect(hasRuntimeStaticImport(growthSrc, forbidden), `growthWorker runtime static import ${forbidden}`).toBe(false);
+        }
+        expect(hasRuntimeStaticImport(deploySrc, "./hostedWorkerExecution")).toBe(false);
+        expect(hasRuntimeStaticImport(deploySrc, "@/app/deployments/hostedAnalyticsService")).toBe(false);
+        expect(hasRuntimeStaticImport(monitorSrc, "./hostedWorkerExecution")).toBe(false);
+        expect(startSrc).not.toContain("import('@/app/events/eventRouter')");
+        expect(startSrc).toContain("needsHumanPresencePublisher");
+    });
+
+    it("T5: enableMonitoring & registry preserve exact Prometheus counts/buckets under mixed hot & non-hot routes and resetMetrics()", async () => {
+        register.resetMetrics();
+        const buckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+        const c = new Counter({ name: "w86_test_counter", help: "t", labelNames: ["route"] as const, registers: [register] });
+        const h0 = optimizeZeroLabelHistogram(new Histogram({ name: "w86_test_h0", help: "t", buckets, registers: [register] }));
+        const h1 = new Histogram({ name: "w86_test_h1", help: "t", labelNames: ["route"] as const, registers: [register], buckets });
+        const bc = bindFastCounterLabels(c, { route: "/a" });
+        const bh = bindFastHistogramLabels(h1, { route: "/a" });
+
+        const samples = [-0.1, 0, 0.001, 0.005, 0.009, 0.01, 0.02, 0.025, 0.04, 0.05, 0.08, 0.1, 0.5, 2.5, 10, 15];
+        for (const s of samples) {
+            bc.inc();
+            h0.observe(s);
+            bh.observe(s);
+        }
+        expect(() => h0.observe(Number.NaN)).toThrow(TypeError);
+        expect(() => bh.observe(Number.POSITIVE_INFINITY)).toThrow(TypeError);
+
+        const json = await register.getMetricsAsJSON();
+        const m0 = json.find((m) => m.name === "w86_test_h0")!;
+        const m1 = json.find((m) => m.name === "w86_test_h1")!;
+        for (const le of buckets) {
+            const expected = samples.filter((v) => v <= le).length;
+            const v0 = m0.values.find((x) => "metricName" in x && x.metricName === "w86_test_h0_bucket" && x.labels.le === le)?.value;
+            const v1 = m1.values.find((x) => "metricName" in x && x.metricName === "w86_test_h1_bucket" && x.labels.le === le)?.value;
+            expect(v0, `h0 le=${le}`).toBe(expected);
+            expect(v1, `h1 le=${le}`).toBe(expected);
+        }
+
+        register.resetMetrics();
+        bc.inc(3);
+        h0.observe(0.02);
+        bh.observe(0.02);
+        const afterReset = await register.getMetricsAsJSON();
+        const mcAfter = afterReset.find((m) => m.name === "w86_test_counter")!;
+        expect(mcAfter.values[0]?.value).toBe(3);
+
+        const app = fastify();
+        enableMonitoring(app);
+        app.get("/v1/sessions/:sessionId/messages", async () => ({ ok: true }));
+        app.get("/w86-non-hot", async () => ({ ok: true }));
+        try {
+            await app.ready();
+            expect((await app.inject("/v1/sessions/s1/messages")).statusCode).toBe(200);
+            expect((await app.inject("/w86-non-hot")).statusCode).toBe(200);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("T6: orderAsDeclared + stringifyAsDeclared + ManagedPostgresClient.query preserve exact semantics", async () => {
+        const childSchema = z.object({ a: z.number(), b: z.number() });
+        const parentSchema = z.object({ id: z.string(), child: childSchema, tail: z.string() });
+        const src = { id: "p1", child: { b: 2, a: 1 }, tail: "end" };
+        const ordered = orderAsDeclared(parentSchema, src);
+        expect(ordered).not.toBe(src);
+        expect(Object.keys(ordered)).toEqual(["id", "child", "tail"]);
+        expect(Object.keys(ordered.child)).toEqual(["a", "b"]);
+        expect(stringifyAsDeclared(parentSchema, src)).toBe(JSON.stringify(ordered));
+
+        const looseSchema = z.looseObject({ b: z.number(), a: z.number() });
+        const withIdx = { b: 2, "0": "zero", a: 1 };
+        expect(stringifyAsDeclared(looseSchema, withIdx)).toBe(JSON.stringify(orderAsDeclared(looseSchema, withIdx)));
+
+        const defaultTypes = { getTypeParser: () => (v: string) => v };
+        class FakeResult {
+            _types: unknown;
+            fields: unknown[] = [];
+            _parsers: unknown[] | undefined;
+            addFields(f: unknown[]) { this.fields = f; }
+            _parseRowAsArray(r: unknown[]) { return r; }
+        }
+        class FakeQuery {
+            text: string;
+            _result = new FakeResult();
+            callback?: (err: unknown, res?: unknown) => void;
+            constructor(cfg: { text: string }) { this.text = cfg.text; }
+            submit() {}
+        }
+        class FakeClient {
+            _types = defaultTypes;
+            lastQuery: any;
+            query(q: any) {
+                this.lastQuery = q;
+                if (q.text === "FAIL") {
+                    q.callback?.(new Error("boom"));
+                } else {
+                    q.callback?.(null, { rows: [[1]], rowCount: 1 });
+                }
+            }
+        }
+        const Managed = createManagedPostgresClientForTest(FakeClient as any, FakeQuery as any, undefined, false, defaultTypes);
+        const client = new Managed() as any;
+        const okRes = await client.query({ text: "SELECT 1", rowMode: "array" });
+        expect(okRes).toEqual({ rows: [[1]], rowCount: 1 });
+        expect(client.lastQuery._result._types).toBe(defaultTypes);
+        await expect(client.query({ text: "FAIL", rowMode: "array" })).rejects.toThrow("boom");
+    });
+});

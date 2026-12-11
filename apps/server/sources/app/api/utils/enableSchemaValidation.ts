@@ -725,15 +725,16 @@ function orderObjectWithOrder(order: DeclaredOrder, source: Record<string, unkno
         const hasNestedChange = singleChangedKey !== undefined;
         if (!outOfOrder && !hasNestedChange) return source;
 
-        const ordered: Record<string, unknown> = {};
         if (!outOfOrder) {
-            for (const key in source) {
-                ordered[key] = values !== undefined
-                    ? (values.has(key) ? values.get(key) : source[key])
-                    : (key === singleChangedKey ? singleChangedValue : source[key]);
+            const ordered: Record<string, unknown> = { ...source };
+            if (values !== undefined) {
+                for (const [k, v] of values) ordered[k] = v;
+            } else {
+                ordered[singleChangedKey!] = singleChangedValue;
             }
             return ordered;
         }
+        const ordered: Record<string, unknown> = {};
         if (useBitmask) {
             if (hasNestedChange) {
                 while (m0 !== 0) {
@@ -1059,10 +1060,6 @@ function stringifyObjectWithOrder(order: DeclaredOrder, source: Record<string, u
     let cachedObjMap: Map<number, string | undefined> | undefined;
 
     for (const key in source) {
-        const c0 = key.charCodeAt(0);
-        if (c0 >= 0x30 && c0 <= 0x39 && isCanonicalArrayIndex(key)) {
-            return JSON.stringify(orderObjectWithOrder(order, source));
-        }
         let idx: number | undefined;
         if (!outOfOrder && expected < keyCount && key === keys[expected]) {
             idx = expected;
@@ -1071,6 +1068,10 @@ function stringifyObjectWithOrder(order: DeclaredOrder, source: Record<string, u
         } else {
             idx = keyIndices[key];
             if (idx === undefined) {
+                const c0 = key.charCodeAt(0);
+                if (c0 >= 0x30 && c0 <= 0x39 && isCanonicalArrayIndex(key)) {
+                    return JSON.stringify(orderObjectWithOrder(order, source));
+                }
                 seenPassthrough = true;
                 if (passthroughKeys === undefined) passthroughKeys = [key];
                 else passthroughKeys.push(key);
@@ -1156,47 +1157,52 @@ function stringifyObjectWithOrder(order: DeclaredOrder, source: Record<string, u
 
     let out = '{';
     let first = true;
-    const emitDeclared = (index: number): void => {
-        const key = keys[index]!;
-        let serialized: string | undefined;
-        if (cachedObjIdx !== -1 && (cachedObjMap !== undefined ? cachedObjMap.has(index) : cachedObjIdx === index)) {
-            serialized = cachedObjMap !== undefined ? cachedObjMap.get(index) : cachedObjJson;
-        } else {
-            const raw = source[key];
-            if (raw === undefined) return;
-            const nested = nestedByIndex !== null
-                && (!useBitmask || (index < 32 ? (nMask0 & (1 << index)) !== 0 : index < 64 ? (nMask1 & (1 << (index - 32))) !== 0 : (nMask2 & (1 << (index - 64))) !== 0))
-                ? nestedByIndex[index]
-                : undefined;
-            serialized = stringifyMemberValue(raw, nested, key, depth + 1);
-        }
-        if (serialized === undefined) return;
-        if (first) {
-            out += quotedKeyPrefixes[index]! + serialized;
-            first = false;
-        } else {
-            out += commaQuotedKeyPrefixes[index]! + serialized;
-        }
-    };
-
+    const hasCachedObj = cachedObjIdx !== -1;
     if (useBitmask) {
-        while (m0 !== 0) {
-            const low = m0 & -m0;
-            const index = 31 - Math.clz32(low);
-            m0 ^= low;
-            emitDeclared(index);
-        }
-        while (m1 !== 0) {
-            const low = m1 & -m1;
-            const index = 63 - Math.clz32(low);
-            m1 ^= low;
-            emitDeclared(index);
-        }
-        while (m2 !== 0) {
-            const low = m2 & -m2;
-            const index = 95 - Math.clz32(low);
-            m2 ^= low;
-            emitDeclared(index);
+        let word = 0;
+        let mask = m0;
+        while (true) {
+            if (mask === 0) {
+                if (word === 0) {
+                    word = 1;
+                    mask = m1;
+                    if (mask === 0) {
+                        word = 2;
+                        mask = m2;
+                        if (mask === 0) break;
+                    }
+                } else if (word === 1) {
+                    word = 2;
+                    mask = m2;
+                    if (mask === 0) break;
+                } else {
+                    break;
+                }
+            }
+            const low = mask & -mask;
+            mask ^= low;
+            const bitPos = 31 - Math.clz32(low);
+            const index = (word << 5) + bitPos;
+            let serialized: string | undefined;
+            if (hasCachedObj && (cachedObjMap !== undefined ? cachedObjMap.has(index) : cachedObjIdx === index)) {
+                serialized = cachedObjMap !== undefined ? cachedObjMap.get(index) : cachedObjJson;
+            } else {
+                const key = keys[index]!;
+                const raw = source[key];
+                if (raw === undefined) continue;
+                const nested = nestedByIndex !== null
+                    && ((word === 0 ? nMask0 : word === 1 ? nMask1 : nMask2) & low) !== 0
+                    ? nestedByIndex[index]
+                    : undefined;
+                serialized = stringifyMemberValue(raw, nested, key, depth + 1);
+            }
+            if (serialized === undefined) continue;
+            if (first) {
+                out += quotedKeyPrefixes[index]! + serialized;
+                first = false;
+            } else {
+                out += commaQuotedKeyPrefixes[index]! + serialized;
+            }
         }
     } else {
         let visitedDeclared = 0;
@@ -1208,7 +1214,20 @@ function stringifyObjectWithOrder(order: DeclaredOrder, source: Record<string, u
                 continue;
             }
             visitedDeclared++;
-            emitDeclared(index);
+            let serialized: string | undefined;
+            if (hasCachedObj && (cachedObjMap !== undefined ? cachedObjMap.has(index) : cachedObjIdx === index)) {
+                serialized = cachedObjMap !== undefined ? cachedObjMap.get(index) : cachedObjJson;
+            } else {
+                const nested = nestedByIndex !== null ? nestedByIndex[index] : undefined;
+                serialized = stringifyMemberValue(raw, nested, key, depth + 1);
+            }
+            if (serialized === undefined) continue;
+            if (first) {
+                out += quotedKeyPrefixes[index]! + serialized;
+                first = false;
+            } else {
+                out += commaQuotedKeyPrefixes[index]! + serialized;
+            }
         }
     }
     if (passthroughKeys !== undefined) {

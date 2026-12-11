@@ -288,7 +288,7 @@ type FastPgQueryInstance = {
     _canceledDueToError: boolean;
 };
 
-type FastArrayPgQueryFactory = (config: PgArrayQueryConfig, callback?: PgQueryCallback) => FastPgQueryInstance;
+type FastArrayPgQueryFactory = (config: PgArrayQueryConfig, callback?: PgQueryCallback, clientTypes?: PgTypesLike) => FastPgQueryInstance;
 
 const fastArrayPgQueryFactoryByCtor = new WeakMap<object, FastArrayPgQueryFactory | null>();
 
@@ -361,7 +361,7 @@ function buildFastArrayPgQueryFactory(
         const ResultCtor = FastArrayPgResult as unknown as new (types: PgTypesLike | undefined) => PgResultLike;
 
         const fastArrayQueryProto = Object.create(queryProto) as Record<string, unknown>;
-        function FastArrayPgQuery(this: FastPgQueryInstance, config: PgArrayQueryConfig, callback?: PgQueryCallback) {
+        function FastArrayPgQuery(this: FastPgQueryInstance, config: PgArrayQueryConfig, callback?: PgQueryCallback, clientTypes?: PgTypesLike) {
             this._events = undefined;
             this._eventsCount = 0;
             this._maxListeners = undefined;
@@ -376,16 +376,16 @@ function buildFastArrayPgQueryFactory(
             this.callback = callback;
             this.query_timeout = config.query_timeout;
             this._rowMode = "array";
-            const result = new ResultCtor(config.types);
+            const result = new ResultCtor(config.types ?? clientTypes);
             this._result = result;
             this._results = result;
             this._canceledDueToError = false;
         }
         FastArrayPgQuery.prototype = fastArrayQueryProto;
-        const FastQueryCtor = FastArrayPgQuery as unknown as new (config: PgArrayQueryConfig, callback?: PgQueryCallback) => FastPgQueryInstance;
+        const FastQueryCtor = FastArrayPgQuery as unknown as new (config: PgArrayQueryConfig, callback?: PgQueryCallback, clientTypes?: PgTypesLike) => FastPgQueryInstance;
 
-        const factory: FastArrayPgQueryFactory = (config: PgArrayQueryConfig, callback?: PgQueryCallback): FastPgQueryInstance =>
-            new FastQueryCtor(config, callback);
+        const factory: FastArrayPgQueryFactory = (config: PgArrayQueryConfig, callback?: PgQueryCallback, clientTypes?: PgTypesLike): FastPgQueryInstance =>
+            new FastQueryCtor(config, callback, clientTypes);
         fastArrayPgQueryFactoryByCtor.set(QueryCtor, factory);
         return factory;
     } catch {
@@ -444,23 +444,22 @@ function createManagedPostgresClient(
                 if (fastArrayQuery !== null && isFastArrayPgQueryConfig(config)) {
                     const resolvedCb = resolveFastArrayPgQueryCallback(values, callback);
                     if (resolvedCb !== null) {
+                        const clientTypes = (this as unknown as { _types?: PgTypesLike })._types;
                         if (resolvedCb !== undefined) {
-                            const query = fastArrayQuery(config, resolvedCb);
-                            if (query._result._types === undefined) {
-                                query._result._types = (this as unknown as { _types?: PgTypesLike })._types;
-                            }
+                            const query = fastArrayQuery(config, resolvedCb, clientTypes);
                             return (super.query as (q: unknown) => unknown)(query);
                         }
-                        const query = fastArrayQuery(config);
-                        if (query._result._types === undefined) {
-                            query._result._types = (this as unknown as { _types?: PgTypesLike })._types;
-                        }
+                        const query = fastArrayQuery(config, undefined, clientTypes);
                         return new Promise((resolve, reject) => {
-                            query.callback = (err, res) => (err ? reject(err) : resolve(res));
+                            query.callback = (err, res) => {
+                                if (err) {
+                                    if (typeof err === "object") Error.captureStackTrace(err);
+                                    reject(err);
+                                } else {
+                                    resolve(res);
+                                }
+                            };
                             (super.query as (q: unknown) => unknown)(query);
-                        }).catch((err: unknown) => {
-                            if (err && typeof err === "object") Error.captureStackTrace(err);
-                            throw err;
                         });
                     }
                 }
@@ -498,23 +497,22 @@ function createManagedPostgresClient(
             if (fastArrayQuery !== null && isFastArrayPgQueryConfig(config)) {
                 const resolvedCb = resolveFastArrayPgQueryCallback(values, callback);
                 if (resolvedCb !== null) {
+                    const clientTypes = (this as unknown as { _types?: PgTypesLike })._types;
                     if (resolvedCb !== undefined) {
-                        const query = fastArrayQuery(config, resolvedCb);
-                        if (query._result._types === undefined) {
-                            query._result._types = (this as unknown as { _types?: PgTypesLike })._types;
-                        }
+                        const query = fastArrayQuery(config, resolvedCb, clientTypes);
                         return (super.query as (q: unknown) => unknown)(query);
                     }
-                    const query = fastArrayQuery(config);
-                    if (query._result._types === undefined) {
-                        query._result._types = (this as unknown as { _types?: PgTypesLike })._types;
-                    }
+                    const query = fastArrayQuery(config, undefined, clientTypes);
                     return new Promise((resolve, reject) => {
-                        query.callback = (err, res) => (err ? reject(err) : resolve(res));
+                        query.callback = (err, res) => {
+                            if (err) {
+                                if (typeof err === "object") Error.captureStackTrace(err);
+                                reject(err);
+                            } else {
+                                resolve(res);
+                            }
+                        };
                         (super.query as (q: unknown) => unknown)(query);
-                    }).catch((err: unknown) => {
-                        if (err && typeof err === "object") Error.captureStackTrace(err);
-                        throw err;
                     });
                 }
             }
@@ -876,8 +874,8 @@ export function withStatementTiming(
                 queryRaw: (statement: SqlQuery): Promise<SqlResultSet> => runQueryRaw(adapter, statement),
                 executeRaw: (statement: SqlQuery): Promise<number> => runExecuteRaw(adapter, statement),
                 executeScript: (script: string) => adapter.executeScript(script),
-                startTransaction: async (...args: Parameters<SqlDriverAdapter["startTransaction"]>) =>
-                    timeTransaction(await adapter.startTransaction(...args)),
+                startTransaction: (isolationLevel) =>
+                    adapter.startTransaction(isolationLevel).then(timeTransaction),
                 ...(adapter.getConnectionInfo ? { getConnectionInfo: () => adapter.getConnectionInfo!() } : {}),
                 dispose: () => adapter.dispose(),
             };
