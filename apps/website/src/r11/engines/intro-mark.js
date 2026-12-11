@@ -5,9 +5,11 @@
 // in the app's mono. The box is placed whole at a device pixel, never resampled.
 // Every body cell is built by the field (intro-field.js markFeed): a cell is absent until its character lands, through
 // the kernel's per-cell look (`pose.cells` presence); the mark's own gathering glyphs leave from field particles.
+import { loadingMarkPassRhythm } from '@happier-dev/plugin-ui/presentation/spinnerStyles';
 import {
   createGlyphFrameSampler,
   createLoadingMarkScene,
+  loadingMarkApproachAt,
   loadingGatheringDigits,
   loadingGatheringFlight,
   loadingMarkDecodeS,
@@ -30,6 +32,12 @@ const COLS = BOX / CELL[0];
 const ROWS = BOX / CELL[1];
 const MARK_ORIGIN = { cx: HALF_BOX, cy: HALF_BOX, R: loadingMarkRadius };
 const clamp = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+// The mark comes closer as the field builds it (owner 12-11, FO-D44): its radius grows from 0.7 of its size to full
+// size as the last field character lands, through Brand's approach (the app's opening makes the same gesture).
+const APPROACH_FROM = { cx: HALF_BOX, cy: HALF_BOX, R: 0.7 * loadingMarkRadius };
+// One pass of the loader's light crosses the mark (owner 12-11): its crest at the mark's foot at 0.52 s on the mark's
+// clock, meeting the last landings; no other.
+const PASS_AT_S = 0.52;
 
 // Gathering flight schedules (offsetS, periodS) depend only on index, so precompute them once
 // instead of recomputing 44 full loadingGatheringFlight() calls on every animation frame.
@@ -37,6 +45,16 @@ const GATHER_SCHEDULE = Array.from({ length: loadingGatheringDigits }, (_, index
   const first = loadingGatheringFlight(index, 0);
   return { offsetS: first.offsetS, periodS: first.periodS };
 });
+
+/** The mark's origin in its box at `since` while it comes closer, arriving at `endS` (the last landing); then undefined. */
+function approachOrigin(since, endS) {
+  return endS > 0 && since < endS ? loadingMarkApproachAt(APPROACH_FROM, MARK_ORIGIN, since / endS) : undefined;
+}
+/** How large the mark stands at `since` (share of full size) while it comes closer, arriving at `endS`. */
+export function markApproachScale(since, endS) {
+  const origin = approachOrigin(since, endS);
+  return origin ? origin.R / loadingMarkRadius : 1;
+}
 
 export {
   loadingMarkRadius as MARK_R,
@@ -72,7 +90,7 @@ export function markCells() {
  */
 export function createIntroMark() {
   const atlases = new Map();
-  const scene = createLoadingMarkScene();
+  const scene = createLoadingMarkScene(loadingMarkPassRhythm, { passAtS: PASS_AT_S });
   const sample = createGlyphFrameSampler();
   const raster = createGlyphFrameRaster();
   const font = `"${RAMP_FONT}"`;
@@ -123,6 +141,7 @@ export function createIntroMark() {
   let lastWaits = null;
   let lastWaitsSize = -1;
   let maxWaitEnd = -1;
+  let lastLand = -1;
   const look = { since: 0, Rt: loadingMarkRadius };
 
   function syncWaits(waits) {
@@ -130,6 +149,7 @@ export function createIntroMark() {
       lastWaits = null;
       lastWaitsSize = 0;
       maxWaitEnd = -1;
+      lastLand = -1;
       return;
     }
     if (waits === lastWaits && waits.size === lastWaitsSize) return;
@@ -142,6 +162,7 @@ export function createIntroMark() {
       if (land > maxLand) maxLand = land;
     }
     maxWaitEnd = maxLand + 0.1;
+    lastLand = maxLand;
   }
 
   // A waiting cell: absent until its character lands, then in over 0.1 s (the kernel's per-cell look, presence).
@@ -168,18 +189,21 @@ export function createIntroMark() {
     }
     syncWaits(o.waits);
     const needsPose = maxWaitEnd >= 0 && o.since < maxWaitEnd;
+    const origin = approachOrigin(o.since, lastLand);
     if (needsPose) {
       look.since = o.since;
-      look.Rt = loadingMarkRadiusAt(MARK_ORIGIN, o.since);
+      look.Rt = loadingMarkRadiusAt(origin ?? MARK_ORIGIN, o.since);
     }
     const theme = o.theme === 'light' ? 'light' : 'dark';
+    // Ready at the mark's first frame: the loader's own passes never start, only the one at PASS_AT_S.
     const layers = scene(
       o.since,
-      undefined,
+      origin,
       1,
       0,
       loadingMarkGreyTone(theme),
       needsPose ? pose : undefined,
+      0,
     );
     if (o.gatherFrom) {
       for (let li = 0; li < layers.length; li++) {

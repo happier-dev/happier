@@ -446,7 +446,7 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
   function joinMark(S) {
     const K = S.lock, loaded = loadedMark; if (K.mark || !loaded) return;
     const cy = K.markCy(K.lift), box = { x: Math.round(S.VW / 2 - MARK_BOX / 2), y: Math.round(cy - MARK_BOX / 2) };
-    K.feed = markFeed({ cells: loaded.m.markCells(), box, mark: { cx: S.VW / 2, cy, R: MARK_R }, W: S.VW, H: S.VH, gather: (i, c) => loaded.m.loadingGatheringFlight(i, c), gatherCount: loaded.m.loadingGatheringDigits });
+    K.feed = markFeed({ cells: loaded.m.markCells(), box, mark: { cx: S.VW / 2, cy, R: MARK_R }, W: S.VW, H: S.VH, gather: (i, c) => loaded.m.loadingGatheringFlight(i, c), gatherCount: loaded.m.loadingGatheringDigits, approach: loaded.m.markApproachScale });
     K.mark = loaded.stage;
   }
   // The lock-up's frame (site clock tt; the mark's clock runs MARK_LEAD ahead): the line's lift, then the field and the mark.

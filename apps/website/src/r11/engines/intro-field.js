@@ -131,16 +131,24 @@ export const remnantCount = (W, H) => {
  * kernel's start ring. cells: the mark's body cells in its 320 px box ({ i, j, x, y, frontS }); box: that box's top-left
  * in the viewport; mark: { cx, cy, R }; gather(index, cycle): the kernel's gathering flight.
  */
-export function markFeed({ cells, box, mark, W, H, gather, gatherCount }) {
+export function markFeed({ cells, box, mark, W, H, gather, gatherCount, approach }) {
   const flights = [],
     waits = new Map();
   let maxFlightEnd = -Infinity;
+  const landOf = (k) => cells[k].frontS + 0.04 + 0.1 * h(k, 55);
+  let lastLand = -Infinity;
+  for (let k = 0; k < cells.length; k++) lastLand = Math.max(lastLand, landOf(k));
   cells.forEach((c, k) => {
-    const land = c.frontS + 0.04 + 0.1 * h(k, 55);
+    const land = landOf(k);
     const D = 0.45 + 0.3 * h(k, 52);
-    const tx = box.x + c.x,
-      ty = box.y + c.y;
-    const th = Math.atan2(ty - mark.cy, tx - mark.cx) + (h(k, 54) - 0.5) * 1.0,
+    const fullX = box.x + c.x,
+      fullY = box.y + c.y;
+    // approach(since, endS): how large the mark stands as it comes closer (intro-mark.js). The character lands on the box
+    // cell where the growing mark holds its point at its landing.
+    const k0 = approach ? approach(land, lastLand) : 1;
+    const tx = k0 === 1 ? fullX : box.x + (Math.floor((mark.cx + (fullX - mark.cx) * k0 - box.x) / CELL[0]) + 0.5) * CELL[0],
+      ty = k0 === 1 ? fullY : box.y + (Math.floor((mark.cy + (fullY - mark.cy) * k0 - box.y) / CELL[1]) + 0.5) * CELL[1];
+    const th = Math.atan2(fullY - mark.cy, fullX - mark.cx) + (h(k, 54) - 0.5) * 1.0,
       dist = mark.R * (1.7 + 2.0 * h(k, 53));
     const lx = Math.min(W - 12, Math.max(12, mark.cx + Math.cos(th) * dist)),
       ly = Math.min(H - 12, Math.max(12, mark.cy + Math.sin(th) * dist));

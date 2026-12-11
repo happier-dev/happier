@@ -60,6 +60,41 @@ describe('intro field', () => {
     expect(share(373, 390)).toBe(67);
   });
 
+  it('lands each character where the approaching mark holds its point, the mark full size at the last landing', async () => {
+    const F = await load();
+    const M = (await import('./intro-mark.js')) as unknown as {
+      markCells: () => Array<{ i: number; j: number; x: number; y: number; frontS: number }>;
+      markApproachScale: (since: number, endS: number) => number;
+    };
+    // The mark comes closer from 0.7 of its size, decelerating, and stands full size from the last landing on.
+    expect(M.markApproachScale(0, 0.6)).toBeCloseTo(0.7, 9);
+    expect(M.markApproachScale(0.3, 0.6)).toBeCloseTo(0.7 + 0.3 * 0.75, 9);
+    expect(M.markApproachScale(0.6, 0.6)).toBe(1);
+    expect(M.markApproachScale(1.5, 0.6)).toBe(1);
+    const cells = M.markCells();
+    const box = { x: 560, y: 100 }, mark = { cx: 720, cy: 260, R: 77 };
+    const gather = (index: number, cycle: number) => ({ from: { x: 160 + index, y: 40 + cycle }, emitS: index * 0.1 + cycle * 3 });
+    const base = { cells, box, mark, W: 1440, H: 900, gather, gatherCount: 22 };
+    const full = F.markFeed(base).flights as Array<{ tx: number; ty: number; land: number }>;
+    const near = F.markFeed({ ...base, approach: M.markApproachScale }).flights as Array<{ tx: number; ty: number; land: number }>;
+    const last = Math.max(...near.map(f => f.land));
+    let closer = 0;
+    near.forEach((f, k) => {
+      // On a cell of the mark's box grid.
+      expect((f.tx - box.x - 4) % 8).toBe(0);
+      expect((f.ty - box.y - 8) % 16).toBe(0);
+      // Within half a cell of where the mark, grown to its size at this landing, holds the cell's point.
+      const k0 = M.markApproachScale(f.land, last);
+      expect(Math.abs(f.tx - (mark.cx + (full[k].tx - mark.cx) * k0))).toBeLessThanOrEqual(4);
+      expect(Math.abs(f.ty - (mark.cy + (full[k].ty - mark.cy) * k0))).toBeLessThanOrEqual(8);
+      const d = Math.hypot(f.tx - mark.cx, f.ty - mark.cy), D = Math.hypot(full[k].tx - mark.cx, full[k].ty - mark.cy);
+      if (d < D - 4) closer++;
+      if (f.land === last) expect([f.tx, f.ty]).toEqual([full[k].tx, full[k].ty]);
+    });
+    // Most characters land late, when the mark is nearly full size; the early ones land visibly closer.
+    expect(closer).toBeGreaterThan(0);
+  });
+
   it('feeds every body cell and starts every gathering glyph from the field', async () => {
     const F = await load();
     const cells = Array.from({ length: 162 }, (_, k) => ({

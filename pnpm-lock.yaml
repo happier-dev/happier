@@ -2302,6 +2302,9 @@ importers:
       '@happier-dev/brand':
         specifier: 0.0.0
         version: link:../../packages/brand
+      '@happier-dev/plugin-ui':
+        specifier: 0.0.0
+        version: link:../../packages/plugin-ui
       '@happier-dev/protocol':
         specifier: 0.0.0
         version: link:../../packages/protocol
