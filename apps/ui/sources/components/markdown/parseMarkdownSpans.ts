@@ -5,9 +5,9 @@ import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandlin
 const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
 // The delimiter is group 3 after the link's two groups. Consume complete backtick
 // runs and leave unmatched runs to the legacy single-backtick syntax.
-const multiBacktickCode = /(`{2,})(?!`)((?:[^`]+`+(?!`))*?[^`]+)\3(?!`)/;
+const multiBacktickCode = '(`{2,})(?!`)((?:[^`]+`+(?!`))*?[^`]+)\\3(?!`)';
 const singleBacktickCode = /`*`([^`]+)`/;
-const codeSyntax = `${multiBacktickCode.source}|${singleBacktickCode.source}|${/`+/.source}`;
+const codeSyntax = `${multiBacktickCode}|${singleBacktickCode.source}|${/`+/.source}`;
 const emphasisTokens = [
     [String.raw`\*\*`, /.+?/],
     [String.raw`\*`, /[^\s*](?:[^*]*[^\s*])?/],
