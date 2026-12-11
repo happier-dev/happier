@@ -550,7 +550,7 @@ it('admits build placement from current private content without publishing repla
     const [patchRequest] = patches[0]!;
     expect(patchRequest.data).toMatchObject(placement);
     expect(patchRequest.data).not.toHaveProperty('authoredInputDigest');
-    expect(computeDeploymentEnvironmentUpdateInputDigestV1(patchRequest.data))
+    expect(computeDeploymentEnvironmentUpdateInputDigestV1(readHomeRequestBody(patchRequest.data)))
         .toBe(computeDeploymentEnvironmentUpdateInputDigestV1(placement));
     expect(issuedMutations, 'metadata preparation cannot claim mutation custody').toBe(1);
     // Supplying new private content alongside the placement edit still needs
