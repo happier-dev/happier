@@ -39,7 +39,8 @@ type MachineReply = Readonly<{
   id: string;
   activeAt: number;
   shared?: boolean;
-  status: GithubStarStatusResultV1;
+  /** A function answers when the test lets it, for a lookup still in flight. */
+  status: GithubStarStatusResultV1 | (() => Promise<GithubStarStatusResultV1>);
   star?: GithubStarResultV1;
 }>;
 
@@ -88,9 +89,8 @@ async function renderRow(accountId: string, machines: readonly MachineReply[]) {
         const machine = machines.find(
           (entry) => entry.id === target.machineId,
         )!;
-        return actionId === GITHUB_STAR_STATUS_ACTION_ID_V1
-          ? machine.status
-          : (machine.star ?? { status: 'unknown' });
+        if (actionId === GITHUB_STAR_ACTION_ID_V1) return machine.star ?? { status: 'unknown' };
+        return typeof machine.status === 'function' ? machine.status() : machine.status;
       },
     });
   }
@@ -132,8 +132,15 @@ it('stars from the most recently active owned Machine that answers, as the accou
     },
   ]);
 
+  // The first press only finds the account a star would be public under, and names it.
   await press(screen);
+  await vi.waitFor(
+    () => expect(texts(screen)).toContain(t('supporterAsk.starringAs', { login: 'ada' })),
+    { timeout: 30_000 },
+  );
+  expect(calls.map(({ actionId }) => actionId)).not.toContain(GITHUB_STAR_ACTION_ID_V1);
 
+  await press(screen);
   await vi.waitFor(
     () =>
       expect(texts(screen)).toContain(t('supporterAsk.starredOnGitHub')),
@@ -163,6 +170,11 @@ it('names the new account when the Machine changed accounts, and stars as it onl
     },
   ]);
 
+  await press(screen);
+  await vi.waitFor(
+    () => expect(texts(screen)).toContain(t('supporterAsk.starringAs', { login: 'ada' })),
+    { timeout: 30_000 },
+  );
   await press(screen);
   await vi.waitFor(
     () =>
@@ -218,4 +230,22 @@ it('opens GitHub when no owned Machine answers', async () => {
     { timeout: 30_000 },
   );
   expect(calls.map(({ machineId }) => machineId)).toEqual(['owned']);
+});
+
+it('does not open GitHub for a lookup that settles after the person left the row', async () => {
+  let answer!: (status: GithubStarStatusResultV1) => void;
+  const pending = new Promise<GithubStarStatusResultV1>((resolve) => { answer = resolve; });
+  const { screen, calls } = await renderRow('star-row-left', [
+    { id: 'owned', activeAt: 5_000, status: () => pending },
+  ]);
+
+  await press(screen);
+  await vi.waitFor(() => expect(calls).toHaveLength(1), { timeout: 30_000 });
+  await screen.unmount();
+  await act(async () => {
+    answer({ status: 'web' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+
+  expect(openBrowser).not.toHaveBeenCalled();
 });

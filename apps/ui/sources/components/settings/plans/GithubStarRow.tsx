@@ -22,8 +22,9 @@ type Account = Omit<
 >;
 type RowState =
   | Readonly<{ kind: 'ready' }>
-  | Readonly<{ kind: 'pending' }>
-  /** The Machine's GitHub account changed under the press: the row names the new one and stars as it on the next press. */
+  /** `starring` once the star itself is on its way, rather than the account lookup. */
+  | Readonly<{ kind: 'pending'; starring: boolean }>
+  /** The row names the GitHub account the Machine reported (first, or after it changed) and stars as it on the next press. */
   | Readonly<{
       kind: 'confirm';
       lifetime: ActiveServerAccountScopeLifetime;
@@ -46,9 +47,9 @@ function accountLine(account: Account) {
 }
 
 /**
- * The permanent "Star Happier on GitHub" row (plan 05): the press stars through the Home's most
- * recently active owned Machine that answers, as the GitHub account that Machine reported, and opens
- * GitHub when none does. A star also closes the ask card for good.
+ * The permanent "Star Happier on GitHub" row (plan 05). The first press asks the Home's most recently
+ * active owned Machine that answers which GitHub account it would star as and names it; the next press
+ * stars as that account. GitHub opens when no Machine answers. A star also closes the ask card for good.
  */
 export function GithubStarRow() {
   const [state, setState] = React.useState<RowState>(READY);
@@ -101,7 +102,7 @@ export function GithubStarRow() {
       await openExternalUrl(HAPPIER_GITHUB_URL);
       return;
     }
-    setState({ kind: 'pending' });
+    setState({ kind: 'pending', starring: state.kind === 'confirm' });
     try {
       if (state.kind === 'confirm') {
         await star(lifetime, state.machineId, state.account);
@@ -111,12 +112,14 @@ export function GithubStarRow() {
       if (!found) {
         // A browser may block an open once the press is no longer recent; the row then offers it as its own press.
         settle({ kind: 'web' });
-        await openExternalUrl(HAPPIER_GITHUB_URL);
+        // Only while the person is still on this row, in the Account they pressed it from.
+        if (mounted.current && lifetime.isCurrent()) await openExternalUrl(HAPPIER_GITHUB_URL);
       } else if (found.answer.status === 'starred') {
         settle({ kind: 'starred' });
         void closeSupporterAsk(lifetime, 'star');
       } else {
-        await star(lifetime, found.machineId, found.answer);
+        // A star is public under this GitHub account: name it, and star only on the next press.
+        settle({ kind: 'confirm', lifetime, machineId: found.machineId, account: { login: found.answer.login, source: found.answer.source } });
       }
     } catch {
       settle({ kind: 'web' });
@@ -126,7 +129,7 @@ export function GithubStarRow() {
   const subtitle =
     state.kind === 'starred'
       ? t('supporterAsk.starredOnGitHub')
-      : state.kind === 'pending'
+      : state.kind === 'pending' && state.starring
         ? t('supporterAsk.starring')
         : state.kind === 'confirm'
           ? accountLine(state.account)
