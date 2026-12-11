@@ -120,6 +120,11 @@ function UsageDayInAgentsDrawn(props: UsageDayInAgentsProps & Readonly<{ model: 
 
 type DayDrawProps = UsageDayInAgentsProps & Readonly<{ model: UsageDayModel; width: number; lanes: UsageDayModel['lanes']; name: (id: string | null) => string }>;
 
+function concurrencyDatum(props: DayDrawProps, count: number, hour: number): ChartPlotHit['datum'] {
+  return { keyboard: false, label: `${props.labels.atOnce} · ${props.labels.clock(hour)}`,
+    value: formatHappierDataValue(count), color: props.paint.accent };
+}
+
 function workingSpans(span: UsageDayModel['lanes'][number]['spans'][number]) {
   const ranges: (readonly [number, number])[] = [];
   let cursor = span.fromHour;
@@ -199,8 +204,7 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
     <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined} hitAt={(pxAt, pyAt) => {
       const peakBounds = { x: px - 4, y: py - 4, width: 8, height: 8 };
       if (model.peak.count > 0 && chartBoundsContain(peakBounds, pxAt, pyAt)) {
-        return { key: 'peak', bounds: peakBounds, datum: { keyboard: false, label: `${props.label} · ${props.labels.atOnce}`,
-          value: formatHappierDataValue(model.peak.count), subtitle: props.labels.peak(model.peak.count, model.peak.atHour), color: props.paint.accent } };
+        return { key: 'peak', bounds: peakBounds, datum: concurrencyDatum(props, model.peak.count, model.peak.atHour) };
       }
       const index = Math.floor((pyAt - firstLaneY + nameRow) / lanePitch);
       const lane = props.lanes[index];
@@ -233,8 +237,7 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
       const count = model.atOnce[bin];
       if (count === undefined || pyAt < top || pyAt >= top + curveHeight) return undefined;
       return { key: `count-${bin}`, bounds: { x: x(bin / bins * 24), y: top, width: plot / bins, height: curveHeight },
-        datum: { keyboard: false, label: `${props.label} · ${props.labels.atOnce} · ${props.labels.clock((bin + 0.5) / bins * 24)}`,
-          value: formatHappierDataValue(count), color: props.paint.accent } };
+        datum: concurrencyDatum(props, count, (bin + 0.5) / bins * 24) };
     }} />
   </ChartDrawing>;
 }
@@ -276,13 +279,11 @@ function DayDial(props: DayDrawProps) {
     }
     return inside;
   };
-  const countDatum = (index: number) => ({ keyboard: false,
-    label: `${props.label} · ${props.labels.atOnce} · ${props.labels.clock(((index + 0.5) / bins) * 24)}`,
-    value: formatHappierDataValue(model.atOnce[index]!), color: props.paint.accent });
+  const countDatum = (index: number) => concurrencyDatum(props, model.atOnce[index]!, (index + 0.5) / bins * 24);
   const dialHit = (pointerX: number, pointerY: number): ChartPlotHit | undefined => {
     const peakBounds = { x: offset + peakAt[0] - 4, y: peakAt[1] - 4, width: 8, height: 8 };
     if (model.peak.count > 0 && chartBoundsContain(peakBounds, pointerX, pointerY)) return { key: 'peak', bounds: peakBounds,
-      datum: { keyboard: false, placement: 'top', label: `${props.label} · ${props.labels.atOnce}`, value: formatHappierDataValue(model.peak.count), subtitle: peakLine, color: props.paint.accent } };
+      datum: { ...concurrencyDatum(props, model.peak.count, model.peak.atHour), placement: 'top' } };
     const localX = pointerX - offset, localY = pointerY;
     const distance = Math.hypot(localX - center, localY - center);
     const hour = hourAt(pointerX, pointerY);

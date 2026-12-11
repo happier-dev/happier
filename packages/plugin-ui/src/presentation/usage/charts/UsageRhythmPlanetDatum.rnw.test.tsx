@@ -44,10 +44,10 @@ function pointAt(container: HTMLElement, x: number, y: number) {
 
 function datums(children: ReactNode) {
   const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual) => <button tabIndex={datum.keyboard === false ? -1 : 0} aria-hidden={datum.keyboard === false || undefined} data-datum-label={datum.label} data-datum-value={datum.value} data-datum-subtitle={datum.subtitle}>{visual}</button>}>{children}</ChartInteractionProvider>);
-  return { ...mount, values: () => {
+  return { ...mount, values: (additionalLabel = base.label) => {
     const entries = [...mount.container.querySelectorAll<HTMLButtonElement>('button[data-datum-value]')].map(node => ({ label: node.dataset.datumLabel, value: node.dataset.datumValue, subtitle: node.dataset.datumSubtitle }));
     expect(entries.length).toBeGreaterThan(0);
-    expect(entries.every(entry => entry.label === base.label || entry.label?.startsWith(`${base.label} · `))).toBe(true);
+    expect(entries.every(entry => entry.label === base.label || entry.label === additionalLabel || entry.label?.startsWith(`${base.label} · `))).toBe(true);
     const marks = [...mount.container.querySelectorAll<HTMLElement>('[data-datum-value]')].filter(mark => !mark.closest('a'));
     expect(marks.every(mark => mark.tabIndex === -1 && mark.getAttribute('aria-hidden') === 'true')).toBe(true);
     const toggles = mount.container.querySelectorAll('[aria-expanded="false"]');
@@ -64,12 +64,18 @@ describe('Rhythm and planet chart datum targets', () => {
       expect(mount.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
       expect(mount.container.querySelectorAll('button[data-datum-value]')).toHaveLength(0);
       const points = style === 'dial' ? [[281, 130], [350, 26.4], [416, 50.3], [428, 61.5]]
-        : [[350, 45], [430, 87], [108, 87], [119, 87]];
+        : [[316, 39], [430, 87], [108, 87], [119, 87]];
+      const peakLabel = 'At once · 18:00';
       const entries = points.flatMap(([x, y]) => {
         pointAt(mount.container, x!, y!);
-        return mount.values();
+        return mount.values(peakLabel);
       });
-      expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({ value: '3' }), expect.objectContaining({ label: 'Activity · Codex', value: '1 s', subtitle: 'Agent time' }), expect.objectContaining({ value: '2–4' }), expect.objectContaining({ value: '3–3.5' })]));
+      expect(entries).toEqual(expect.arrayContaining([
+        { label: peakLabel, value: '3', subtitle: undefined },
+        expect.objectContaining({ label: 'Activity · Codex', value: '1 s', subtitle: 'Agent time' }),
+        expect.objectContaining({ value: '2–4' }),
+        expect.objectContaining({ value: '3–3.5' }),
+      ]));
       expect(mount.container.querySelector('svg button')).toBeNull();
       act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
       const table = mount.container.querySelector('[role="table"]')!;
