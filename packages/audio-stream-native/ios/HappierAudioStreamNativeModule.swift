@@ -61,6 +61,7 @@ private final class AudioStreamSession {
   /// this same graph provably safe.
   private var builtInputFormat: AVAudioFormat?
   private var accumulated = Data()
+  private var accumulatedOffset = 0
   private var playbackFormat: AVAudioFormat?
   private var playbackGeneration: Int?
   private var playbackChannels = 0
@@ -157,6 +158,14 @@ private final class AudioStreamSession {
       256,
       Int(hardwareInputFormat.sampleRate * Double(frameMs) / 1000.0)
     )
+    let initialOutputCapacity = max(
+      1,
+      Int(ceil(Double(hardwareFramesPerBuffer) * canonicalCaptureFormat.sampleRate / hardwareInputFormat.sampleRate)) + 32
+    )
+    var captureConvertedBuffer = AVAudioPCMBuffer(
+      pcmFormat: canonicalCaptureFormat,
+      frameCapacity: AVAudioFrameCount(initialOutputCapacity)
+    )
     input.installTap(
       onBus: 0,
       bufferSize: AVAudioFrameCount(hardwareFramesPerBuffer),
@@ -167,10 +176,18 @@ private final class AudioStreamSession {
         1,
         Int(ceil(Double(buffer.frameLength) * canonicalCaptureFormat.sampleRate / hardwareInputFormat.sampleRate)) + 32
       )
-      guard let converted = AVAudioPCMBuffer(
-        pcmFormat: canonicalCaptureFormat,
-        frameCapacity: AVAudioFrameCount(outputCapacity)
-      ) else { return }
+      let converted: AVAudioPCMBuffer
+      if let existing = captureConvertedBuffer, Int(existing.frameCapacity) >= outputCapacity {
+        existing.frameLength = 0
+        converted = existing
+      } else {
+        guard let created = AVAudioPCMBuffer(
+          pcmFormat: canonicalCaptureFormat,
+          frameCapacity: AVAudioFrameCount(outputCapacity)
+        ) else { return }
+        captureConvertedBuffer = created
+        converted = created
+      }
       var suppliedInput = false
       var conversionError: NSError?
       let status = captureConverter.convert(to: converted, error: &conversionError) { _, inputStatus in
@@ -202,16 +219,25 @@ private final class AudioStreamSession {
       let bytes = Data(bytes: mData, count: byteSize)
       self.queue.async {
         self.accumulated.append(bytes)
-
-        while self.accumulated.count >= self.frameBytes {
-          let chunk = self.accumulated.prefix(self.frameBytes)
-          self.accumulated.removeFirst(self.frameBytes)
+        let compactThreshold = max(self.frameBytes * 8, 8192)
+        while self.accumulated.count - self.accumulatedOffset >= self.frameBytes {
+          let start = self.accumulated.startIndex + self.accumulatedOffset
+          let end = start + self.frameBytes
+          let encoded = self.accumulated[start..<end].base64EncodedString()
+          self.accumulatedOffset += self.frameBytes
           self.emitFrame([
             "streamId": self.streamId,
-            "pcm16leBase64": Data(chunk).base64EncodedString(),
+            "pcm16leBase64": encoded,
             "sampleRate": Int(self.sampleRate),
             "channels": self.channels,
           ])
+        }
+        if self.accumulatedOffset == self.accumulated.count {
+          self.accumulated.removeAll(keepingCapacity: true)
+          self.accumulatedOffset = 0
+        } else if self.accumulatedOffset >= compactThreshold {
+          self.accumulated.removeFirst(self.accumulatedOffset)
+          self.accumulatedOffset = 0
         }
       }
     }
@@ -234,6 +260,7 @@ private final class AudioStreamSession {
       engine.detach(player)
       engine.stop()
       self.accumulated.removeAll(keepingCapacity: false)
+      self.accumulatedOffset = 0
       throw error
     }
     return aecActive
@@ -264,6 +291,7 @@ private final class AudioStreamSession {
     self.builtInputFormat = nil
     self.captureConversionFailed = false
     self.accumulated.removeAll(keepingCapacity: false)
+    self.accumulatedOffset = 0
   }
 
   /// AVAudioEngine stops itself when its I/O configuration changes, and the

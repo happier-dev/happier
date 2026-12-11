@@ -110,12 +110,16 @@ enum ActivityPreparedContext {
   static func write(_ serialized: String, root: URL) throws -> Bool {
     guard let data = serialized.data(using: .utf8), let incoming = parse(data), incoming.count == 1,
           let prepared = incoming.first else { return false }
-    var homes = load(root: root) ?? []
+    let destination = root.appendingPathComponent(fileName)
+    let existingData = try? Data(contentsOf: destination, options: [.mappedIfSafe])
+    var homes = existingData.flatMap(parse) ?? []
     homes.removeAll { $0.serverId == prepared.serverId && $0.accountId == prepared.accountId }
     homes.append(prepared)
     homes.sort { ($0.serverId, $0.accountId) < ($1.serverId, $1.accountId) }
+    let encoded = try encodeHomes(homes)
+    if existingData == encoded { return true }
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    try save(homes, to: root.appendingPathComponent(fileName))
+    try saveEncoded(encoded, to: destination)
     return true
   }
 
@@ -125,17 +129,19 @@ enum ActivityPreparedContext {
       if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
       return true
     }
+    let beforeCount = homes.count
     homes.removeAll { home in
       guard home.serverId == serverId else { return false }
       if let accountId, home.accountId != accountId { return false }
       if let registrationId, home.registrationId != registrationId { return false }
       return true
     }
+    if homes.count == beforeCount { return true }
     if homes.isEmpty {
       if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
       return true
     }
-    try save(homes, to: destination)
+    try saveEncoded(try encodeHomes(homes), to: destination)
     return true
   }
 
@@ -144,8 +150,11 @@ enum ActivityPreparedContext {
     if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
   }
 
-  private static func save(_ homes: [ActivityPreparedHomeContext], to destination: URL) throws {
-    let encoded = try JSONSerialization.data(withJSONObject: ["v": 1, "homes": homes.map(jsonObject)])
+  private static func encodeHomes(_ homes: [ActivityPreparedHomeContext]) throws -> Data {
+    try JSONSerialization.data(withJSONObject: ["v": 1, "homes": homes.map(jsonObject)], options: [.sortedKeys])
+  }
+
+  private static func saveEncoded(_ encoded: Data, to destination: URL) throws {
     var file = destination
     try encoded.write(to: file, options: [.atomic, .completeFileProtectionUnlessOpen])
     // Atomic replacement can reset backup metadata, so mark the new file after each save.

@@ -17,6 +17,8 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.util.Base64
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -231,7 +233,8 @@ class HappierAudioStreamNativeModule : Module() {
   private var focusListener: AudioManager.OnAudioFocusChangeListener? = null
   private var deviceCallback: AudioDeviceCallback? = null
   private var communicationDeviceChangedListener: AudioManager.OnCommunicationDeviceChangedListener? = null
-  private val playbackLock = Any()
+  private val playbackLock = ReentrantLock()
+  private val playbackCondition = playbackLock.newCondition()
   private var activePlayback: ActivePlayback? = null
   private val playbackFocus = AudioPlaybackFocusController()
 
@@ -609,9 +612,9 @@ class HappierAudioStreamNativeModule : Module() {
 
   private fun pauseActivePlaybackForTransientFocusLoss() {
     var playbackFailure: ActivePlayback? = null
-    synchronized(playbackLock) {
-      val playback = activePlayback ?: return@synchronized
-      if (playback.pausedForTransientFocusLoss) return@synchronized
+    playbackLock.withLock {
+      val playback = activePlayback ?: return@withLock
+      if (playback.pausedForTransientFocusLoss) return@withLock
       playback.pausedForTransientFocusLoss = true
       try {
         playback.track.pause()
@@ -624,12 +627,13 @@ class HappierAudioStreamNativeModule : Module() {
 
   private fun resumeActivePlaybackAfterTransientFocusLoss() {
     var playbackFailure: ActivePlayback? = null
-    synchronized(playbackLock) {
-      val playback = activePlayback ?: return@synchronized
-      if (!playback.pausedForTransientFocusLoss) return@synchronized
+    playbackLock.withLock {
+      val playback = activePlayback ?: return@withLock
+      if (!playback.pausedForTransientFocusLoss) return@withLock
       playback.pausedForTransientFocusLoss = false
       try {
         playback.track.play()
+        playbackCondition.signalAll()
       } catch (_: Throwable) {
         playbackFailure = playback
       }
@@ -680,9 +684,9 @@ class HappierAudioStreamNativeModule : Module() {
 
   private fun playbackCursorMs(streamId: String, generation: Int): Double {
     var drainedPlayback: ActivePlayback? = null
-    val cursorMs = synchronized(playbackLock) {
+    val cursorMs = playbackLock.withLock {
       val playback = activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
-        ?: return@synchronized 0.0
+        ?: return@withLock 0.0
       if (updatePlaybackProgressLocked(playback)) drainedPlayback = playback
       playback.playedFrames.toDouble() * 1_000.0 / playback.sampleRate.toDouble()
     }
@@ -696,8 +700,9 @@ class HappierAudioStreamNativeModule : Module() {
   private fun startPlaybackMonitor(playback: ActivePlayback) {
     val monitor = Thread {
       while (!playback.stopSignal.isStopRequested()) {
+        var shouldSleep = false
         val drained = try {
-          synchronized(playbackLock) {
+          playbackLock.withLock {
             if (activePlayback !== playback) return@Thread
             if (!playback.pausedForTransientFocusLoss) {
               while (!playback.pendingOutput.isEmpty()) {
@@ -708,8 +713,19 @@ class HappierAudioStreamNativeModule : Module() {
                 if (written == 0) break
               }
             }
-            updatePlaybackProgressLocked(playback)
+            val didDrain = updatePlaybackProgressLocked(playback)
+            // Park at 0 Hz during voice silence or transient pause when no output frames remain.
+            if (!didDrain && playback.pendingOutput.isEmpty() && (playback.queuedFrames == 0L || playback.pausedForTransientFocusLoss)) {
+              if (!playback.stopSignal.isStopRequested() && activePlayback === playback) {
+                playbackCondition.await()
+              }
+            } else {
+              shouldSleep = true
+            }
+            didDrain
           }
+        } catch (_: InterruptedException) {
+          return@Thread
         } catch (_: Throwable) {
           terminatePlayback(playback, "write_error")
           return@Thread
@@ -718,10 +734,12 @@ class HappierAudioStreamNativeModule : Module() {
           emitPlaybackEvent("playbackLevel", playback, mapOf("level" to 0.0))
           emitPlaybackEvent("playbackDrained", playback)
         }
-        try {
-          Thread.sleep(10)
-        } catch (_: InterruptedException) {
-          return@Thread
+        if (shouldSleep) {
+          try {
+            Thread.sleep(10)
+          } catch (_: InterruptedException) {
+            return@Thread
+          }
         }
       }
     }
@@ -732,17 +750,18 @@ class HappierAudioStreamNativeModule : Module() {
   }
 
   private fun stopActivePlayback(streamId: String? = null, generation: Int? = null) {
-    val playback = synchronized(playbackLock) {
-      val current = activePlayback ?: return@synchronized null
+    val playback = playbackLock.withLock {
+      val current = activePlayback ?: return@withLock null
       if (
         (streamId != null && current.streamId != streamId)
         || (generation != null && current.generation != generation)
       ) {
-        return@synchronized null
+        return@withLock null
       }
       activePlayback = null
       current.stopSignal.requestStop()
       current.pendingOutput.clear()
+      playbackCondition.signalAll()
       current
     } ?: return
 
@@ -774,7 +793,7 @@ class HappierAudioStreamNativeModule : Module() {
   }
 
   private fun terminatePlayback(playback: ActivePlayback, reason: String) {
-    val isCurrent = synchronized(playbackLock) { activePlayback === playback }
+    val isCurrent = playbackLock.withLock { activePlayback === playback }
     if (!isCurrent) return
     stopActivePlayback(playback.streamId, playback.generation)
     emitPlaybackEvent("playbackTerminal", playback, mapOf("reason" to reason))
@@ -826,7 +845,7 @@ class HappierAudioStreamNativeModule : Module() {
       bytesPerFrame = bytesPerFrame,
       stopSignal = AudioPlaybackStopSignal(),
     )
-    val accepted = synchronized(playbackLock) {
+    val accepted = playbackLock.withLock {
       if (activePlayback != null || !playbackIdentityMatches(playback, streamId, generation)) {
         false
       } else {
@@ -840,7 +859,7 @@ class HappierAudioStreamNativeModule : Module() {
       throw IllegalStateException("playback_already_active")
     }
     try {
-      synchronized(playbackLock) {
+      playbackLock.withLock {
         if (activePlayback === playback && !playback.pausedForTransientFocusLoss) {
           track.play()
         }
@@ -877,33 +896,36 @@ class HappierAudioStreamNativeModule : Module() {
     val data = try {
       Base64.decode(encoded, Base64.DEFAULT)
     } catch (_: IllegalArgumentException) {
-      val failed = synchronized(playbackLock) {
+      val failed = playbackLock.withLock {
         activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
       }
       if (failed != null) terminatePlayback(failed, "write_error")
       return mapOf("accepted" to false, "level" to 0.0)
     }
-    val candidate = synchronized(playbackLock) {
-      activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
-    } ?: return mapOf("accepted" to false, "level" to 0.0)
-    if (data.isEmpty() || data.size % candidate.bytesPerFrame != 0) {
-      terminatePlayback(candidate, "write_error")
-      return mapOf("accepted" to false, "level" to 0.0)
-    }
-    val frameCount = data.size / candidate.bytesPerFrame
-    synchronized(playbackLock) {
-      val current = activePlayback
-      if (current !== candidate || !playbackIdentityMatches(current, streamId, generation)) {
-        return@synchronized null
+    var invalidPlayback: ActivePlayback? = null
+    val accepted = playbackLock.withLock {
+      val current = activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
+        ?: return@withLock false
+      if (data.isEmpty() || data.size % current.bytesPerFrame != 0) {
+        invalidPlayback = current
+        return@withLock false
       }
+      val frameCount = data.size / current.bytesPerFrame
       // The only drained event is emitted after the monitor observes the
       // post-write queue reach zero. Do not resolve a waiter from stale output
       // progress while this accepted chunk is still pending.
       updatePlaybackProgressLocked(current)
       current.queuedFrames += frameCount.toLong()
       current.pendingOutput.enqueue(data)
-      current
-    } ?: return mapOf("accepted" to false, "level" to 0.0)
+      playbackCondition.signalAll()
+      true
+    }
+    val failedPlayback = invalidPlayback
+    if (failedPlayback != null) {
+      terminatePlayback(failedPlayback, "write_error")
+      return mapOf("accepted" to false, "level" to 0.0)
+    }
+    if (!accepted) return mapOf("accepted" to false, "level" to 0.0)
     // Admission owns response bytes until the existing monitor hands them to
     // AudioTrack. Its platform buffer provides backpressure without blocking
     // the JS bridge or imposing a second response-duration policy.
@@ -911,11 +933,11 @@ class HappierAudioStreamNativeModule : Module() {
   }
 
   private fun clearPlayback(streamId: String, generation: Int) {
-    val playback = synchronized(playbackLock) {
+    val playback = playbackLock.withLock {
       activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
     } ?: return
     try {
-      val cleared = synchronized(playbackLock) {
+      val cleared = playbackLock.withLock {
         if (activePlayback !== playback) {
           false
         } else {
@@ -926,6 +948,7 @@ class HappierAudioStreamNativeModule : Module() {
           playback.queuedFrames = 0
           playback.lastPlaybackHeadPosition = playback.track.playbackHeadPosition.toLong() and 0xffffffffL
           if (!playback.pausedForTransientFocusLoss) playback.track.play()
+          playbackCondition.signalAll()
           true
         }
       }
@@ -939,7 +962,7 @@ class HappierAudioStreamNativeModule : Module() {
 
   private fun setPlaybackGain(streamId: String, generation: Int, gain: Double) {
     if (!gain.isFinite() || gain < 0 || gain > 1) return
-    val playback = synchronized(playbackLock) {
+    val playback = playbackLock.withLock {
       activePlayback?.takeIf { playbackIdentityMatches(it, streamId, generation) }
     } ?: return
     try {

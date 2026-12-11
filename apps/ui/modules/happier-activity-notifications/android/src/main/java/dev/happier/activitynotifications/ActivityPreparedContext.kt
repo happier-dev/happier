@@ -108,12 +108,14 @@ object ActivityPreparedContext {
     val incoming = parse(serialized) ?: return false
     if (incoming.size != 1) return false
     val prepared = incoming.single()
-    val homes = (load(context) ?: emptyList())
+    val destination = File(context.filesDir, FILE_NAME)
+    val existingText = try { destination.readText(Charsets.UTF_8) } catch (_: Throwable) { null }
+    val homes = (existingText?.let(::parse) ?: emptyList())
       .filterNot { it.serverId == prepared.serverId && it.accountId == prepared.accountId }
       .plus(prepared)
       .sortedWith(compareBy({ it.serverId }, { it.accountId }))
     val encoded = JSONObject().put("v", 1).put("homes", org.json.JSONArray(homes.map(::jsonObject))).toString()
-    val destination = File(context.filesDir, FILE_NAME)
+    if (existingText == encoded) return true
     val staging = File(context.filesDir, "$FILE_NAME.staging")
     return try {
       staging.writeText(encoded, Charsets.UTF_8)
@@ -133,6 +135,7 @@ object ActivityPreparedContext {
       home.serverId == serverId && (accountId == null || home.accountId == accountId) &&
         (registrationId == null || home.registrationId == registrationId)
     }
+    if (homes.size == loaded.size) return true
     if (homes.isEmpty()) return !destination.exists() || destination.delete()
     val encoded = JSONObject().put("v", 1).put("homes", org.json.JSONArray(homes.map(::jsonObject))).toString()
     val staging = File(context.filesDir, "$FILE_NAME.staging")
