@@ -1,7 +1,7 @@
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Tx } from "@/storage/inTx";
 import { resolveStructuralSessionAccessForSessionsInTx, type EffectiveSessionAccess } from "./sessionAccess";
-import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionEffectsInTx, resolveAccessTransitionProjectionSessionIdsInTx } from "./sessionAccessTransitionEffects";
+import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionsEffectsInTx, resolveAccessTransitionProjectionSessionIdsInTx } from "./sessionAccessTransitionEffects";
 import { readSessionAccountCursorAudienceInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 
 export type SessionAccessMembershipChange =
@@ -153,8 +153,8 @@ export async function captureSessionAccessMembershipImpactsInTx(tx: Tx, input: R
 /**
  * Apply only actual effective changes, without changing the explicit grant roster.
  *
- * Every captured Account is reconciled together so each affected Session runs
- * one batched after-resolution and one transition-effects pass. Relationship
+ * Every captured Account is reconciled together in one batched after-resolution
+ * and one transition-effects pass. Relationship
  * default rules evaluate later occurrences without enrolling personal follows.
  */
 export async function applySessionAccessMembershipImpactsInTx(tx: Tx, input: Readonly<{
@@ -179,10 +179,10 @@ export async function applySessionAccessMembershipImpactsInTx(tx: Tx, input: Rea
         sessionIds,
         accountIds: [...accountIds],
     });
-    for (const sessionId of sessionIds) {
+    await applySessionAccessTransitionsEffectsInTx(tx, sessionIds.map(sessionId => {
         const before = beforeBySession.get(sessionId)!;
         const resolved = afterAccess.get(sessionId);
         const after = new Map([...before.keys()].map(accountId => [accountId, resolved?.get(accountId) ?? null]));
-        await applySessionAccessTransitionEffectsInTx(tx, { sessionId, before, after });
-    }
+        return { sessionId, before, after };
+    }));
 }

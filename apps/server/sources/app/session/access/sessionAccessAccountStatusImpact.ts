@@ -5,7 +5,7 @@ import {
     resolveStructuralSessionAccessForSessionsInTx,
     type EffectiveSessionAccess,
 } from "./sessionAccess";
-import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionEffectsInTx } from "./sessionAccessTransitionEffects";
+import { acquireSessionAccessTransitionCursorLocksInTx, applySessionAccessTransitionsEffectsInTx } from "./sessionAccessTransitionEffects";
 
 const captured = Symbol("Session access Account-status impact");
 
@@ -113,21 +113,19 @@ export async function applySessionAccessAccountStatusImpactInTx(
         sessionIds,
         accountIds: [impact.accountId],
     });
+    const { effectsBySession } = await applySessionAccessTransitionsEffectsInTx(tx, sessionIds.map(sessionId => ({
+        sessionId,
+        before: new Map([[impact.accountId, impact.sessions.get(sessionId) ?? null]]),
+        after: new Map([[
+            impact.accountId,
+            afterAccess.get(sessionId)?.get(impact.accountId) ?? null,
+        ]]),
+        audienceFenced: true,
+    })));
     const changedSessionIds: string[] = [];
     const grantedSessionIds: string[] = [];
     const revokedSessionIds: string[] = [];
-    for (const sessionId of sessionIds) {
-        const before = new Map([[impact.accountId, impact.sessions.get(sessionId) ?? null]]);
-        const after = new Map([[
-            impact.accountId,
-            afterAccess.get(sessionId)?.get(impact.accountId) ?? null,
-        ]]);
-        const effects = await applySessionAccessTransitionEffectsInTx(tx, {
-            sessionId,
-            before,
-            after,
-            audienceFenced: true,
-        });
+    for (const [sessionId, effects] of effectsBySession) {
         if (effects.changedAccountIds.includes(impact.accountId)) changedSessionIds.push(sessionId);
         if (effects.grantedAccountIds.includes(impact.accountId)) grantedSessionIds.push(sessionId);
         if (effects.revokedAccountIds.includes(impact.accountId)) revokedSessionIds.push(sessionId);

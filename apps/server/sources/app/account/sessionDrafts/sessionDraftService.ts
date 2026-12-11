@@ -300,32 +300,44 @@ export async function tombstoneSessionDraftsForLifecycleInTx(
     tx: Tx,
     params: Readonly<{ accountIds: readonly string[]; sessionId: string }>,
 ): Promise<boolean> {
-    const accountIds = [...new Set(params.accountIds)];
-    if (accountIds.length === 0) return false;
-    const mainAddress = { kind: "session" as const, sessionId: params.sessionId };
-    const mainKey = sessionDraftPhysicalKey(mainAddress);
-    const keyMatchers = [
-        ...(mainKey ? [{ key: mainKey }] : []),
-        { key: { startsWith: sessionDraftPhysicalKeySessionPrefix(params.sessionId) } },
-    ];
+    return tombstoneSessionDraftsForSessionsInTx(tx, new Map([[params.sessionId, params.accountIds]]));
+}
+
+export async function tombstoneSessionDraftsForSessionsInTx(
+    tx: Tx,
+    accountIdsBySession: ReadonlyMap<string, readonly string[]>,
+): Promise<boolean> {
+    const scopes = [...accountIdsBySession].flatMap(([sessionId, accountIds]) => {
+        const mainKey = sessionDraftPhysicalKey({ kind: "session", sessionId });
+        const keyMatchers = [
+            ...(mainKey ? [{ key: mainKey }] : []),
+            { key: { startsWith: sessionDraftPhysicalKeySessionPrefix(sessionId) } },
+        ];
+        return portableQueryChunks({
+            values: [...new Set(accountIds)], bindingsPerValue: 1, fixedBindings: keyMatchers.length + 2,
+        }).map(accountChunk => ({ accountChunk, keyMatchers }));
+    });
     const targetsByAccount = new Map<string, Array<{ row: SessionDraftKvRow; address: SessionDraftAddressV2 }>>();
-    for (const accountChunk of portableQueryChunks({
-        values: accountIds,
-        bindingsPerValue: 1,
-        fixedBindings: 4, // key matchers, non-null filter, and Prisma offset bind.
+    for (const chunk of portableQueryChunks({
+        values: scopes,
+        bindingsPerValue: ({ accountChunk, keyMatchers }) => accountChunk.length + keyMatchers.length,
+        fixedBindings: 2, // Non-null filter and Prisma offset bind.
     })) {
         const rows = await tx.userKVStore.findMany({
             where: {
-                accountId: { in: [...accountChunk] },
                 value: { not: null },
-                OR: keyMatchers,
+                OR: chunk.map(({ accountChunk, keyMatchers }) => ({
+                    accountId: { in: [...accountChunk] },
+                    OR: keyMatchers,
+                })),
             },
             orderBy: [{ accountId: "asc" }, { key: "asc" }],
             select: SESSION_DRAFT_ACCOUNT_ROW_SELECT,
         });
         for (const row of rows) {
             const address = parseSessionDraftPhysicalKey(row.key);
-            if (!address || isAccountOwnedDraftAddressV2(address) || address.sessionId !== params.sessionId) continue;
+            if (!address || isAccountOwnedDraftAddressV2(address)
+                || !accountIdsBySession.get(address.sessionId)?.includes(row.accountId)) continue;
             const list = targetsByAccount.get(row.accountId) ?? [];
             list.push({ row, address });
             targetsByAccount.set(row.accountId, list);
@@ -334,9 +346,7 @@ export async function tombstoneSessionDraftsForLifecycleInTx(
     if (targetsByAccount.size === 0) return false;
 
     const allTargets: Array<{ accountId: string; row: SessionDraftKvRow; address: SessionDraftAddressV2 }> = [];
-    for (const accountId of accountIds) {
-        const targets = targetsByAccount.get(accountId);
-        if (!targets || targets.length === 0) continue;
+    for (const [accountId, targets] of targetsByAccount) {
         const application = await applyUserKvMutationsInTx(
             tx,
             { uid: accountId },

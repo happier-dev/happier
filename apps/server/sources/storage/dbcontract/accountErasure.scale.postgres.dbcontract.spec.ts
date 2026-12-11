@@ -7,6 +7,7 @@ import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { auth } from "@/app/auth/auth";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, initDbPostgres } from "@/storage/db";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
 beforeAll(async () => {
@@ -72,14 +73,34 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
             });
             let sessionDeletes = 0;
             let sessionCursorFences = 0;
+            let retirementTransactionId: string | undefined;
+            let retirementProjectionWrites = 0;
+            const sparseRelationshipReads = { AccountSessionFollow: 0, SessionFollowEdge: 0, UserKVStore: 0 };
             const stop = observePrismaRequests(db, { before: request => {
                 if (request.model === "Session" && (request.action === "deleteMany" || request.action === "deleteOne")) {
                     sessionDeletes++;
                 }
+                if (request.model === "Account" && request.action === "updateOne"
+                    && request.args && typeof request.args === "object" && "data" in request.args) {
+                    const { data } = request.args;
+                    if (data && typeof data === "object" && "status" in data && data.status === "disabled") {
+                        retirementTransactionId = request.transactionId;
+                    }
+                }
                 const query: unknown = Array.isArray(request.args) ? request.args[0]
                     : request.args && typeof request.args === "object" && "query" in request.args
                         ? request.args.query : undefined;
-                if (typeof query === "string" && query.includes('FROM "Session"') && query.includes("FOR NO KEY UPDATE")) {
+                const rawSql = typeof query === "string" ? query : undefined;
+                if (retirementTransactionId && request.transactionId === retirementTransactionId) {
+                    if (request.action === "findMany" && (request.model === "AccountSessionFollow"
+                        || request.model === "SessionFollowEdge" || request.model === "UserKVStore")) {
+                        sparseRelationshipReads[request.model]++;
+                    }
+                    if (rawSql?.includes('INSERT INTO "AccountChange"')) {
+                        retirementProjectionWrites++;
+                    }
+                }
+                if (rawSql?.includes('FROM "Session"') && rawSql.includes("FOR NO KEY UPDATE")) {
                     sessionCursorFences++;
                 }
             } });
@@ -90,7 +111,8 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
                     headers: { authorization: `Bearer ${token}` },
                     payload: { confirmation: "DELETE", storeCancellationAcknowledged: true },
                 });
-                return { accountId: account.id, observerId: observer.id, sessionIds, sessionDeletes, sessionCursorFences, response };
+                return { accountId: account.id, observerId: observer.id, sessionIds, sessionDeletes, sessionCursorFences,
+                    sparseRelationshipReads, retirementProjectionWrites, response };
             } finally {
                 stop();
             }
@@ -102,6 +124,20 @@ it("retires and purges the 800-Session Usage cohort without a cursor fence or de
         expect(control.sessionCursorFences).toBeGreaterThan(0);
         expect(scale.sessionCursorFences).toBe(control.sessionCursorFences);
         expect(scale.sessionDeletes).toBe(control.sessionDeletes);
+        // After the Account is disabled, relationship census work grows only
+        // with portable SQL chunks. Admission and physical purge have their own shapes.
+        for (const model of ["AccountSessionFollow", "SessionFollowEdge", "UserKVStore"] as const) {
+            const relationChunks = portableQueryChunks({
+                values: scale.sessionIds,
+                bindingsPerValue: model === "UserKVStore" ? 3 : 2,
+                fixedBindings: 4,
+            }).length;
+            expect(control.sparseRelationshipReads[model], model).toBeGreaterThan(0);
+            expect(scale.sparseRelationshipReads[model], model)
+                .toBeLessThanOrEqual(control.sparseRelationshipReads[model] * relationChunks);
+        }
+        expect(control.retirementProjectionWrites).toBeGreaterThan(0);
+        expect(scale.retirementProjectionWrites).toBe(control.retirementProjectionWrites);
         expect(scale.response.statusCode).toBe(200);
         expect(AccountErasureResponseV1Schema.parse(scale.response.json())).toEqual({ status: "deleted" });
         await expect(db.account.findUnique({ where: { id: scale.accountId } })).resolves.toBeNull();

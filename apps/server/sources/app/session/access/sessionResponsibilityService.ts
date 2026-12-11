@@ -18,6 +18,7 @@ import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracki
 import { scheduleSessionPersonalEvent } from "@/app/session/personal/publishPersonalEvent";
 import { AccountStatus, getDbProviderFromEnv } from "@/storage/prisma";
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { afterAccountChangePublication, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import {
     assertSessionCapabilityInTx,
@@ -254,17 +255,49 @@ export async function clearSessionResponsibilityIfNoReadAccessInTx(params: Reado
         return { clearedAccountId: null };
     }
 
-    await tx.session.update({
-        where: { id: sessionId },
-        data: { responsibleAccountId: null },
-        select: { id: true },
-    });
-    await markCurrentSessionReadersChanged({
-        tx,
-        sessionId,
-        hint: { responsibleAccountId: null, responsibleAccount: null },
-    });
+    await clearSessionResponsibilitiesInTx(tx, new Map([[sessionId, responsibleAccountId]]));
     return { clearedAccountId: responsibleAccountId };
+}
+
+/** Clear assignments matching the transition's confirmed final read losses. */
+export async function clearRevokedSessionResponsibilitiesInTx(
+    tx: Tx,
+    accountIdsBySession: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
+    const assignments = new Map<string, string>();
+    for (const chunk of portableQueryChunks({ values: [...accountIdsBySession.keys()], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.session.findMany({
+            where: { id: { in: [...chunk] }, responsibleAccountId: { not: null } },
+            select: { id: true, responsibleAccountId: true },
+        });
+        for (const { id, responsibleAccountId } of rows) {
+            if (responsibleAccountId !== null && accountIdsBySession.get(id)?.includes(responsibleAccountId)) {
+                assignments.set(id, responsibleAccountId);
+            }
+        }
+    }
+    await clearSessionResponsibilitiesInTx(tx, assignments);
+}
+
+async function clearSessionResponsibilitiesInTx(tx: Tx, assignments: ReadonlyMap<string, string>): Promise<void> {
+    if (assignments.size === 0) return;
+    const sessionIds = [...assignments.keys()];
+    for (const chunk of portableQueryChunks({ values: [...assignments], bindingsPerValue: 2, fixedBindings: 1 })) {
+        await tx.session.updateMany({
+            where: { OR: chunk.map(([id, responsibleAccountId]) => ({ id, responsibleAccountId })) },
+            data: { responsibleAccountId: null },
+        });
+    }
+    const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds });
+    const filteredRecipientsBySession = new Map<string, readonly string[]>();
+    for (const [sessionId, outgoingAssignee] of assignments) {
+        const recipients = (recipientsBySession.get(sessionId) ?? []).filter(accountId => accountId !== outgoingAssignee);
+        if (recipients.length > 0) filteredRecipientsBySession.set(sessionId, recipients);
+    }
+    await markAccountProjectionChanges(tx, "session", filteredRecipientsBySession, {
+        responsibleAccountId: null,
+        responsibleAccount: null,
+    });
 }
 
 /** Retained responsibility rows are cleanup resources even after access is lost. */
@@ -288,23 +321,7 @@ export async function clearSessionResponsibilitiesForAccountRemovalInTx(
     if (sessionIds.length === 0) return;
 
     await acquireSessionAccountCursorLocksInTx(tx, sessionIds);
-    await tx.session.updateMany({
-        where: { responsibleAccountId: params.accountId },
-        data: { responsibleAccountId: null },
-    });
-    const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds });
-    const filteredRecipientsBySession = new Map<string, readonly string[]>();
-    for (const sessionId of sessionIds) {
-        const recipients = (recipientsBySession.get(sessionId) ?? [])
-            .filter(accountId => accountId !== params.accountId);
-        if (recipients.length > 0) filteredRecipientsBySession.set(sessionId, recipients);
-    }
-    await markAccountProjectionChanges(
-        tx,
-        "session",
-        filteredRecipientsBySession,
-        { responsibleAccountId: null, responsibleAccount: null },
-    );
+    await clearSessionResponsibilitiesInTx(tx, new Map(sessionIds.map(sessionId => [sessionId, params.accountId])));
 }
 
 export type SessionResponsibilityCandidate = Readonly<{

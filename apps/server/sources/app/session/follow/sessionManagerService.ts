@@ -6,7 +6,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
-import { evaluateCurrentSessionContextPairsInTx, mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
+import { mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
 import { publishPendingManagerNoticesInTx } from './sessionManagerNotice';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
@@ -14,6 +14,7 @@ import { invalidateSessionRelationProjectionsInTx } from '../relations/sessionRe
 import { readCurrentSourceSessionFollowFrontier, SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
     writeSessionFollowFrontierColumns } from '../relations/sessionEdgeFrontier';
 import { hasSessionFollowSessionSource, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
+import { readUnsafeSessionFollowAccessEdgesInTx, type SessionFollowAccessEdge } from './sessionFollowAccessEdges';
 import { readAccountFollowCreationPreferencesInTx } from './accountFollowCreationPreferences';
 
 /** Reads the single current manager relation; membership grants no authority. */
@@ -241,17 +242,11 @@ export async function attachCreatedSessionManagerInTx(tx: Tx, input: Omit<Sessio
     return mutateSessionManagerInTx(tx, { ...input, expectedManagerSessionId: null }, true);
 }
 export async function removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<number> {
-    const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
-        select: { sourceSessionId: true, destinationSessionId: true } });
-    const sessionEdges = edges.filter(hasSessionFollowSessionSource);
-    if (sessionEdges.length === 0) return 0;
-    const decisions = await evaluateCurrentSessionContextPairsInTx(tx, sessionEdges);
-    const unsafeEdges: Array<Readonly<{ sourceSessionId: string; destinationSessionId: string }>> = [];
-    for (let index = 0; index < sessionEdges.length; index += 1) {
-        if (decisions[index]!.ok) continue;
-        const edge = sessionEdges[index]!;
-        unsafeEdges.push({ sourceSessionId: edge.sourceSessionId, destinationSessionId: edge.destinationSessionId });
-    }
+    const { managers } = await readUnsafeSessionFollowAccessEdgesInTx(tx, [input.sessionId], 'manager');
+    return removeUnsafeSessionManagerEdgesInTx(tx, managers);
+}
+
+export async function removeUnsafeSessionManagerEdgesInTx(tx: Tx, unsafeEdges: readonly SessionFollowAccessEdge[]): Promise<number> {
     if (unsafeEdges.length === 0) return 0;
     let removed = 0;
     for (const chunk of portableQueryChunks({ values: unsafeEdges, bindingsPerValue: 2, fixedBindings: 1 })) {

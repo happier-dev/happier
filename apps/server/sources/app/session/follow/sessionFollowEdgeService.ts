@@ -72,6 +72,7 @@ import { parseStoredSessionRuntimeIssue, parseStoredSessionTurnTranscriptAnchors
 import { createDeliveryMuteReaderInTx, isDeliveryMutedInTx } from './sessionDeliveryMuteService';
 import { markWorkflowFollowReceiversChangedInTx } from './changes';
 import { sourceForSessionFollowEdgeV1, sourceKeyForSessionFollowSourceV1 } from './sessionFollowSourceIdentity';
+import { readUnsafeSessionFollowAccessEdgesInTx, type SessionFollowAccessEdge } from './sessionFollowAccessEdges';
 import { discussionContextStorageAdapter } from '@/app/discussions/access';
 import { mayInjectResourceContextInTx } from '@/app/session/access/sessionContextInjection';
 import { resolveWorkflowRunAccessInTx } from '@/app/workflows/workflowRunAccess';
@@ -2300,32 +2301,29 @@ export async function reseedRestoredSessionFollowEdgesInTx(tx: Tx, input: Readon
 export async function removeUnsafeSessionFollowEdgesForAccessChangeInTx(tx: Tx, input: Readonly<{
     sessionId: string;
 }>): Promise<number> {
-    const edges = await tx.sessionFollowEdge.findMany({
-        where: {
-            relation: 'follower',
-            sourceSessionId: { not: null },
-            OR: [
-                { sourceSessionId: input.sessionId },
-                { destinationSessionId: input.sessionId },
-            ],
-        },
-        select: { sourceSessionId: true, destinationSessionId: true },
-    });
+    const { followers } = await readUnsafeSessionFollowAccessEdgesInTx(tx, [input.sessionId], 'follower');
+    return removeUnsafeSessionFollowEdgesInTx(tx, followers);
+}
+
+export async function removeUnsafeSessionFollowEdgesInTx(tx: Tx, unsafeEdges: readonly SessionFollowAccessEdge[]): Promise<number> {
+    if (unsafeEdges.length === 0) return 0;
 
     let removed = 0;
     const invalidatedDestinationSessionIds = new Set<string>();
-    for (const edge of edges) {
-        if (edge.sourceSessionId === null) continue;
-        if ((await evaluateCurrentSessionContextPairInTx(tx, { ...edge, sourceSessionId: edge.sourceSessionId })).ok) continue;
+    for (const chunk of portableQueryChunks({ values: unsafeEdges, bindingsPerValue: 2, fixedBindings: 1 })) {
         const deleted = await tx.sessionFollowEdge.deleteMany({
             where: {
-                destinationSessionId: edge.destinationSessionId,
-                sourceSessionId: edge.sourceSessionId,
                 relation: 'follower',
+                OR: chunk.map((edge) => ({
+                    destinationSessionId: edge.destinationSessionId,
+                    sourceSessionId: edge.sourceSessionId,
+                })),
             },
         });
         removed += deleted.count;
-        if (deleted.count > 0) invalidatedDestinationSessionIds.add(edge.destinationSessionId);
+        if (deleted.count > 0) {
+            for (const edge of chunk) invalidatedDestinationSessionIds.add(edge.destinationSessionId);
+        }
     }
     await invalidateSessionFollowDestinationsInTx(tx, invalidatedDestinationSessionIds);
     return removed;

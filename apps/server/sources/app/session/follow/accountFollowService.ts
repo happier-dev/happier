@@ -929,31 +929,46 @@ export async function setSessionAutoFollowPreferences(input: Readonly<{
 export async function removeAccountSessionFollowsOnAccessLossInTx(tx: Tx, input: Readonly<{
     sessionId: string; accountIds: readonly string[];
 }>): Promise<number> {
-    const uniqueAccountIds = [...new Set(input.accountIds)];
-    if (uniqueAccountIds.length === 0) return 0;
-    const candidates: Array<{ accountId: string }> = [];
-    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
-        candidates.push(...await tx.accountSessionFollow.findMany({
-            where: { sessionId: input.sessionId, accountId: { in: [...chunk] }, following: true },
-            select: { accountId: true },
-        }));
+    return removeRevokedAccountSessionFollowsInTx(tx, new Map([[input.sessionId, input.accountIds]]), async candidates => {
+        const access = await resolveStructuralSessionAccessForAccountsInTx(tx, {
+            sessionId: input.sessionId, accountIds: candidates.map(row => row.accountId),
+        });
+        return candidates.filter(({ accountId }) => access.get(accountId)?.capabilities.readTranscript !== true);
+    });
+}
+
+type SessionFollowAccount = Readonly<{ sessionId: string; accountId: string }>;
+
+/** Reconcile the exact Account/Session pairs whose transition revoked read access. */
+export async function removeRevokedAccountSessionFollowsInTx(
+    tx: Tx,
+    accountIdsBySession: ReadonlyMap<string, readonly string[]>,
+    resolveRevoked?: (candidates: readonly SessionFollowAccount[]) => Promise<readonly SessionFollowAccount[]>,
+): Promise<number> {
+    const scopes = [...accountIdsBySession].flatMap(([sessionId, accountIds]) =>
+        portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1, fixedBindings: 3 })
+            .map(accountChunk => ({ sessionId, accountId: { in: [...accountChunk] } })));
+    const candidates: SessionFollowAccount[] = [];
+    for (const chunk of portableQueryChunks({ values: scopes, bindingsPerValue: scope => scope.accountId.in.length + 1, fixedBindings: 2 })) {
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { OR: [...chunk], following: true },
+            select: { sessionId: true, accountId: true },
+        });
+        for (const { sessionId, accountId } of rows) {
+            if (sessionId !== null) candidates.push({ sessionId, accountId });
+        }
     }
     if (candidates.length === 0) return 0;
-    const access = await resolveStructuralSessionAccessForAccountsInTx(tx, {
-        sessionId: input.sessionId, accountIds: candidates.map(row => row.accountId),
-    });
-    const revoked = candidates
-        .map(row => row.accountId)
-        .filter(accountId => access.get(accountId)?.capabilities.readTranscript !== true);
+    const revoked = resolveRevoked ? await resolveRevoked(candidates) : candidates;
     if (revoked.length === 0) return 0;
     let removedCount = 0;
-    for (const chunk of portableQueryChunks({ values: revoked, bindingsPerValue: 1, fixedBindings: 3 })) {
+    for (const chunk of portableQueryChunks({ values: revoked, bindingsPerValue: 2, fixedBindings: 1 })) {
         const result = await tx.accountSessionFollow.deleteMany({
-            where: { sessionId: input.sessionId, accountId: { in: [...chunk] }, following: true },
+            where: { OR: [...chunk], following: true },
         });
         removedCount += result.count;
     }
-    await markSessionFollowsChangedForAccountsInTx(tx, revoked);
+    await markSessionFollowsChangedForAccountsInTx(tx, [...new Set(revoked.map(row => row.accountId))]);
     return removedCount;
 }
 
