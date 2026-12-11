@@ -322,7 +322,7 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
             resolveHostBinding: createTargetActionHostBindingResolver(),
             readMachineLocalDatabaseAgentLevel: async () => undefined,
         });
-        const invoke = (accountId: string, value: typeof target = input, localId: string = DESIGN_ACTION_IDS.stylesRead) => registry!.invoke({
+        const invoke = (accountId: string, value: typeof target & { format?: 'pdf' } = input, localId: string = DESIGN_ACTION_IDS.stylesRead) => registry!.invoke({
             pluginId: DESIGN_PLUGIN_ID, localId, surface: 'agent', input: value, sessionId: 'design-session',
             approvalContext: { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId, defaultSessionId: 'design-session',
                 actionCaller: { kind: 'session', sessionId: 'design-session', starterDepth: 0, turnDepth: 0 } },
@@ -373,6 +373,11 @@ it.skipIf(!managedRuntimeHome)('routes the admitted Session requester through mo
             width: 390, height: 844, imageRef: { width: 390, height: 844,
                 file: { sessionId: 'design-session', storage: 'daemon', mimeType: 'image/png' } } } });
         expect(launches).toBe(2);
+        const pdf = await invoke(owner, { ...target, format: 'pdf' }, DESIGN_ACTION_IDS.screenshot);
+        expect(pdf, JSON.stringify(pdf)).toMatchObject({ status: 'executed', value: {
+            placement: 'daemon', mime: 'application/pdf', pdfBase64: expect.stringMatching(/^JVBERi0/u),
+        } });
+        expect(launches).toBe(3);
     } finally {
         registry?.dispose();
         try { if (runtime.ok) await runtime.dispose?.(); }

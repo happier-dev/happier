@@ -23,6 +23,10 @@ type RenderObservation = RenderResult['observation'] | Readonly<{ kind: 'pdf'; p
 type FiniteRenderObservation = Exclude<RenderObservation, { imageRef: BrowserScreenshotMediaReferenceV1 }>;
 type DesignRenderTarget = RenderTarget | RepoRenderTarget;
 type Viewport = Readonly<{ width: number; height: number }>;
+type FiniteDesignFrame = Readonly<{ viewport: Viewport }> & (
+    | Readonly<{ operation: { kind: 'screenshot' }; rasterExpression: string }>
+    | Readonly<{ operation: Exclude<RenderOperation, { kind: 'screenshot' }>; html: string }>
+);
 type RenderContent = Readonly<{ work: DesignWorkV1; repoTokenModes?: readonly DesignTokenModeV1[]; media?: Readonly<{
     assets: ReadonlyMap<string, DesignPackageAssetV1>;
     fontFaces: readonly DesignPackageFontFaceV1[];
@@ -50,7 +54,7 @@ export type DesignRenderEffects = Readonly<{
         | Readonly<{ v: 1; status: 'transport_failure'; errorCode: string; error?: string; details?: JsonValue }>>;
     open(target: RenderTarget): Promise<OpenedDesignSnapshot | null>;
     openRepo(ref: RepoRenderTarget['ref'], basis: RepoRenderTarget['repoSaveBasis']): Promise<RenderContent>;
-    render(frames: readonly Readonly<{ html: string; viewport: Viewport; operation: RenderOperation }>[]): Promise<
+    render(frames: readonly FiniteDesignFrame[]): Promise<
         | Readonly<{ ok: true; observations: readonly FiniteRenderObservation[]; cleanupFailed?: true }>
         | Readonly<{ ok: false; errorCode: string; cleanupFailed?: true }>>;
     persist(pngBase64: string, ref: DesignRenderTarget['ref'], destination: CaptureDestination): Promise<SavedScreenshot>;
@@ -72,14 +76,19 @@ function exactArtifactContent(snapshot: OpenedDesignSnapshot, requested: RenderT
     return decodeDesignWorkContent(artifact, bytes);
 }
 
-async function compileFrame({ work, media, repoTokenModes }: RenderContent, requested: DesignRenderTarget) {
+async function compileFrame({ work, media, repoTokenModes }: RenderContent, requested: DesignRenderTarget,
+    operation: RenderOperation): Promise<FiniteDesignFrame> {
     const scene = resolveDesignRenderScene(work, requested, undefined, repoTokenModes);
     if (!scene.ok) failure(scene.code, 'The requested Design frame, viewport, or mode is unavailable.');
     const { frame, viewport, tokens } = scene;
+    const renderScene = { frame, viewport, tokens: tokens ?? {},
+        ...(media ? { assets: media.assets, fontFaces: media.fontFaces } : {}) };
+    if (operation.kind === 'screenshot') {
+        const { compileDesignRasterExpression } = await import('../render/mountedDesignRender.js');
+        return { operation, viewport, rasterExpression: compileDesignRasterExpression(renderScene) };
+    }
     const { compileDesignRenderDocument } = await import('../render/compileDesignRenderDocument.js');
-    const html = compileDesignRenderDocument({ frame, viewport, tokens: tokens ?? {},
-        ...(media ? { assets: media.assets, fontFaces: media.fontFaces } : {}) });
-    return { html, viewport };
+    return { operation, viewport, html: compileDesignRenderDocument(renderScene) };
 }
 
 async function renderResult(requested: DesignRenderTarget, placement: 'mounted' | 'daemon', engine: RenderResult['engine'],
@@ -136,8 +145,8 @@ export async function runDesignRenderAction(localId: RenderActionId, input: Json
         content = await effects.openRepo(target.ref, target.repoSaveBasis);
     }
     effects.signal.throwIfAborted();
-    const frame = await compileFrame(content, requested);
-    const rendered = await effects.render([{ ...frame, operation }]);
+    const frame = await compileFrame(content, requested, operation);
+    const rendered = await effects.render([frame]);
     if (!rendered.ok) {
         if (operation.kind === 'pdf' && (rendered.errorCode === 'design_renderer_unavailable' || rendered.errorCode === 'adapter_unavailable')) {
             failure('design_pdf_requires_chromium', 'Choose a connected Machine with managed Chromium to export PDF.', rendered.cleanupFailed);

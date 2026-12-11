@@ -2,24 +2,16 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 
-import type { MountedRenderRequestV1, RenderStyleObservationResultV1 } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
-import { captureCdpViewportPng, observeCdpDesignStyles } from '../context/cdp/source';
+import { RenderGeometryObservationV1Schema } from '@happier-dev/protocol/plugins/ui/mountedRenderV1';
+import { collectDesignGeometry } from '@happier-dev/protocol/plugins/ui/collectFixedRenderStyles';
+import type { DesignRenderEffects } from '@happier-dev/plugins-design/render-actions';
+import { observeCdpDesignStyles } from '../context/cdp/source';
 import type { BrowserSidecarCdpCommandScope, BrowserSidecarCdpControlTransport, BrowserSidecarContextCaptureSurface } from './controlAdapter';
 
-export type FiniteRenderFrame = Readonly<{
-    /** Inert, self-contained document compiled from one already-authorized Artifact snapshot. */
-    html: string;
-    viewport: Readonly<{ width: number; height: number }>;
-    operation: MountedRenderRequestV1['operation'];
-}>;
-
-export type FiniteRenderObservation =
-    | Readonly<{ kind: 'screenshot'; pngBase64: string }>
-    | Readonly<{ kind: 'styles'; observation: RenderStyleObservationResultV1 }>;
-
-export type FiniteRenderResult =
-    | Readonly<{ ok: true; observations: readonly FiniteRenderObservation[]; cleanupFailed?: true }>
-    | Readonly<{ ok: false; errorCode: string; cleanupFailed?: true }>;
+/** Inert, self-contained document compiled from one already-authorized Artifact snapshot. */
+export type FiniteRenderFrame = Parameters<DesignRenderEffects['render']>[0][number];
+export type FiniteRenderResult = Awaited<ReturnType<DesignRenderEffects['render']>>;
+type FiniteRenderObservation = Extract<FiniteRenderResult, { ok: true }>['observations'][number];
 
 const DOCUMENT_POLICY = [
     "default-src 'none'",
@@ -90,11 +82,26 @@ export async function renderFiniteDocuments(
         const command = (method: string, params?: Record<string, unknown>) => transport.dispatchPageCommand({
             ...page, ...scope, method, params,
         });
+        const observations: FiniteRenderObservation[] = [];
+        // The asynchronous canvas encoder runs in the blank page. The sandboxed
+        // Style/PDF document disables the callbacks it needs after navigation.
+        for (const [index, frame] of frames.entries()) {
+            if (!('rasterExpression' in frame)) continue;
+            const encoded = await command('Runtime.evaluate', {
+                expression: frame.rasterExpression, awaitPromise: true, returnByValue: true,
+            });
+            const pngBase64 = encoded && typeof encoded === 'object' && 'result' in encoded
+                && encoded.result && typeof encoded.result === 'object' && 'value' in encoded.result
+                ? encoded.result.value : undefined;
+            if (typeof pngBase64 !== 'string' || !pngBase64) return { ok: false, errorCode: 'capture_failed' };
+            observations[index] = { kind: 'screenshot', pngBase64 };
+        }
+        if (frames.every(frame => 'rasterExpression' in frame)) return { ok: true, observations };
+
         await command('Page.enable');
         await command('Page.setLifecycleEventsEnabled', { enabled: true });
-
-        const observations: FiniteRenderObservation[] = [];
-        for (const frame of frames) {
+        for (const [index, frame] of frames.entries()) {
+            if ('rasterExpression' in frame) continue;
             await command('Emulation.setDeviceMetricsOverride', {
                 ...frame.viewport, deviceScaleFactor: 1, mobile: false,
             });
@@ -129,11 +136,28 @@ export async function renderFiniteDocuments(
             }
             await command('Runtime.evaluate', { expression: 'document.fonts.ready.then(() => true)', awaitPromise: true });
             if (frame.operation.kind === 'styles') {
-                observations.push({ kind: 'styles', observation: await observeCdpDesignStyles(transport, page, frame.operation, scope) });
-            } else {
-                const pngBase64 = await captureCdpViewportPng(transport, page, scope);
-                if (!pngBase64) return { ok: false, errorCode: 'capture_failed' };
-                observations.push({ kind: 'screenshot', pngBase64 });
+                observations[index] = { kind: 'styles', observation: await observeCdpDesignStyles(transport, page, frame.operation, scope) };
+            } else if (frame.operation.kind === 'lint/geometry') {
+                const measured = await command('Runtime.evaluate', {
+                    expression: `(${collectDesignGeometry.toString()})(document.querySelector('[data-sc-finite-host]').shadowRoot.querySelector('[data-sc-frame]'))`,
+                    returnByValue: true,
+                });
+                const geometry = RenderGeometryObservationV1Schema.safeParse(
+                    measured && typeof measured === 'object' && 'result' in measured
+                        && measured.result && typeof measured.result === 'object' && 'value' in measured.result
+                        ? measured.result.value : undefined,
+                );
+                if (!geometry.success) return { ok: false, errorCode: 'invalid_render_response' };
+                observations[index] = geometry.data;
+            } else if (frame.operation.kind === 'pdf') {
+                const pdf = await command('Page.printToPDF', {
+                    paperWidth: frame.viewport.width / 96, paperHeight: frame.viewport.height / 96, printBackground: true,
+                    marginTop: 0, marginRight: 0, marginBottom: 0, marginLeft: 0, pageRanges: '1',
+                });
+                if (!pdf || typeof pdf !== 'object' || !('data' in pdf) || typeof pdf.data !== 'string' || !pdf.data) {
+                    return { ok: false, errorCode: 'capture_failed' };
+                }
+                observations[index] = { kind: 'pdf', pdfBase64: pdf.data };
             }
         }
         return { ok: true, observations };

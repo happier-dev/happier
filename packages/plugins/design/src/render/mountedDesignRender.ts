@@ -35,25 +35,45 @@ export async function rasterizeMountedDesignFrame(
         ...scene.frame,
         styles: Object.fromEntries(Object.entries(scene.frame.styles).filter(([key]) => key !== 'background' && !key.startsWith('background-'))),
     } : scene.frame;
-    const image = document.createElement('img');
     const svg = compileDesignRenderSvg({ ...scene, frame });
+    return drawDesignRaster(document, svg, Math.round(scene.viewport.width * options.scale),
+        Math.round(scene.viewport.height * options.scale), options.mime, options.signal);
+}
+
+/** Also runs as a standalone function inside the managed Chromium carrier. */
+async function drawDesignRaster(document: Document, svg: string, width: number, height: number,
+    mime: 'image/png' | 'image/jpeg', signal?: AbortSignal): Promise<Blob> {
+    const image = document.createElement('img');
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     await image.decode();
-    options.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     const canvas = document.createElement('canvas');
-    canvas.width = Math.round(scene.viewport.width * options.scale);
-    canvas.height = Math.round(scene.viewport.height * options.scale);
+    canvas.width = width;
+    canvas.height = height;
     const drawing = canvas.getContext('2d');
     if (!drawing) throw new Error('This browser cannot draw the Design frame.');
-    if (options.mime === 'image/jpeg') {
+    if (mime === 'image/jpeg') {
         drawing.fillStyle = '#fff';
         drawing.fillRect(0, 0, canvas.width, canvas.height);
     }
     drawing.drawImage(image, 0, 0, canvas.width, canvas.height);
     return new Promise((resolve, reject) => canvas.toBlob(blob => {
-        if (blob?.type === options.mime) resolve(blob);
+        if (blob?.type === mime) resolve(blob);
         else reject(new Error('The browser could not encode the requested image format.'));
-    }, options.mime));
+    }, mime));
+}
+
+/** Compile the same 1× PNG used by mounted capture. The managed carrier transfers its encoded bytes over CDP. */
+export function compileDesignRasterExpression(scene: Parameters<typeof compileDesignRenderSvg>[0]): string {
+    const { width, height } = scene.viewport;
+    const svg = compileDesignRenderSvg(scene);
+    return `(${drawDesignRaster.toString()})(document, ${JSON.stringify(svg)}, ${width}, ${height}, "image/png")`
+        + '.then(blob => new Promise((resolve, reject) => {'
+        + ' const reader = new FileReader();'
+        + ' reader.onerror = () => reject(reader.error);'
+        + ' reader.onload = () => resolve(reader.result.slice("data:image/png;base64,".length));'
+        + ' reader.readAsDataURL(blob);'
+        + ' }))';
 }
 
 function renderEngine(userAgent: string): 'chromium' | 'webkit' | 'gecko' | undefined {

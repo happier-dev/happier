@@ -35,7 +35,14 @@ function renderFixture() {
         open: vi.fn(async () => { throw new Error('Artifact storage only'); }),
         openRepo: vi.fn(async () => ({ work, media: undefined })),
         render: vi.fn<DesignRenderEffects['render']>(async ([input]) => {
-            expect(input).toMatchObject({ html: expect.stringContaining('Review launch'), viewport: { width: 1080, height: 1920 } });
+            expect(input).toMatchObject({ viewport: { width: 1080, height: 1920 } });
+            if (input?.operation.kind === 'screenshot') {
+                expect(input).toMatchObject({ rasterExpression: expect.stringContaining('<foreignObject') });
+                expect(input).toMatchObject({ rasterExpression: expect.stringContaining('Review launch') });
+                expect(input).not.toHaveProperty('html');
+            } else {
+                expect(input).toMatchObject({ html: expect.stringContaining('Review launch') });
+            }
             const nodeId = Object.entries(frame.layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')![0];
             return { ok: true, observations: [input?.operation.kind === 'lint/geometry' ? {
                 kind: 'lint/geometry', nodes: [{ nodeId, bounds: { x: 0, y: 1, width: 1100, height: 70 },

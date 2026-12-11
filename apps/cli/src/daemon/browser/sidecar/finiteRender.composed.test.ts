@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
+import { importDesignHtml } from '../../../../../../packages/plugins/design/src/artifacts/designMarkup';
+import { compileDesignRasterExpression } from '../../../../../../packages/plugins/design/src/render/mountedDesignRender';
 import { withFiniteRenderDocument } from './finiteRender';
 import { createMountedRenderReverseDispatcher } from '../automation/reverseDispatch';
 import { registerMountedRenderReceiver } from '../../../../../ui/sources/components/plugins/surfaces/mountedRenderReceiver';
@@ -50,9 +52,15 @@ describe.skipIf(!managedRuntimeHome)('installed managed Chrome for Testing', () 
         try {
             if (!runtime.ok || !runtime.renderFiniteBatch) throw new Error('Managed Chrome for Testing is unavailable');
             const html = '<!doctype html><style>body{margin:0}div{width:48px;height:24px;color:rgb(10,20,30)}</style><div data-sc-layer="title">Title</div>';
+            const viewport = { width: 390, height: 420 };
+            const rasterExpression = compileDesignRasterExpression({
+                viewport, tokens: {},
+                frame: { frameId: 'title', frameRevision: 1, stylesheet: '', styles: {},
+                    layerTree: importDesignHtml('<div style="width:48px;height:24px;background:red">Title</div>') },
+            });
             const result = await runtime.renderFiniteBatch([
                 { html, viewport: { width: 1440, height: 900 }, operation: { kind: 'styles', nodeIds: ['title', 'absent'], properties: ['color', 'not-a-css-property'] } },
-                { html, viewport: { width: 390, height: 420 }, operation: { kind: 'screenshot' } },
+                { rasterExpression, viewport, operation: { kind: 'screenshot' } },
             ]);
             if (!result.ok) throw new Error(result.errorCode);
             expect(result.cleanupFailed).toBeUndefined();
@@ -66,6 +74,7 @@ describe.skipIf(!managedRuntimeHome)('installed managed Chrome for Testing', () 
             if (!result.ok || result.observations[1]?.kind !== 'screenshot') throw new Error('Missing screenshot');
             const png = Buffer.from(result.observations[1].pngBase64, 'base64');
             expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([390, 420]);
+            expect(png[25]).toBe(6); // Encoded with the same RGBA canvas path as a mounted Work.
             expect(launches).toEqual([{ directory: expect.any(String), pid: expect.any(Number) }]);
             await expect(access(launches[0]!.directory)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(runtime.readProcessRoots?.()).toEqual([]);
@@ -162,7 +171,7 @@ const runtime = await createProductBrowserSidecarControlAdapterFactory({
     },
 })({ machineId: 'render-parent-death' });
 if (!runtime.ok) throw new Error(runtime.errorCode);
-const result = await runtime.renderFiniteBatch([{ html: '<div>Fixture</div>', viewport: { width: 390, height: 420 }, operation: { kind: 'screenshot' } }]);
+const result = await runtime.renderFiniteBatch([{ html: '<div>Fixture</div>', viewport: { width: 390, height: 420 }, operation: { kind: 'pdf' } }]);
 throw new Error(JSON.stringify(result));
 `;
 
