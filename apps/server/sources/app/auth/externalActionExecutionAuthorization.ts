@@ -41,7 +41,7 @@ import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/t
 import { MachinePresetActionInputSchemasV1, MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { isMachinePresetFiniteOperationActionIdV1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { MACHINE_ISOLATION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineIsolationActionIdsV1';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, isAccountApiTokenLabelActionIdV1, isReviewInitialRunActionIdV1, isReviewRecordWriteActionIdV1, isReviewScmPreparationEffectV1, isWorkflowProjectTrustReadActionIdV1, isWorkflowRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusRequestV1Schema }
@@ -5146,6 +5146,18 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
             && isAccountActionHttpOperation('discussion.list', proof);
     }
     if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
+        if (isReviewInitialRunActionIdV1(root) && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+            // The installed host resolves the initial Review's Project source from
+            // the requester's workspace refs and organizations across source namespaces.
+            if (proof.method.toUpperCase() !== 'POST') return false;
+            const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+            if (!rows.success) return false;
+            const { kinds, serverId, includeAuthoringSession } = rows.data;
+            if (kinds?.length !== 2 || !kinds.includes('workspace-ref') || !kinds.includes('project-organization')
+                || serverId !== undefined || includeAuthoringSession !== undefined) return false;
+            if (isTargetRestrictedTokenBinding(verified.binding)) return refuseScopedTokenGrant(proof, 'target_not_granted');
+            return proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data);
+        }
         // The keyholding host signs Review storage requests under the admitted
         // root; Artifact routes retain requester access, mode and revision CAS.
         if (isReadOnlyArtifactHttpPurpose(proof) || isArtifactRecipientKeyPreparationHttpPurpose(proof)) return true;

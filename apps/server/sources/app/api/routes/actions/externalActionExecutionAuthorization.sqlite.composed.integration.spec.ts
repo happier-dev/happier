@@ -4058,8 +4058,48 @@ describe("external Action execution authorization", () => {
                 .toEqual({ accountId: member.id });
             const get = async (token: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${reviewId}`,
                 headers: { authorization: `Bearer ${token}` } });
+            const custodianToken = await tokenFor(fixture.account.id);
             expect((await get(memberToken)).statusCode).toBe(200);
-            expect((await get(await tokenFor(fixture.account.id))).statusCode).toBe(404);
+            expect((await get(custodianToken)).statusCode).toBe(404);
+
+            const homeId = await getOrCreateServerIdentityId();
+            const rowsPath = '/v1/account/project-rows';
+            const graph = { kind: 'relationship-graph' } as const;
+            for (const [id, token] of [['review-requester-project', memberToken], ['review-custodian-project', custodianToken]] as const) {
+                const key = { kind: 'workspace-ref', serverId: homeId, id };
+                const mutation = ProjectAccountRowMutationRequestV1Schema.parse({ mutations: [
+                    { key, expectedRevision: 'absent', content: { t: 'plain', v: { key, value: {
+                        id, serverId: homeId, machineId: fixture.machine.id, rootPath: '/workspace', projectKey: id, createdAtMs: 1,
+                    } } } },
+                    { key: graph, expectedRevision: 'absent', content: { t: 'plain', v: { key: graph, value: { relationships: [] } } } },
+                ], expectedRefs: [], topologyChange: true });
+                const seeded = await app.inject({ method: 'POST', url: `${rowsPath}/mutate`, payload: mutation,
+                    headers: { authorization: `Bearer ${token}` } });
+                expect(seeded.statusCode, seeded.body).toBe(200);
+                expect(seeded.json()).toMatchObject({ status: 'updated' });
+            }
+            const listPath = `${rowsPath}/list`;
+            const selection = { kinds: ['workspace-ref', 'project-organization'] };
+            const listControl = await app.inject({ method: 'POST', url: listPath, payload: selection,
+                headers: { authorization: `Bearer ${memberToken}` } });
+            expect(listControl.statusCode, listControl.body).toBe(200);
+            const expected = ProjectAccountRowListResponseV1Schema.parse(listControl.json());
+            expect(expected).toMatchObject({ status: 'listed', rows: [
+                { key: { kind: 'workspace-ref', serverId: homeId, id: 'review-requester-project' } },
+            ] });
+            const send = (path: string, body: Readonly<Record<string, unknown>>) => app.inject({ method: 'POST', url: path, payload: body,
+                headers: createExternalActionAuthorizedRequestHeaders({
+                    authorization, effectActionId: actionId, target: authorization.binding.target,
+                    installationId: fixture.machine.installationId!, method: 'POST', path, body, privateKey: fixture.keyPair.secretKey,
+                }) });
+            const listed = await send(listPath, selection);
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(ProjectAccountRowListResponseV1Schema.parse(listed.json())).toEqual(expected);
+            for (const body of [{}, { ...selection, includeAuthoringSession: true }, { kinds: ['relationship-graph'] }]) {
+                const refused = await send(listPath, body);
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(refused.json()).toMatchObject({ authorizationRefusal: 'verification_purpose' });
+            }
         } finally { await app.close(); }
     });
 
