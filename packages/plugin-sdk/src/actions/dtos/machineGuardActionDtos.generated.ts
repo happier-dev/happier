@@ -9,7 +9,7 @@ export type MachineGuardActionInputById = {
         machineId: string;
         serverId?: string | undefined;
         sessionId?: string | undefined;
-        terminalKey?: string | undefined;
+        terminalId?: string | undefined;
     };
     readonly "machines.guard.sessionCeiling.set": {
         machineId: string;

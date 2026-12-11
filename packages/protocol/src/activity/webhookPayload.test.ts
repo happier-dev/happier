@@ -9,6 +9,7 @@ import { readUsageNoticeArtifactV1, readAccountNoticeArtifactV1, readAccountNoti
 import { MachineServiceIdentityV1Schema } from '../local/services/serviceIdentityV1.js';
 import { MachineServiceRowV1Schema } from '../actions/specs/machine/services.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { splitPushDataForEncryptionV1 } from '../push/encryptedPushContentV1.js';
 import { buildSessionStopHoldV1, resolveSessionAutoResumeAdmissionV1 } from '../sessions/metadata/sessionExplicitStopV1.js';
 
 describe('private Account notices', () => {
@@ -213,11 +214,17 @@ describe('guard warning routing and withdrawal', () => {
     expect(isGuardStopWarningCurrentV1(session, { machineId: 'machine', sessionId: 'session', state: undefined })).toBe(false);
     expect(isGuardStopWarningCurrentV1(session, { machineId: 'machine', sessionId: 'session', state: { ...state, stopAt: 600_000 } })).toBe(false);
     expect(isGuardStopWarningCurrentV1(session, { machineId: 'machine', sessionId: 'session', state: { v: 1, kind: 'configured', ceilingBytes: 4096 } })).toBe(false);
+    // The terminal key is the user's own terminal label: push routing carries the terminal id only.
+    const label = 'deploy prod for Acme';
     const terminal = buildGuardStopWarningPushDataV1({ topic: 'guard_stop_warning', machineId: 'machine',
-      terminalId: 'terminal', terminalKey: 'shell', rule: 'idle_terminals', stopAt: 300_000 });
-    const current = { machineId: 'machine', terminalId: 'terminal', terminalKey: 'shell',
+      terminalId: 'terminal', terminalKey: label, rule: 'idle_terminals', stopAt: 300_000 });
+    expect(JSON.stringify(terminal)).not.toContain(label);
+    expect(JSON.stringify(splitPushDataForEncryptionV1(terminal).clear)).not.toContain(label);
+    const current = { machineId: 'machine', terminalId: 'terminal',
       state: { v: 1, kind: 'stopping', rule: 'idle_terminals', stopAt: 300_000 } };
     expect(isGuardStopWarningCurrentV1(terminal, current)).toBe(true);
+    expect(readGuardStopWarningPushActionV1(terminal, 'keepRunning', home)).toEqual({
+      actionId: 'machines.guard.idleStop.keepRunning', input: { machineId: 'machine', terminalId: 'terminal', serverId: home.serverId } });
     expect(readGuardStopWarningPushActionV1(terminal, 'stopNow', home)).toEqual({
       actionId: 'machines.terminal.close', input: { machineId: 'machine', terminalId: 'terminal', serverId: home.serverId } });
     expect(isGuardStopWarningCurrentV1(terminal, { ...current, terminalId: 'reopened-terminal' })).toBe(false);

@@ -11,8 +11,9 @@ export { MACHINE_GUARD_ACTION_IDS } from '../../machines/guard/actionIdsV1.js';
 export type { MachineGuardActionId } from '../../machines/guard/actionIdsV1.js';
 export const MachineGuardActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_GUARD_ACTION_IDS));
 export const MachineGuardKeepRunningInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineGuardGetInputV1Schema, {
-  sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))), terminalKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
-})).check(z.refine((input) => Boolean(input.sessionId) !== Boolean(input.terminalKey), { message: 'Exactly one session or terminal target is required' })));
+  // A terminal is named by its id, never by its label, so a push can carry this input in clear.
+  sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))), terminalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+})).check(z.refine((input) => Boolean(input.sessionId) !== Boolean(input.terminalId), { message: 'Exactly one session or terminal target is required' })));
 export const MachineGuardKeepRunningResultV1Schema = z.strictObject({ status: z.enum(['kept', 'not_pending']) });
 export const MachineGuardSessionCeilingSetInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineGuardGetInputV1Schema, {
   sessionId: z.string().check(z.trim(), z.minLength(1)), bytes: z.nullable(z.number().check(z.int(), z.positive())),
@@ -76,7 +77,7 @@ function createMachineGuardActionSpecs() {
     inputSchema: MachineGuardKeepRunningInputV1Schema, outputSchema: MachineGuardKeepRunningResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MachineGuardKeepRunningInputV1Schema, input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'guard', 'idle-stop', 'keep-running'], visibility: 'canonical' }] },
-    inputHints: { fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text' }, { path: 'terminalKey', title: 'Terminal key', widget: 'text' }] } },
+    inputHints: { fields: [...fields, { path: 'sessionId', title: 'Session ID', widget: 'text' }, { path: 'terminalId', title: 'Terminal ID', widget: 'text' }] } },
   { id: 'machines.guard.sessionCeiling.set', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'required'}, title: 'Change this session’s memory ceiling',
     approvalPresentation: {
       summary: (input: unknown) => MachineGuardSessionCeilingSetInputV1Schema.safeParse(input).data?.bytes === null

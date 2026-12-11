@@ -23,7 +23,7 @@ export type DaemonMachineGuardRoutes = Readonly<{
   target: () => MachineResourceRpcTarget | null;
   guard: Pick<ReturnType<typeof createGuardWatch>, 'readView' | 'watch'>;
   activity: ActivityLog;
-  keepRunning: (input: Readonly<{ sessionId?: string; terminalKey?: string }>, requester: GuardViewRequester,
+  keepRunning: (input: Readonly<{ sessionId?: string; terminalId?: string }>, requester: GuardViewRequester,
     signal?: AbortSignal) => Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
   /** The existing Session metadata owner and native scope owner apply one override together. */
   setSessionCeiling?: (input: Readonly<{ sessionId: string; bytes: number | null }>, requester: GuardViewRequester,

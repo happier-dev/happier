@@ -93,7 +93,7 @@ export async function undoMachineGuardActivityViaAction(input: MachineGuardReadI
     return result(input, () => execute(input, 'machines.guard.activity.undo', { entryId: input.entryId }), raw => ({ success: true as const, data: raw }), true);
 }
 
-export function keepMachineGuardWorkRunningViaAction(input: MachineGuardReadInput & (Readonly<{ sessionId: string }> | Readonly<{ terminalKey: string }>)) {
-    const target = 'sessionId' in input ? { sessionId: input.sessionId } : { terminalKey: input.terminalKey };
+export function keepMachineGuardWorkRunningViaAction(input: MachineGuardReadInput & (Readonly<{ sessionId: string }> | Readonly<{ terminalId: string }>)) {
+    const target = 'sessionId' in input ? { sessionId: input.sessionId } : { terminalId: input.terminalId };
     return result(input, () => execute(input, 'machines.guard.idleStop.keepRunning', target), raw => MachineGuardKeepRunningResultV1Schema.safeParse(raw), true);
 }

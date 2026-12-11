@@ -30,9 +30,8 @@ type GuardNotificationTransport = Readonly<{
 function warningCurrent(warning: GuardStopWarningPushDataV1, view: MachineGuardViewV1): boolean | null {
     if (warning.rule === 'idle_terminals') {
         if (!view.idleTerminals) return null;
-        const row = view.idleTerminals.find(item => item.terminalId === warning.terminalId && item.terminalKey === warning.terminalKey);
-        return isGuardStopWarningCurrentV1(warning, { machineId: warning.machineId,
-            terminalId: row?.terminalId, terminalKey: row?.terminalKey,
+        const row = view.idleTerminals.find(item => item.terminalId === warning.terminalId);
+        return isGuardStopWarningCurrentV1(warning, { machineId: warning.machineId, terminalId: row?.terminalId,
             state: row?.status === 'stops_at' ? { v: 1, kind: 'stopping', stopAt: row.stopAt, rule: 'idle_terminals' } : undefined });
     }
     const row = view.idle.find(item => item.sessionRef === warning.sessionId);

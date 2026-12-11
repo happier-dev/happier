@@ -687,9 +687,9 @@ describe('dispatchActivityNotificationAsync', () => {
     await expect(dispatchActivityNotification({ ...input, event })).resolves.toMatchObject({ deliveredChannels: 1 });
     await expect(dispatchActivityNotification({ ...input, event })).resolves.toMatchObject({ deliveredChannels: 0 });
     await expect(dispatchActivityNotification({ ...input, event: { ...event, terminalId: 'terminal-2', terminalKey: 'shell-2' } })).resolves.toMatchObject({ deliveredChannels: 1 });
-    expect(delivered[0]![2]).toMatchObject({ notificationId: 'guard-stop:terminal:["terminal-warning-machine","shell-1","terminal-1",300000]',
+    expect(delivered[0]![2]).toMatchObject({ notificationId: 'guard-stop:terminal:["terminal-warning-machine","terminal-1",300000]',
       actions: {
-        keepRunning: { actionId: 'machines.guard.idleStop.keepRunning', input: { machineId: event.machineId, terminalKey: 'shell-1' } },
+        keepRunning: { actionId: 'machines.guard.idleStop.keepRunning', input: { machineId: event.machineId, terminalId: 'terminal-1' } },
         stopNow: { actionId: 'machines.terminal.close', input: { machineId: event.machineId, terminalId: 'terminal-1' } },
       } });
     expect(delivered[0]![2]).not.toHaveProperty('sessionId');

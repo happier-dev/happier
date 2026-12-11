@@ -3460,7 +3460,7 @@ export async function startDaemon(
     machineRpcRouteAttachments.attachMachineGuardRoutes({ target: machineResourceTarget,
       guard: currentGuard.watch, activity: currentGuard.activityLog,
       keepRunning: async (request, _requester, signal) => {
-        if (request.terminalKey) return idleTerminals?.keepRunning({ terminalKey: request.terminalKey }, _requester, signal) ?? { status: 'not_pending' };
+        if (request.terminalId) return idleTerminals?.keepRunning({ terminalId: request.terminalId }, _requester, signal) ?? { status: 'not_pending' };
         return currentGuard.keepRunning(request, _requester, signal);
       },
       setSessionCeiling: async (request, requester, signal) => {

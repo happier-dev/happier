@@ -467,10 +467,11 @@ describe('Machine guard current admission and original Action restoration', () =
       }) });
     registerDaemonMachineGuardRpcHandlers(manager,
       { ...f.routes, target: () => target,
-        keepRunning: (input, requester, signal) => terminal.owner.keepRunning({ terminalKey: input.terminalKey! }, requester, signal) });
+        keepRunning: (input, requester, signal) => terminal.owner.keepRunning({ terminalId: input.terminalId! }, requester, signal) });
+    const terminalId = terminal.terminals.list()[0]!.terminalId;
     const callFor = (caller: string) => manager.handleRequest({
       method: `${target.machineId}:${RPC_METHODS.MACHINES_GUARD_IDLE_STOP_KEEP_RUNNING}`,
-      params: { machineId: target.machineId, terminalKey: 'command' }, callerAuthority: 'present_user',
+      params: { machineId: target.machineId, terminalId }, callerAuthority: 'present_user',
       machineAdmission: context(caller, caller === 'owner' ? 'manage' : 'use', target).machineAdmission,
     });
     expect(await callFor(accountId)).toEqual({ status: 'kept' });

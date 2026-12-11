@@ -63,7 +63,7 @@ describe('MachineTerminalGuardWarning', () => {
     expect(screen.getTextContent()).toMatch(/Closes in 4:\d\d/);
     await act(async () => { screen.pressByTestId('machine-terminal-guard-warning-keep'); });
     await act(async () => { await vi.waitFor(() => expect(kept).toHaveLength(1)); });
-    expect(kept[0]).toMatchObject({ machineId: 'machine', terminalKey: 'machine-shell:machine:1' });
+    expect(kept[0]).toMatchObject({ machineId: 'machine', terminalId: 't-1' });
   });
 
   it('stays quiet for other terminals, a terminal at its prompt and one that is not yet stopping', async () => {

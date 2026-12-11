@@ -66,10 +66,17 @@ export const GuardStopWarningNotificationV1Schema = lazyZodSchema(() => z.union(
   z.strictObject({ ...guardWarningCommon, sessionId: z.string().check(z.minLength(1)), rule: z.enum(['idle_sessions', 'memory_guard']),
     // Words for the notification's own text only; never part of its routing data.
     sessionTitle: z.optional(z.string()), machineName: z.optional(z.string()) }),
-  z.strictObject({ ...guardWarningCommon, terminalId: z.string().check(z.minLength(1)), terminalKey: z.string().check(z.minLength(1), z.maxLength(2000)),
+  z.strictObject({ ...guardWarningCommon, terminalId: z.string().check(z.minLength(1)),
+    // The terminal's own label, for the person's own webhook payload; push data never carries it.
+    terminalKey: z.string().check(z.minLength(1), z.maxLength(2000)),
     rule: z.literal('idle_terminals') }),
 ]));
 export type GuardStopWarningNotificationV1 = z.infer<typeof GuardStopWarningNotificationV1Schema>;
+/** The exact warning occurrence a Guard action or dismissal binds to. */
+type GuardStopWarningTargetV1 = Readonly<{ machineId: string; stopAt: number }> & (
+  | Readonly<{ rule: 'idle_terminals'; terminalId: string }>
+  | Readonly<{ rule: 'idle_sessions' | 'memory_guard'; sessionId: string }>
+);
 export const GuardAttentionNotificationV1Schema = lazyZodSchema(() => z.strictObject({
   topic: z.literal('guard_attention'), machineId: z.string().check(z.minLength(1)), sessionId: z.string().check(z.minLength(1)),
   kind: z.enum(['ceiling_near', 'ceiling_reached']),
@@ -78,16 +85,16 @@ export const GuardAttentionNotificationV1Schema = lazyZodSchema(() => z.strictOb
 export type GuardAttentionNotificationV1 = z.infer<typeof GuardAttentionNotificationV1Schema>;
 
 /** One occurrence identifier is reused by push, desktop and state-change dismissal. */
-export function guardStopWarningNotificationIdV1(warning: GuardStopWarningNotificationV1): string {
+export function guardStopWarningNotificationIdV1(warning: GuardStopWarningTargetV1): string {
   return warning.rule === 'idle_terminals'
-    ? `guard-stop:terminal:${JSON.stringify([warning.machineId, warning.terminalKey, warning.terminalId, warning.stopAt])}`
+    ? `guard-stop:terminal:${JSON.stringify([warning.machineId, warning.terminalId, warning.stopAt])}`
     : `guard-stop:${warning.sessionId}:${warning.stopAt}`;
 }
 
-export function buildGuardStopWarningActionsV1(warning: GuardStopWarningNotificationV1) {
+export function buildGuardStopWarningActionsV1(warning: GuardStopWarningTargetV1) {
   return warning.rule === 'idle_terminals' ? {
     keepRunning: { actionId: 'machines.guard.idleStop.keepRunning' as const,
-      input: { machineId: warning.machineId, terminalKey: warning.terminalKey } },
+      input: { machineId: warning.machineId, terminalId: warning.terminalId } },
     stopNow: { actionId: 'machines.terminal.close' as const,
       input: { machineId: warning.machineId, terminalId: warning.terminalId } },
   } : {
@@ -99,7 +106,8 @@ export function buildGuardStopWarningActionsV1(warning: GuardStopWarningNotifica
 
 export function buildGuardStopWarningPushDataV1(event: GuardStopWarningNotificationV1) {
   const parsed = GuardStopWarningNotificationV1Schema.parse(event);
-  const warning = parsed.rule === 'idle_terminals' ? parsed : (({ sessionTitle: _title, machineName: _machine, ...routing }) => routing)(parsed);
+  const warning = parsed.rule === 'idle_terminals' ? (({ terminalKey: _label, ...routing }) => routing)(parsed)
+    : (({ sessionTitle: _title, machineName: _machine, ...routing }) => routing)(parsed);
   return { ...warning, categoryId: PUSH_NOTIFICATION_CATEGORY_IDS.guardStopWarningV1,
     notificationId: guardStopWarningNotificationIdV1(warning), actions: buildGuardStopWarningActionsV1(warning) };
 }
@@ -120,7 +128,7 @@ const guardPushEnvelope = {
 };
 export const GuardStopWarningPushDataV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ...guardWarningCommon, ...guardPushEnvelope, sessionId: z.string().check(z.minLength(1)), rule: z.enum(['idle_sessions', 'memory_guard']) }),
-  z.strictObject({ ...guardWarningCommon, ...guardPushEnvelope, terminalId: z.string().check(z.minLength(1)), terminalKey: z.string().check(z.minLength(1), z.maxLength(2000)), rule: z.literal('idle_terminals') }),
+  z.strictObject({ ...guardWarningCommon, ...guardPushEnvelope, terminalId: z.string().check(z.minLength(1)), rule: z.literal('idle_terminals') }),
 ]).check(z.superRefine((data, context) => {
   const expected = buildGuardStopWarningActionsV1(data);
   if (data.notificationId !== guardStopWarningNotificationIdV1(data)
@@ -144,7 +152,7 @@ export function readGuardStopWarningPushActionV1(data: unknown, action: 'keepRun
 
 /** Requires a successfully read current owner snapshot; absence here means cleared, not an unavailable read. */
 export function isGuardStopWarningCurrentV1(data: unknown, current: Readonly<{
-  machineId: string; sessionId?: string; terminalId?: string; terminalKey?: string; state: unknown;
+  machineId: string; sessionId?: string; terminalId?: string; state: unknown;
 }>): boolean {
   const parsed = GuardStopWarningPushDataV1Schema.safeParse(data);
   if (!parsed.success || parsed.data.machineId !== current.machineId) return false;
@@ -153,7 +161,7 @@ export function isGuardStopWarningCurrentV1(data: unknown, current: Readonly<{
     ? TerminalGuardStateV1Schema.safeParse(current.state) : SessionGuardStateV1Schema.safeParse(current.state);
   return state.success && state.data.kind === 'stopping' && state.data.stopAt === warning.stopAt
     && state.data.rule === warning.rule && (warning.rule === 'idle_terminals'
-      ? warning.terminalId === current.terminalId && warning.terminalKey === current.terminalKey
+      ? warning.terminalId === current.terminalId
       : warning.sessionId === current.sessionId);
 }
 

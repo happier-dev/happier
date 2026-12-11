@@ -23,11 +23,12 @@ export function MachineTerminalGuardWarning(
   const view = useMachineGuardView({ serverId: props.serverId, machineId: props.machineId }).view;
   const terminal = view?.idleTerminals?.find((row) => row.terminalKey === props.terminalKey);
   if (!terminal || terminal.status !== 'stops_at' || terminal.commandRunning !== true || terminal.stopAt === undefined) return null;
-  return <TerminalGuardWarningLine {...props} stopAt={terminal.stopAt} />;
+  return <TerminalGuardWarningLine serverId={props.serverId} machineId={props.machineId}
+    terminalId={terminal.terminalId} stopAt={terminal.stopAt} />;
 }
 
 const TerminalGuardWarningLine = React.memo(function TerminalGuardWarningLine(
-  props: Readonly<{ serverId: string; machineId: string; terminalKey: string; stopAt: number }>,
+  props: Readonly<{ serverId: string; machineId: string; terminalId: string; stopAt: number }>,
 ) {
   const { key, accountBinding } = useMachineDaemonReadTarget({ serverId: props.serverId, machineId: props.machineId });
   const [keeping, setKeeping] = React.useState(false);
@@ -35,7 +36,7 @@ const TerminalGuardWarningLine = React.memo(function TerminalGuardWarningLine(
   const keepRunning = React.useCallback(() => {
     setKeeping(true);
     fireAndForget((async () => {
-      const kept = await keepMachineGuardWorkRunningViaAction({ ...key, terminalKey: props.terminalKey });
+      const kept = await keepMachineGuardWorkRunningViaAction({ ...key, terminalId: props.terminalId });
       setKeeping(false);
       machineGuardStore.refreshMachine(key);
       if (!kept.ok && accountBinding?.isCurrent()) {
@@ -43,7 +44,7 @@ const TerminalGuardWarningLine = React.memo(function TerminalGuardWarningLine(
           resolveActionExecutionErrorMessage(kept, t('machineGuard.session.keepRunningFailed')));
       }
     })(), { tag: 'MachineTerminalGuardWarning.keepRunning' });
-  }, [accountBinding, key, props.terminalKey]);
+  }, [accountBinding, key, props.terminalId]);
   const reason = t('machineGuard.terminals.closesIn', { duration });
   return (
     <SurfaceFreshnessLine

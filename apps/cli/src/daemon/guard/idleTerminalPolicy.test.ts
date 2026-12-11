@@ -84,9 +84,10 @@ describe('Idle terminal policy at the actual PTY owner', () => {
     expect((await f.readPlan()).nextAt).toBe(epoch + 90_000);
     f.now(90_000); await (await f.readPlan()).run?.();
     expect(f.terminals.list()[0]).toMatchObject({ terminalGuardStateV1: { kind: 'stopping', stopAt: epoch + 120_000 } });
-    expect(f.deliveries[0]?.[2]).toMatchObject({ actions: { keepRunning: { input: { terminalKey: 'command' } } } });
-    expect(await f.owner.keepRunning({ terminalKey: 'command' }, { ...requester, installationId: 'old' })).toEqual({ status: 'not_pending' });
-    expect(await f.owner.keepRunning({ terminalKey: 'command' }, requester)).toEqual({ status: 'kept' });
+    const terminalId = f.terminals.list()[0]!.terminalId;
+    expect(f.deliveries[0]?.[2]).toMatchObject({ actions: { keepRunning: { input: { terminalId } } } });
+    expect(await f.owner.keepRunning({ terminalId }, { ...requester, installationId: 'old' })).toEqual({ status: 'not_pending' });
+    expect(await f.owner.keepRunning({ terminalId }, requester)).toEqual({ status: 'kept' });
     expect(f.terminals.list()[0]).not.toHaveProperty('terminalGuardStateV1');
     expect((await f.readPlan()).nextAt).toBe(epoch + 180_000);
     f.now(180_000); await (await f.readPlan()).run?.();

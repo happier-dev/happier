@@ -122,7 +122,7 @@ export function selectGuardPendingStop(
         ? [
             {
               kind: 'terminal' as const,
-              id: entry.terminalKey,
+              id: entry.terminalId,
               title: entry.label,
               stopAt: entry.stopAt,
               idleMs: entry.idleMs,
@@ -302,7 +302,7 @@ function GuardWarning(
         const kept = await keepMachineGuardWorkRunningViaAction(
           pending.kind === 'session'
             ? { ...key, sessionId: pending.id }
-            : { ...key, terminalKey: pending.id },
+            : { ...key, terminalId: pending.id },
         );
         setKeeping(false);
         machineGuardStore.refreshMachine(key);

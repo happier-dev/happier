@@ -28,7 +28,7 @@ describe('machine guard Action front door', () => {
       .toEqual({ ok: true, result: { status: 'not_pending' } });
     expect(await executor.execute(actionId, { serverId: 'other', machineId: 'machine', sessionId: 'session' }, { serverId: 'home', surface: 'cli' }))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
-    expect(await executor.execute(actionId, { machineId: 'machine', sessionId: 'session', terminalKey: 'terminal' }, { serverId: 'home', surface: 'cli' }))
+    expect(await executor.execute(actionId, { machineId: 'machine', sessionId: 'session', terminalId: 'terminal' }, { serverId: 'home', surface: 'cli' }))
       .toMatchObject({ ok: false });
     expect(calls).toHaveLength(1);
   });

@@ -4367,8 +4367,10 @@ sender at `apps/cli/src/api/pushContentProtection.ts`.
   `plugin_session` and `guard_stop_warning` pushes, every key of that topic's schema in the
   tap route table (`packages/protocol/src/push/pushTapRouteDataV1.ts`), so a phone that never
   opens the content (the default `status_only` ceiling) still opens the right screen and
-  runs the right action. Every other data field, plus the title, body and subtitle, moves
-  into `data.encryptedContentV1`.
+  runs the right action. Route schemas therefore name things by id, never by a label the
+  person chose: a terminal Guard warning routes, keeps running and dismisses by `terminalId`,
+  and its push carries no terminal label at all (only webhook payloads keep it). Every other
+  data field, plus the title, body and subtitle, moves into `data.encryptedContentV1`.
 - **Keys.** `{v:1,key:'account_notice',envelope,payload}` carries a fresh 32-byte data key
   wrapped SELF (tag `01`) under the Account-notice purpose (`ACCOUNT_NOTICE_DATA_KEY_PURPOSE`). Only Account devices hold that
   purpose key, so the inline envelope cannot be forged. Readers reject any other envelope

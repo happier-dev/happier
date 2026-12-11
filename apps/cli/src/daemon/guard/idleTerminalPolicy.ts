@@ -145,7 +145,7 @@ export function planIdleTerminals(input: Readonly<{
 }
 
 export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardPolicyWork & {
-  keepRunning(target: Readonly<{ terminalKey: string }>, requester: GuardViewRequester, signal?: AbortSignal): Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
+  keepRunning(target: Readonly<{ terminalId: string }>, requester: GuardViewRequester, signal?: AbortSignal): Promise<Readonly<{ status: 'kept' | 'not_pending' }>>;
   terminalState: Readonly<{ readPreview(input: Readonly<{ ownership: GuardOwnership; policy: MachineGuardPolicyV1; now: number }>): readonly GuardTerminalPreview[] | undefined }>;
   refreshOnTick(): void; deactivate(): void; stop(): void;
 } {
@@ -242,7 +242,7 @@ export function createIdleTerminalPolicy(input: IdleTerminalPolicyInput): GuardP
       const terminals = input.getTerminals(); const machine = input.readTarget();
       if (!terminals || requester.serverId !== machine.serverId || requester.machineId !== machine.machineId
         || requester.installationId !== machine.installationId) return { status: 'not_pending' };
-      const matches = resources(terminals).filter(terminal => terminal.terminalKey === target.terminalKey && terminal.terminalGuardStateV1
+      const matches = resources(terminals).filter(terminal => terminal.terminalId === target.terminalId && terminal.terminalGuardStateV1
         && (!terminal.custody || terminal.custody.serverId === machine.serverId && terminal.custody.machineId === machine.machineId
           && terminal.custody.installationId === machine.installationId)
         && (requester.isCustodian || terminal.custody?.requesterAccountId === requester.accountId));
