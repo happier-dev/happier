@@ -25,6 +25,9 @@ import {
     register,
 } from "@/app/monitoring/metrics/registry";
 import { createManagedPostgresClientForTest } from "@/storage/prismaDriverAdapters";
+import { SessionMessageAccountActorV1Schema } from "@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1";
+import { MessageActionReferenceV1Schema } from "@happier-dev/protocol/sessions/messages/messageActionReferenceV1";
+import { SessionTranscriptMessagePageResponseSchema } from "@/app/api/routes/session/sessionMessagePageProjection";
 
 const SERVER_SRC_ROOT = resolve(__dirname, "../..");
 
@@ -133,7 +136,29 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             | undefined;
         expect(typeof computeEtag).toBe("function");
 
-        const makeBasePage = () => ({
+        const makeActor = (overrides: Record<string, unknown> = {}) => SessionMessageAccountActorV1Schema.parse({
+            v: 1,
+            accountId: "acc-1",
+            accessibility: "current",
+            profile: {
+                name: "Alice Smith",
+                firstName: "Alice",
+                lastName: "Smith",
+                username: "alice",
+                avatarUrl: "https://cdn.example.test/alice-v1.png",
+            },
+            ...overrides,
+        });
+
+        const makeActionRef = (messageId: string, observedRevision: string, sessionId = "sess-1") =>
+            MessageActionReferenceV1Schema.parse({
+                v: 1,
+                sessionId,
+                messageId,
+                observedRevision,
+            });
+
+        const makeBasePage = () => SessionTranscriptMessagePageResponseSchema.parse({
             messages: [
                 {
                     id: "m-2",
@@ -144,7 +169,7 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
                     createdAt: 1_700_000_002_000,
                     updatedAt: 1_700_000_002_000,
                     accountActor: null,
-                    messageActionReference: { version: 1, token: "tok-2" },
+                    messageActionReference: makeActionRef("m-2", "message-updated-at:1700000002000"),
                 },
                 {
                     id: "m-1",
@@ -154,8 +179,8 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
                     messageRole: "user",
                     createdAt: 1_700_000_001_000,
                     updatedAt: 1_700_000_001_000,
-                    accountActor: { id: "acc-1", displayName: "Alice", username: "alice", avatar: null },
-                    messageActionReference: { version: 1, token: "tok-1" },
+                    accountActor: makeActor(),
+                    messageActionReference: makeActionRef("m-1", "message-updated-at:1700000001000"),
                 },
             ],
             hasMore: true,
@@ -168,13 +193,13 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
         expect(baseEtag).toMatch(/^"[0-9a-f]{64}"$/);
         expect(computeEtag!("sess-1", makeBasePage())).toBe(baseEtag);
 
-        // Encrypted-only page must do ZERO JSON.stringify calls
-        const encOnlyPage = {
+        // Encrypted-only page with real MessageActionReferenceV1 & null accountActor must do ZERO JSON.stringify calls
+        const encOnlyPage = SessionTranscriptMessagePageResponseSchema.parse({
             messages: [makeBasePage().messages[0]],
             hasMore: true,
             nextBeforeSeq: 2,
             nextAfterSeq: null,
-        };
+        });
         const stringifySpy = vi.spyOn(JSON, "stringify");
         try {
             const encEtag = computeEtag!("sess-1", encOnlyPage);
@@ -192,19 +217,176 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             ["encrypted ciphertext middle changed (same ms, same len)", (p) => { const c = p.messages[0].content.c; const mid = c.length >>> 1; p.messages[0].content.c = c.slice(0, mid) + "Q" + c.slice(mid + 1); }],
             ["plain content mutated (same ms)", (p) => { p.messages[1].content.v.text = "hello world!"; }],
             ["updatedAt changed", (p) => { p.messages[0].updatedAt += 1; }],
+            ["sourceCreatedAt set", (p) => { p.messages[0].sourceCreatedAt = 1_700_000_000_000; }],
+            ["sourceUpdatedAt set", (p) => { p.messages[0].sourceUpdatedAt = 1_700_000_000_500; }],
+            ["localId changed to null", (p) => { p.messages[0].localId = null; }],
+            ["sidechainId set", (p) => { p.messages[0].sidechainId = "side-1"; }],
+            ["messageRole changed", (p) => { p.messages[0].messageRole = "event"; }],
             ["reaction added (same ms)", (p) => { p.messages[0].reactions = [{ emoji: "👍", count: 1, viewerReacted: true }]; }],
-            ["actor displayName edited (same ms)", (p) => { p.messages[1].accountActor.displayName = "Alice Cooper"; }],
+            ["actor profile.username renamed (same ms)", (p) => { p.messages[1].accountActor.profile.username = "alice-renamed"; }],
+            ["actor profile.firstName renamed (same ms)", (p) => { p.messages[1].accountActor.profile.firstName = "Alicia"; }],
+            ["actor profile.lastName renamed (same ms)", (p) => { p.messages[1].accountActor.profile.lastName = "Cooper"; }],
+            ["actor profile.name renamed (same ms)", (p) => { p.messages[1].accountActor.profile.name = "Alice Cooper"; }],
+            ["actor profile.avatarUrl changed (same ms)", (p) => { p.messages[1].accountActor.profile.avatarUrl = "https://cdn.example.test/alice-v2.png"; }],
+            ["actor moved to former with profile (same ms)", (p) => { p.messages[1].accountActor.accessibility = "former"; }],
+            ["actor moved to former with profile erased (same ms)", (p) => { p.messages[1].accountActor = makeActor({ accessibility: "former", profile: null }); }],
+            ["actor account deleted / profile null (same ms)", (p) => { p.messages[1].accountActor = makeActor({ profile: null }); }],
+            ["actor accountId changed (same ms)", (p) => { p.messages[1].accountActor = makeActor({ accountId: "acc-2" }); }],
+            ["actor removed to null (same ms)", (p) => { p.messages[1].accountActor = null; }],
+            ["actor omitted vs null (same ms)", (p) => { delete p.messages[0].accountActor; }],
+            ["messageActionReference observedRevision changed (same ms)", (p) => { p.messages[0].messageActionReference = makeActionRef("m-2", "session-message-row-revision:v1:9"); }],
+            ["messageActionReference sessionId changed (same ms)", (p) => { p.messages[0].messageActionReference = makeActionRef("m-2", "message-updated-at:1700000002000", "sess-other"); }],
+            ["messageActionReference messageId changed (same ms)", (p) => { p.messages[0].messageActionReference = makeActionRef("m-99", "message-updated-at:1700000002000"); }],
             ["toolOutputAvailability changed", (p) => { p.messages[0].toolOutputAvailability = { status: "available" }; }],
             ["toolOutputAvailability expired", (p) => { p.messages[0].toolOutputAvailability = { status: "expired", days: 7 }; }],
             ["hasMore changed", (p) => { p.hasMore = false; }],
             ["nextBeforeSeq changed", (p) => { p.nextBeforeSeq = null; }],
+            ["nextAfterSeq changed", (p) => { p.nextAfterSeq = 2; }],
+            ["publicationBlocked set false vs undefined", (p) => { p.publicationBlocked = false; }],
+            ["publicationBlocked set true", (p) => { p.publicationBlocked = true; }],
             ["pendingOwnsTranscript changed", (p) => { p.messages[1].pendingOwnsTranscript = true; }],
+            ["surfaceItemReference set null", (p) => { p.messages[0].surfaceItemReference = null; }],
+            ["externalShareableActor set", (p) => { p.messages[1].externalShareableActor = "owner"; }],
         ];
         for (const [label, mutate] of mutations) {
             const mutated = makeBasePage();
             mutate(mutated);
             const nextEtag = computeEtag!("sess-1", mutated);
             expect(nextEtag, `mutation must invalidate ETag: ${label}`).not.toBe(baseEtag);
+        }
+
+        // localId null vs empty string must NOT collide
+        const withNullLocalId = makeBasePage();
+        withNullLocalId.messages[0].localId = null;
+        const withEmptyLocalId = makeBasePage();
+        withEmptyLocalId.messages[0].localId = "";
+        expect(computeEtag!("sess-1", withNullLocalId)).not.toBe(computeEtag!("sess-1", withEmptyLocalId));
+
+        // Schema-completeness contract: every key in SessionTranscriptMessagePageResponseSchema must be audited
+        const topKeys = Object.keys(SessionTranscriptMessagePageResponseSchema.shape).sort();
+        expect(topKeys).toEqual([
+            "activity",
+            "externalShareableSnapshot",
+            "hasMore",
+            "messages",
+            "nextAfterSeq",
+            "nextBeforeSeq",
+            "publicationBlocked",
+        ]);
+        const messageKeys = Object.keys((SessionTranscriptMessagePageResponseSchema.shape.messages as any)._zod.def.element.shape).sort();
+        expect(messageKeys).toEqual([
+            "accountActor",
+            "content",
+            "createdAt",
+            "deliveryResolution",
+            "externalShareableActor",
+            "followDeliveryProjection",
+            "id",
+            "inputAdmissionReceipt",
+            "localId",
+            "messageActionReference",
+            "messageRole",
+            "pendingOwnsTranscript",
+            "reactions",
+            "seq",
+            "sidechainId",
+            "sourceCreatedAt",
+            "sourceUpdatedAt",
+            "surfaceItemReference",
+            "toolOutputAvailability",
+            "toolOutputPart",
+            "transcriptObservationProvenance",
+            "updatedAt",
+        ]);
+
+        // End-to-end conditional GET 200 -> 304 -> actor erasure/rename -> 200 (never stale 304)
+        let currentPage = makeBasePage();
+        const etagApp = fastify().withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(etagApp);
+        etagApp.get("/v1/sessions/:sessionId/messages", {
+            schema: {
+                response: {
+                    200: SessionTranscriptMessagePageResponseSchema,
+                    304: z.undefined(),
+                },
+            },
+        }, async (request, reply) => {
+            const etag = computeEtag!((request.params as { sessionId: string }).sessionId, currentPage);
+            return sendJsonWithHttpEntityTag(request, reply, currentPage, etag ?? undefined);
+        });
+        try {
+            await etagApp.ready();
+            const first = await etagApp.inject("/v1/sessions/sess-1/messages");
+            expect(first.statusCode).toBe(200);
+            const initialEtag = first.headers.etag as string;
+            expect(initialEtag).toBe(baseEtag);
+
+            // Unchanged encrypted-only page returns 304 with 0 JSON.stringify
+            currentPage = encOnlyPage;
+            const encWarm = await etagApp.inject("/v1/sessions/sess-1/messages");
+            expect(encWarm.statusCode).toBe(200);
+            const encEtag = encWarm.headers.etag as string;
+            const enc304Spy = vi.spyOn(JSON, "stringify");
+            try {
+                const enc304 = await etagApp.inject({
+                    method: "GET",
+                    url: "/v1/sessions/sess-1/messages",
+                    headers: { "if-none-match": encEtag },
+                });
+                expect(enc304.statusCode).toBe(304);
+                expect(enc304.body).toBe("");
+                expect(enc304Spy).toHaveBeenCalledTimes(0);
+            } finally {
+                enc304Spy.mockRestore();
+            }
+
+            // Unchanged actor page returns 304
+            currentPage = makeBasePage();
+            const hit304 = await etagApp.inject({
+                method: "GET",
+                url: "/v1/sessions/sess-1/messages",
+                headers: { "if-none-match": initialEtag },
+            });
+            expect(hit304.statusCode).toBe(304);
+
+            // Profile rename MUST invalidate ETag and return 200 (never stale 304)
+            currentPage = makeBasePage();
+            currentPage.messages[1].accountActor = makeActor({
+                profile: { name: "Renamed", firstName: "Renamed", lastName: null, username: "renamed", avatarUrl: null },
+            });
+            const afterRename = await etagApp.inject({
+                method: "GET",
+                url: "/v1/sessions/sess-1/messages",
+                headers: { "if-none-match": initialEtag },
+            });
+            expect(afterRename.statusCode).toBe(200);
+            expect(afterRename.headers.etag).not.toBe(initialEtag);
+            const renameEtag = afterRename.headers.etag as string;
+
+            // Move to former + profile erasure MUST invalidate ETag and return 200 (never stale 304)
+            currentPage = makeBasePage();
+            currentPage.messages[1].accountActor = makeActor({ accessibility: "former", profile: null });
+            const afterFormer = await etagApp.inject({
+                method: "GET",
+                url: "/v1/sessions/sess-1/messages",
+                headers: { "if-none-match": renameEtag },
+            });
+            expect(afterFormer.statusCode).toBe(200);
+            expect(afterFormer.headers.etag).not.toBe(renameEtag);
+            const formerEtag = afterFormer.headers.etag as string;
+
+            // Account actor removal to null MUST invalidate ETag and return 200
+            currentPage = makeBasePage();
+            currentPage.messages[1].accountActor = null;
+            const afterRemoval = await etagApp.inject({
+                method: "GET",
+                url: "/v1/sessions/sess-1/messages",
+                headers: { "if-none-match": formerEtag },
+            });
+            expect(afterRemoval.statusCode).toBe(200);
+            expect(afterRemoval.headers.etag).not.toBe(formerEtag);
+        } finally {
+            await etagApp.close();
         }
 
         expect(computeEtag!("sess-1", { ...makeBasePage(), externalShareableSnapshot: { turns: [] } })).toBeNull();

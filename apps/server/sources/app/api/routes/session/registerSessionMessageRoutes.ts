@@ -27,11 +27,17 @@ export function computeSessionMessagePageStructuralEtag(
     }
     const messages = body.messages;
     const len = messages.length;
-    let acc = `sm1|${sessionId}|${body.hasMore ? 1 : 0}|${body.nextBeforeSeq ?? ''}|${body.nextAfterSeq ?? ''}|${body.publicationBlocked ? 1 : 0}|${len}`;
+    let acc = `sm1|${sessionId}|${body.hasMore ? 1 : 0}|${body.nextBeforeSeq ?? ''}|${body.nextAfterSeq ?? ''}|${body.publicationBlocked === undefined ? '' : body.publicationBlocked ? 1 : 0}|${len}`;
     for (let i = 0; i < len; i += 1) {
         const m = messages[i]!;
         if (m.toolOutputPart !== undefined) return null;
-        acc += `|${String(m.id)}:${String(m.seq)}:${String(m.updatedAt)}:${String(m.createdAt)}:${m.localId == null ? '' : String(m.localId)}:${m.sidechainId == null ? '' : String(m.sidechainId)}:${m.messageRole == null ? '' : String(m.messageRole)}`;
+        const localIdPart = m.localId === null
+            ? 'N'
+            : m.localId === undefined
+                ? 'U'
+                : `S${String(m.localId).length}:${String(m.localId)}`;
+        const sidechainPart = m.sidechainId == null ? '' : `${String(m.sidechainId).length}:${String(m.sidechainId)}`;
+        acc += `|${String(m.id)}:${String(m.seq)}:${String(m.updatedAt)}:${String(m.createdAt)}:${localIdPart}:${sidechainPart}:${m.messageRole == null ? '' : String(m.messageRole)}`;
         if (m.sourceCreatedAt !== undefined) acc += `:sc${String(m.sourceCreatedAt)}`;
         if (m.sourceUpdatedAt !== undefined) acc += `:su${String(m.sourceUpdatedAt)}`;
         if (m.pendingOwnsTranscript === true) acc += ':p1';
@@ -40,20 +46,28 @@ export function computeSessionMessagePageStructuralEtag(
         if (toa !== undefined) {
             acc += toa.status === 'expired' ? `:te${toa.days ?? ''}` : `:t${toa.status ?? ''}`;
         }
-        const actor = m.accountActor as { id?: string; displayName?: string | null; username?: string | null; avatar?: unknown } | null | undefined;
-        if (actor != null) {
-            acc += `:a${actor.id ?? ''},${actor.displayName ?? ''},${actor.username ?? ''}`;
-            if (actor.avatar != null) acc += `,${JSON.stringify(actor.avatar)}`;
+        if (m.accountActor !== undefined) {
+            acc += m.accountActor === null ? ':an' : `:a${JSON.stringify(m.accountActor)}`;
         }
-        const ref = m.messageActionReference as { version?: number; token?: string; ref?: string } | undefined;
+        const ref = m.messageActionReference as {
+            v?: unknown;
+            sessionId?: unknown;
+            messageId?: unknown;
+            observedRevision?: unknown;
+        } | undefined;
         if (ref !== undefined) {
-            acc += `:mr${ref.version ?? ''}:${ref.token ?? ref.ref ?? ''}`;
+            const rs = String(ref.sessionId ?? '');
+            const rm = String(ref.messageId ?? '');
+            const rr = String(ref.observedRevision ?? '');
+            acc += `:mr${String(ref.v ?? '')}\0${rs.length}:${rs}\0${rm.length}:${rm}\0${rr.length}:${rr}`;
         }
         if (m.reactions !== undefined) acc += `:rx${JSON.stringify(m.reactions)}`;
         if (m.deliveryResolution !== undefined) acc += `:dr${JSON.stringify(m.deliveryResolution)}`;
         if (m.followDeliveryProjection !== undefined) acc += `:fd${JSON.stringify(m.followDeliveryProjection)}`;
         if (m.transcriptObservationProvenance !== undefined) acc += `:tp${JSON.stringify(m.transcriptObservationProvenance)}`;
-        if (m.surfaceItemReference !== undefined) acc += `:sr${JSON.stringify(m.surfaceItemReference)}`;
+        if (m.surfaceItemReference !== undefined) {
+            acc += m.surfaceItemReference === null ? ':srnull' : `:sr${JSON.stringify(m.surfaceItemReference)}`;
+        }
         if (m.inputAdmissionReceipt !== undefined) acc += `:ir${JSON.stringify(m.inputAdmissionReceipt)}`;
         const content = m.content as { t?: string; c?: string; v?: unknown } | undefined;
         if (content && content.t === 'encrypted' && typeof content.c === 'string') {
