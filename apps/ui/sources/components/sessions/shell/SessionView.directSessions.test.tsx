@@ -8643,28 +8643,26 @@ describe('SessionView (direct sessions)', () => {
     } finally { canonicalDraftScope = originalDraftScope; }
   });
 
-  it('shows pending Send approval and retains its canonical artifact and composer draft', async () => {
+  it('holds a Send for the person\u2019s confirmation and retains the composer draft when it is declined', async () => {
     installRunnerActiveDirectSubmitStatus();
     useCanonicalDraftScope();
     renderRealAgentInputPermissionSurfaceState.current = true;
     const screen = await renderSessionViewAndSettle();
     await homes.requireUiApproval(canonicalDraftScope.serverId, 'session.message.send');
+    // The person's own Send confirms in place through the native review; it creates no Inbox Artifact.
+    const confirmation = (await import('@/dev/testkit/harness/nativeConfirmation')).holdNativeConfirmation();
     await act(async () => { findAgentInput(screen).props.onChangeText('wait for my approval'); });
     await act(async () => { findAgentInput(screen).props.onSend(); });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('approvals.title', 'approvals.status.open'));
-    await settleDirectSessionView();
-    const artifacts = homes.artifacts(canonicalDraftScope.serverId).list();
-    expect(artifacts).toHaveLength(1);
-    const artifact = artifacts[0];
-    expect(StoredApprovalRequestSchema.parse(JSON.parse(homes.artifacts(canonicalDraftScope.serverId).readPlainBody(artifact.id)!)))
-      .toMatchObject({ status: 'open', actionId: 'session.message.send', actionArgs: { message: 'wait for my approval' } });
-    expect(findAgentInput(screen).props.approvalRequests).toEqual([
-      expect.objectContaining({ artifact: expect.objectContaining({ id: artifact.id }), approval: expect.objectContaining({ status: 'open' }) }),
-    ]);
-    expect(screen.findByTestId('approval-prompt-card')).not.toBeNull();
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    expect(homes.artifacts(canonicalDraftScope.serverId).list()).toHaveLength(0);
     expect(readComposerText(findAgentInput(screen))).toBe('wait for my approval');
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
+    // Declining keeps the draft and sends nothing, without presenting an error.
+    confirmation.settle(false);
+    await settleDirectSessionView();
+    expect(readComposerText(findAgentInput(screen))).toBe('wait for my approval');
+    expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voiceSurface.actionCanceled', expect.any(Array));
     await clearCanonicalSessionDraft();
   });
 
@@ -8702,7 +8700,7 @@ describe('SessionView (direct sessions)', () => {
     expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.disabled', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]);
   });
 
-  it('shows pending Agent-mode approval without applying the choice', async () => {
+  it('holds an Agent-mode change for the person\u2019s confirmation and does not apply it when declined', async () => {
     const { readAcpSessionModeIntentFromMetadata } = await import('@happier-dev/agents');
     installRunnerActiveDirectSubmitStatus();
     storageState.sessions.s1.metadata = {
@@ -8713,23 +8711,33 @@ describe('SessionView (direct sessions)', () => {
     const screen = await renderSessionViewAndSettle();
     const priorIntent = readAcpSessionModeIntentFromMetadata(readSessionOwnerMetadataView(storage.getState().sessions.s1) ?? {});
     await homes.requireUiApproval(canonicalDraftScope.serverId, 'session.mode.set');
+    // The person's own change confirms in place through the native review; it creates no Inbox Artifact.
+    const confirmation = (await import('@/dev/testkit/harness/nativeConfirmation')).holdNativeConfirmation();
     await act(async () => { findAgentInput(screen).props.onAcpSessionModeChange('plan'); });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
-    expect(modalAlertSpy).toHaveBeenCalledWith('approvals.title', 'approvals.status.open');
-    expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
-    expect(homes.artifacts(canonicalDraftScope.serverId).list()).toHaveLength(1);
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    expect(homes.artifacts(canonicalDraftScope.serverId).list()).toHaveLength(0);
+    expect(readAcpSessionModeIntentFromMetadata(readSessionOwnerMetadataView(storage.getState().sessions.s1) ?? {})).toEqual(priorIntent);
+    confirmation.settle(false);
+    await settleDirectSessionView();
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voiceSurface.actionCanceled', expect.any(Array));
     expect(readAcpSessionModeIntentFromMetadata(readSessionOwnerMetadataView(storage.getState().sessions.s1) ?? {})).toEqual(priorIntent);
   });
 
-  it('shows pending stop-turn approval without treating it as a completed cancellation', async () => {
+  it('holds a stop-turn for the person\u2019s confirmation and does not cancel when declined', async () => {
     installRunnerActiveDirectSubmitStatus();
     const screen = await renderSessionViewAndSettle();
     await homes.requireUiApproval(canonicalDraftScope.serverId, 'session.turn.cancel');
-    await act(async () => { await findAgentInput(screen).props.onAbort(); });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('approvals.title', 'approvals.status.open'));
-    expect(homes.artifacts(canonicalDraftScope.serverId).list()).toHaveLength(1);
+    // The person's own Stop confirms in place through the native review; it creates no Inbox Artifact.
+    const confirmation = (await import('@/dev/testkit/harness/nativeConfirmation')).holdNativeConfirmation();
+    let aborting!: Promise<unknown>;
+    await act(async () => { aborting = Promise.resolve(findAgentInput(screen).props.onAbort()); });
+    await waitForHomeGovernance(() => expect(confirmation.presented).toHaveLength(1));
+    expect(homes.artifacts(canonicalDraftScope.serverId).list()).toHaveLength(0);
     expect(externalRpcRequests.filter((request) => request.method === 'abort')).toHaveLength(0);
-    expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
+    confirmation.settle(false);
+    await act(async () => { await aborting; });
+    expect(externalRpcRequests.filter((request) => request.method === 'abort')).toHaveLength(0);
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voiceSurface.actionCanceled', expect.any(Array));
   });
 
   it('shows definitive API-token Send refusal in the standalone embedded composer and retains the draft', async () => {
