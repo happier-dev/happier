@@ -292,6 +292,8 @@ type MessageViewProps = {
   activeThinkingMessageId?: string | null;
   thinkingExpanded?: boolean;
   onThinkingExpandedChange?: (next: boolean) => void;
+  /** Presentation-only count of adjacent thinking messages merged into this row; does not change content. */
+  thinkingGroupCount?: number;
   getMessageById?: (id: string) => Message | null;
   rollbackAction?: TranscriptRollbackAction | null;
   messagePins?: readonly PersistedSessionMessagePinV1[];
@@ -367,6 +369,7 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
           activeThinkingMessageId={props.activeThinkingMessageId ?? null}
           thinkingExpanded={props.thinkingExpanded}
           onThinkingExpandedChange={props.onThinkingExpandedChange}
+          thinkingGroupCount={props.thinkingGroupCount}
           getMessageById={props.getMessageById}
           rollbackAction={props.rollbackAction}
           messagePins={props.messagePins}
@@ -399,6 +402,7 @@ function RenderBlock(props: {
   activeThinkingMessageId: string | null;
   thinkingExpanded?: boolean;
   onThinkingExpandedChange?: (next: boolean) => void;
+  thinkingGroupCount?: number;
   getMessageById?: (id: string) => Message | null;
   interaction: TranscriptInteraction;
   canFork: boolean;
@@ -454,6 +458,7 @@ function RenderBlock(props: {
           activeThinkingMessageId={props.activeThinkingMessageId}
           thinkingExpanded={props.thinkingExpanded}
           onThinkingExpandedChange={props.onThinkingExpandedChange}
+          thinkingGroupCount={props.thinkingGroupCount}
           rollbackAction={props.rollbackAction}
           messagePins={props.messagePins}
           onToggleMessagePin={props.onToggleMessagePin}
@@ -978,6 +983,7 @@ function AgentTextBlock(props: {
   activeThinkingMessageId: string | null;
   thinkingExpanded?: boolean;
   onThinkingExpandedChange?: (next: boolean) => void;
+  thinkingGroupCount?: number;
   rollbackAction?: TranscriptRollbackAction | null;
   messagePins?: readonly PersistedSessionMessagePinV1[];
   onToggleMessagePin?: SessionMessagePinToggleHandler;
@@ -1316,7 +1322,9 @@ function AgentTextBlock(props: {
                 <ThinkingTimelineRow
                   id={props.message.id}
                   createdAt={props.message.createdAt}
-                  label={t('sessionInfo.thinking')}
+                  label={props.thinkingGroupCount != null && props.thinkingGroupCount > 1
+                    ? t('sessionInfo.thinkingGroupCount', { count: props.thinkingGroupCount })
+                    : t('sessionInfo.thinking')}
                   summary={deriveThinkingSummary(thinkingRenderMarkdown)}
                   expandedByDefault={normalizedThinkingInlinePresentation === 'full'}
                   pulseEnabled={thinkingPulseEnabled}

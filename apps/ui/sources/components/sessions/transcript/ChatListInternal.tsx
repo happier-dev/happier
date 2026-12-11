@@ -1230,6 +1230,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     const itemsPipeline = useTranscriptItemsPipeline({
         activeTargetWindowTargetRef,
         activeThinkingMessageId: props.activeThinkingMessageId,
+        rollbackRanges: props.rollbackRanges,
         canonicalWindowedItemsRef,
         committedMessagesCount: props.committedMessagesCount,
         entrySliceWindow,

@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { Message, ToolCallMessage } from '@/sync/domains/messages/messageTypes';
+import type { SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 import { getStorage } from '@/sync/domains/state/storage';
 import type { SessionViewportAnchorSnapshot } from '@/sync/sync';
 import type { TranscriptListOrientation } from '@/components/sessions/transcript/listOrientation';
@@ -109,6 +110,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     /** Host-supplied from `useSuggestedRepliesAnsweredResolver`, for the same offscreen-row reason as above. */
     resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
+    rollbackRanges?: readonly SessionRollbackRangeV1[];
     rowFontScaleKey: string;
     rowWidthBucket: string;
     sessionActive: boolean;
@@ -202,8 +204,10 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             metadataByMessageId: forkMessageMetadataById ?? undefined,
             isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
             collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
+            rollbackRanges: deps.rollbackRanges,
         });
     }, [
+        deps.rollbackRanges,
         expandedToolCallsAnchorMessageIds,
         forkMessageMetadataById,
         getTurnMessageById,

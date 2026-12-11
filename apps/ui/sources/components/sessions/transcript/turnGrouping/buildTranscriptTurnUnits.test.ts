@@ -197,6 +197,48 @@ describe('buildTranscriptTurnUnits', () => {
         ]);
     });
 
+    it('does not group adjacent thinking messages across a rollback boundary', () => {
+        const messagesById = indexMessages([
+            thinkingMessage('thinking-1', 1, 1),
+            thinkingMessage('thinking-2', 2, 2),
+        ]);
+
+        const items = [
+            { kind: 'message', id: 'msg:thinking-1', messageId: 'thinking-1', createdAt: 1, seq: 1 } as const,
+            { kind: 'message', id: 'msg:thinking-2', messageId: 'thinking-2', createdAt: 2, seq: 2 } as const,
+        ];
+
+        // A rollback range covering seq 2 but not seq 1: the boundary falls between the two
+        // adjacent thinking rows even though no visible row sits between them.
+        const split = buildTranscriptTurnUnits({
+            items,
+            getMessageById: lookupIn(messagesById),
+            isGroupExpanded: expandedAlways,
+            collapsedPreviewCount: 0,
+            rollbackRanges: [{ startSeqInclusive: 2, endSeqInclusive: 5 }],
+        });
+        expect(split).toHaveLength(2);
+        expect(split[0]).toMatchObject({ kind: 'message', messageId: 'thinking-1' });
+        expect(split[0]).not.toHaveProperty('thinkingGroupMessageIds');
+        expect(split[1]).toMatchObject({ kind: 'message', messageId: 'thinking-2' });
+        expect(split[1]).not.toHaveProperty('thinkingGroupMessageIds');
+
+        // Both inside the same rollback range: grouping is unaffected.
+        const merged = buildTranscriptTurnUnits({
+            items,
+            getMessageById: lookupIn(messagesById),
+            isGroupExpanded: expandedAlways,
+            collapsedPreviewCount: 0,
+            rollbackRanges: [{ startSeqInclusive: 1, endSeqInclusive: 5 }],
+        });
+        expect(merged).toHaveLength(1);
+        expect(merged[0]).toMatchObject({
+            kind: 'message',
+            messageId: 'thinking-1',
+            thinkingGroupMessageIds: ['thinking-1', 'thinking-2'],
+        });
+    });
+
     it('groups adjacent thinking messages into one transcript row without hiding assistant text boundaries', () => {
         const messagesById = indexMessages([
             thinkingMessage('thinking-1', 1, 1),

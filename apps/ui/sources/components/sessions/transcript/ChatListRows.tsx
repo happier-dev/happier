@@ -101,6 +101,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
                 sessionId={originSessionId}
                 activeThinkingMessageId={props.activeThinkingMessageId}
                 thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
+                thinkingGroupCount={thinkingGroupMessageIds.length > 1 ? thinkingGroupMessageIds.length : undefined}
                 onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
                 interaction={readOnlyInteraction}
                 rollbackAction={props.rollbackAction ?? null}
@@ -123,6 +124,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
                 sessionId={originSessionId}
                 activeThinkingMessageId={props.activeThinkingMessageId}
                 thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
+                thinkingGroupCount={thinkingGroupMessageIds.length > 1 ? thinkingGroupMessageIds.length : undefined}
                 onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
                 interaction={readOnlyInteraction}
                 rollbackAction={props.rollbackAction ?? null}
@@ -144,18 +146,19 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
     };
 
     if (!baseMessage) return null;
-    if (thinkingGroupMessageIds.length > 1) {
-        return (
-            <MergedThinkingGroupMessage
-                baseMessage={baseMessage}
-                sessionId={originSessionId}
-                thinkingGroupMessageIds={thinkingGroupMessageIds}
-            >
-                {renderRow}
-            </MergedThinkingGroupMessage>
-        );
-    }
-    return renderRow(baseMessage);
+    // The merge wrapper is always rendered, even for singleton rows: `mergeThinkingGroupMessage`
+    // returns the message unchanged below a group length of two, and keeping the component type at
+    // this position constant means a row does not remount — losing focus and local state — when a
+    // second thinking message streams in beside it.
+    return (
+        <MergedThinkingGroupMessage
+            baseMessage={baseMessage}
+            sessionId={originSessionId}
+            thinkingGroupMessageIds={thinkingGroupMessageIds}
+        >
+            {renderRow}
+        </MergedThinkingGroupMessage>
+    );
 });
 
 export const TranscriptRowShell = React.memo(function TranscriptRowShell(props: Readonly<{

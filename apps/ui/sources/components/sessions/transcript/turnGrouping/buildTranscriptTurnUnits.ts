@@ -1,5 +1,6 @@
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import { isThinkingTranscriptMessage, type Message } from '@/sync/domains/messages/messageTypes';
+import { isMessageRolledBack, type SessionRollbackRangeV1 } from '@/sync/domains/sessionRollback/rollbackUiSupport';
 
 import type { TranscriptTurn } from './buildTranscriptTurns';
 
@@ -199,8 +200,10 @@ function appendToolGroupUnits(params: Readonly<{
 function groupAdjacentThinkingMessageItems(params: Readonly<{
     items: readonly TranscriptTurnUnitListItem[];
     getMessageById: (messageId: string) => Message | null;
+    rollbackRanges?: readonly SessionRollbackRangeV1[];
 }>): TranscriptTurnUnitListItem[] {
     const output: TranscriptTurnUnitListItem[] = [];
+    const rollbackRanges = params.rollbackRanges ?? [];
     const isThinkingItem = (item: TranscriptTurnUnitListItem): item is Extract<ChatListItem, { kind: 'message' }> => (
         item.kind === 'message' && isThinkingTranscriptMessage(params.getMessageById(item.messageId) ?? undefined)
     );
@@ -210,6 +213,17 @@ function groupAdjacentThinkingMessageItems(params: Readonly<{
     ): boolean => (
         (left.originSessionId ?? undefined) === (right.originSessionId ?? undefined) &&
         (left.isReadOnlyContext ?? undefined) === (right.isReadOnlyContext ?? undefined)
+    );
+    // Rollback ranges use inclusive seq bounds, so a boundary can fall between two adjacent thinking
+    // rows with no visible row between them. The merged row renders the first row's historical state,
+    // so rows may only merge when the rollback answer is the same for both; otherwise a rolled-back
+    // message could pose as current or a current one as rolled back.
+    const hasSameRollbackState = (
+        left: Extract<ChatListItem, { kind: 'message' }>,
+        right: Extract<ChatListItem, { kind: 'message' }>,
+    ): boolean => (
+        isMessageRolledBack({ message: params.getMessageById(left.messageId), rollbackRanges })
+        === isMessageRolledBack({ message: params.getMessageById(right.messageId), rollbackRanges })
     );
 
     for (let index = 0; index < params.items.length; index += 1) {
@@ -222,7 +236,7 @@ function groupAdjacentThinkingMessageItems(params: Readonly<{
         let end = index + 1;
         while (end < params.items.length) {
             const candidate = params.items[end]!;
-            if (!isThinkingItem(candidate) || !hasSameMessageContext(item, candidate)) break;
+            if (!isThinkingItem(candidate) || !hasSameMessageContext(item, candidate) || !hasSameRollbackState(item, candidate)) break;
             end += 1;
         }
         if (end === index + 1) {
@@ -247,6 +261,7 @@ export function buildTranscriptTurnUnits(params: Readonly<{
     metadataByMessageId?: Readonly<Record<string, { originSessionId: string; isReadOnlyContext: boolean }>>;
     isGroupExpanded: (toolMessageIds: readonly string[]) => boolean;
     collapsedPreviewCount: number; // already-resolved K; <= 0 means no preview tail
+    rollbackRanges?: readonly SessionRollbackRangeV1[];
 }>): TranscriptTurnUnitListItem[] {
     const collapsedPreviewCount = normalizeCollapsedPreviewCount(params.collapsedPreviewCount);
     const output: TranscriptTurnUnitListItem[] = [];
@@ -307,5 +322,6 @@ export function buildTranscriptTurnUnits(params: Readonly<{
     return groupAdjacentThinkingMessageItems({
         items: output,
         getMessageById: params.getMessageById,
+        rollbackRanges: params.rollbackRanges,
     });
 }

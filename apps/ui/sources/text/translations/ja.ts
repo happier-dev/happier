@@ -7524,6 +7524,7 @@ localTailscale: {
     pendingRequests: "保留中のリクエスト",
     activity: "アクティビティ",
     thinking: "思考中",
+    thinkingGroupCount: ({ count }: { count: number }) => `思考 ×${count}`,
     thinkingSince: "思考開始時刻",
     thinkingLevel: "思考レベル",
     peerReportFrom: ({ name }: { name: string }) => `${name} からのレポート`,
