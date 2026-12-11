@@ -1,15 +1,19 @@
+import { readRetainedManagedOpaqueSetupSourcesV1 } from '@happier-dev/cli-common/machines/managed';
 import {
-    machineSetupSourceApplyOriginKeyV1, MachineSetupPlanResultV1Schema,
+    deriveMachineSetupAppChildrenV1, machineSetupSourceApplyOriginKeyV1, MachineSetupPlanResultV1Schema,
     type MachineSetupAppChildV1, type MachineSetupPlanInputV1, type MachineSetupPlanResultV1, type MachineSetupSourceApplyV1, type MachineSetupSourceApplyEntryV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { mergeMachineSetupsV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { machineSetupSourceOriginKeyV1, type MachineSetupSourceEntryV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { prepareMachineSetupSourcesApplyInput, type MachineSetupPreparedApply } from './machineSetupReview';
 import { reviewMachineSetupRecipeInputs } from './MachineSetupRecipeInputs';
-import { machineSetupPresetApplySource, type MachineSetupPresetInput } from './machineSetupPresetChoices';
+import { machineSetupPresetApplySource, machineSetupPresetSource, type MachineSetupPresetInput } from './machineSetupPresetChoices';
 
+import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { storage } from '@/sync/domains/state/storage';
 import type { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -24,6 +28,56 @@ function attachMachineSetupSource(sources: MachineSetupSourceApplyV1, proposed: 
     const attached = [...sources];
     attached.splice(attached.findIndex(source => source.kind === 'direct'), 0, proposed);
     return attached;
+}
+
+function attachOpenedMachineSetupSource(sources: MachineSetupSourceV1, proposed: MachineSetupSourceEntryV1): MachineSetupSourceV1 {
+    const origin = machineSetupSourceOriginKeyV1(proposed);
+    const index = sources.findIndex(source => machineSetupSourceOriginKeyV1(source) === origin);
+    if (index >= 0) return sources.map((source, sourceIndex) => sourceIndex === index ? proposed : source);
+    const attached = [...sources];
+    attached.splice(attached.findIndex(source => source.kind === 'direct'), 0, proposed);
+    return attached;
+}
+
+function derivePresetPlanAppChildren(params: Readonly<{
+    homeId: string;
+    machineId: string;
+    plan: MachineSetupPlanResultV1;
+    openedPreset: MachineSetupSourceEntryV1;
+    context: ActionExecutorContext;
+    installationId?: string;
+}>): MachineSetupAppChildV1[] | undefined {
+    const state = storage.getState();
+    const machine = typeof params.context.serverId === 'string'
+        ? resolveServerScopedMachine(state, params.context.serverId, params.machineId)
+        : state.machines[params.machineId];
+    const retained = machine?.metadata?.setup?.sources
+        ? readRetainedManagedOpaqueSetupSourcesV1(params.plan.sources, machine.metadata.setup.sources)
+        : undefined;
+    const openedCurrent: MachineSetupSourceV1 = [];
+    for (const source of params.plan.sources) {
+        if (source.kind !== 'accountPresetOpaque') {
+            openedCurrent.push(source);
+            continue;
+        }
+        const local = retained?.get(machineSetupSourceApplyOriginKeyV1(source));
+        if (!local) return undefined;
+        openedCurrent.push(local);
+    }
+    const openedProposed = attachOpenedMachineSetupSource(openedCurrent, params.openedPreset);
+    const installationId = params.installationId ?? machine?.installationId ?? undefined;
+    const accountId = typeof params.context.expectedAccountId === 'string'
+        ? params.context.expectedAccountId : undefined;
+    const derived = deriveMachineSetupAppChildrenV1({
+        homeId: params.homeId,
+        machineId: params.machineId,
+        desiredRevision: params.plan.desiredRevision,
+        currentSources: openedCurrent,
+        sources: openedProposed,
+        ...(installationId ? { installationId } : {}),
+        ...(accountId ? { accountId } : {}),
+    });
+    return derived.complete && derived.appChildren.length > 0 ? derived.appChildren : undefined;
 }
 
 async function readMachineSetupApplyBaseline(params: Readonly<{
@@ -55,6 +109,7 @@ export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
     machineId: string;
     preset: MachineSetupPresetInput;
     currentPlan?: MachineSetupPlanResultV1;
+    installationId?: string;
     appChildren?: MachineSetupAppChildV1[];
     removeItemKeys?: string[];
     selectedMachineId?: string;
@@ -81,6 +136,14 @@ export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
     }
     const proposed = machineSetupPresetApplySource({ ...params.preset, setup }, presetContentOverride);
     const sources = attachMachineSetupSource(plan.sources, proposed);
+    const appChildren = params.appChildren ?? derivePresetPlanAppChildren({
+        homeId: params.homeId,
+        machineId: params.machineId,
+        plan,
+        openedPreset: machineSetupPresetSource({ ...params.preset, setup }),
+        context: params.context,
+        ...(params.installationId === undefined ? {} : { installationId: params.installationId }),
+    });
     const combinedRequested = params.appChildren !== undefined || params.selectedMachineId !== undefined;
     return prepareMachineSetupSourcesApplyInput({ executeAction: params.executeAction, context: params.context,
         homeId: params.homeId, machineId: params.machineId, selectedMachineId: params.selectedMachineId,
@@ -89,7 +152,7 @@ export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
             ...('kind' in params.preset ? {} : { preset: { id: params.preset.id, revision: params.preset.revision,
                 ...(params.preset.name ? { name: params.preset.name } : {}) } }),
             ...(params.removeItemKeys === undefined ? {} : { removeItemKeys: params.removeItemKeys }),
-            ...(params.appChildren === undefined ? {} : { appChildren: params.appChildren }) }] });
+            ...(appChildren === undefined ? {} : { appChildren }) }] });
 }
 
 /** Prerequisite recipes join the Machine's existing sources in the same reviewed effects Plan. */

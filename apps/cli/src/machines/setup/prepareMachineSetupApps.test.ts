@@ -24,6 +24,9 @@ import { normalizeActionExecuteResult, projectCliActionFailure } from '@/cli/com
 import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createDeferred } from '@/testkit/async/deferred';
+import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
+import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
+import { readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { prepareMachineSetupApps, type MachineSetupAppPreparationHost } from './prepareMachineSetupApps';
 import { MachineSetupLocalPlanInputV1Schema, prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
 
@@ -323,4 +326,338 @@ it('rejects a data-cleanup receipt as stored-Compose setup intent without derefe
             environmentId: 'environment', expectedRevision: 1, requestKey: 'deploy', targetLinkId: 'target-link',
             expectedTargetLinkRevision: 1, contentArtifactId: 'receipt', contentHeaderVersion: 1, contentBodyVersion: 1 } }],
     } })).resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+});
+
+it('refuses with a typed cause and never substitutes its own set when admitted appChildren disagree with the opened preset copy', async () => {
+    const newTemplateRef = {
+        sourceId: 'apps', itemId: 'redis-insight', version: '1.0.0',
+        ref: { kind: 'gitTree' as const, repo: 'https://github.com/example/apps.git', commit: 'b'.repeat(40), path: 'apps/redis-insight', treeSha: 'c'.repeat(40) },
+    };
+    const retainedTemplateRef = {
+        sourceId: 'apps', itemId: 'postgres', version: '1.0.0',
+        ref: { kind: 'gitTree' as const, repo: 'https://github.com/example/apps.git', commit: 'b'.repeat(40), path: 'apps/postgres', treeSha: 'e'.repeat(40) },
+    };
+    const newAppItem = {
+        kind: 'app' as const,
+        definition: {
+            name: 'New App',
+            project: { kind: 'existing' as const, projectSourceId: 'proj-new' },
+            definition: { from: 'catalogApp' as const, templateRef: newTemplateRef },
+            bindings: [],
+        },
+    };
+    const retainedAppItem = {
+        kind: 'app' as const,
+        definition: {
+            name: 'Retained App',
+            project: { kind: 'existing' as const, projectSourceId: 'proj-retained' },
+            definition: { from: 'catalogApp' as const, templateRef: retainedTemplateRef },
+            bindings: [],
+        },
+    };
+    const installationId = 'inst-receiver-1';
+    const key = (item: typeof newAppItem, phase: string) => deriveWorkflowReplacementId([
+        'machines.setup.apply', 'home', 'target', '1', readMachineSetupAppIdentityV1(item)!, phase,
+    ]);
+    const makeChild = (sourceIndex: number, itemIndex: number, item: typeof newAppItem, overrides: Record<string, unknown> = {}) => ({
+        sourceIndex,
+        itemIndex,
+        actionId: 'deployments.templates.instantiate' as const,
+        input: {
+            mode: 'apply' as const,
+            serverId: 'home',
+            machineId: 'target',
+            projectSourceId: item.definition.project.projectSourceId,
+            templateRef: item.definition.definition.templateRef,
+            environment: {
+                kind: 'create' as const,
+                name: item.definition.name,
+                requestKey: key(item, 'environment'),
+                protection: 'nonProduction' as const,
+                purpose: 'standard' as const,
+                deployerMode: 'managers' as const,
+                controllerMachineId: 'target',
+            },
+            target: { kind: 'new' as const, installationId },
+            destination: { kind: 'stored' as const },
+            bindings: [],
+            deploy: { requestKey: key(item, 'deploy') },
+            ...overrides,
+        },
+    });
+    const currentSources = [
+        { kind: 'direct' as const, setup: { items: [retainedAppItem] } },
+    ];
+    const proposedSources = [
+        { kind: 'accountPreset' as const, presetId: 'saved-preset', presetRevision: 2, contentEncryptionMode: 'plain' as const, setup: { items: [newAppItem] } },
+        { kind: 'direct' as const, setup: { items: [retainedAppItem] } },
+    ];
+    const current = await getMachineSetupDesiredV1({
+        read: async () => ({
+            status: 'ready',
+            metadata: { setup: { version: 1, revision: 1, sources: currentSources, exclusions: [] } },
+            metadataVersion: 1,
+        }),
+        compareAndSwap: async () => { throw new Error('Plan cannot write desired setup'); },
+    });
+    const baseInput = MachineSetupLocalPlanInputV1Schema.parse({
+        homeId: 'home', machineId: 'target', mode: 'effects', sources: proposedSources,
+    });
+    const plan = await prepareMachineSetupPlanV1({ input: baseInput, current });
+    if ('errorCode' in plan) throw new Error(JSON.stringify(plan));
+
+    let preparedCalls = 0;
+    const host: MachineSetupAppPreparationHost = {
+        installationId,
+        prepareDeploymentTemplateInstantiation: async ({ input }) => {
+            preparedCalls += 1;
+            return {
+                input,
+                preview: {
+                    templateRef: input.templateRef,
+                    firstRunSetup: true,
+                    services: ['web'],
+                    profiles: [],
+                    generatedSecrets: [],
+                    bindings: [],
+                    domains: [],
+                    document: 'services: {}',
+                    creationDefaults: { values: { retainPreviousDeployments: 3 }, sources: { retainPreviousDeployments: 'builtin' } },
+                    capacity: [],
+                },
+            } as never;
+        },
+    };
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, runtimeAccountId: 'requester' };
+
+    // 1. Extra child pointing to a retained app must be refused (never silently dropped).
+    const extraRetained = [makeChild(0, 0, newAppItem), makeChild(1, 0, retainedAppItem)];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: extraRetained }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 2. Omitted new app in client-derived appChildren must be refused with machine_setup_app_plan_changed.
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: [] }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 3. Mismatched installationId must be refused.
+    const wrongInstallation = [makeChild(0, 0, newAppItem, { target: { kind: 'new', installationId: 'inst-other' } })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: wrongInstallation }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 4. Existing environment kind instead of create must be refused.
+    const existingEnvironment = [makeChild(0, 0, newAppItem, { environment: { kind: 'existing', environmentId: 'env-1', expectedRevision: 1 } })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: existingEnvironment }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 5. Wrong projectSourceId must be refused.
+    const wrongProject = [makeChild(0, 0, newAppItem, { projectSourceId: 'proj-other' })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: wrongProject }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    expect(preparedCalls).toBe(0);
+});
+
+it('admits first saved-preset Plan appChildren when requester differs from installed Account and refuses cross-person operands', async () => {
+    const custodianToken = `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
+    const fixture = await createNativeSoftwareInstallFixture({
+        scenario: 'apt',
+        accountEncryptionMode: 'plain',
+        accountId: 'custodian',
+        homeId: 'home',
+        machineId: 'target',
+        serverHttpBaseUrl: 'https://home.test',
+        token: custodianToken,
+    });
+    const existingTemplateRef = {
+        sourceId: 'apps', itemId: 'nginx', version: '1.0.0',
+        ref: { kind: 'gitTree' as const, repo: 'https://github.com/example/apps.git', commit: 'c'.repeat(40), path: 'apps/nginx', treeSha: 'd'.repeat(40) },
+    };
+    const newTemplateRef = {
+        sourceId: 'apps', itemId: 'caddy', version: '1.0.0',
+        ref: { kind: 'gitTree' as const, repo: 'https://github.com/example/apps.git', commit: 'c'.repeat(40), path: 'apps/caddy', treeSha: 'f'.repeat(40) },
+    };
+    const existingProjectApp = {
+        kind: 'app' as const,
+        definition: {
+            name: 'Shared Project App',
+            project: { kind: 'existing' as const, projectSourceId: 'proj-shared-1' },
+            definition: { from: 'catalogApp' as const, templateRef: existingTemplateRef },
+            bindings: [],
+        },
+    };
+    const newProjectApp = {
+        kind: 'app' as const,
+        definition: {
+            name: 'Requester Owned App',
+            project: { kind: 'create' as const },
+            definition: { from: 'catalogApp' as const, templateRef: newTemplateRef },
+            bindings: [],
+        },
+    };
+    const installationId = fixture.installation.installationId;
+    const key = (item: typeof existingProjectApp | typeof newProjectApp, phase: string) => deriveWorkflowReplacementId([
+        'machines.setup.apply', 'home', 'target', '0', readMachineSetupAppIdentityV1(item)!, phase,
+    ]);
+    const existingAppChild = {
+        sourceIndex: 0,
+        itemIndex: 0,
+        actionId: 'deployments.templates.instantiate' as const,
+        input: {
+            mode: 'apply' as const,
+            serverId: 'home',
+            machineId: 'target',
+            projectSourceId: 'proj-shared-1',
+            templateRef: existingTemplateRef,
+            environment: {
+                kind: 'create' as const,
+                name: 'Shared Project App',
+                requestKey: key(existingProjectApp, 'environment'),
+                protection: 'nonProduction' as const,
+                purpose: 'standard' as const,
+                deployerMode: 'managers' as const,
+                controllerMachineId: 'target',
+            },
+            target: { kind: 'new' as const, installationId },
+            destination: { kind: 'stored' as const },
+            bindings: [],
+            deploy: { requestKey: key(existingProjectApp, 'deploy') },
+        },
+    };
+    const newAppChild = (ownerAccountId: string) => ({
+        sourceIndex: 0,
+        itemIndex: 1,
+        actionId: 'deployments.templates.instantiate' as const,
+        input: {
+            mode: 'apply' as const,
+            serverId: 'home',
+            machineId: 'target',
+            newProject: {
+                name: 'target',
+                requestKey: key(newProjectApp, 'project'),
+                owner: { kind: 'account' as const, accountId: ownerAccountId },
+            },
+            templateRef: newTemplateRef,
+            environment: {
+                kind: 'create' as const,
+                name: 'Requester Owned App',
+                requestKey: key(newProjectApp, 'environment'),
+                protection: 'nonProduction' as const,
+                purpose: 'standard' as const,
+                deployerMode: 'managers' as const,
+                controllerMachineId: 'target',
+            },
+            target: { kind: 'new' as const, installationId },
+            destination: { kind: 'stored' as const },
+            bindings: [],
+            deploy: { requestKey: key(newProjectApp, 'deploy') },
+        },
+    });
+    const preset = {
+        kind: 'accountPresetOpaque' as const,
+        presetId: 'requester-preset',
+        presetRevision: 1,
+        contentEncryptionMode: 'plain' as const,
+    };
+    const direct = { kind: 'direct' as const, setup: {} };
+    const seenRuntimeAccounts: Array<string | undefined> = [];
+    const seenInputs: unknown[] = [];
+    const setupPlan = createMachineSetupPlanAction({
+        homeId: 'home',
+        machineId: 'target',
+        installation: fixture.installation,
+        apiMachine: fixture.client,
+        appPreparation: {
+            prepareDeploymentTemplateInstantiation: async ({ input, context }) => {
+                seenRuntimeAccounts.push(context.runtimeAccountId);
+                seenInputs.push(input);
+                return {
+                    input,
+                    preview: {
+                        templateRef: input.templateRef,
+                        firstRunSetup: true,
+                        services: ['web'],
+                        profiles: [],
+                        generatedSecrets: [],
+                        bindings: [],
+                        domains: [],
+                        document: 'services: {}',
+                        creationDefaults: { values: { retainPreviousDeployments: 3 }, sources: { retainPreviousDeployments: 'builtin' } },
+                        capacity: [],
+                    },
+                } as never;
+            },
+        },
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        expect(new URL(String(url)).pathname).toBe('/v1/machines/setup/resolve');
+        expect(body).toEqual({
+            homeId: 'home',
+            machineId: 'target',
+            candidatePreset: { presetId: preset.presetId, presetRevision: preset.presetRevision },
+        });
+        return {
+            status: 200,
+            data: {
+                sources: [
+                    {
+                        ...preset,
+                        presetContent: {
+                            content: { t: 'plain', v: { v: 1, name: 'Requester preset', setup: { items: [existingProjectApp, newProjectApp] } } },
+                            recipientEnvelope: null,
+                        },
+                    },
+                    direct,
+                ],
+            },
+        };
+    });
+
+    // Requester ('requester') differs from installed custodian ('custodian').
+    const requesterContext = {
+        ...fixture.context('machines.setup.plan'),
+        runtimeAccountId: 'requester',
+        externalActionExecutionAuthorization: {
+            ...fixture.context('machines.setup.plan').externalActionExecutionAuthorization!,
+            binding: {
+                ...fixture.context('machines.setup.plan').externalActionExecutionAuthorization!.binding,
+                accountId: 'requester',
+                custodianAccountId: 'custodian',
+            },
+        },
+    };
+    const validRequest = {
+        homeId: 'home',
+        machineId: 'target',
+        mode: 'effects' as const,
+        sources: [preset, direct],
+        appChildren: [existingAppChild, newAppChild('requester')],
+    };
+    // Admission extracts the existing Project Source on the very first Plan call.
+    expect(projectDeploymentPreparationAdmissionV1('machines.setup.plan', validRequest)).toMatchObject({
+        operation: 'setup',
+        catalogSources: [{ machineId: 'target', source: { id: 'proj-shared-1' } }],
+        deployments: [],
+    });
+
+    const planned = await setupPlan({ input: validRequest, context: requesterContext });
+    expect(planned).toMatchObject({
+        desiredRevision: 0,
+        appChildren: validRequest.appChildren,
+    });
+    expect(seenRuntimeAccounts).toEqual(['requester', 'requester']);
+    expect(seenInputs).toEqual([existingAppChild.input, newAppChild('requester').input]);
+
+    // Cross-person refusal: naming installed custodian ('custodian') or outsider as newProject owner
+    // while requester is 'requester' must be refused and never fall back to custodian.
+    seenRuntimeAccounts.length = 0;
+    seenInputs.length = 0;
+    await expect(setupPlan({
+        input: { ...validRequest, appChildren: [existingAppChild, newAppChild('custodian')] },
+        context: requesterContext,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+    await expect(setupPlan({
+        input: { ...validRequest, appChildren: [existingAppChild, newAppChild('outsider')] },
+        context: requesterContext,
+    })).resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+    expect(seenInputs).toEqual([]);
 });

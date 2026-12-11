@@ -1,15 +1,13 @@
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionExecuteFailureSchema, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { MachineSetupAppChildV1, MachineSetupAppReviewV1,
-  MachineSetupPlanReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { deriveMachineSetupAgentInstallInputV1, deriveMachineSetupAppChildrenV1, type MachineSetupAppChildV1, type MachineSetupAppReviewV1,
+  type MachineSetupPlanReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineSetupLocalPlanInputV1, MachineSetupLocalPlanResultV1 } from './prepareMachineSetupPlan';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import type { MachineSetupAcceptedAppRunV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { DeploymentTemplateInstantiateInputV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
-import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import { readMachineSetupAcceptedAppRuns, type MachineSetupAcceptedAppRunObservation } from './acceptedAppRuns';
@@ -26,9 +24,6 @@ export type MachineSetupAppPreparationHost = Readonly<{
   readAppRuntime?(context: ActionExecutorContext): AppRuntime | null;
 }>;
 const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
-const agentInstallInput = (machineId: string, agentId: string) => ({
-  machineId, agentId, intent: 'install' as const, waitForTerminal: true, consent: { vendorRecipe: true },
-});
 
 async function observeApps(input: MachineSetupLocalPlanInputV1, plan: MachineSetupLocalPlanResultV1,
   context: ActionExecutorContext, host: MachineSetupAppPreparationHost): Promise<AppObservation[]> {
@@ -72,30 +67,49 @@ async function observeApps(input: MachineSetupLocalPlanInputV1, plan: MachineSet
   });
 }
 
-async function prepareApp(input: MachineSetupLocalPlanInputV1, plan: MachineSetupLocalPlanResultV1,
-  child: MachineSetupAppChildV1, context: ActionExecutorContext, host: MachineSetupAppPreparationHost):
-  Promise<MachineSetupAppReviewV1 | ActionExecuteFailure | null> {
+function validateAppChildCorrespondence(input: MachineSetupLocalPlanInputV1, plan: MachineSetupLocalPlanResultV1,
+  child: MachineSetupAppChildV1, context: ActionExecutorContext, host: MachineSetupAppPreparationHost): ActionExecuteFailure | null {
   const item = plan.sources[child.sourceIndex]?.setup.items?.[child.itemIndex];
   if (child.actionId === 'machines.agents.install') return item?.kind === 'agent'
-    && sameStrictJsonValue(child.input, agentInstallInput(input.machineId, item.agentId))
+    && sameStrictJsonValue(child.input, deriveMachineSetupAgentInstallInputV1(input.machineId, item.agentId))
     ? null : failure('machine_setup_app_plan_changed');
   if (item?.kind !== 'app' || child.input.serverId !== input.homeId) return failure('machine_setup_app_plan_changed');
   if (child.actionId === 'deployments.templates.instantiate') {
     const selected = child.input;
     if (item.definition.definition.from !== 'catalogApp' || selected.mode !== 'apply' || selected.deploy === undefined
       || selected.machineId !== input.machineId
+      || selected.destination.kind !== 'stored'
+      || selected.environment.kind !== 'create' || selected.environment.name !== item.definition.name
+      || selected.environment.controllerMachineId !== input.machineId
+      || (host.installationId !== undefined && (selected.target.kind !== 'new' || selected.target.installationId !== host.installationId))
       || (item.definition.project.kind === 'existing'
-        ? selected.projectSourceId !== item.definition.project.projectSourceId
+        ? selected.projectSourceId !== item.definition.project.projectSourceId || selected.newProject !== undefined
         : selected.projectSourceId !== undefined || selected.newProject?.owner.kind !== 'account'
           || selected.newProject.owner.accountId !== context.runtimeAccountId)
       || !sameStrictJsonValue(selected.templateRef, item.definition.definition.templateRef)
       || !sameStrictJsonValue(selected.bindings, item.definition.bindings)
       || !sameStrictJsonValue(selected.domainBindings, item.definition.domainBindings)
-      || selected.environment.kind === 'create' && selected.environment.name !== item.definition.name
       || !host.prepareDeploymentTemplateInstantiation) return failure('machine_setup_app_plan_changed');
+    return null;
+  }
+  if (child.actionId !== 'deployments.deploy' || item.definition.project.kind !== 'existing' || item.definition.definition.from !== 'compose'
+    || !host.deploymentAction || !host.readArtifact) return failure('machine_setup_app_preparation_unavailable');
+  return null;
+}
+
+async function prepareApp(input: MachineSetupLocalPlanInputV1, plan: MachineSetupLocalPlanResultV1,
+  child: MachineSetupAppChildV1, context: ActionExecutorContext, host: MachineSetupAppPreparationHost):
+  Promise<MachineSetupAppReviewV1 | ActionExecuteFailure | null> {
+  const mismatch = validateAppChildCorrespondence(input, plan, child, context, host);
+  if (mismatch) return mismatch;
+  if (child.actionId === 'machines.agents.install') return null;
+  const item = plan.sources[child.sourceIndex]?.setup.items?.[child.itemIndex];
+  if (item?.kind !== 'app') return failure('machine_setup_app_plan_changed');
+  if (child.actionId === 'deployments.templates.instantiate') {
+    const selected = child.input;
     // P45 is local to this receiving target. It owns installation, catalog pin,
     // variables and capacity preparation; no routing-host preview is invented.
-    const prepared = await host.prepareDeploymentTemplateInstantiation({ input: selected, context });
+    const prepared = await host.prepareDeploymentTemplateInstantiation!({ input: selected, context });
     if ('errorCode' in prepared) return prepared;
     if (!sameStrictJsonValue(prepared.input, selected)) return failure('machine_setup_app_plan_changed');
     return { sourceIndex: child.sourceIndex, itemIndex: child.itemIndex, actionId: child.actionId,
@@ -155,35 +169,19 @@ export async function prepareMachineSetupApps(input: MachineSetupLocalPlanInputV
   const address = (value: { sourceIndex: number; itemIndex: number }) => `${value.sourceIndex}:${value.itemIndex}`;
   const positions = new Map(candidates.map((candidate, index) => [address(candidate), index]));
   const effects = new Set([...apps.filter(app => app.kind === 'new'), ...agents].map(address));
-  const children: MachineSetupAppChildV1[] = [...input.appChildren ?? []];
-  if (input.mode === 'effects' && input.appChildren === undefined) {
-    for (const app of apps.filter(app => app.kind === 'new')) {
-      const item = plan.sources[app.sourceIndex]?.setup.items?.[app.itemIndex];
-      if (item?.kind !== 'app' || item.definition.definition.from !== 'catalogApp'
-        || !host.installationId || !context.runtimeAccountId) continue;
-      // Stable owner request keys keep repeated Plan reads inert and bind the
-      // ordinary P45 create/deploy to this exact desired-setup revision.
-      const key = (phase: string) => deriveWorkflowReplacementId(['machines.setup.apply', input.homeId, input.machineId,
-        String(plan.desiredRevision), readMachineSetupAppIdentityV1(item)!, phase]);
-      const selected = { mode: 'apply', serverId: input.homeId,
-        machineId: input.machineId, ...(item.definition.project.kind === 'existing'
-          ? { projectSourceId: item.definition.project.projectSourceId }
-          : { newProject: { name: input.machineId, requestKey: key('project'),
-            owner: { kind: 'account', accountId: context.runtimeAccountId } } }),
-        templateRef: item.definition.definition.templateRef,
-        environment: { kind: 'create', name: item.definition.name, requestKey: key('environment'),
-          protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: input.machineId },
-        target: { kind: 'new', installationId: host.installationId }, destination: { kind: 'stored' },
-        bindings: item.definition.bindings,
-        ...(item.definition.domainBindings === undefined ? {} : { domainBindings: item.definition.domainBindings }),
-        deploy: { requestKey: key('deploy') } } satisfies DeploymentTemplateInstantiateInputV1;
-      children.push({ sourceIndex: app.sourceIndex, itemIndex: app.itemIndex,
-        actionId: 'deployments.templates.instantiate', input: selected });
-    }
-    for (const agent of agents) children.push({ sourceIndex: agent.sourceIndex, itemIndex: agent.itemIndex,
-      actionId: 'machines.agents.install', input: agentInstallInput(input.machineId, agent.agentId) });
-    children.sort((a, b) => a.sourceIndex - b.sourceIndex || a.itemIndex - b.itemIndex);
-  }
+  const children: MachineSetupAppChildV1[] = input.appChildren !== undefined
+    ? [...input.appChildren]
+    : input.mode === 'effects'
+      ? deriveMachineSetupAppChildrenV1({
+          homeId: input.homeId,
+          machineId: input.machineId,
+          desiredRevision: plan.desiredRevision,
+          sources: plan.sources,
+          appOrigins: plan.appOrigins,
+          installationId: host.installationId,
+          accountId: context.runtimeAccountId,
+        }).appChildren
+      : [];
   let prior = -1;
   for (const child of children) {
     const index = positions.get(address(child)) ?? -1;
@@ -191,9 +189,17 @@ export async function prepareMachineSetupApps(input: MachineSetupLocalPlanInputV
     prior = index;
   }
   const executable = input.mode === 'effects' ? children.filter(child => effects.has(address(child))) : [];
-  if ((input.appChildren !== undefined || context.externalActionExecutionAuthorization?.binding.actionId === 'machines.setup.apply')
+  if (input.appChildren !== undefined && input.mode === 'effects'
+    && (children.length !== executable.length || effects.size !== executable.length))
+    return failure('machine_setup_app_plan_changed');
+  if (input.appChildren === undefined
+    && context.externalActionExecutionAuthorization?.binding.actionId === 'machines.setup.apply'
     && input.mode === 'effects'
     && effects.size !== executable.length) return failure('machine_setup_app_preparation_unavailable');
+  for (const child of executable) {
+    const mismatch = validateAppChildCorrespondence(input, plan, child, context, host);
+    if (mismatch) return mismatch;
+  }
   const reviews: MachineSetupAppReviewV1[] = [];
   for await (const prepared of prepareMachineSetupInOrder(executable,
     child => prepareApp(input, plan, child, context, host), { signal: context.signal })) {

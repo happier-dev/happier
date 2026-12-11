@@ -2,10 +2,12 @@ import { expect, it } from 'vitest';
 import {
     MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentPreparationAdmissionV1';
 import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happier-dev/protocol/teams';
 
 import { prepareTeamSetupPlan, runTeamSetupPlan } from '@/components/teams/setup/teamSetupPlan';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { storage } from '@/sync/domains/state/storage';
 
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import { prepareMachineSetupSourcesApplyInput } from './machineSetupReview';
@@ -111,4 +113,120 @@ it('reviews exactly the scripts the Plan will run, including a retained copy thi
         .find(group => group.kind === 'commands');
     expect(commands?.lines.map(line => line.operand)).toEqual(['Script 2', '$ printf TEAM']);
     expect(countMachineSetupTargetChanges(prepared.input.targets[0]!, prepared.sourcePresentations?.[0])).toBe(2);
+});
+
+it('derives and sends exact appChildren on the first saved-preset Plan so existing-Project catalog apps admit setupAppReadPurpose', async () => {
+    const homeId = 'home';
+    const machineId = 'machine-catalog';
+    const installationId = 'inst-catalog-1';
+    const projectSourceId = 'proj-existing-1';
+    const templateRef = {
+        sourceId: 'apps', itemId: 'redis-insight', version: '1.0.0',
+        ref: { kind: 'gitTree' as const, repo: 'https://github.com/example/apps.git', commit: 'a'.repeat(40), path: 'apps/redis-insight', treeSha: 'b'.repeat(40) },
+    };
+    const setup = {
+        items: [{
+            kind: 'app' as const,
+            definition: {
+                name: 'Redis Insight',
+                project: { kind: 'existing' as const, projectSourceId },
+                definition: { from: 'catalogApp' as const, templateRef },
+                bindings: [],
+            },
+        }],
+    };
+    const current = MachineSetupPlanResultV1Schema.parse({
+        desiredRevision: 2,
+        sources: [{ kind: 'direct', setup: {} }],
+        exclusions: [],
+        support: [],
+    });
+    const previousMachines = storage.getState().machines;
+    storage.setState({
+        machines: {
+            ...previousMachines,
+            [machineId]: {
+                id: machineId,
+                installationId,
+                seq: 1,
+                createdAt: 1,
+                updatedAt: 1,
+                active: true,
+                activeAt: 1,
+                metadata: null,
+                metadataVersion: 0,
+                daemonState: null,
+                daemonStateVersion: 0,
+            } as never,
+        },
+    });
+    const requests: ReturnType<typeof MachineSetupPlanInputV1Schema.parse>[] = [];
+    try {
+        const executeAction = async (_actionId: unknown, input: unknown) => {
+            const request = MachineSetupPlanInputV1Schema.parse(input);
+            requests.push(request);
+            return {
+                ok: true as const,
+                result: request.mode === 'effects'
+                    ? MachineSetupPlanResultV1Schema.parse({
+                        ...current,
+                        sources: request.sources,
+                        recipePlans: [],
+                        ...(request.appChildren === undefined ? {} : { appChildren: request.appChildren }),
+                        review: {
+                            target: { homeId, machineId },
+                            administratorRequired: null,
+                            downtime: 'none',
+                            presetUpdateEffects: { toolchain: false, scripts: [] },
+                        },
+                    })
+                    : current,
+            };
+        };
+
+        const prepared = await prepareMachineSetupPresetApplyInput({
+            executeAction: executeAction as never,
+            context: { surface: 'ui', expectedAccountId: 'requester-1' },
+            homeId,
+            machineId,
+            isCurrent: () => true,
+            preset: { id: 'saved-app-preset', revision: 1, contentEncryptionMode: 'plain', setup },
+        });
+
+        expect(prepared).toMatchObject({ ok: true });
+        const effectsRequest = requests.find(req => req.mode === 'effects');
+        expect(effectsRequest).toBeDefined();
+        expect(effectsRequest?.appChildren).toEqual([
+            expect.objectContaining({
+                sourceIndex: 0,
+                itemIndex: 0,
+                actionId: 'deployments.templates.instantiate',
+                input: expect.objectContaining({
+                    mode: 'apply',
+                    serverId: homeId,
+                    machineId,
+                    projectSourceId,
+                    templateRef,
+                    target: { kind: 'new', installationId },
+                    destination: { kind: 'stored' },
+                    environment: expect.objectContaining({
+                        kind: 'create',
+                        name: 'Redis Insight',
+                        controllerMachineId: machineId,
+                    }),
+                }),
+            }),
+        ]);
+        expect(effectsRequest?.sources).toEqual([
+            { kind: 'accountPresetOpaque', presetId: 'saved-app-preset', presetRevision: 1, contentEncryptionMode: 'plain' },
+            { kind: 'direct', setup: {} },
+        ]);
+        expect(projectDeploymentPreparationAdmissionV1('machines.setup.plan', effectsRequest)).toMatchObject({
+            operation: 'setup',
+            catalogSources: [{ machineId, source: { id: projectSourceId } }],
+            deployments: [],
+        });
+    } finally {
+        storage.setState({ machines: previousMachines });
+    }
 });

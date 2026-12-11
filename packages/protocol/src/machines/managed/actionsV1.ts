@@ -24,7 +24,7 @@ import { MachineRetentionPolicyV1Schema } from '../../account/settings/machineRe
 import { ManagedAcquireAgentStartV1Schema } from './agentStartV1.js';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from './nativeResourceIdentityCommitmentV1.js';
 import { isManagedOpaquePresetMachineV1, ManagedControllerV1Schema, ManagedCredentialSelectionsV1Schema, RetainedManagedCredentialSelectionsV1Schema, ManagedMachinePublicFullV1Schema, ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema, RetentionV1Schema, ValidatedLaunchSnapshotV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
-import { AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
+import { ManagedPowerIntentV1Schema, AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
 import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_MACHINE_ACTION_IDS_V1, type ManagedMachineActionIdV1 } from './actionIdsV1.js';
 export { MANAGED_CONTROL_ACTION_IDS_V1, type ManagedControlActionIdV1 } from './actionIdsV1.js';
 import { ManagedConfigurationFactsV1Schema, ManagedOneOffSelectionV1Schema, ManagedPresetSelectionV1Schema } from './managedConfigurationV1.js';
@@ -37,7 +37,11 @@ import { MachineReferenceCensusV1Schema } from '../machineReferenceCensusV1.js';
 import { MachineSetupOpaquePresetSourceV1Schema, MachineSetupSourceApplyEntryV1Schema, MachineSetupSourceApplyV1Schema,
   type MachineSetupSourceApplyEntryV1, MachineSetupNonAccountPresetSourceEntryV1Schema, machineSetupSourceOriginKeyV1, MachineSetupExclusionV1Schema, MachineSetupRecipePlanV1Schema,
   MachineSetupExclusionsV1Schema, MachineSetupSourceFactsMapV1Schema, MachineSetupAppOriginV1Schema,
-  MachineSetupPresetCandidateV1Schema, MachineSetupRemovalKeysV1Schema, MachineSetupSourceProposalV1Schema } from '../setup/machineSetupSourcesV1.js';
+  MachineSetupPresetCandidateV1Schema, MachineSetupRemovalKeysV1Schema, MachineSetupSourceProposalV1Schema,
+  readMachineSetupAppOriginsV1, type MachineSetupAppOriginV1, type MachineSetupSourceV1 } from '../setup/machineSetupSourcesV1.js';
+import { readMachineSetupAppIdentityV1 } from './machineSetupV1.js';
+import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
+import type { DeploymentTemplateInstantiateInputV1 } from '../../deployments/deploymentTemplateInstantiationV1.js';
 import { MachineSetupObservationStatusV1Schema, MachineSetupObservationReasonV1Schema, MachineSetupUpdatesObservationV1Schema } from '../setup/machineSetupObservationV1.js';
 import { MachineSetupEffectPlanV1Schema, MachineRecipeSelectionV1Schema, MachineSetupUpdatesBasisV1Schema } from '../setup/machineRecipeV1.js';
 import { MachineRecipeReferenceV1Schema } from '../setup/machineRecipeReferenceV1.js';
@@ -59,6 +63,7 @@ import { ManagedMachinePresetLaunchNameOverrideV1Schema, ManagedMachinePresetRec
 export { ManagedMachineBirthResultV1Schema } from './birthSourceV1.js';
 export * from './credentialDeliveryV1.js';
 export { MANAGED_MACHINE_ACTION_IDS_V1, type ManagedMachineActionIdV1 } from './actionIdsV1.js';
+
 /** The pre-row native probe and Home replay use the same scoped request identity. */
 export function managedWorkspaceAttachmentIdV1(homeId: string, custodianAccountId: string, requestId: string): string {
     return `attachment_${computeCanonicalDomainSeparatedDigest('happier.managed.workspace-attachment.v1', [homeId, custodianAccountId, requestId])}`;
@@ -348,6 +353,112 @@ export function machineSetupPlanInputFromApplyTargetV1(target: MachineSetupApply
     ...(target.removeItemKeys === undefined ? {} : { removeItemKeys: target.removeItemKeys }), mode: 'effects' };
 }
 
+export function deriveMachineSetupAgentInstallInputV1(machineId: string, agentId: string) {
+  return {
+    machineId,
+    agentId,
+    intent: 'install' as const,
+    waitForTerminal: true,
+    consent: { vendorRecipe: true },
+  };
+}
+
+/**
+ * Derive the exact executable app/agent children for a proposed Machine Setup.
+ * Shared by client Plan request construction and the receiving Machine so one
+ * canonical owner decides the operand shape.
+ */
+export function deriveMachineSetupAppChildrenV1(params: Readonly<{
+  homeId: string;
+  machineId: string;
+  desiredRevision: number;
+  sources: MachineSetupSourceV1;
+  currentSources?: MachineSetupSourceV1;
+  appOrigins?: readonly MachineSetupAppOriginV1[];
+  installationId?: string;
+  accountId?: string;
+}>): Readonly<{ complete: boolean; appChildren: MachineSetupAppChildV1[] }> {
+  const origins = params.appOrigins
+    ?? readMachineSetupAppOriginsV1(params.currentSources ?? [{ kind: 'direct', setup: {} }], params.sources);
+  const children: MachineSetupAppChildV1[] = [];
+  let complete = true;
+
+  for (const origin of origins) {
+    if (origin.kind !== 'new') continue;
+    const item = params.sources[origin.sourceIndex]?.setup.items?.[origin.itemIndex];
+    if (item?.kind !== 'app' || item.definition.definition.from !== 'catalogApp' || !params.installationId) {
+      complete = false;
+      continue;
+    }
+    if (item.definition.project.kind === 'create' && !params.accountId) {
+      complete = false;
+      continue;
+    }
+    // Stable owner request keys keep repeated Plan reads inert and bind the
+    // ordinary P45 create/deploy to this exact desired-setup revision.
+    const key = (phase: string) => deriveWorkflowReplacementId([
+      'machines.setup.apply',
+      params.homeId,
+      params.machineId,
+      String(params.desiredRevision),
+      readMachineSetupAppIdentityV1(item)!,
+      phase,
+    ]);
+    const selected: DeploymentTemplateInstantiateInputV1 = {
+      mode: 'apply',
+      serverId: params.homeId,
+      machineId: params.machineId,
+      ...(item.definition.project.kind === 'existing'
+        ? { projectSourceId: item.definition.project.projectSourceId }
+        : {
+            newProject: {
+              name: params.machineId,
+              requestKey: key('project'),
+              owner: { kind: 'account', accountId: params.accountId! },
+            },
+          }),
+      templateRef: item.definition.definition.templateRef,
+      environment: {
+        kind: 'create',
+        name: item.definition.name,
+        requestKey: key('environment'),
+        protection: 'nonProduction',
+        purpose: 'standard',
+        deployerMode: 'managers',
+        controllerMachineId: params.machineId,
+      },
+      target: { kind: 'new', installationId: params.installationId },
+      destination: { kind: 'stored' },
+      bindings: item.definition.bindings,
+      ...(item.definition.domainBindings === undefined ? {} : { domainBindings: item.definition.domainBindings }),
+      deploy: { requestKey: key('deploy') },
+    };
+    children.push({
+      sourceIndex: origin.sourceIndex,
+      itemIndex: origin.itemIndex,
+      actionId: 'deployments.templates.instantiate',
+      input: selected,
+    });
+  }
+
+  const agentIds = new Set<string>();
+  params.sources.forEach((source, sourceIndex) => {
+    (source.setup.items ?? []).forEach((item, itemIndex) => {
+      if (item.kind !== 'agent' || agentIds.has(item.agentId)) return;
+      agentIds.add(item.agentId);
+      children.push({
+        sourceIndex,
+        itemIndex,
+        actionId: 'machines.agents.install',
+        input: deriveMachineSetupAgentInstallInputV1(params.machineId, item.agentId),
+      });
+    });
+  });
+
+  children.sort((a, b) => a.sourceIndex - b.sourceIndex || a.itemIndex - b.itemIndex);
+  return { complete, appChildren: children };
+}
+
 export const MachineSetupCombinedPlanInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: id(), machineId: id(), selectedMachineId: z.optional(id()), targets: z.array(MachineSetupPlanInputV1Schema).check(z.minLength(1)),
 }).check(z.refine(input => new Set(input.targets.map(target => JSON.stringify([target.homeId, target.machineId]))).size === input.targets.length,
@@ -423,14 +534,15 @@ export const MachineSetupResolveResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ sources: MachineSetupResolvedSourceV1Schema, creation: z.optional(MachineSetupCreationOriginV1Schema) }),
   z.strictObject({ purpose: z.literal('creationOrigin'), creation: z.optional(MachineSetupCreationOriginV1Schema) }),
 ]));
+const MachineSetupReportStateV1Schema = z.enum(['running', 'succeeded', 'failed']);
 export const MachineSetupReportInputV1Schema = lazyZodSchema(() => z.union([
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineSetupPresetApplyInputV1Schema, {
-  managedId: id(), state: z.enum(['running', 'succeeded', 'failed']),
+  managedId: id(), state: MachineSetupReportStateV1Schema,
   operation: z.strictObject({ operationId: id() }), errorCode: z.optional(z.string().check(z.minLength(1))),
   })),
   z.strictObject({ homeId: id(), managedId: id(), presetId: id(), presetRevision: revision(),
     target: z.strictObject({ kind: z.literal('bound'), controller: ManagedControllerV1Schema, sessionId: z.optional(id()) }),
-    state: z.enum(['running', 'succeeded', 'failed']), operation: z.strictObject({ operationId: id() }),
+    state: MachineSetupReportStateV1Schema, operation: z.strictObject({ operationId: id() }),
     errorCode: z.optional(id()), sourceFacts: z.optional(MachineSetupSourceFactsMapV1Schema),
     presetContent: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),
   }),
@@ -614,7 +726,7 @@ export const ManagedControllerResizeReportV1Schema = lazyZodSchema(() => z.union
 ]));
 export type ManagedControllerResizeReportV1 = z.infer<typeof ManagedControllerResizeReportV1Schema>;
 export const ManagedPowerInputV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ ...ManagedIntentInputSchema.def.options[0].def.shape, intent: z.enum(['start', 'stop', 'suspend', 'resume']) }),
+  z.strictObject({ ...ManagedIntentInputSchema.def.options[0].def.shape, intent: ManagedPowerIntentV1Schema }),
   z.strictObject({ ...ManagedIntentInputSchema.def.options[1].def.shape, intent: z.enum(['stop', 'suspend']) }),
 ]));
 export const ManagedDeleteInputV1Schema = lazyZodSchema(() => z.union([
