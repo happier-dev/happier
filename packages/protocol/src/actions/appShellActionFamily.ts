@@ -174,6 +174,10 @@ const SideChatOpenInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ fresh: z.literal(true), browserContext: BrowserCaptureComposerContextV1Schema }),
 ]));
 const SideChatMutationResultSchema = lazyZodSchema(() => z.strictObject({ status: z.enum(['applied', 'unavailable']) }));
+const SideChatOpenResultSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('applied') }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.optional(z.string()) }),
+]));
 
 export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenInputSchema,
@@ -204,13 +208,10 @@ export const AppShellActionInputSchemas = lazyActionSpecRecord(() => ({
   ]),
 } as const));
 export const AppShellActionOutputSchemas = lazyActionSpecRecord(() => ({
-  [SIDE_CHAT_ACTION_IDS.open]: z.discriminatedUnion('status', [
-    z.strictObject({ status: z.literal('applied') }),
-    z.strictObject({ status: z.literal('unavailable'), reason: z.optional(z.string()) }),
-  ]),
+  [SIDE_CHAT_ACTION_IDS.open]: SideChatOpenResultSchema,
   [SIDE_CHAT_ACTION_IDS.close]: SideChatMutationResultSchema,
   [SIDE_CHAT_ACTION_IDS.focus]: SideChatMutationResultSchema,
-  [SIDE_CHAT_ACTION_IDS.switch]: SideChatMutationResultSchema,
+  [SIDE_CHAT_ACTION_IDS.switch]: SideChatOpenResultSchema,
   [SIDE_CHAT_ACTION_IDS.list]: z.discriminatedUnion('status', [ReadUnavailableSchema, z.strictObject({
     status: z.literal('ready'),
     chats: z.array(z.strictObject({ target: SideChatTargetSchema, collapsed: z.boolean(), bodyVisible: z.optional(z.boolean()), focused: z.boolean() })),

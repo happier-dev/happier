@@ -150,8 +150,7 @@ export function invokeSideChatAction(actionId: SideChatActionId, input: unknown,
     const chat = owner.presentation.read().find(row => row.address.sessionId === target.sessionId);
     if (!chat) return { status: 'unavailable' as const };
     if (actionId === SIDE_CHAT_ACTION_IDS.switch) {
-        return owner.open(chat.address, undefined, () => !context.signal?.aborted)
-            .then(result => result.status === 'applied' ? { status: 'applied' as const } : { status: 'unavailable' as const });
+        return owner.open(chat.address, undefined, () => !context.signal?.aborted);
     }
     if (actionId === SIDE_CHAT_ACTION_IDS.close) owner.close(chat.address.sessionId);
     else owner.presentation.focus(chat.address.sessionId);

@@ -111,7 +111,7 @@ describe('mounted Side Chat Actions', () => {
             expect(receivedIsCurrent?.()).toBe(true);
             controller.abort();
             expect(receivedIsCurrent?.()).toBe(false);
-            expect(outcome).toEqual({ ok: true, result: { status: 'unavailable' } });
+            expect(outcome).toEqual({ ok: true, result: { status: 'unavailable', reason: 'side_chat_scope_retired' } });
         } finally {
             release();
         }
