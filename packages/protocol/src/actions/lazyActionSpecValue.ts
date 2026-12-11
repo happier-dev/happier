@@ -23,30 +23,93 @@ export function memoizeActionSpecValue<T extends object>(create: () => T): () =>
   return () => value ??= create();
 }
 
+function isPlainDenseArray(value: readonly unknown[]): boolean {
+  if (Object.getPrototypeOf(value) !== Array.prototype) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    if (!(i in value)) return false;
+  }
+  return true;
+}
+
 function lazyActionSpecValue<T extends object>(target: T, create: () => T): T {
   let initialize: (() => T) | undefined = create;
+  let hasAccessors = false;
   const resolve = () => {
-    if (initialize) {
+    if (initialize !== undefined) {
       const value = initialize();
-      Object.defineProperties(target, Object.getOwnPropertyDescriptors(value));
-      if (!Object.isExtensible(value)) Object.preventExtensions(target);
+      if (Array.isArray(target) && Array.isArray(value) && isPlainDenseArray(value)) {
+        const len = value.length;
+        target.length = len;
+        for (let i = 0; i < len; i += 1) {
+          target[i] = value[i];
+        }
+        if (Object.isFrozen(value)) {
+          Object.freeze(target);
+        } else if (Object.isSealed(value)) {
+          Object.seal(target);
+        } else if (!Object.isExtensible(value)) {
+          Object.preventExtensions(target);
+        }
+      } else {
+        const descriptors = Object.getOwnPropertyDescriptors(value);
+        for (const key of Reflect.ownKeys(descriptors)) {
+          const descriptor = descriptors[key as keyof typeof descriptors];
+          if (descriptor && (descriptor.get !== undefined || descriptor.set !== undefined)) {
+            hasAccessors = true;
+            break;
+          }
+        }
+        Object.defineProperties(target, descriptors);
+        if (!Object.isExtensible(value)) Object.preventExtensions(target);
+      }
       initialize = undefined;
     }
     return target;
   };
   return new Proxy(target, {
-    get(_target, key, receiver: unknown): unknown {
+    get(t, key, receiver: unknown): unknown {
+      if (initialize === undefined) {
+        return hasAccessors ? Reflect.get(t, key, receiver) : (t as Record<PropertyKey, unknown>)[key];
+      }
       // Fast Refresh inspects exported values before cyclic modules finish.
-      if (initialize && key === '$$typeof') return undefined;
-      return Reflect.get(resolve(), key, receiver);
+      if (key === "$$typeof") return undefined;
+      resolve();
+      return hasAccessors ? Reflect.get(t, key, receiver) : (t as Record<PropertyKey, unknown>)[key];
     },
-    has: (_target, key) => Reflect.has(resolve(), key),
-    ownKeys: () => Reflect.ownKeys(resolve()),
-    getOwnPropertyDescriptor: (_target, key) => Reflect.getOwnPropertyDescriptor(resolve(), key),
-    isExtensible: () => Reflect.isExtensible(resolve()),
-    preventExtensions: () => Reflect.preventExtensions(resolve()),
-    set: (_target, key, value: unknown, receiver: unknown) => Reflect.set(resolve(), key, value, receiver),
-    defineProperty: (_target, key, descriptor) => Reflect.defineProperty(resolve(), key, descriptor),
-    deleteProperty: (_target, key) => Reflect.deleteProperty(resolve(), key),
+    has(t, key): boolean {
+      if (initialize !== undefined) resolve();
+      return key in t;
+    },
+    ownKeys(t) {
+      if (initialize !== undefined) resolve();
+      return Reflect.ownKeys(t);
+    },
+    getOwnPropertyDescriptor(t, key) {
+      if (initialize !== undefined) resolve();
+      return Reflect.getOwnPropertyDescriptor(t, key);
+    },
+    isExtensible(t) {
+      if (initialize !== undefined) resolve();
+      return Reflect.isExtensible(t);
+    },
+    preventExtensions(t) {
+      if (initialize !== undefined) resolve();
+      return Reflect.preventExtensions(t);
+    },
+    set(t, key, value: unknown, receiver: unknown) {
+      if (initialize !== undefined) resolve();
+      return Reflect.set(t, key, value, receiver);
+    },
+    defineProperty(t, key, descriptor) {
+      if (initialize !== undefined) resolve();
+      if (descriptor.get !== undefined || descriptor.set !== undefined) {
+        hasAccessors = true;
+      }
+      return Reflect.defineProperty(t, key, descriptor);
+    },
+    deleteProperty(t, key) {
+      if (initialize !== undefined) resolve();
+      return Reflect.deleteProperty(t, key);
+    },
   });
 }
