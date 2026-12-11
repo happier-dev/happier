@@ -14,6 +14,7 @@ export type CliAccessKey =
       encryption: Readonly<{
         publicKey: string;
         machineKey: string;
+        contentRoot?: string;
       }>;
     }>;
 
@@ -45,8 +46,9 @@ function parseAccessKey(raw: string): CliAccessKey | null {
       const enc = parsed.encryption as Record<string, unknown>;
       const publicKey = typeof enc.publicKey === 'string' ? enc.publicKey.trim() : '';
       const machineKey = typeof enc.machineKey === 'string' ? enc.machineKey.trim() : '';
+      const contentRoot = typeof enc.contentRoot === 'string' ? enc.contentRoot : undefined;
       if (publicKey && machineKey) {
-        return { token, encryption: { publicKey, machineKey } };
+        return { token, encryption: { publicKey, machineKey, ...(contentRoot ? { contentRoot } : {}) } };
       }
     }
 

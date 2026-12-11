@@ -10,6 +10,10 @@ import type { CliAccessKey } from './cliAccessKey';
 import { fetchJson } from './http';
 import { decryptDataKeyBase64, encryptDataKeyBase64 } from './rpcCrypto';
 import { unwrapSerializedJsonValue } from './unwrapSerializedJsonValue';
+import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 export interface ArtifactListItemRecord {
   id: string;
@@ -31,7 +35,10 @@ export interface ArtifactCreateRequest {
   header: string;
   body: string;
   dataEncryptionKey: string;
+  expectedOwnerContentPublicKeyFingerprint?: string;
 }
+
+type CurrentArtifactRecipient = Pick<Parameters<typeof prepareVerifiedOtherResourceRecipientEnvelopeV1>[0], 'recipient' | 'kem'>;
 
 export type ArtifactUpdateRequest = Readonly<{
   header?: string;
@@ -114,29 +121,59 @@ export function buildEncryptedArtifactCreateRequestForCliAccessKey(params: Reado
   headerJson: unknown;
   bodyJson: unknown;
   cliAccessKey: CliAccessKey;
+  accountRecipient?: CurrentArtifactRecipient;
   dataEncryptionKeyBytes?: Uint8Array;
   randomBytes?: (length: number) => Uint8Array;
 }>): ArtifactCreateRequest {
-  const credentials = requireDataKeyAccessKey(params.cliAccessKey);
   const dataEncryptionKey = params.dataEncryptionKeyBytes ?? new Uint8Array(randomBytes(32));
   if (dataEncryptionKey.length !== 32) {
     throw new Error(`Expected 32-byte artifact data encryption key, received ${dataEncryptionKey.length}`);
   }
 
-  const encryptedDataKey = sealEncryptedDataKeyEnvelopeV1({
+  const entropy = params.randomBytes ?? randomBytes;
+  const currentEnvelope = params.accountRecipient && prepareVerifiedOtherResourceRecipientEnvelopeV1({
+    ...params.accountRecipient, purpose: 'artifact', dataKey: dataEncryptionKey, randomBytes: entropy,
+  });
+  const encryptedDataKey = currentEnvelope?.encryptedDataKey ?? Buffer.from(sealEncryptedDataKeyEnvelopeV1({
     purpose: 'artifact',
     suite: 'legacy',
     dataKey: dataEncryptionKey,
-    recipientPublicKey: credentials.publicKey,
-    randomBytes: params.randomBytes ?? randomBytes,
-  });
+    recipientPublicKey: requireDataKeyAccessKey(params.cliAccessKey).publicKey,
+    randomBytes: entropy,
+  })).toString('base64');
 
   return {
     id: params.artifactId,
     header: encryptDataKeyBase64(params.headerJson, dataEncryptionKey),
     body: encryptDataKeyBase64(params.bodyJson, dataEncryptionKey),
-    dataEncryptionKey: Buffer.from(encryptedDataKey).toString('base64'),
+    dataEncryptionKey: encryptedDataKey,
+    ...(currentEnvelope ? { expectedOwnerContentPublicKeyFingerprint: currentEnvelope.recipientContentPublicKeyFingerprint } : {}),
   };
+}
+
+async function readCurrentArtifactRecipient(
+  baseUrl: string, homeId: string, cliAccessKey: CliAccessKey,
+): Promise<CurrentArtifactRecipient> {
+  const accountId = readAccountIdFromToken(cliAccessKey.token);
+  const storedRoot = 'encryption' in cliAccessKey ? cliAccessKey.encryption.contentRoot : undefined;
+  if (!accountId || !storedRoot) throw new Error('Artifact fixture requires paired Account content custody');
+  const contentRoot = Buffer.from(storedRoot, 'base64');
+  try {
+    if (contentRoot.byteLength !== 32) throw new Error('Invalid paired Account content root');
+    const response = await fetchJson<unknown>(new URL(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, baseUrl).href, {
+      headers: { Authorization: `Bearer ${cliAccessKey.token}` },
+    });
+    if (response.status !== 200) throw new Error(`Artifact currentness returned HTTP ${response.status}`);
+    const currentness = AccountEncryptionCurrentnessResponseSchema.parse(response.data);
+    if (currentness.mode !== 'e2ee') throw new Error('Artifact fixture requires an E2EE Account');
+    const target = await requireOwnAccountSealRecipientV1({
+      signedXWingRecipient: currentness.signedXWingRecipient, homeId,
+      own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
+    });
+    return { recipient: target.recipient, kem: await loadXWingDraft11() };
+  } finally {
+    contentRoot.fill(0);
+  }
 }
 
 export async function createEncryptedArtifactViaApi(params: Readonly<{
@@ -146,6 +183,8 @@ export async function createEncryptedArtifactViaApi(params: Readonly<{
   headerJson: unknown;
   bodyJson: unknown;
   cliAccessKey: CliAccessKey;
+  homeId?: string;
+  dataEncryptionKeyBytes?: Uint8Array;
   kind?: string;
 }>): Promise<ArtifactRecord> {
   const request = buildEncryptedArtifactCreateRequestForCliAccessKey({
@@ -153,6 +192,8 @@ export async function createEncryptedArtifactViaApi(params: Readonly<{
     headerJson: params.headerJson,
     bodyJson: params.bodyJson,
     cliAccessKey: params.cliAccessKey,
+    dataEncryptionKeyBytes: params.dataEncryptionKeyBytes,
+    ...(params.homeId ? { accountRecipient: await readCurrentArtifactRecipient(params.baseUrl, params.homeId, params.cliAccessKey) } : {}),
   });
   const res = await fetchJson<ArtifactRecord>(`${params.baseUrl}/v1/artifacts`, {
     method: 'POST',

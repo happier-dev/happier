@@ -12477,7 +12477,7 @@ export async function startDaemonSessionControlRuntime(
             return {
               serverIdentityId: origin.serverIdentityId,
               material,
-              resolveAuthenticatedOwnAccountId: async accountSignal => {
+              resolveAuthenticatedOwnAccountId: async (accountSignal?: AbortSignal) => {
                 if (controlRuntimeResourcesDisposed || isRuntimePublicationQuiescing()
                   || params.serverBaseUrl !== serverHttpBaseUrl) return null;
                 const token = params.credentials.token;

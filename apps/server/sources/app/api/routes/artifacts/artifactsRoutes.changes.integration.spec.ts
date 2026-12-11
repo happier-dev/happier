@@ -25,6 +25,9 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { inReadSnapshot } from '@/storage/inTx';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { buildEncryptedArtifactCreateRequestForCliAccessKey } from '../../../../../../../packages/tests/src/testkit/artifactApi';
+
 
 const { emitUpdate, randomKeyNaked } =
     vi.hoisted(() => ({
@@ -305,6 +308,44 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             expect(stale.statusCode, stale.body).toBe(400);
             expect(await db.artifact.findUnique({ where: { id: refusedId } })).toBeNull();
         });
+    });
+
+    it('admits the Composer approval fixture sealed to the current Account recipient', async () => {
+        const owner = await createRotatedE2eeAccount({ seed: 230 });
+        const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId]));
+        const current = recipients.get(owner.accountId)!.recipient;
+        const id = crypto.randomUUID();
+        const fixture = {
+            artifactId: id,
+            cliAccessKey: { token: 'fixture', encryption: {
+                publicKey: Buffer.from(owner.retiredContent.publicKey).toString('base64'),
+                machineKey: Buffer.from(owner.retiredContent.secretKey).toString('base64'),
+            } },
+            accountRecipient: { recipient: current, kem: await loadXWingDraft11() },
+            headerJson: { v: 1, kind: 'approval_request.v1', title: 'Set session title',
+                approvalStatus: 'open', actionId: 'session.title.set' },
+            bodyJson: { body: JSON.stringify({ v: 1, status: 'open', actionId: 'session.title.set' }) },
+        };
+        try {
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const headers = { 'x-test-user-id': owner.accountId };
+                const legacyPayload = buildEncryptedArtifactCreateRequestForCliAccessKey({ ...fixture, accountRecipient: undefined });
+                const refused = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: legacyPayload });
+                expect(refused.statusCode, refused.body).toBe(400);
+                expect(refused.json()).toEqual({ error: 'Invalid parameters' });
+                expect(await db.artifact.findUnique({ where: { id } })).toBeNull();
+
+                const payload = buildEncryptedArtifactCreateRequestForCliAccessKey(fixture);
+                const written = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload });
+                expect(written.statusCode, written.body).toBe(200);
+                expect(written.json()).toMatchObject({ id });
+                expect(await db.artifact.findUnique({ where: { id } })).not.toBeNull();
+            });
+        } finally {
+            owner.retiredContent.secretKey.fill(0);
+            owner.currentRecipient.secretKey.fill(0);
+            owner.rotatedRoot.fill(0);
+        }
     });
 
     // Q1 theme delivery: inactive clients receive the existing bodyless change,

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { buildMachineContentRootUpgradePathV1, MachineContentRootUpgradeStateV1Schema } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
@@ -22,11 +22,12 @@ import { repoRootDir } from '../../src/testkit/paths';
 import { readCliAccessKey } from '../../src/testkit/cliAccessKey';
 import {
   createEncryptedArtifactViaApi,
-  decodeEncryptedArtifactJsonBase64ForCliAccessKey,
   fetchArtifactViaApi,
 } from '../../src/testkit/artifactApi';
 import type { CliAccessKey } from '../../src/testkit/cliAccessKey';
 import { waitFor } from '../../src/testkit/timing';
+import { decryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
+import { unwrapSerializedJsonValue } from '../../src/testkit/unwrapSerializedJsonValue';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
 
@@ -34,6 +35,8 @@ async function createSessionTitleApprovalArtifact(params: Readonly<{
   baseUrl: string;
   token: string;
   cliAccessKey: CliAccessKey;
+  homeId: string;
+  dataEncryptionKey: Uint8Array;
   sessionId: string;
 }>): Promise<string> {
   const artifactId = randomUUID();
@@ -56,6 +59,8 @@ async function createSessionTitleApprovalArtifact(params: Readonly<{
     baseUrl: params.baseUrl,
     token: params.token,
     cliAccessKey: params.cliAccessKey,
+    homeId: params.homeId,
+    dataEncryptionKeyBytes: params.dataEncryptionKey,
     artifactId,
     headerJson: {
       v: 1,
@@ -78,6 +83,7 @@ test.describe('ui e2e: action approvals (composer card)', () => {
 
   const suiteDir = run.testDir('action-approvals-composer-card-suite');
   const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
+  const homeId = `srv_${randomUUID().replaceAll('-', '')}`;
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
@@ -102,6 +108,7 @@ test.describe('ui e2e: action approvals (composer card)', () => {
       testDir: suiteDir,
       dbProvider: 'sqlite',
       extraEnv: {
+        HAPPIER_SERVER_IDENTITY_ID: homeId,
         HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
       },
@@ -133,6 +140,7 @@ test.describe('ui e2e: action approvals (composer card)', () => {
     await mkdir(testDir, { recursive: true });
 
     let thrown: unknown = null;
+    const artifactDataKey = randomBytes(32);
     try {
       await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
       await ensureAccountReadyForConnect({ page, timeoutMs: 120_000 });
@@ -192,6 +200,8 @@ test.describe('ui e2e: action approvals (composer card)', () => {
         baseUrl: server.baseUrl,
         token,
         cliAccessKey: accessKey,
+        homeId,
+        dataEncryptionKey: artifactDataKey,
         sessionId,
       });
 
@@ -204,12 +214,9 @@ test.describe('ui e2e: action approvals (composer card)', () => {
 
       await waitFor(async () => {
         const artifact = await fetchArtifactViaApi({ baseUrl: server!.baseUrl, token, artifactId });
-        const bodyEnvelope = decodeEncryptedArtifactJsonBase64ForCliAccessKey<{ body?: unknown }>({
-          encryptedJsonBase64: artifact.body,
-          dataEncryptionKeyBase64: artifact.dataEncryptionKey,
-          cliAccessKey: accessKey,
-        });
-        if (typeof bodyEnvelope?.body !== 'string') return false;
+        const bodyEnvelope = unwrapSerializedJsonValue(decryptDataKeyBase64(artifact.body, artifactDataKey));
+        if (!bodyEnvelope || typeof bodyEnvelope !== 'object' || !('body' in bodyEnvelope)
+          || typeof bodyEnvelope.body !== 'string') return false;
         const body = JSON.parse(bodyEnvelope.body) as Record<string, unknown>;
         if (body.status === 'failed') {
           const execution = body.execution && typeof body.execution === 'object'
@@ -223,6 +230,7 @@ test.describe('ui e2e: action approvals (composer card)', () => {
       thrown = error;
       throw error;
     } finally {
+      artifactDataKey.fill(0);
       if (thrown) {
         await testInfo.attach('note.txt', { body: 'action approval composer card e2e failed', contentType: 'text/plain' });
       }
