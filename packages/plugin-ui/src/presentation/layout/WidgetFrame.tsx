@@ -284,9 +284,9 @@ export type HappierWidgetFrameProps = Readonly<{
    */
   sourcePlacement?: 'inline' | 'below' | 'fit';
   /**
-   * The widget declares that its body names its source once it reads ("Last 7 days"). Under the title (`below`, and
-   * `fit`, where a phone's caption wraps under it), the frame holds that line from the first paint, so the header
-   * keeps its height when the name arrives.
+   * The widget declares that its body names its source once it reads ("Last 7 days"). A caption under the title
+   * holds its line from the first paint. With `fit`, a short caption may settle inline while the frame keeps the
+   * height it held at that width.
    */
   sourceHeld?: boolean;
   /** Freshness ("as of 10:42") or a count, only when the source knows it. */
@@ -407,11 +407,8 @@ function renderSlot(
  * `WidgetFrame`.
  */
 export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
-  const [widthPx, setWidthPx] = useState<number | null>(null);
-  const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
-    const next = event.nativeEvent.layout.width;
-    setWidthPx((current) => (current === next ? current : next));
-  }, []);
+  const [frameLayout, setFrameLayout] = useState<Readonly<{ widthPx: number; heldHeightPx: number | null }> | null>(null);
+  const widthPx = frameLayout?.widthPx ?? null;
   const [controlsWidthPx, setControlsWidthPx] = useState<number | null>(null);
   const onControlsLayout = useCallback((event: HappierLayoutChangeEvent) => {
     const next = event.nativeEvent.layout.width;
@@ -511,6 +508,17 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
     !props.meta &&
     !props.accessory &&
     !props.disclosure;
+  const reservesFitHeight = fit && props.sourceHeld === true && !headerless && disclosureExpanded;
+  const heldHeight = reservesFitHeight && !heldBelow ? frameLayout?.heldHeightPx : null;
+  const onLayout = useCallback((event: HappierLayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    setFrameLayout(current => {
+      const previousHeight = reservesFitHeight && current?.widthPx === width ? current.heldHeightPx : null;
+      const heldHeightPx = reservesFitHeight && heldBelow && height > 0 ? height : previousHeight;
+      if (current?.widthPx === width && current.heldHeightPx === heldHeightPx) return current;
+      return { widthPx: width, heldHeightPx };
+    });
+  }, [heldBelow, reservesFitHeight]);
   const compact = !plain && isEmptySlot(source) && isEmptySlot(props.children)
     && isEmptySlot(props.facts) && isEmptySlot(props.footer) && isEmptySlot(props.accessory) && isEmptySlot(meta);
   // An item card stacks its title under an identity row (mark top-left, right slot top-right). A widget card, or
@@ -546,6 +554,7 @@ export function HappierWidgetFrame(props: HappierWidgetFrameProps) {
               overflow: 'hidden',
             },
         props.fill ? { flexGrow: 1 } : null,
+        heldHeight == null ? null : { minHeight: heldHeight },
       ]}
     >
       {props.openTarget || props.onOpen ? <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
