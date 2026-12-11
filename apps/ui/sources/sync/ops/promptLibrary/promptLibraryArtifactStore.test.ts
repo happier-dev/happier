@@ -512,8 +512,12 @@ describe('UI qualified prompt-library Artifact authority', () => {
           inventoryQueries.push(path);
           const rows = f.boundary.list();
           const headers = rows.map(({ body: _body, ...row }) => row);
-          return Response.json(new URL(path, 'https://home.test').searchParams.has('kind')
-            ? { items: headers, hasUnclassified } : headers);
+          const query = new URL(path, 'https://home.test').searchParams;
+          // A filtered page certifies absence only with its typed coverage witness; a Boolean cannot.
+          const coverage = hasUnclassified
+            ? { status: 'partial', unclassifiedCount: 1, reason: 'unclassified_legacy_rows' } : { status: 'complete', unclassifiedCount: 0 };
+          return Response.json(query.has('kind') ? { items: headers, hasUnclassified, coverage }
+            : query.has('unclassified') ? { items: hasUnclassified ? headers.map(row => ({ ...row, id: 'legacy', header: 'unreadable' })) : [], hasUnclassified, coverage } : headers);
         }
         return catalog.handle(path, init);
       },
@@ -523,14 +527,16 @@ describe('UI qualified prompt-library Artifact authority', () => {
     await withUiPromptLibraryArtifactStore(async (_store, account) => {
       const result = await executeDefaultActionInCapturedAccount(account, 'skills.list', {},
         { surface: 'ui', authority: 'present_user', serverId: f.home.id, expectedAccountId: account.accountId });
-      if (hasUnclassified) expect(result).toEqual({ ok: false, errorCode: 'library_unavailable', error: 'library_unavailable' });
+      if (hasUnclassified) expect(result).toMatchObject({ ok: false, errorCode: 'library_unavailable', error: 'library_unavailable' });
       else expect(result).toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ skillId: 'current' })]) } });
     }, { serverId: f.home.id });
-    expect(inventoryQueries).toEqual(['/v1/artifacts?limit=500&kind=skill']);
+    // Partial kind coverage makes the owner walk the legacy members before it refuses.
+    const legacyWalk = ['/v1/artifacts?limit=500&unclassified=coarse'];
+    expect(inventoryQueries).toEqual(['/v1/artifacts?limit=500&kind=skill', ...(hasUnclassified ? legacyWalk : [])]);
     expect(contentRequests).toEqual(hasUnclassified ? [] : ['/v1/artifacts/read']);
     if (hasUnclassified) expect(f.requests.slice(requestsBefore).filter(request => request.path.startsWith('/v1/artifacts'))
       .map(({ method, path }) => ({ method, path })))
-      .toEqual([{ method: 'GET', path: '/v1/artifacts?limit=500&kind=skill' }]);
+      .toEqual(['/v1/artifacts?limit=500&kind=skill', ...legacyWalk].map(path => ({ method: 'GET', path })));
   });
   it.each(['complete', 'incomplete', 'unreadable', 'failed', 'different-account', 'different-credentials', 'cancelled'] as const)(
     'joins only an eligible cold inventory attempt through the unfiltered store (%s)', async scenario => {
