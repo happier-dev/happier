@@ -399,8 +399,15 @@ describe('canonical Run page occurrence target', () => {
         }
     });
 
-    it.each([{ kind: 'alert', seasonality: 'weekday' }, { kind: 'digest' }] as const)(
-        'advances the existing $kind arm revision while preserving its reviewed series and schedule', async series => {
+    it.each([
+        { name: 'active alert', series: { kind: 'alert', seasonality: 'weekday' }, resume: null },
+        { name: 'due one-shot digest', series: { kind: 'digest' }, resume: 'once' },
+        { name: 'due cron digest', series: { kind: 'digest' }, resume: 'cron' },
+        { name: 'one-shot digest with rejected enable', series: { kind: 'digest' }, resume: 'once', rejectEnable: true },
+    ] as const)(
+        'preserves the reviewed series and schedule for $name', async scenario => {
+        const { resume, series } = scenario;
+        const rejectEnable = 'rejectEnable' in scenario;
         const { Platform } = await import('react-native');
         const { Modal } = await import('@/modal');
         const { Encryption } = await import('@/sync/encryption/encryption');
@@ -448,25 +455,37 @@ describe('canonical Run page occurrence target', () => {
                     secret: encodeBase64(secret, 'base64url') }, request: harness.request });
             const triggerId = 'c0aecc53-6cca-4a2d-b103-f3d0947abedf';
             const { executionRecipe: _recipe, ...definition } = createWorkflowAutomationDetailFixture({ id: 'a1', revision: 3, triggerId });
-            const paused = series.kind === 'digest';
+            const paused = resume !== null;
             const dueAt = Date.now() - 1_000;
-            const once = { kind: 'once', scheduledAt: dueAt } as const;
+            const resumedSchedule = resume === 'cron'
+                ? { kind: 'cron', scheduleExpr: '0,15,30,45 * * * *', everyMs: null, timezone: 'UTC' } as const
+                : { kind: 'once', scheduledAt: dueAt } as const;
+            const resumedAt = resume === 'cron' ? Math.ceil(dueAt / 900_000) * 900_000 : dueAt;
             const incumbent = { ...definition, enabled: !paused,
                 observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewArtifactId: artifactId,
                 hostedDataViewDeliveryReview: { kind: 'delivery', target: { dataViewId: hostedDataViewId, revision: 1 }, series },
-                triggers: definition.triggers.map(trigger => ({ ...trigger, ...(paused ? { schedule: once } : {}),
+                triggers: definition.triggers.map(trigger => ({ ...trigger, ...(paused ? { schedule: resumedSchedule } : {}),
                     enabled: !paused, nextRunAt: paused ? null : 86_400_000 })),
             };
-            harness.answer(serverId, 'GET /v3/automations/a1', { body: incumbent });
+            let home = incumbent;
+            harness.answer(serverId, 'GET /v3/automations/a1', { select: () => ({ body: home }) });
+            harness.answer(serverId, 'POST /v3/automations/query', { body: { status: 'ready', nextRunAt: resumedAt } });
             const reconciliations: unknown[] = [];
             const signedRequests: unknown[] = [];
             const armsAtDueAdmission: unknown[] = [];
             harness.answer(serverId, 'PUT /v3/automations/a1', { select: input => {
                 reconciliations.push(input);
+                const { enabled } = input as { enabled: boolean };
                 // Home can immediately admit the due occurrence when this write enables it.
-                if (paused) armsAtDueAdmission.push(signedRequests.at(-1));
-                return { body: { ...incumbent, enabled: true, templateVersion: 4, observationOnly: { kind: 'observationOnly', templateVersion: 4 },
-                    triggers: incumbent.triggers.map(trigger => ({ ...trigger, enabled: true, revision: 2, nextRunAt: paused ? dueAt : 86_400_000 })) } };
+                if (paused && enabled) {
+                    armsAtDueAdmission.push(signedRequests.at(-1));
+                    if (rejectEnable) return { status: 409, body: { error: 'currentness_conflict' } };
+                }
+                const templateVersion = home.templateVersion + 1;
+                home = { ...home, enabled, templateVersion, observationOnly: { kind: 'observationOnly', templateVersion },
+                    triggers: home.triggers.map(trigger => ({ ...trigger, enabled, revision: trigger.revision + 1,
+                        nextRunAt: enabled ? (paused ? resumedAt : 86_400_000) : null })) };
+                return { body: home };
             } });
             harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
                 signedRequests.push(input);
@@ -498,20 +517,31 @@ describe('canonical Run page occurrence target', () => {
             expect(signedRequests).toEqual([]);
             await screen.pressByTestIdAsync('hosted-terms-accept');
             await screen.pressByTestIdAsync('hosted-terms-continue');
-            if (reenabled) await expect(reenabled).resolves.toBe(true);
+            if (reenabled && rejectEnable) await expect(reenabled).rejects.toMatchObject({ rawCode: 'currentness_conflict' });
+            else if (reenabled) await expect(reenabled).resolves.toBe(true);
             else await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
-            expect(reconciliations).toEqual([expect.objectContaining({ enabled: true, expectedTemplateVersion: 3,
+            expect(reconciliations).toContainEqual(expect.objectContaining({ enabled: true,
                 cloudDataView: { dataViewId: hostedDataViewId, revision: 1 },
                 triggers: [expect.objectContaining({ triggerId, ...(paused ? { enabled: true } : {}),
                     trigger: expect.objectContaining({ advanceRevision: true }) })],
-            })]);
+            }));
             const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedRequests[0]);
+            const armedRevision = signed.request.operation === 'dataView.arm' ? signed.request.triggerRevision : null;
             if (paused) {
                 expect(armsAtDueAdmission).toEqual([expect.objectContaining({ request: expect.objectContaining({
-                    triggerId, triggerRevision: 2, schedule: once, startsAt: dueAt,
+                    triggerId, triggerRevision: armedRevision, schedule: resumedSchedule, startsAt: resumedAt,
                 }) })]);
             }
-            expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId, triggerRevision: 2,
+            if (rejectEnable) {
+                expect(home.enabled).toBe(false);
+                expect(home.triggers[0]?.revision).toBe(armedRevision);
+                expect(signedRequests.at(-1)).toMatchObject({ request: {
+                    operation: 'dataView.disarm', automationId: 'a1', triggerId, triggerRevision: armedRevision,
+                } });
+            } else {
+                expect(armedRevision).toBe(home.triggers[0]?.revision);
+            }
+            expect(signed.request).toMatchObject({ operation: 'dataView.arm', automationId: 'a1', triggerId,
                 dataViewId: hostedDataViewId, dataViewRevision: 1, series, source: { kind: 'analytics_view',
                     ownerAccountId: 'team-source-creator',
                     definition: { operation: 'trend', input: { environmentId: 'analytics-environment' } } } });
