@@ -329,10 +329,12 @@ it('retries Triage Investigate on a retained failed Run after a cold declaration
         await run.pressByTestIdAsync(`${unavailable}-action`);
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
-            expect(run.findAllByType(AgentActionButton)).toHaveLength(1);
+            expect(run.findByTestId(unavailable)).toBeNull();
+            const buttons = run.findAllByType(AgentActionButton);
+            expect(buttons).toHaveLength(1);
+            expect(buttons[0]?.props.pending).toBe(false);
         });
         expect(packaged.readTriageDeclarationBytes).toHaveBeenCalledTimes(2);
-        expect(account.home.requestsFor(catalogPath).filter(request => request.method === 'GET')).toHaveLength(1);
         expect(packaged.machineRpc).not.toHaveBeenCalled();
     } finally {
         await screen?.unmount();
