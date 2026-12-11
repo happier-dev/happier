@@ -21,6 +21,8 @@ import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createPublicShareReviewClient } from './publicShareReviewClient';
+import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { publicShareRoutes } from './publicShareRoutes';
 
 describe('public-share guest review comment reactions (real SQLite)', () => {
@@ -43,7 +45,7 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
         if (harness) await harness.close();
     });
 
-    async function createPlainReviewLink(app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0], ownerId: string) {
+    async function createPlainReviewLink(app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0], ownerId: string, maxUses?: number) {
         const artifactId = crypto.randomUUID();
         const lookupId = crypto.randomUUID();
         const header = { kind: 'design_preview.v1', title: 'Review' };
@@ -66,12 +68,54 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 keyDerivation: 'fragment_v1',
                 commentMode: 'open',
                 commentVisibility: 'everyone',
+                maxUses,
             },
         });
         expect(created.statusCode, created.body).toBe(200);
         const { publicShare, viewerOrigin } = StoredContentPublicShareCreateResponseV1Schema.parse(created.json());
         return { artifactId, lookupId, publicShare, viewerOrigin };
     }
+
+    it('opens a one-use guest link, posts a review, reacts, and reopens without another use', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const { lookupId, viewerOrigin, publicShare } = await createPlainReviewLink(app, owner.id, 1);
+            const location = { origin: viewerOrigin, pathname: `/s/${lookupId}`, hash: `#k=${'a'.repeat(43)}` };
+            const fetch: typeof globalThis.fetch = async (input, init) => {
+                const request = new Request(input, init);
+                const url = new URL(request.url);
+                const response = await app.inject({
+                    method: request.method as 'GET' | 'POST' | 'PUT',
+                    url: url.pathname + url.search,
+                    headers: { ...Object.fromEntries(request.headers), host: url.host },
+                    ...(request.body ? { payload: await request.text() } : {}),
+                });
+                return new Response(response.body, { status: response.statusCode });
+            };
+            const guestSecret = () => 'a'.repeat(43);
+            const open = () => loadPublicShareViewerContent({ location, fetch, guestSecret });
+            const visit = await open();
+            expect(visit).toMatchObject({ status: 'ready', title: 'Review', review: { open: { commentMode: 'open' } } });
+            if (visit.status !== 'ready' || !visit.review) throw new Error('Review did not open');
+            const { open: review, ...context } = visit.review;
+            const client = createPublicShareReviewClient({ ...context, origin: viewerOrigin, encrypted: false, review, fetch,
+                randomBytes: size => crypto.getRandomValues(new Uint8Array(size)) });
+            expect(await client.list()).toMatchObject({ ok: true, value: { comments: [] } });
+            const comment = await client.post({ name: 'Ada', text: 'Ready to ship' });
+            expect(comment).toMatchObject({ ok: true, value: { mine: true, opened: { text: 'Ready to ship' } } });
+            if (!comment.ok) throw new Error('Guest comment was refused');
+            expect(await client.react(comment.value.id, { operation: 'add', reaction: { kind: 'unicode', emoji: '👍' } }))
+                .toMatchObject({ ok: true, value: [{ count: 1, mine: true, reaction: { kind: 'unicode', emoji: '👍' } }] });
+            expect(await open()).toMatchObject({ status: 'ready', review: { open: { commentMode: 'open' } } });
+            expect(await client.list()).toMatchObject({ ok: true, value: { comments: [{ id: comment.value.id,
+                reactions: [{ count: 1, mine: true }] }] } });
+            expect(await loadPublicShareViewerContent({ location, fetch, guestSecret: () => 'b'.repeat(43) }))
+                .toEqual({ status: 'unavailable' });
+            expect((await app.inject({ method: 'DELETE', url: `/v1/public-shares/${publicShare.id}`,
+                headers: { 'x-test-user-id': owner.id } })).statusCode).toBe(200);
+            expect(await client.list()).toEqual({ ok: false, failure: 'unavailable' });
+        });
+    });
 
     it('lets a guest add, replace, and remove plain reactions and projects them alongside owner reactions', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
