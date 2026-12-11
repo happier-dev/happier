@@ -398,6 +398,10 @@ describe('AgentModelsScreen provider settings safety', () => {
   });
   it.each(['none', 'online', 'offline'] as const)(
     'keeps Account models, visibility and favorite/default markers available with an %s machine selection', async (machineState) => {
+    // An online Machine's observed Models resolve through the spawn form's field options, which read the
+    // execution-run backend capability once; nothing else reaches the Machine.
+    const observedMachineModelReads = machineState === 'online'
+      ? [{ method: 'capabilities.detect', payload: { requests: [{ id: 'tool.executionRuns' }] } }] : [];
     const agentTargetKey = 'agent:happier.agent.codex/codex';
     const selection = {
       v: 1,
@@ -519,7 +523,7 @@ describe('AgentModelsScreen provider settings safety', () => {
     expect(providerHarness.state.requests.filter(request => (
       request.method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
       && request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
-    ))).toEqual([]);
+    )).map(request => ({ method: request.method, payload: request.payload }))).toEqual(observedMachineModelReads);
     // Setting the default is the row menu's rare operation for that exact model.
     const defaultControl = screen
       .findAllByType(PageHeaderMenu)
@@ -545,7 +549,7 @@ describe('AgentModelsScreen provider settings safety', () => {
     expect(providerHarness.state.requests.filter(request => (
       request.method !== RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
       && request.method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
-    ))).toEqual([]);
+    )).map(request => ({ method: request.method, payload: request.payload }))).toEqual(observedMachineModelReads);
   });
   it('shows the exact Account default on the Agent Session-default Model row without a machine', async () => {
     const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -1252,7 +1256,7 @@ describe('AgentModelsScreen provider settings safety', () => {
 
     // Drive real catalog publication, not a mocked hook or model projection.
     await act(async () => {
-      beginProviderCatalogLoad(catalogScope);
+      beginProviderCatalogLoad(catalogScope, true);
     });
     expect(screen.findByTestId('agent-models')).not.toBeNull();
     expect(screen.findByType(ProviderModelManager).props.nativeModels).toBe(
