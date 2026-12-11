@@ -14,7 +14,8 @@ import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
-import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { PairingContentRelinkRequiredError } from '../../crypto/pairingProvisioning.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { isValidEd25519PublicKey, ED25519_SECRET_KEY_BYTES } from '../../crypto/ed25519.js';
@@ -65,13 +66,12 @@ import { SessionPlacementSelectionV1Schema } from './sessionPlacementSelectionV1
 import { ManagedControllerAccessV1Schema } from '../../machines/managed/managedMachineV1.js';
 export { SessionRequesterInstallationSealedBootstrapV1Schema } from './sessionRequesterBootstrapSchemasV1.js';
 
-/** A device bearer and optional Account content key for the selected Machine. */
+/** Predecessor content keys are portable. Rotated credentials require same-Account custody. */
 export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => z.strictObject({
     token: z.string().check(z.minLength(1)),
     encryption: z.nullish(z.strictObject({
       publicKey: z.string().check(z.base64()),
       machineKey: z.string().check(z.base64()),
-      contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
     })),
     rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
 }).check(z.refine((credentials) => !credentials.rotatedContent || !credentials.encryption)));
@@ -775,6 +775,23 @@ function projectRequesterAccountContextPurpose(input: ExternalActionRequesterAcc
   });
 }
 
+/** The signed binding proves ownership only for its own installation. */
+export function readRequesterAccountContextTargetOwnerAccountIdV1(
+  authorization: ExternalActionExecutionAuthorizationV1,
+  purpose: ExternalActionRequesterAccountContextPurposeV1,
+): string | undefined {
+  const { binding } = authorization;
+  const alternate = purpose.kind === 'machine_rpc' ? purpose.recipient
+    : purpose.kind === 'workspace_sync_prepare' ? purpose.controller
+      : purpose.kind === 'managed_finite_wake' ? authorization.managedFiniteWake?.target.controller : undefined;
+  if (purpose.kind === 'managed_finite_wake'
+    && (!alternate || authorization.managedFiniteWake?.requesterCredentialDisclosure)) return undefined;
+  if (alternate && (alternate.machineId !== binding.machineId || alternate.installationId !== binding.installationId)) {
+    return undefined;
+  }
+  return binding.custodianAccountId;
+}
+
 /** Reuses the installed-key box and credential codec on the existing Home authorization carrier. */
 export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
@@ -806,6 +823,10 @@ export function sealExternalActionRequesterAccountContextV1(input: Readonly<{
     authorization: { v: authorization.v, token: authorization.token, binding: authorization.binding },
     purpose: projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId), credentials: input.credentials,
     ...(input.invocation ? { invocation: input.invocation } : {}) });
+  if (plaintext.credentials.rotatedContent
+    && readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose) !== authorization.binding.accountId) {
+    throw new PairingContentRelinkRequiredError();
+  }
   const mode = authorization.binding.accountEncryptionMode;
   const hasAccountMaterial = Boolean(plaintext.credentials.encryption || plaintext.credentials.rotatedContent);
   if (mode === 'e2ee' && !hasAccountMaterial) {
@@ -896,6 +917,8 @@ function openInstallationContext(input: Omit<OpenRequesterAccountContextInput, '
       })
       || createCanonicalJsonSigningInput(plaintext.purpose) !== createCanonicalJsonSigningInput(input.purpose.kind === 'managed_controller_codec'
         ? input.purpose : projectRequesterAccountContextPurpose(input.purpose, authorization.binding.machineId))) return null;
+    if (input.purpose.kind !== 'managed_controller_codec' && 'credentials' in plaintext && plaintext.credentials.rotatedContent
+      && readRequesterAccountContextTargetOwnerAccountIdV1(authorization, input.purpose) !== authorization.binding.accountId) return null;
     return plaintext;
   } catch { return null; }
 }

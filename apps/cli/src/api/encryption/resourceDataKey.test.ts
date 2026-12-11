@@ -25,6 +25,14 @@ describe('resource data key envelopes', () => {
       .rejects.toMatchObject({ code: 'resource_encryption_material_unavailable' });
   });
 
+  it('requests a relink when predecessor requester credentials need a SELF key', async () => {
+    const requester = { encryption: { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(8),
+      machineKey: new Uint8Array(32).fill(7) } };
+    const born = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials, mode: 'e2ee' });
+    await expect(openResourceDataKey({ credentials: requester, mode: 'e2ee', purpose: 'session',
+      dataEncryptionKey: born.dataEncryptionKey })).rejects.toMatchObject({ code: 're_link_required' });
+  });
+
   it('opens each independent resource key only for its actual recipient', async () => {
     const first = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: 'e2ee',
       expectedContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(libsodiumPublicKeyFromSecretKey(

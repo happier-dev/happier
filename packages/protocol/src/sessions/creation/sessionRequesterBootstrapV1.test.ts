@@ -48,6 +48,41 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(schema.safeParse({ token: 'fixture-bearer', secret: Buffer.alloc(32, 8).toString('base64') }).success).toBe(false);
   });
 
+  it('rejects the Account content root in the predecessor credential', () => {
+    const schema = bootstrap.SessionRequesterBootstrapCredentialsV1Schema;
+    const credentials = request.requesterBootstrap.credentials;
+    expect(schema.safeParse(credentials).success).toBe(true);
+    expect(schema.safeParse({ ...credentials, encryption: { ...credentials.encryption,
+      contentRoot: encodeBase64(new Uint8Array(32).fill(6), 'base64'),
+    } }).success).toBe(false);
+  });
+
+  it.each([{ custodianAccountId: 'foreign', allowed: false }, { custodianAccountId: 'requester', allowed: true }])(
+    'seals rotated requester credentials only to the same Account ($custodianAccountId)', ({ custodianAccountId, allowed }) => {
+      const installation = tweetnacl.sign.keyPair();
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
+        accountId: 'requester', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+        accountEncryptionMode: 'e2ee', actionId: 'session.open', requestId: 'open',
+        requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+      } });
+      const credentials = { token: 'fixture-bearer', rotatedContent: {
+        contentRoot: encodeBase64(tweetnacl.randomBytes(32), 'base64'),
+        recoveryLocator: encodeBase64(tweetnacl.randomBytes(32), 'base64'),
+      } };
+      const purpose = { kind: 'external_action' } as const;
+      const seal = () => bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose,
+        installationPublicKey: installation.publicKey, randomBytes: tweetnacl.randomBytes });
+      if (!allowed) {
+        expect(seal).toThrow(expect.objectContaining({ code: 're_link_required' }));
+        return;
+      }
+      const opened = bootstrap.openExternalActionRequesterAccountContextV1({ authorization: seal(), purpose,
+        machineId: 'machine', installationId: 'installation', serverIdentityId: 'home', installationPrivateKey: installation.secretKey });
+      expect(Boolean(opened?.rotatedContent)).toBe(true);
+    },
+  );
+
   it('opens teardown data only for the signed retained copy and recipient installation', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },

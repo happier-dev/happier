@@ -4,7 +4,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 /**
  * Minimal persistence functions for Happier CLI
  * 
@@ -865,16 +865,23 @@ export function encodeStoredCredentials(credentials: StoredCredentials): z.infer
 }
 
 /**
- * Requester credentials this computer hands to another Machine: the bearer plus
- * active Account E2EE material only. Historical keys and their device-local
- * marker stay here; the sealer or the receiving daemon matches the result to the
- * Home-signed Account mode. A recovery secret leaves as the Account content key
- * it derives: the secret signs in as the Account and survives sign-out.
+ * Projects the requester bearer and predecessor content key pair. Only a
+ * verified same-Account destination can receive the rotated credential.
  */
-export function encodeRequesterCredentials(credentials: StoredCredentials): Pick<ReturnType<typeof encodeStoredCredentials>, 'token' | 'encryption' | 'rotatedContent'> {
+export function encodeRequesterCredentials(credentials: StoredCredentials, destination?: Readonly<{
+  requesterAccountId: string;
+  targetOwnerAccountId: string | undefined;
+}>): Readonly<{
+  token: string;
+  encryption?: Readonly<{ publicKey: string; machineKey: string }>;
+  rotatedContent?: ReturnType<typeof encodeStoredCredentials>['rotatedContent'];
+}> {
   if (readAccountE2eeCustody(credentials) !== 'active') return { token: credentials.token };
   let contentKey = credentials.encryption;
   if (contentKey?.type === 'rotatedContent') {
+    if (!destination?.requesterAccountId || destination.requesterAccountId !== destination.targetOwnerAccountId) {
+      throw new PairingContentRelinkRequiredError();
+    }
     const { token, rotatedContent } = encodeStoredCredentials(credentials);
     return { token, rotatedContent };
   }
@@ -884,7 +891,6 @@ export function encodeRequesterCredentials(credentials: StoredCredentials): Pick
       type: 'dataKey',
       publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
       machineKey,
-      contentRoot: deriveAccountContentRootV2(contentKey.secret),
     };
   }
   return contentKey?.type === 'dataKey' ? {
@@ -892,7 +898,6 @@ export function encodeRequesterCredentials(credentials: StoredCredentials): Pick
     encryption: {
       publicKey: encodeBase64(contentKey.publicKey),
       machineKey: encodeBase64(contentKey.machineKey),
-      ...(contentKey.contentRoot ? { contentRoot: encodeBase64(contentKey.contentRoot) } : {}),
     },
   } : { token: credentials.token };
 }

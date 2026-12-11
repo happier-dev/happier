@@ -61,10 +61,13 @@ export const CustodySchema = z.strictObject({
   })),
   sourceAdmission: z.optional(WorkspaceSyncSourceStandingAdmissionSchema),
   credentials: SessionRequesterBootstrapCredentialsV1Schema,
-}).check(z.refine(value => (value.sourceAdmission === undefined || value.endpointRole === 'source') && (value.scope === 'workspace_sync_relationship'
-  ? value.endpointRole === 'source' ? value.executionIdentity === undefined
-    : value.executionIdentity !== undefined && isDeepStrictEqual(value.executionIdentity.requester, value.attribution)
-  : value.executionIdentity === undefined && value.endpointRole === undefined)));
+}).check(
+  z.refine(value => !value.credentials.rotatedContent || value.machineAdmission?.custodianAccountId === value.attribution.accountId),
+  z.refine(value => (value.sourceAdmission === undefined || value.endpointRole === 'source') && (value.scope === 'workspace_sync_relationship'
+    ? value.endpointRole === 'source' ? value.executionIdentity === undefined
+      : value.executionIdentity !== undefined && isDeepStrictEqual(value.executionIdentity.requester, value.attribution)
+    : value.executionIdentity === undefined && value.endpointRole === undefined)),
+);
 
 export const CustodyStoredReadSchema = createStoredReadSchema(CustodySchema);
 
@@ -79,8 +82,11 @@ export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
   sourceExecutionIdentity: z.optional(IsolatedExecutionIdentitySchema),
   homeServerIdentityId: z.optional(z.string().check(z.minLength(1))),
   credentials: SessionRequesterBootstrapCredentialsV1Schema,
-}).check(z.refine(value => value.sourceExecutionIdentity === undefined
-  || isDeepStrictEqual(value.sourceExecutionIdentity.requester, value.attribution)));
+}).check(
+  z.refine(value => !value.credentials.rotatedContent),
+  z.refine(value => value.sourceExecutionIdentity === undefined
+    || isDeepStrictEqual(value.sourceExecutionIdentity.requester, value.attribution)),
+);
 
 export const RequesterCredentialCustodyStoredReadSchema = createStoredReadSchema(z.union([
   CustodySchema, WorkspaceSyncManagedTargetCustodySchema,

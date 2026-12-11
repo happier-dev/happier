@@ -130,14 +130,15 @@ directly with the recovery secret (envelope-less Sessions from recovery-secret
 CLIs, pre-0.2 fallback-key Settings secrets) does not open on another person's
 Machine, as for any paired device.
 
-The app projects the bearer and predecessor content key pair when a linked
-credential also holds the Account content root. The root stays with the Account
-credential. This requester profile still supports predecessor Session custody.
+The app and CLI project the bearer and predecessor content key pair for
+predecessor Session custody. The Account content root stays with the Account
+credential.
 
-The current CLI's rotated credential carries its current Account content root
-and recovery locator as the stored `rotatedContent` fields inside the existing
-installation-sealed requester envelope. A receiver must understand those fields
-to open the rotating Account's requester context.
+The CLI may carry a rotated credential's current content root and recovery
+locator in an installation-sealed `rotatedContent` envelope only when the
+destination installation is verified to belong to the same Account. A rotated
+requester receives a relink refusal for foreign or unverified destinations,
+including Machines reached through Team or Group grants.
 
 The host refuses requester bootstrap and custody credentials that carry a
 recovery secret. Custody files from earlier 0.3 development builds can still

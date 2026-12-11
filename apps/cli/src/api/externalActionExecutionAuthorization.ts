@@ -138,7 +138,7 @@ import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happie
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { projectExternalActionRequesterInvocationContextV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedCreationActionCodecV1, type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { encodeRequesterCredentials, encodeStoredCredentials, readAccountE2eeCustody } from '@/persistence';
 import { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -1784,7 +1784,8 @@ async function prepareOriginalAccountAction(
             ...(input.invocation ? { invocation: input.invocation } : {}),
             installationPublicKey: decodeBase64(installed.installationPublicKey), randomBytes })
           : sealExternalActionRequesterAccountContextV1({ authorization: minted.authorization, executorKeyPin,
-          credentials: encodeRequesterCredentials(input.credentials),
+          credentials: encodeRequesterCredentials(input.credentials, { requesterAccountId: root.accountId,
+            targetOwnerAccountId: root.custodianAccountId }),
           purpose: { kind: 'external_action' }, installationPublicKey: decodeBase64(installed.installationPublicKey), randomBytes });
         if (!await isCurrent()) return fail('target_unavailable', 'dispatch.workflow_authorization.currentness');
         body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1,
@@ -1921,7 +1922,8 @@ async function prepareOriginalAccountAction(
           const executorKeyPin = foreign || !installedPublication ? undefined
             : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);
           authorization = sealExternalActionRequesterAccountContextV1({ authorization, executorKeyPin,
-            credentials: encodeRequesterCredentials(input.credentials), purpose: { kind: 'external_action' },
+            credentials: encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
+              targetOwnerAccountId: authorization.binding.custodianAccountId }), purpose: { kind: 'external_action' },
             ...(invocation ? { invocation } : {}),
             installationPublicKey: decodeBase64(recipientPublicKey, linkCarrierDispatch || scopedController ? 'base64url' : 'base64'), randomBytes });
         }
@@ -1935,8 +1937,10 @@ async function prepareOriginalAccountAction(
             const refusal = foreignSealRefusal();
             if (refusal) return refusal;
           }
-          authorization = sealExternalActionRequesterAccountContextV1({ authorization,
-            credentials: encodeRequesterCredentials(input.credentials), purpose: { kind: 'managed_finite_wake', target: wake.target },
+          const purpose = { kind: 'managed_finite_wake', target: wake.target } as const;
+          authorization = sealExternalActionRequesterAccountContextV1({ authorization, purpose,
+            credentials: encodeRequesterCredentials(input.credentials, { requesterAccountId: authorization.binding.accountId,
+              targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(authorization, purpose) }),
             installationPublicKey: decodeBase64(wake.installationPublicKey, 'base64url'), randomBytes });
         }
         admittedBody = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: destinationId, envelope,

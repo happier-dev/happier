@@ -561,6 +561,60 @@ describe('captured Account Action response decoding', () => {
         expect(homes.requestsFor(grantPath)).toHaveLength(1);
     }, 25_000);
 
+    it('sends a foreign Machine only the predecessor credential for an encrypted Resume', async () => {
+        if (!account) throw new Error('Expected captured Account');
+        const { deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const secret = new Uint8Array(32).fill(71);
+        const predecessor = deriveRecoveryContentKey(secret);
+        const contentRoot = deriveAccountContentRootV2(secret);
+        const credentials = { token: account.credentials.token, encryption: {
+            ...predecessor, contentRoot: encodeBase64(contentRoot, 'base64'),
+        } };
+        account.dispose();
+        serverId = await homes.addHome({ name: 'Encrypted Action Home', serverUrl: encryptedHomeUrl,
+            serverIdentityId: binding.serverIdentityId, accountId: binding.accountId, currentAccount: true,
+            accountEncryptionMode: 'e2ee', credentials });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            ...createAccountEncryptionCurrentnessFixtureForCredentials(credentials), accountScopedWriteV2At: null,
+        } });
+        const captured = account = await captureLazyActionAccountContext(serverId);
+        const machineId = 'machine-1';
+        const installationId = 'guest-resume-installation';
+        const custodian = { accountId: 'custodian' };
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+        const root = { ...binding, actionId: 'session.open' as const, requestId: 'guest-encrypted-resume' };
+        const path = `/v1/actions/${root.actionId}`;
+        homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'resume-proof', binding: { ...root, machineId, installationId,
+                custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } } };
+        } });
+        const result = { status: 'opened', sessionId: 'guest-session' };
+        const guest: { credentials?: ReturnType<typeof openExternalActionRequesterAccountContextV1> } = {};
+        homes.answer(serverId, path, { select: body => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const received = openExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                purpose: { kind: 'external_action' }, machineId, installationId, serverIdentityId: binding.serverIdentityId,
+                installationPrivateKey: installation.secretKey });
+            guest.credentials = received;
+            if (!received?.encryption) throw new Error('Expected predecessor requester credentials');
+            return { body: prepareExternalActionResponseV2({ request: ExternalActionRequestEnvelopeV2Schema.parse(envelope),
+                binding: root, executedMachineId: machineId, material: { type: 'dataKey', machineKey: decodeBase64(received.encryption.machineKey) },
+                randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
+        } });
+        const dispatched = await executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee',
+            binding: root, input: { sessionId: result.sessionId, intent: 'resume' }, authority: 'present_user',
+            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+        });
+        expect(Boolean(guest.credentials?.encryption)).toBe(true);
+        expect(Object.hasOwn(guest.credentials?.encryption ?? {}, 'contentRoot')).toBe(false);
+        expect(guest.credentials?.encryption).toEqual(predecessor);
+        expect(dispatched).toEqual({ ok: true, result });
+    });
+
     it('authenticates the reply to a request sealed under the switched Home policy', async () => {
         const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
         const secret = new Uint8Array(32).fill(71);

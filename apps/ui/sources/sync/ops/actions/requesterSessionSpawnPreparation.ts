@@ -55,16 +55,15 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
 
 /**
  * The private credential codec follows Account mode, not stale local key presence.
- * Another person's Machine receives the Account content key, never the recovery
- * secret: the recovery secret signs in as the Account and survives sign-out.
+ * The Machine receives the predecessor content key pair. The Account content
+ * root and recovery secret stay with the Account credential.
  */
 export function serializeRequesterAccountCredentials(accountMode: 'plain' | 'e2ee', credentials: AuthCredentials) {
     const material = accountMode === 'e2ee' && 'encryption' in credentials ? credentials.encryption : undefined;
     return SessionRequesterBootstrapCredentialsV1Schema.parse({
         token: credentials.token,
         ...(accountMode === 'e2ee' && 'secret' in credentials ? { encryption: deriveRecoveryContentKey(credentials.secret) } : {}),
-        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey,
-            ...(material.contentRoot ? { contentRoot: material.contentRoot } : {}) } } : {}),
+        ...(material ? { encryption: { publicKey: material.publicKey, machineKey: material.machineKey } } : {}),
     });
 }
 

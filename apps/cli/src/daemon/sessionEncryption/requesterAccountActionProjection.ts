@@ -1,3 +1,4 @@
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
@@ -41,7 +42,7 @@ import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, t
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { isReviewedChildRecipientPurposeV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1,
+import { isReviewedMachineSetupCodecV1, openExternalActionRequesterAccountContextV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -471,13 +472,14 @@ async function projectAdmittedAccountCustody(
         try {
           const sealed = sealExternalActionRequesterAccountContextV1({ ...request,
             ...(input.invocation ? { invocation: input.invocation } : {}),
-            credentials: encodeRequesterCredentials(bootstrap.credentials),
+            credentials: encodeRequesterCredentials(bootstrap.credentials, { requesterAccountId: stamp.accountId,
+              targetOwnerAccountId: readRequesterAccountContextTargetOwnerAccountIdV1(request.authorization, request.purpose) }),
             randomBytes: length => new Uint8Array(randomBytes(length)) });
           return await isCurrent() ? sealed : null;
         } catch (error) {
           refuseExternalActionPhase('requester_custody_seal', stamp.machineId, error);
           rethrowRequesterHomeReadFailure(error);
-          if (parseActionExecuteFailure(error)) throw error;
+          if (parseActionExecuteFailure(error) || error instanceof PairingContentRelinkRequiredError) throw error;
           const code = 'requester_account_custody_seal_failed';
           throw createActionExecuteFailureError({
             ok: false, errorCode: code, error: code, effectAttempted: false,

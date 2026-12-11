@@ -102,49 +102,41 @@ describe('requester Session private credential custody', () => {
     expect(JSON.stringify(encodeRequesterCredentials(guest))).toBe(JSON.stringify(encodeStoredCredentials(guest)));
   });
 
-  it('preserves the Account content root on dataKey and legacy requester credentials for remote E2EE App enrollment', async () => {
-    const keys = tweetnacl.box.keyPair();
-    const contentRoot = tweetnacl.randomBytes(32);
-    const dataKeyGuest: StoredCredentials = {
-      token: 'bob-token',
-      encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey, contentRoot },
-    };
-    const dataKeyWire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(dataKeyGuest));
-    const receivedDataKey = decodeStoredCredentials(dataKeyWire);
-    if (!receivedDataKey || receivedDataKey.encryption?.type !== 'dataKey') {
-      throw new Error('Expected decoded dataKey requester credentials');
-    }
-    expect(receivedDataKey.encryption.contentRoot).toEqual(contentRoot);
-    const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(keys.publicKey);
-    await expect(resolveTerminalProvisioningMaterial(receivedDataKey, {
-      mode: 'e2ee', contentKeyFingerprint: fingerprint,
-    })).resolves.toEqual({ type: 'dataKey', key: keys.secretKey, contentRoot });
-
+  it.each(['dataKey', 'legacy'] as const)('leaves the root behind when sending a %s requester credential', async type => {
     const recoverySecret = tweetnacl.randomBytes(32);
-    const legacyGuest: StoredCredentials = { token: 'bob-legacy-token', encryption: { type: 'legacy', secret: recoverySecret } };
-    const legacyWire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(legacyGuest));
-    const receivedLegacy = decodeStoredCredentials(legacyWire);
-    if (!receivedLegacy || receivedLegacy.encryption?.type !== 'dataKey') {
-      throw new Error('Expected decoded dataKey requester credentials from legacy source');
-    }
-    expect(receivedLegacy.encryption.contentRoot).toEqual(deriveAccountContentRootV2(recoverySecret));
-    const legacyMachineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
-    const legacyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
-      tweetnacl.box.keyPair.fromSecretKey(legacyMachineKey).publicKey,
-    );
-    await expect(resolveTerminalProvisioningMaterial(receivedLegacy, {
-      mode: 'e2ee', contentKeyFingerprint: legacyFingerprint,
-    })).resolves.toEqual({ type: 'dataKey', key: legacyMachineKey, contentRoot: deriveAccountContentRootV2(recoverySecret) });
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const guest: StoredCredentials = { token: 'bob-token', encryption: type === 'legacy'
+      ? { type, secret: recoverySecret } : { type, publicKey, machineKey, contentRoot } };
+    const wire = encodeRequesterCredentials(guest);
+    expect(Object.hasOwn(wire.encryption ?? {}, 'contentRoot')).toBe(false);
+    const received = decodeStoredCredentials(SessionRequesterBootstrapCredentialsV1Schema.parse(wire));
+    if (!received) throw new Error('Host refused the predecessor credential');
+    await expect(resolveTerminalProvisioningMaterial(received, {
+      mode: 'e2ee', contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey),
+    })).rejects.toMatchObject({ code: 're_link_required' });
   });
 
-  it('round-trips the current key of a re-paired encrypted Account', () => {
+  it('omits rotated content on a foreign or unverified Machine', () => {
+    const credentials: StoredCredentials = { token: 'requester-fixture', encryption: { type: 'rotatedContent',
+      contentRoot: tweetnacl.randomBytes(32), recoveryLocator: tweetnacl.randomBytes(32),
+    } };
+    const foreign = { requesterAccountId: 'requester', targetOwnerAccountId: 'custodian' };
+    expect(() => encodeRequesterCredentials(credentials, foreign)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+    expect(() => encodeRequesterCredentials(credentials)).toThrow(expect.objectContaining({ code: 're_link_required' }));
+  });
+
+  it('round-trips the rotated key on a verified same-Account Machine', () => {
     const contentRoot = tweetnacl.randomBytes(32);
     const recoveryLocator = tweetnacl.randomBytes(32);
     const credentials: StoredCredentials = {
       token: 'requester-fixture', refreshCredential: 'refresh-fixture',
       encryption: { type: 'rotatedContent', contentRoot, recoveryLocator },
     };
-    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(credentials));
+    const wire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(credentials, {
+      requesterAccountId: 'requester', targetOwnerAccountId: 'requester',
+    }));
     const received = decodeStoredCredentials(wire);
 
     expect(received?.encryption?.type).toBe('rotatedContent');
