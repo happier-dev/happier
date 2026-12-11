@@ -95,6 +95,9 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
       `(got: ${fromProvider.provider} -> ${toProvider.provider})`,
     );
   }
+  if (getEnvValue(toEnv, 'DIRECT_URL') && !getEnvValue(toEnv, 'DATABASE_URL')) {
+    throw new Error('[migrate] target DIRECT_URL requires DATABASE_URL in its stack env');
+  }
 
   const fromDataDir = getServerLightDataDirFromEnvOrDefault({ stackBaseDir: from.baseDir, env: fromEnv });
   const fromFilesDir = getEnvValue(fromEnv, 'HAPPIER_SERVER_LIGHT_FILES_DIR') || join(fromDataDir, 'files');

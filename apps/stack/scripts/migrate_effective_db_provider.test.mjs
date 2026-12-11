@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { appendFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
@@ -246,6 +247,18 @@ test('light-to-server selects the named stack database when the shell has a diff
   assert.equal(result.code, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).migrated.sessions, 1);
   assert.match(await readFile(join(fixture.targetDataDir, 'infra', 'docker-compose.yml'), 'utf8'), /postgres:18-alpine/);
+});
+
+test('light-to-server rejects a standalone target DIRECT_URL before preparing infrastructure', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0, 0, { managedDatabase: true });
+  await appendFile(fixture.toEnvPath, 'DIRECT_URL=postgresql://db.example.test/direct\n');
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /target DIRECT_URL requires DATABASE_URL/);
+  await assert.rejects(readFile(join(fixture.targetDataDir, 'infra', 'docker-compose.yml')), { code: 'ENOENT' });
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
 });
 
 test('light-to-server allows a forced merge into an account-only target with a matching fallback master secret', { skip: process.platform === 'win32' }, async (t) => {
