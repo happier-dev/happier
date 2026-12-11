@@ -1890,14 +1890,6 @@ function buildProjection(
         return Object.freeze({ ...currentEntry,
             setupSurface: projectEmbeddedSurface(entry.event.identity, entry.event.occurrenceId, renderer) });
     }).filter((entry): entry is NonNullable<typeof entry> => entry !== null);
-    const liveMcpEvents = (
-        lease.runtimeRegistry as Readonly<{
-            readMcpEventCatalog?: () => readonly unknown[];
-        }> | undefined
-    )?.readMcpEventCatalog?.() ?? [];
-    const combinedAutomationEligibleEvents = liveMcpEvents.length > 0
-        ? [...automationEligibleEvents, ...liveMcpEvents]
-        : automationEligibleEvents;
     // Built from typed producers and validated by the owner tests; the
     // client parses the response once at its boundary. The small Event
     // automation sibling is validated here because its producer carries
@@ -1906,7 +1898,7 @@ function buildProjection(
         protocolVersion: 1,
         projection,
         automationEligibleEvents: DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema
-            .parse(combinedAutomationEligibleEvents),
+            .parse(automationEligibleEvents),
         ...(composerSurfaceCatalog ? { composerSurfaceCatalog: [...composerSurfaceCatalog] } : {}),
     };
     return response;

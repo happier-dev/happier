@@ -1,3 +1,6 @@
+import { isDeepStrictEqual } from 'node:util';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { PluginDiagnosticError } from '@/plugins/runtime/moduleFailure';
 import { realpath } from 'node:fs/promises';
@@ -76,7 +79,7 @@ import type { ExternalSessionHostOperationOwner } from '@/session/external/hostO
 import { usesMachineDaemonDatabaseAllocation, type PluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabase';
 import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime/context/accountPluginDataStorage';
 import { subscribePluginAccountAvailabilityChanges } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
-import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { getActiveAccountSettingsSnapshot, subscribeActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { CliServerFeaturesSnapshot } from '@/features/featureDecisionService';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import type { ExternalActionHomeBinding } from '@/api/externalActionExecutionAuthorization';
@@ -169,6 +172,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   deploymentAccountExecution?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['deploymentAccountExecution'];
   executeTeamCredentialBrokerAction?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['executeTeamCredentialBrokerAction'];
   automationEventWatcherTransport?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['automationEventWatcherTransport'];
+  connectMcpEventServer?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['connectMcpEventServer'];
   /** Existing daemon-local transfer carrier for host-authored Composer media. */
   resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
   openWorktreeCheckout?: import('../runtime/invocation/services/worktreeCheckout').OpenWorktreeCheckout;
@@ -266,11 +270,14 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
   let stableEventsBroker: StablePluginEventsBroker | null = null;
   let developmentRoots: DaemonPluginDevelopmentRootsOwner | null = null;
   let unsubscribeAccountAvailability: (() => void) | null = null;
+  let unsubscribeMcpEventSources: (() => void) | undefined;
   const resolveDevelopmentSourceAuthority: DaemonPluginDevelopmentRootsOwner['resolveDevelopmentSourceAuthority'] = (
     input,
   ) => developmentRoots?.resolveDevelopmentSourceAuthority(input) ?? null;
   const runtimeLifecycle = createDaemonPluginRegistryRuntimeLifecycle({
     publishDaemonDeclarations: true,
+    ...(params.connectMcpEventServer ? { connectMcpEventServer: params.connectMcpEventServer } : {}),
+    ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),
     ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
     ...(params.signal ? { signal: params.signal } : {}),
     ...(params.availabilityReporter ? { settleEventWatcherMaterialization } : {}),
@@ -746,6 +753,8 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
     async shutdown() {
       unsubscribeAccountAvailability?.();
       unsubscribeAccountAvailability = null;
+      unsubscribeMcpEventSources?.();
+      unsubscribeMcpEventSources = undefined;
       await developmentRoots.stop();
       await baseChangeService.shutdown();
     },
@@ -1000,6 +1009,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
           const registry = await resolveExecutablePluginRuntimeRegistry({
             ...(params.agentIsolation ? { agentIsolation: params.agentIsolation } : {}),
+            ...(params.connectMcpEventServer ? { connectMcpEventServer: params.connectMcpEventServer } : {}),
             ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),
             ...(params.availabilityReporter ? { settleEventWatcherMaterialization } : {}),
             ...(params.signal ? { signal: params.signal } : {}),
@@ -1205,6 +1215,19 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         await initialLease.release();
       }
       params.onDurableRegistryApplied?.();
+      if (params.connectMcpEventServer) {
+        unsubscribeMcpEventSources = subscribeActiveAccountSettingsKeys({ facets: ['mcpServerCatalog'] }, (previous, next) => {
+          const machineId = params.resolveCurrentMachineId?.();
+          const scopeKey = params.accountStorageDependencies?.resolveAccountScopeKey?.() ?? getActiveAccountSettingsSnapshot()?.scopeKey;
+          if (!machineId || !next || next.scopeKey !== scopeKey) return;
+          const before = readDeclaringMachineMcpEventSources(previous?.scopeKey === next.scopeKey ? previous : null, machineId);
+          const after = readDeclaringMachineMcpEventSources(next, machineId);
+          if (isDeepStrictEqual(before, after)) return;
+          void refreshRuntime(() => [SEP3415_MCP_EVENTS_PLUGIN_ID_V1]).catch(() => {
+            logger.debug('[PLUGIN RUNTIME] MCP event declaration refresh unavailable');
+          });
+        });
+      }
       unsubscribeAccountAvailability = subscribePluginAccountAvailabilityChanges((accountScopeKey, pluginIds) => {
         const currentScopeKey = params.accountStorageDependencies?.resolveAccountScopeKey
           ? params.accountStorageDependencies.resolveAccountScopeKey()

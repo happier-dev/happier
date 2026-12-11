@@ -21,6 +21,8 @@ import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/wor
 import { encodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
+import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx } from '@/app/plugins/webhooks/endpointStore';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -986,9 +988,13 @@ export function readPlainAutomationPluginEventDefinition(
 function automationPluginEventCreateTransportMatches(
     existing: AutomationTriggerItem,
     requested: AutomationPluginEventDefinitionTriggerInput,
+    settledWebhookFingerprints: ReadonlyMap<string, string>,
 ): boolean {
     const transport = requested.observationTransport;
     if (transport.kind === "checkpointedPull" || transport.kind === "socket") {
+        if (existing.observationTransport === "durablePush" && existing.webhookEndpointId) {
+            return settledWebhookFingerprints.get(existing.webhookEndpointId) === fingerprintManagedSep3415WebhookWatcher(transport);
+        }
         return existing.observationTransport === transport.kind
             && existing.webhookEndpointId === null
             && existing.watcherMachineId === transport.watcherMaterializationRef.machineId
@@ -1002,6 +1008,21 @@ function automationPluginEventCreateTransportMatches(
         && existing.watcherMachineInstallationId === null
         && existing.watcherPluginId === null
         && existing.watcherMaterializationId === null;
+}
+
+/** A managed upgrade replaces the Watcher columns. Only mutation replays need its saved intent. */
+function readSettledAutomationWebhookFingerprintsTx(
+    tx: Tx, accountId: string,
+    comparisons: ReadonlyArray<Readonly<{
+        existing: AutomationTriggerItem | undefined;
+        requested: AutomationTriggerDefinition | AutomationTriggerDefinitionInput | undefined;
+    }>>,
+) {
+    const endpointIds = comparisons.flatMap(({ existing, requested }) =>
+        requested?.kind === "pluginEvent" && requested.observationTransport.kind !== "durablePush"
+        && existing?.eventPluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && existing.observationTransport === "durablePush"
+        && existing.deletedAt === null && existing.webhookEndpointId ? [existing.webhookEndpointId] : []);
+    return readManagedSep3415WebhookSaveFingerprintsTx(tx, accountId, endpointIds);
 }
 
 type AutomationTriggerCreateSemanticInput = Readonly<{
@@ -1018,6 +1039,7 @@ function automationTriggerInputMatches(params: Readonly<{
     automation: Pick<AutomationListItem, "id" | "templateVersion" | "scopeSessionId">;
     existing: AutomationTriggerItem;
     requested: AutomationTriggerCreateSemanticInput;
+    settledWebhookFingerprints: ReadonlyMap<string, string>;
 }>): boolean {
     const { existing, requested } = params;
     if (
@@ -1079,7 +1101,7 @@ function automationTriggerInputMatches(params: Readonly<{
         existing.eventPluginId !== requested.trigger.eventRef.pluginId
         || existing.eventLocalId !== requested.trigger.eventRef.localId
         || existing.sourceContractVersion !== requested.trigger.sourceContractVersion
-        || !automationPluginEventCreateTransportMatches(existing, requested.trigger)
+        || !automationPluginEventCreateTransportMatches(existing, requested.trigger, params.settledWebhookFingerprints)
         || existing.definitionEnvelope == null
     ) return false;
 
@@ -1118,9 +1140,10 @@ function automationTriggerPatchMatches(
     automation: Parameters<typeof automationTriggerInputMatches>[0]["automation"],
     existing: AutomationTriggerItem,
     patch: AutomationTriggerMutationPatch,
+    settledWebhookFingerprints: ReadonlyMap<string, string>,
 ): boolean {
     const enabled = patch.enabled ?? existing.enabled;
-    if (patch.trigger) return automationTriggerInputMatches({ automation, existing,
+    if (patch.trigger) return automationTriggerInputMatches({ automation, existing, settledWebhookFingerprints,
         requested: { triggerId: existing.id, trigger: { ...patch.trigger, enabled } } });
     return enabled === existing.enabled && patch.triggerDefinitionEnvelope === undefined;
 }
@@ -1154,10 +1177,11 @@ async function publishRaisedAutomationRuleCapInTx(tx: Tx, params: Readonly<{
     }
 }
 
-function automationMatchesCurrentCreateInput(
+async function automationMatchesCurrentCreateInput(
+    tx: Tx,
     existing: AutomationListItem,
     requested: AutomationCurrentUpsertInput,
-): boolean {
+): Promise<boolean> {
     const serialized = requested.observationOnly !== undefined
         ? { kind: "available" as const, serialized: createCanonicalJsonSigningInput(requested.observationOnly) }
         : requested.executionRecipe.v === 1
@@ -1183,12 +1207,16 @@ function automationMatchesCurrentCreateInput(
     ) return false;
 
     const triggersById = new Map(existing.triggers.map((trigger) => [trigger.id, trigger] as const));
+    const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(tx, existing.accountId, requested.triggers.map(trigger => ({
+        existing: triggersById.get(trigger.triggerId), requested: trigger.trigger,
+    })));
     return requested.triggers.every((trigger) => {
         const stored = triggersById.get(trigger.triggerId);
         return stored !== undefined && automationTriggerMatchesCreateInput({
             automation: existing,
             existing: stored,
             requested: trigger,
+            settledWebhookFingerprints,
         });
     });
 }
@@ -1225,7 +1253,7 @@ async function tryRejoinAutomationCreateTx(params: Readonly<{
         automationId: params.input.automationId,
     });
     if (!existing) return null;
-    if (!automationMatchesCurrentCreateInput(existing, params.input)) {
+    if (!await automationMatchesCurrentCreateInput(params.tx, existing, params.input)) {
         throw new AutomationDefinitionCreateConflictError();
     }
     await assertPlainHostedDataViewDeliveryInTx(params.tx, {
@@ -1287,14 +1315,11 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
         select: automationTriggerSelect,
     }) as AutomationTriggerItem | null;
     if (!existing) return { rejoined: null, automation, accountFence: fence };
-    if (
-        existing.automationId !== automation.id
-        || !automationTriggerMatchesCreateInput({
-            automation,
-            existing: automation.triggers.find(trigger => trigger.id === existing.id) ?? existing,
-            requested: params.request,
-        })
-    ) {
+    if (existing.automationId !== automation.id) throw new AutomationTriggerCreateConflictError();
+    const projected = automation.triggers.find(trigger => trigger.id === existing.id) ?? existing;
+    const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(params.tx, params.accountId,
+        [{ existing: projected, requested: params.request.trigger }]);
+    if (!automationTriggerMatchesCreateInput({ automation, existing: projected, requested: params.request, settledWebhookFingerprints })) {
         throw new AutomationTriggerCreateConflictError();
     }
     return { rejoined: automation, automation, accountFence: fence };
@@ -6266,6 +6291,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 throw new AutomationTriggerMutationConflictError();
             }
         }
+        const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(tx, params.accountId,
+            [...retained.values()].map(item => ({ existing: existingTriggersById.get(item.triggerId), requested: item.trigger })));
         const consentOnly = isAutomationConsentDefinition(params.input.triggers.map(item =>
             item.trigger ?? existingTriggersById.get(item.triggerId)!));
         const cloudGrowth = params.input.cloudGrowth;
@@ -6360,7 +6387,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             && (params.input.scopeSessionId === undefined || params.input.scopeSessionId === existing.scopeSessionId)
             && automationAssignmentsMatch(existing.assignments, params.input.assignments)
             && params.input.triggers.every(item => item.kind === "existing"
-                && (automationTriggerPatchMatches(existing, existingTriggersById.get(item.triggerId)!, item)
+                && (automationTriggerPatchMatches(existing, existingTriggersById.get(item.triggerId)!, item, settledWebhookFingerprints)
                     || automationTriggerPatchOnlyDisables(item)));
         // Disabling an existing Cloud schedule retains its sealed target. Other
         // edits still provide a replacement so a stale post cannot be re-armed.
@@ -6426,6 +6453,8 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             consentOnly,
             cloudTarget: cloudGrowth !== undefined || cloudDataView !== undefined
                 || ((existing.cloudSiteId !== null || existing.cloudDataViewId !== null) && cleanupOnly),
+            ...(!existing.enabled || currentDefinition?.changed || params.input.termsAcceptance
+                ? { arming: { termsAcceptance: params.input.termsAcceptance } } : {}),
             templateCiphertext: effectiveAutomation.templateCiphertext,
         });
         await validateExistingSessionAutomationTargetTx({
@@ -6448,7 +6477,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 continue;
             }
             const trigger = existingTriggersById.get(item.triggerId)!;
-            const unchanged = automationTriggerPatchMatches(existing, trigger, item);
+            const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
             if (!unchanged) changedTriggerIds.add(item.triggerId);
 
             // A changed definition or re-arm checks the target during registration.
@@ -6918,7 +6947,9 @@ export async function updateAutomationTrigger(params: AutomationCrudPoolPrefligh
 
         const now = new Date();
         const nextEnabled = params.enabled ?? existing.enabled;
-        if (automationTriggerPatchMatches(automation, existing, params)) {
+        const settledWebhookFingerprints = await readSettledAutomationWebhookFingerprintsTx(tx, params.accountId,
+            [{ existing, requested: params.trigger }]);
+        if (automationTriggerPatchMatches(automation, existing, params, settledWebhookFingerprints)) {
             await validateRetainedSessionLifecycleTriggerTargetTx(tx, automation, existing, serverIdentityId);
             return automation;
         }

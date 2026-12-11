@@ -300,7 +300,7 @@ import { readAdmittedAgentCatalogSnapshotForRequest } from '@/agent/catalog/snap
 import { resolveLegacyPluginGenerationRoot } from '@/plugins/store/pathLayout';
 import type { DaemonPluginChangeOwner } from '@/plugins/daemon/changeService';
 import { createDaemonPluginRuntimeOwner, createDaemonPluginTransferRpcResolver } from '@/plugins/daemon/runtimeOwner';
-import { createDaemonMcpEventActivationOwner } from './automation/mcpEventActivation';
+import { createMachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createAgentIsolationNativeReadinessQualification } from './agentIsolation/agentIsolationReadiness';
 import { isHostAgentIsolationPolicyUnread } from './agentIsolation/agentIsolationLaunchPolicy';
@@ -2099,11 +2099,22 @@ export async function startDaemon(
         });
       }
     };
-    const mcpEventActivation = createDaemonMcpEventActivationOwner();
+    const issueMcpEventRequestAuth = createDaemonMcpRequestAuthForTest({ credentials, materializationBaseDir: connectedServicesMaterializationBaseDir,
+      establishedOwner: establishedConnectedAccountRuntimeOwner,
+      activatePurposeBindings: connectedAccountPurposeBindingRuntime.activatePurposeBindings,
+      registry: connectedAccountRequestAuthRegistry,
+      getHttpPort: readConnectedAccountRequestAuthHttpPort,
+      isCurrent: () => !isDaemonQuiescing() && !homeTransportCancellation.signal.aborted,
+    });
+    const connectMcpEventServer = createMachineMcpEventConnector({
+      credentials, readMachineId: () => machineId, readServerHttpBaseUrl: captureServerHttpBaseUrl(),
+      issueRequestAuth: issueMcpEventRequestAuth,
+    });
     let localInference: Promise<import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService> | undefined;
     const loadLocalInference = () => localInference ??= import('./inference/createLocalInferenceService')
       .then(({ createLocalInferenceService }) => createLocalInferenceService(() => machineBootstrapRuntime?.readInferenceWorker() ?? null));
     const pluginRuntimeOwner = createDaemonPluginRuntimeOwner({
+      connectMcpEventServer,
       localInference: {
         status: async (request) => (await loadLocalInference()).status(request),
         run: async (...args) => (await loadLocalInference()).run(...args),
@@ -2304,6 +2315,10 @@ export async function startDaemon(
     const pluginRuntimeInitialization = settleDaemonOptionalCapability(
       'plugin_runtime', pluginRuntimeOwner.initialize(), reportOptionalCapabilityUnavailable,
     );
+    // The installed Event declaration owner subscribes before the first catalog read.
+    void pluginRuntimeInitialization.then(result => {
+      if (result.status === 'ready') return accountCatalogWarmup.prepareMcpEventSources();
+    }).catch(() => logger.debug('[DAEMON RUN] MCP event catalog warmup unavailable'));
     const recoverPluginDatabaseAllocations = () => {
       if (machineResourcesPolicy?.read().status === 'ready') {
         void pluginRuntimeOwner.recoverDaemonDatabaseAllocations();
@@ -4887,16 +4902,10 @@ export async function startDaemon(
         } } : {}),
         mcpServers: {
           readCredentials: async () => credentials,
-          mcpEventActivation,
           requestAuth: { materializationBaseDir: connectedServicesMaterializationBaseDir,
             registry: connectedAccountRequestAuthRegistry, getHttpPort: readConnectedAccountRequestAuthHttpPort },
-          issueRequestAuth: createDaemonMcpRequestAuthForTest({ credentials, materializationBaseDir: connectedServicesMaterializationBaseDir,
-            establishedOwner: establishedConnectedAccountRuntimeOwner,
-            activatePurposeBindings: connectedAccountPurposeBindingRuntime.activatePurposeBindings,
-            registry: connectedAccountRequestAuthRegistry,
-            getHttpPort: readConnectedAccountRequestAuthHttpPort,
-            isCurrent: () => !isDaemonQuiescing() && !homeTransportCancellation.signal.aborted,
-          }),
+          issueRequestAuth: issueMcpEventRequestAuth,
+          connectEventServer: connectMcpEventServer,
         },
         createAgentCatalogObservation,
         connectedAccountProviderRequestAuth,
@@ -5383,7 +5392,6 @@ export async function startDaemon(
       publicProfileRefreshHandle,
       apiMachine,
       closeDaemonMutationCustody: async () => {
-        await mcpEventActivation.dispose().catch(() => undefined);
         connectedAccountDaemonRuntime.dispose();
         await daemonSessionMutationCustody.close();
       },

@@ -62,6 +62,11 @@ export const ManagedGithubRepositoryHookSaveResultV1Schema = lazyZodSchema(() =>
 ]));
 export type ManagedGithubRepositoryHookSaveResultV1 = z.infer<typeof ManagedGithubRepositoryHookSaveResultV1Schema>;
 
+export const ManagedSep3415WebhookSaveResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('unavailable'), code: z.string() }),
+  z.strictObject({ kind: z.literal('webhook') }),
+]));
+
 /** The deployment setup's one finite repository lookup uses the existing repository setup Action. */
 export const GITHUB_EVENT_SETUP_ACTIONS_V1 = Object.freeze({
   pluginId: 'happier.scm.forge.github',

@@ -1,6 +1,5 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
-import { MCP_EVENTS_EXTENSION_ID } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import {
   createMcpClientSep3415Transport,
@@ -9,6 +8,8 @@ import {
 } from '@/mcp/events/sep3415EventObserver';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+
+export { mcpServerAdvertisesEventsExtension } from '@/mcp/events/sep3415EventObserver';
 
 export type DaemonMcpEventRegistryHandle = Readonly<{
   registry: Pick<
@@ -26,6 +27,7 @@ export type DaemonMcpEventActivationOwnerOptions = Readonly<{
   acquireRegistryLease?: () => Promise<DaemonMcpEventRegistryHandle>;
   connectServer?: (serverId: string, signal?: AbortSignal) => Promise<Readonly<{
     client: Client;
+    transport?: Sep3415ClientTransport;
     close?: () => Promise<void> | void;
   }> | null>;
 }>;
@@ -40,6 +42,7 @@ export type DaemonMcpEventActivationOwner = Readonly<{
     serverId: string;
     serverTitle?: string;
     client: Client;
+    transport?: Sep3415ClientTransport;
     signal?: AbortSignal;
   }>): Promise<Readonly<{
     entries: readonly AutomationEligibleEventCatalogEntryV1[];
@@ -61,24 +64,6 @@ export type DaemonMcpEventActivationOwner = Readonly<{
 }>;
 
 /**
- * Returns true when an MCP server's negotiated capabilities advertise the
- * published SEP-3415 Events Beta extension (`io.modelcontextprotocol/events`).
- */
-export function mcpServerAdvertisesEventsExtension(client: Pick<Client, 'getServerCapabilities'>): boolean {
-  const caps = client.getServerCapabilities() as Record<string, unknown> | undefined;
-  if (!caps || typeof caps !== 'object') return false;
-  const experimental = caps.experimental as Record<string, unknown> | undefined;
-  if (experimental && typeof experimental === 'object' && MCP_EVENTS_EXTENSION_ID in experimental) {
-    return true;
-  }
-  const extensions = caps.extensions as Record<string, unknown> | undefined;
-  if (extensions && typeof extensions === 'object' && MCP_EVENTS_EXTENSION_ID in extensions) {
-    return true;
-  }
-  return 'events' in caps && Boolean(caps.events);
-}
-
-/**
  * Canonical daemon activation owner for MCP SEP-3415 event catalog discovery
  * and demand-driven subscription reconciliation.
  */
@@ -94,13 +79,14 @@ export function createDaemonMcpEventActivationOwner(
   });
 
   type ManagedServerConnection = {
-    transport: Sep3415ClientTransport;
     unregister: () => void;
     close: () => Promise<void>;
   };
 
   let demandLease: DaemonMcpEventRegistryHandle | null = null;
   const managedConnections = new Map<string, ManagedServerConnection>();
+  const retirement = new AbortController();
+  let pendingDemand: Promise<void> | null = null;
 
   async function releaseConnection(serverId: string): Promise<void> {
     const conn = managedConnections.get(serverId);
@@ -110,10 +96,66 @@ export function createDaemonMcpEventActivationOwner(
     await conn.close().catch(() => undefined);
   }
 
+  async function reconcile(enabledSpecs: readonly Sep3415SubscriptionSpec[], signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const demandedServerIds = new Set(enabledSpecs.map((spec) => spec.serverId));
+    if (enabledSpecs.length > 0 && demandLease === null) {
+      demandLease = await acquireLease();
+    }
+    const lease = demandLease;
+    if (!lease) return;
+
+    let connectionFailure: { cause: unknown } | undefined;
+    if (options.connectServer) {
+      const connectServer = options.connectServer;
+      const missingServerIds = [...demandedServerIds].filter((serverId) => !managedConnections.has(serverId));
+      if (missingServerIds.length > 0) {
+        const settled = await Promise.allSettled(
+          missingServerIds.map(async (serverId) => ({
+            serverId,
+            connected: await connectServer(serverId, signal),
+          })),
+        );
+        for (const outcome of settled) {
+          if (outcome.status === 'rejected') {
+            connectionFailure ??= { cause: outcome.reason };
+            continue;
+          }
+          const { serverId, connected } = outcome.value;
+          if (!connected) continue;
+          const close = async () => {
+            if (connected.close) await connected.close();
+            else await connected.client.close();
+          };
+          if (signal.aborted) {
+            await close().catch(() => undefined);
+            continue;
+          }
+          const transport = connected.transport ?? createMcpClientSep3415Transport(connected.client);
+          const unregister = lease.registry.registerMcpEventTransport?.(serverId, transport) ?? (() => {});
+          managedConnections.set(serverId, { unregister, close });
+        }
+      }
+    }
+
+    try {
+      signal.throwIfAborted();
+      await lease.registry.reconcileMcpEventSubscriptions?.(enabledSpecs);
+      if (connectionFailure) throw connectionFailure.cause;
+    } finally {
+      const staleServerIds = [...managedConnections.keys()].filter((id) => !demandedServerIds.has(id));
+      await Promise.all(staleServerIds.map((id) => releaseConnection(id)));
+      if (enabledSpecs.length === 0) {
+        demandLease = null;
+        lease.release();
+      }
+    }
+  }
+
   return Object.freeze({
     async activateConnectedServer(params) {
       const lease = await acquireLease();
-      const transport = createMcpClientSep3415Transport(params.client);
+      const transport = params.transport ?? createMcpClientSep3415Transport(params.client);
       const unregisterTransport = lease.registry.registerMcpEventTransport?.(params.serverId, transport) ?? (() => {});
       let released = false;
       const unregister = () => {
@@ -137,69 +179,15 @@ export function createDaemonMcpEventActivationOwner(
 
     async reconcileDemand(specs, signal) {
       const enabledSpecs = specs.filter((spec) => spec.enabled !== false);
-      // Fast path: strictly 0 registry acquisitions, 0 connections, 0 timers when idle.
-      if (enabledSpecs.length === 0 && demandLease === null && managedConnections.size === 0) {
-        return;
-      }
-
-      const demandedServerIds = new Set(enabledSpecs.map((spec) => spec.serverId));
-      if (enabledSpecs.length > 0 && demandLease === null) {
-        demandLease = await acquireLease();
-      }
-      const lease = demandLease;
-      if (!lease) return;
-
-      // Connect and register transports only for newly demanded servers.
-      if (options.connectServer) {
-        const connectServer = options.connectServer;
-        const missingServerIds = [...demandedServerIds].filter((serverId) => !managedConnections.has(serverId));
-        if (missingServerIds.length > 0) {
-          const settled = await Promise.allSettled(
-            missingServerIds.map(async (serverId) => ({
-              serverId,
-              connected: await connectServer(serverId, signal),
-            })),
-          );
-          let firstError: unknown;
-          let hasError = false;
-          for (const outcome of settled) {
-            if (outcome.status === 'rejected') {
-              if (!hasError) {
-                hasError = true;
-                firstError = outcome.reason;
-              }
-              continue;
-            }
-            const { serverId, connected } = outcome.value;
-            if (!connected || managedConnections.has(serverId)) continue;
-            const transport = createMcpClientSep3415Transport(connected.client);
-            const unregister = lease.registry.registerMcpEventTransport?.(serverId, transport) ?? (() => {});
-            managedConnections.set(serverId, {
-              transport,
-              unregister,
-              close: async () => {
-                if (connected.close) {
-                  await connected.close();
-                } else {
-                  await connected.client.close();
-                }
-              },
-            });
-          }
-          if (hasError) throw firstError;
-        }
-      }
-
-      await lease.registry.reconcileMcpEventSubscriptions?.(enabledSpecs);
-
-      // Tear down any daemon-opened server connections that are no longer demanded.
-      const staleServerIds = [...managedConnections.keys()].filter((id) => !demandedServerIds.has(id));
-      await Promise.all(staleServerIds.map((id) => releaseConnection(id)));
-
-      if (enabledSpecs.length === 0 && demandLease === lease) {
-        demandLease = null;
-        lease.release();
-      }
+      // Activation and stored-definition invalidation can reconcile together.
+      if (retirement.signal.aborted || (enabledSpecs.length === 0 && !demandLease && !pendingDemand)) return;
+      const reconciliationSignal = signal ? AbortSignal.any([signal, retirement.signal]) : retirement.signal;
+      const reconcileNext = () => reconcile(enabledSpecs, reconciliationSignal);
+      const work = (pendingDemand?.then(reconcileNext, reconcileNext) ?? reconcileNext()).finally(() => {
+        if (pendingDemand === work) pendingDemand = null;
+      });
+      pendingDemand = work;
+      await work;
     },
 
     getOpenConnectionCount(): number {
@@ -211,6 +199,8 @@ export function createDaemonMcpEventActivationOwner(
     },
 
     async dispose(): Promise<void> {
+      retirement.abort();
+      await pendingDemand?.catch(() => undefined);
       if (demandLease) {
         await demandLease.registry.reconcileMcpEventSubscriptions?.([]).catch(() => undefined);
       }

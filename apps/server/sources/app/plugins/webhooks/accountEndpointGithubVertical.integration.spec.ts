@@ -32,7 +32,11 @@ import { openQualifiedConnectedAccountContentEnvelope, QualifiedConnectedAccount
 import { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from "@happier-dev/protocol/connect/qualifiedConnectedAccountsV4";
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from "@happier-dev/protocol/connect/connectedServiceUxDiagnostics";
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_APP_WEBHOOK_CONTRIBUTION_V1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
-import { GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from "@happier-dev/protocol/automations/event-setup-result";
+import { createPluginEventAutomationSetupResultV1JsonSchema, GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1 } from "@happier-dev/protocol/automations/event-setup-result";
+import { buildSep3415EventSourceIdentityV1, buildSep3415EventSourceInstanceIdV1 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
+import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from "@happier-dev/protocol/socketRpc";
+import type { Socket } from "socket.io";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
 import { AutomationSourceSelectorIdV1Schema } from "@happier-dev/protocol/automations/automationEventDeclarationV1";
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
@@ -43,8 +47,11 @@ import { deliverSlackMessage, setupSlackChannels } from "../../../../../../packa
 import { createSlackChannelEndpointId, SLACK_CONNECTED_ACCOUNT_ID } from "../../../../../../packages/plugins/channel-slack/src/slackPluginConstants";
 import { createConnectedAccountCredentialSettlement } from "../../../../../../packages/cli-common/src/connectedAccounts/credentialSettlement";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
+import { registerSocketRpcHandlers } from "@/app/api/socket/rpc/registerSocketRpcHandlers";
+import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, triggerSocketHandler } from "@/app/api/testkit/socketHarness";
 import { registerManagedPluginWebhookForEndpoint } from "./registerManagedPluginWebhookForEndpoint";
 import { removeUnusedManagedRepositoryWebhook } from "./removeUnusedManagedRepositoryWebhook";
+import { sweepSep3415WebhookSubscriptionRenewalsV1 } from "./sep3415WebhookIngress";
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -600,6 +607,169 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 webhookEndpointId: null,
             });
             expect(await db.pluginWebhookEndpoint.count({ where: { accountId } })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it.each(["accepted", "refused"] as const)("settles a %s SEP-3415 subscribe through Automation Save and Home ingress", async (outcome) => {
+        const pluginId = "happier.mcp.events";
+        const localId = "mcp/linear/issues-opened";
+        const source = { serverId: "linear", eventName: "issues.opened", input: { team: "ENG" }, delivery: "webhook" };
+        const sourceIdentity = buildSep3415EventSourceIdentityV1(source);
+        const sourceConfigSchema = { type: "object", additionalProperties: true } as const;
+        const manifest = definePlugin({
+            id: pluginId, version: "1.0.0",
+            actions: {
+                setup: { title: "Configure source", execution: { target: "daemon" }, surfaces: ["plugin"], dangerLevel: "safe",
+                    resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema), run: async () => null },
+                ingest: { title: "Receive events", execution: { target: "daemon" }, surfaces: ["plugin"], dangerLevel: "safe", run: async () => null },
+            },
+            webhooks: { "sep3415-standard-webhook": { title: "MCP webhook", verifier: { kind: "standard_webhooks_v1", routing: "accountEndpoint" }, handlerAction: { localId: "ingest" } } },
+            events: { [localId]: { declaration: { kind: "event", title: "Issue opened", payloadSchema: { type: "object" },
+                automation: { v: 1, eligible: true, source: { sourceContractVersion: 1,
+                    supportedObservationTransports: ["checkpointedPull", "durablePush"], sourceConfigSchema,
+                    webhookContributionRef: { pluginId, localId: "sep3415-standard-webhook" }, setupActionRef: { pluginId, localId: "setup" },
+                } },
+            } } },
+        }).manifest;
+        const accountId = await seedAccount(manifest);
+        const triggerId = randomUUID();
+        const automationId = randomUUID();
+        const app = createAuthenticatedTestApp();
+        const sendSigned = (url: string, secret: string, body: object, deliveryId: string) => {
+            const payload = JSON.stringify(body);
+            const timestamp = String(Math.floor(Date.now() / 1_000));
+            const signature = createHmac("sha256", decodeBase64(secret.slice("whsec_".length), "base64"))
+                .update(`${deliveryId}.${timestamp}.${payload}`).digest("base64");
+            return app.inject({ method: "POST", url, payload, headers: {
+                "content-type": "application/json", "webhook-id": deliveryId,
+                "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}`,
+            } });
+        };
+        const expiry = new Date(Date.now() + 60_000).toISOString();
+        let callback: { url: string; path: string; secret: string } | undefined;
+        let subscribeCount = 0;
+        const event = { eventId: "evt-offline", name: source.eventName, timestamp: "", data: { issue: "ENG-42" } };
+        const forward: ForwardManagedPluginWebhookOperation = async ({ target, operation }) => {
+            subscribeCount++;
+            expect(target).toEqual({ accountId, machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID });
+            expect(operation).toMatchObject({ kind: "subscribeSep3415", binding: { triggerId } });
+            if (operation.kind !== "subscribeSep3415") throw new Error("Expected the managed SEP-3415 operation");
+            callback = { url: operation.publicUrl, path: new URL(operation.publicUrl).pathname, secret: operation.signingSecret };
+            expect(callback.secret).toMatch(/^whsec_/u);
+            // SEP-3415 permits the provider to verify the callback before returning from subscribe.
+            const challenge = await sendSigned(callback.path, callback.secret, { type: "verification", challenge: "prove-intent" }, "verification");
+            expect(challenge.statusCode).toBe(200);
+            expect(challenge.json()).toEqual({ challenge: "prove-intent" });
+            event.timestamp = new Date().toISOString();
+            if (outcome === "accepted") {
+                const pending = await sendSigned(callback.path, callback.secret, event, "delivery");
+                expect(pending.statusCode).toBe(503);
+                expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+            }
+            return outcome === "accepted"
+                ? { kind: "subscribedSep3415", subscription: { id: "sep3415-subscription", refreshBefore: expiry }, requiresMachineOnlySecret: true }
+                : { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" };
+        };
+        app.decorate("forwardManagedPluginWebhookToMachine", forward);
+        registerAutomationV3Routes(app);
+        registerPluginWebhookIngressRoute(app, { env: {
+            HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1",
+            HAPPIER_SERVER_IDENTITY_ID: SERVER_IDENTITY_ID,
+        } });
+        try {
+            const post = (watcherMaterializationId = MATERIALIZATION_ID) => app.inject({
+                method: "POST", url: "/v3/automations", headers: { "x-test-user-id": accountId },
+                payload: {
+                    automationId, name: "MCP issue opened", enabled: true, workflowDefinitionId: "builtin:keep-going",
+                    assignments: [{ machineId: MACHINE_ID }],
+                    executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/workspace/app", prompt: "Triage" }),
+                    triggers: [{ triggerId, trigger: {
+                        kind: "pluginEvent", enabled: true, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source), sourceContractVersion: 1,
+                        displayLabel: "MCP issue opened", eventRef: { pluginId, localId }, sourceConfig: source,
+                        filter: null, maximumObservationAgeMs: null,
+                        observationTransport: { kind: "checkpointedPull", watcherMaterializationRef: { machineId: MACHINE_ID, materializationId: watcherMaterializationId, pluginId } },
+                    } }],
+                },
+            });
+            const save = await post();
+            expect(save.json(), save.body).toMatchObject({ managedSep3415Webhooks: [{ triggerId, result: outcome === "accepted"
+                ? { kind: "webhook" } : { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" } }] });
+            expect(save.statusCode).toBe(200);
+            if (!callback) throw new Error("Automation Save did not subscribe");
+            expect(save.body).not.toContain(callback.secret);
+            if (outcome === "refused") {
+                expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toMatchObject({ observationTransport: "checkpointedPull", webhookEndpointId: null });
+                expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+                expect(await db.pluginWebhookRoute.count()).toBe(0);
+                expect(await db.pluginWebhookCredential.count()).toBe(0);
+                expect((await sendSigned(callback.path, callback.secret, event, "unsolicited")).statusCode).toBe(404);
+                return;
+            }
+            expect(save.json().triggers[0].observation).toMatchObject({ kind: "durablePush" });
+            const replaySave = await post();
+            expect(replaySave.statusCode, replaySave.body).toBe(200);
+            expect(replaySave.json().triggers[0].observation).toEqual(save.json().triggers[0].observation);
+            const conflictingSave = await post("changed-materialization");
+            expect(conflictingSave.statusCode, conflictingSave.body).toBe(409);
+            expect(subscribeCount).toBe(1);
+            await db.machine.update({ where: { accountId_id: { accountId, id: MACHINE_ID } }, data: { active: false } });
+            expect(await db.machine.count({ where: { accountId, active: true } })).toBe(0);
+            const delivery = await sendSigned(callback.path, callback.secret, event, "delivery");
+            expect(delivery.statusCode, delivery.body).toBe(202);
+            const replay = await sendSigned(callback.path, callback.secret, event, "same-event-new-delivery");
+            expect(replay.statusCode, replay.body).toBe(202);
+            const runs = await db.automationRun.findMany({ where: { automationId }, select: { triggerEvidenceEnvelope: true } });
+            expect(runs).toHaveLength(1);
+            expect(JSON.parse(runs[0]!.triggerEvidenceEnvelope!).v.payload).toMatchObject({ sourceIdentity, eventId: event.eventId });
+
+            const renewOnHome = vi.fn(async () => ({}));
+            await expect(sweepSep3415WebhookSubscriptionRenewalsV1({ renewSubscription: renewOnHome })).resolves.toMatchObject({ warned: 1, renewed: 0 });
+            expect(renewOnHome).not.toHaveBeenCalled();
+            const persisted = () => db.pluginWebhookEndpoint.findFirstOrThrow({ where: { accountId } });
+            expect((await persisted()).routingPolicy).toMatchObject({
+                sep3415Subscription: { expiresAt: expiry, warningCode: "mcp_webhook_subscription_expiring_machine_required" },
+            });
+            const refreshedExpiry = new Date(Date.now() + 3_600_000).toISOString();
+            const renewEffect = vi.fn(async (_event: string, _packet: SocketRpcRequestPayload) => ({
+                kind: "subscribedSep3415", subscription: { id: "sep3415-subscription", refreshBefore: refreshedExpiry },
+                requiresMachineOnlySecret: true,
+            }));
+            const method = `${MACHINE_ID}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`;
+            const connect = async (verifiedMachineInstallationId: string) => {
+                const machine = Object.assign(createAuthenticatedFakeSocket({
+                    id: randomUUID(), timeout: () => ({ emitWithAck: renewEffect }),
+                    data: { clientType: "machine-scoped", userId: accountId, machineId: MACHINE_ID, verifiedMachineInstallationId },
+                }), { join: async () => {} });
+                const io = createSocketRoomDiscoveryHarness(async room => room === machine.id || room === `rpc:${accountId}:${method}` ? [machine] : []);
+                registerSocketRpcHandlers({ userId: accountId, socket: machine as unknown as Socket, io });
+                await triggerSocketHandler(machine, SOCKET_RPC_EVENTS.REGISTER, { method });
+                return machine;
+            };
+            await connect("replacement-installation");
+            expect(renewEffect).not.toHaveBeenCalled();
+            const reconnected = await connect(MACHINE_INSTALLATION_ID);
+            expect(renewEffect).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REQUEST, expect.objectContaining({
+                params: expect.objectContaining({ kind: "subscribeSep3415", publicUrl: callback.url, signingSecret: callback.secret,
+                    materializationId: MATERIALIZATION_ID }),
+            }));
+            const renewed = (await persisted()).routingPolicy;
+            expect(renewed).toMatchObject({ sep3415Subscription: { expiresAt: refreshedExpiry } });
+            expect(renewed).not.toHaveProperty("sep3415Subscription.warningCode");
+            await triggerSocketHandler(reconnected, SOCKET_RPC_EVENTS.REGISTER, { method });
+            expect(renewEffect).toHaveBeenCalledTimes(1);
+
+            const deleted = await app.inject({
+                method: "DELETE", url: `/v3/automations/${automationId}/triggers`, headers: { "x-test-user-id": accountId },
+                payload: { triggerId, expectedRevision: save.json().triggers[0].revision },
+            });
+            expect(deleted.statusCode, deleted.body).toBe(200);
+            const afterDelete = await sendSigned(callback.path, callback.secret, { ...event, eventId: "evt-deleted" }, "after-delete");
+            expect(afterDelete.statusCode).toBe(404);
+            const challengeAfterDelete = await sendSigned(callback.path, callback.secret, { type: "verification", challenge: "retired" }, "after-delete-challenge");
+            expect(challengeAfterDelete.statusCode).toBe(404);
+            expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
         } finally {
             await app.close();
         }

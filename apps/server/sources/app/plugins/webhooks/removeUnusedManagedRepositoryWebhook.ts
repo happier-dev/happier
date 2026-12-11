@@ -1,4 +1,5 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1, readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { ManagedPluginWebhookRequestV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -6,7 +7,7 @@ import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefini
 import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { db } from '@/storage/db';
 
-import { isManagedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
+import { isManagedGithubEndpointKey, isManagedSep3415EndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
     'id' | 'automationId' | 'revision' | 'kind' | 'eventPluginId' | 'eventLocalId'
@@ -29,17 +30,27 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         const endpoint = await db.pluginWebhookEndpoint.findFirst({
             where: { id: consumer.webhookEndpointId, accountId, enabled: true, revokedAt: null },
             select: {
-                id: true, revision: true, ensureIdempotencyKey: true, sourceInstanceId: true,
+                id: true, revision: true, pluginId: true, ensureIdempotencyKey: true, sourceInstanceId: true,
                 providerRepositoryHookId: true, targetMachineId: true, targetMachineInstallationId: true,
                 targetMaterializationId: true, account: { select: { encryptionMode: true } },
             },
         });
-        if (!endpoint || !isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)) return { kind: 'retained' };
+        if (!endpoint) return { kind: 'retained' };
+        const managedSep3415 = endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && isManagedSep3415EndpointKey(endpoint.ensureIdempotencyKey);
+        if (!managedSep3415 && !isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)) return { kind: 'retained' };
         const remaining = { webhookEndpointId: endpoint.id, deletedAt: null,
             automation: { accountId, deletedAt: null, OR: [
                 { deploymentEnvironmentId: null }, { deploymentEnvironment: { deletedAt: null } },
             ] } };
         const otherConsumer = await db.automationTrigger.findFirst({ where: remaining, select: { id: true } });
+        if (managedSep3415) {
+            if (otherConsumer) return { kind: 'retained' };
+            await revokePluginWebhookEndpointV1({
+                accountId, webhookEndpointId: endpoint.id, expectedRevision: endpoint.revision,
+                idempotencyKey: `${endpoint.id}:remove:${endpoint.revision}`,
+            });
+            return { kind: 'removed' };
+        }
         const event = consumer.eventPluginId && consumer.eventLocalId
             ? readManagedGithubRepositoryEventV1({ pluginId: consumer.eventPluginId, localId: consumer.eventLocalId }) : null;
         if (otherConsumer && (event !== 'pull_request' || await db.automationTrigger.findFirst({
@@ -85,6 +96,7 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         });
         return removalError ? unavailable(removalError) : { kind: 'removed' };
     } catch {
-        return unavailable('github_webhook_removal_unconfirmed');
+        return unavailable(consumer.eventPluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+            ? 'mcp_webhook_removal_unconfirmed' : 'github_webhook_removal_unconfirmed');
     }
 }

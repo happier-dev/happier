@@ -2,12 +2,14 @@ import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automati
 import { readManagedGithubRepositoryEventV1, readManagedGithubWebhookHomeUrlV1 } from '@happier-dev/protocol/automations/event-setup-result';
 
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
+import type { AutomationListItem } from '@/app/automations/automationTypes';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { projectHomeIngressReachability } from '@/app/home/reachability/homeReachability';
 import { resolveInferredPublicServerAccess } from '@/app/integrations/publicUrl/publicServerUrlInference';
 
 import { registerManagedPluginWebhookForEndpoint } from './registerManagedPluginWebhookForEndpoint';
+import { readManagedSep3415WebhookRequest, registerManagedSep3415Webhook } from './registerManagedSep3415Webhook';
 
 async function readWebhookAddress(request: object) {
     const access = await resolveInferredPublicServerAccess(await readRequestHomeEnv(request)).catch(() => null);
@@ -38,26 +40,49 @@ export async function admitManagedRepositoryWebhookSaves(
 }
 
 /** Runs after the Automation transaction has committed. Only the saved trigger can own the route. */
-export async function settleManagedRepositoryWebhookSaves(params: Readonly<{
+export async function settleManagedWebhookSaves(params: Readonly<{
+    request: object;
     publicBaseUrl: string | null;
     accountId: string;
-    automation: Readonly<{ id: string; triggers: readonly Readonly<{ id: string; revision: number }>[] }>;
+    automation: AutomationListItem;
     mutations: readonly ManagedRepositoryWebhookMutation[];
     forward: ForwardManagedPluginWebhookOperation;
 }>) {
-    const { publicBaseUrl } = params;
-    const requested = params.mutations.flatMap(item => {
-        if (item.managedGithubRepositoryId === undefined) return [];
-        const trigger = params.automation.triggers.find(trigger => trigger.id === item.triggerId);
-        return trigger ? [{ trigger, repositoryId: item.managedGithubRepositoryId }] : [];
+    const { automation, accountId, forward } = params;
+    const triggers = new Map(automation.triggers.map(trigger => [trigger.id, trigger]));
+    const saved = params.mutations.flatMap(mutation => {
+        const trigger = triggers.get(mutation.triggerId);
+        return trigger ? [{ trigger, repositoryId: mutation.managedGithubRepositoryId }] : [];
     });
-    if (!requested.length) return undefined;
-    return await Promise.all(requested.map(async ({ trigger, repositoryId }) => {
+    const github = saved.flatMap(({ trigger, repositoryId }) => repositoryId === undefined ? [] : [{ trigger, repositoryId }]);
+    const sep3415 = saved.flatMap(({ trigger }) => {
+        const request = readManagedSep3415WebhookRequest(trigger);
+        return request ? [request] : [];
+    });
+    const publicBaseUrl = params.publicBaseUrl ?? (sep3415.length > 0 ? await readWebhookAddress(params.request) : null);
+    const managedGithubRepositoryHooks = await Promise.all(github.map(async ({ trigger, repositoryId }) => {
         const result = await registerManagedPluginWebhookForEndpoint({
-            accountId: params.accountId, automationId: params.automation.id,
-            triggerId: trigger.id, triggerRevision: trigger.revision, repositoryId, publicBaseUrl,
-            forward: params.forward,
+            accountId, automationId: automation.id, triggerId: trigger.id, triggerRevision: trigger.revision,
+            repositoryId, publicBaseUrl, forward,
         });
         return { triggerId: trigger.id, result };
     }));
+    const subscriptions = await Promise.all(sep3415.map(request => registerManagedSep3415Webhook({ accountId, request, publicBaseUrl, forward })));
+    const changed = new Map(subscriptions.flatMap(result => {
+        const triggerId: string = result.triggerId;
+        return 'observation' in result ? [[triggerId, result.observation] as const] : [];
+    }));
+    return {
+        automation: changed.size === 0 ? automation : {
+            ...automation,
+            triggers: automation.triggers.map(trigger => {
+                const observation = changed.get(trigger.id);
+                return observation ? { ...trigger, ...observation } : trigger;
+            }),
+        },
+        webhookSaves: {
+            ...(managedGithubRepositoryHooks.length > 0 ? { managedGithubRepositoryHooks } : {}),
+            ...(subscriptions.length > 0 ? { managedSep3415Webhooks: subscriptions.map(({ triggerId, result }) => ({ triggerId, result })) } : {}),
+        },
+    };
 }

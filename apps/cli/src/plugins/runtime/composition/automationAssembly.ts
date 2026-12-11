@@ -1,3 +1,8 @@
+import { createDaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwner, type DaemonMcpEventActivationOwnerOptions, type DaemonMcpEventRegistryHandle } from '@/daemon/automation/mcpEventActivation';
+import { buildMcpEventSourceIdentity } from '@/mcp/events/sep3415EventSourceIdentity';
+import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { logger } from '@/ui/logger';
 import type { StoredCredentials } from '@/persistence';
 import type { ResolvedContributionRegistry } from '../../projection/registry/types';
 import type { PluginSourceCustody } from '../sourceAuthority';
@@ -91,6 +96,11 @@ export function assembleAutomationRuntime(input: Readonly<{
     isEagerStartupReadReady?: () => boolean;
     beforeReadStoredDefinitions?: (pluginId: string, signal?: AbortSignal) => Promise<void>;
     onStoredDefinitionsReadStart?: (pluginId: string) => (result: unknown) => void;
+    mcpEventDemand?: Readonly<{
+        connectServer: NonNullable<DaemonMcpEventActivationOwnerOptions['connectServer']>;
+        registerTransport: DaemonMcpEventRegistryHandle['registry']['registerMcpEventTransport'];
+        bindCheckpointStore(): Sep3415CheckpointStore;
+    }>;
     mcpEvents?: Readonly<{
         resolveTransport: (serverId: string) => Sep3415ClientTransport | null;
         checkpointStore?: Sep3415CheckpointStore;
@@ -103,13 +113,19 @@ export function assembleAutomationRuntime(input: Readonly<{
     // Lazy SEP-3415 MCP Event observer: zero connections, timers, or reads until
     // an MCP server catalog is discovered or an MCP event subscription is active.
     const mcpEventCatalogByServerId = new Map<string, readonly AutomationEligibleEventCatalogEntryV1[]>();
+    type AdoptedMcpEvent = Readonly<{
+        entry: (typeof adoptedOwners)[number];
+        definition: AutomationEventSourceDefinitionV1;
+        sourceIdentity: string;
+    }>;
+    let mcpDefinitions = new Map<string, AdoptedMcpEvent>();
     const defaultMcpEventCursors = new Map<string, string | null>();
     let mcpEventObserver: Sep3415EventObserverManager | null = null;
     const ensureMcpEventObserver = (): Sep3415EventObserverManager | null => {
         if (!input.mcpEvents) return null;
         if (mcpEventObserver) return mcpEventObserver;
         const mcpConfig = input.mcpEvents;
-        const checkpointStore: Sep3415CheckpointStore = mcpConfig.checkpointStore ?? {
+        const checkpointStore: Sep3415CheckpointStore = mcpConfig.checkpointStore ?? input.mcpEventDemand?.bindCheckpointStore() ?? {
             async loadCursor(subscriptionId) {
                 return defaultMcpEventCursors.get(subscriptionId) ?? null;
             },
@@ -118,83 +134,48 @@ export function assembleAutomationRuntime(input: Readonly<{
             },
         };
         const admitMcpEventOccurrence: Sep3415EventObserverManagerOptions['admitOccurrence'] = async (occurrence) => {
-            if (!nativeEventAdmission) {
-                return { kind: 'unsettled' as const, reason: 'unsettled_admission' as const };
+            const adopted = mcpDefinitions.get(occurrence.subscriptionId);
+            if (!nativeEventAdmission || !adopted || adopted.sourceIdentity !== occurrence.sourceIdentity) {
+                return { kind: 'unsettled', reason: 'unsettled_admission' };
             }
-            let matchedAny = false;
-            for (const { caller, occurrenceId: ownerOccurrenceId, owner } of adoptedOwners) {
-                const lifecycle = input.resolveConsumerLifecycle(caller.pluginId);
-                const sourceCustody = input.readPluginSourceCustody(caller.pluginId);
-                if (!sourceCustody || !lifecycle.isCurrent()) continue;
-                let projection = owner.readPublicProjection();
-                if (projection.kind === 'initializing') {
-                    await owner.reconcileCatalog(lifecycle.retirementSignal);
-                    projection = owner.readPublicProjection();
-                }
-                if (projection.kind !== 'available') continue;
-                const definitions = projection.definitions.filter((definition) => {
-                    if (definition.triggerId === occurrence.subscriptionId) return true;
-                    const config = definition.sourceConfig;
-                    if (config && typeof config === 'object' && !Array.isArray(config)) {
-                        const cfg = config as Record<string, unknown>;
-                        if (cfg.sourceIdentity === occurrence.sourceIdentity) return true;
-                        if (cfg.serverId === occurrence.serverId && (cfg.eventName === occurrence.eventName || cfg.event === occurrence.eventName)) {
-                            return true;
-                        }
-                    }
-                    return false;
-                });
-                if (definitions.length === 0) continue;
-                matchedAny = true;
-                const result = await nativeEventAdmission({
-                    actionId: 'automation.event.admit',
-                    caller: {
-                        kind: 'plugin',
-                        pluginId: caller.pluginId,
-                        occurrenceId: ownerOccurrenceId,
-                        sourceCustody,
-                        materialization: caller,
-                    },
-                    signal: lifecycle.retirementSignal,
-                    input: {
-                        eventRef: definitions[0]!.eventRef,
-                        occurrenceId: occurrence.occurrenceId,
-                        occurredAt: occurrence.occurredAt,
-                        observationReceivedAt: occurrence.observationReceivedAt,
-                        payload: occurrence.payload,
-                        definitions: definitions.map((definition) => ({
-                            automationId: definition.automationId,
-                            triggerId: definition.triggerId,
-                            triggerRevision: definition.triggerRevision,
-                            sourceSelectorId: definition.sourceSelectorId,
-                        })),
-                    },
-                });
-                if ('ok' in result && result.ok === false) {
-                    return { kind: 'unsettled' as const, reason: result.errorCode };
-                }
-                if ('results' in result && Array.isArray(result.results)) {
-                    const unsettled = result.results.find((item) => item.checkpointSafe !== true);
-                    if (unsettled) {
-                        const reason = 'reason' in unsettled && typeof unsettled.reason === 'string'
-                            ? unsettled.reason
-                            : 'unsettled_admission';
-                        return { kind: 'unsettled' as const, reason };
-                    }
-                    if (result.results.length === 0) {
-                        return { kind: 'unsettled' as const, reason: 'unsettled_admission' as const };
-                    }
-                }
-            }
-            return matchedAny
-                ? { kind: 'checkpointSafe' as const }
-                : { kind: 'unsettled' as const, reason: 'unsettled_admission' as const };
+            const scope = resolveMcpEventExecution(adopted);
+            if (!scope) return { kind: 'unsettled', reason: 'unsettled_admission' };
+            const { definition } = adopted;
+            const result = await nativeEventAdmission({
+                ...scope, actionId: 'automation.event.admit', input: {
+                    eventRef: definition.eventRef,
+                    occurrenceId: occurrence.occurrenceId,
+                    occurredAt: occurrence.occurredAt,
+                    observationReceivedAt: occurrence.observationReceivedAt,
+                    payload: occurrence.payload,
+                    definitions: [{ automationId: definition.automationId, triggerId: definition.triggerId,
+                        triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }],
+                },
+            });
+            return 'results' in result && Array.isArray(result.results) && result.results.length === 1 && result.results[0]?.checkpointSafe === true
+                ? { kind: 'checkpointSafe' }
+                : { kind: 'unsettled', reason: 'unsettled_admission' };
         };
         mcpEventObserver = createSep3415EventObserverManager({
             resolveTransport: mcpConfig.resolveTransport,
             checkpointStore,
             admitOccurrence: mcpConfig.admitOccurrence ?? (nativeEventAdmission ? admitMcpEventOccurrence : async () => undefined),
-            onStatus: mcpConfig.onStatus,
+            onStatus(status) {
+                mcpConfig.onStatus?.(status);
+                const adopted = mcpDefinitions.get(status.subscriptionId);
+                if (!adopted || adopted.sourceIdentity !== status.sourceIdentity || !nativeEventAdmission) return;
+                const scope = resolveMcpEventExecution(adopted);
+                if (!scope) return;
+                const { definition } = adopted;
+                void nativeEventAdmission({ ...scope, actionId: 'automation.event.source.status.report', input: {
+                    kind: 'source', automationId: definition.automationId, triggerId: definition.triggerId,
+                    triggerRevision: definition.triggerRevision, eventRef: definition.eventRef,
+                    sourceSelectorId: definition.sourceSelectorId, state: status.state,
+                    code: status.code === 'historyGap' ? 'historyGap'
+                        : status.state === 'observing' ? 'none' : 'admissionUnavailable',
+                    nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
+                } }).catch(() => undefined);
+            },
             onCatalogRefreshed: (serverId, entries) => {
                 if (entries.length === 0) {
                     mcpEventCatalogByServerId.delete(serverId);
@@ -227,7 +208,8 @@ export function assembleAutomationRuntime(input: Readonly<{
     const isEagerStartupOwner = (
         pluginId: string,
         transportKind: AutomationEventSourcesListTransportV1['kind'],
-    ): boolean => pluginId === 'happier.machine.services' && transportKind === 'checkpointedPull';
+    ): boolean => (pluginId === 'happier.machine.services' && transportKind === 'checkpointedPull')
+        || (input.mcpEventDemand !== undefined && pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && transportKind !== 'durablePush');
     const adoptedOwners: Array<Readonly<{
         caller: PluginMachineMaterializationRefV1;
         occurrenceId: string;
@@ -238,6 +220,54 @@ export function assembleAutomationRuntime(input: Readonly<{
         AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1,
         string
     >();
+    const resolveMcpEventExecution = ({ entry }: AdoptedMcpEvent) => {
+        const { caller, occurrenceId } = entry;
+        const lifecycle = input.resolveConsumerLifecycle(caller.pluginId);
+        const sourceCustody = input.readPluginSourceCustody(caller.pluginId);
+        return !sourceCustody || !lifecycle.isCurrent() ? null : {
+            caller: { kind: 'plugin' as const, pluginId: caller.pluginId, occurrenceId, sourceCustody, materialization: caller },
+            signal: lifecycle.retirementSignal,
+        };
+    };
+    const mcpEventDemandOptions = input.mcpEventDemand;
+    const mcpEventDemand: DaemonMcpEventActivationOwner | undefined = mcpEventDemandOptions && createDaemonMcpEventActivationOwner({
+        connectServer: mcpEventDemandOptions.connectServer,
+        acquireRegistryLease: async () => ({ registry: {
+            registerMcpEventTransport: mcpEventDemandOptions.registerTransport,
+            discoverMcpEventCatalog: assembly.discoverMcpEventCatalog,
+            readMcpEventCatalog: assembly.readMcpEventCatalog,
+            reconcileMcpEventSubscriptions: assembly.reconcileMcpEventSubscriptions,
+            getMcpEventOpenConnectionCount: assembly.getMcpEventOpenConnectionCount,
+        }, release() {} }),
+    });
+    async function reconcileMcpDemand(): Promise<void> {
+        if (!mcpEventDemand) return;
+        const lifecycle = input.resolveConsumerLifecycle(SEP3415_MCP_EVENTS_PLUGIN_ID_V1);
+        if (!lifecycle.isCurrent()) return;
+        const next = new Map<string, AdoptedMcpEvent>();
+        const specs: Sep3415SubscriptionSpec[] = [];
+        for (const entry of adoptedOwners) {
+            if (entry.caller.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1 || entry.transport.kind === 'durablePush') continue;
+            const projection = entry.owner.readPublicProjection();
+            if (projection.kind !== 'available') continue;
+            for (const definition of projection.definitions) {
+                const transport = definition.observationTransport;
+                if (transport.kind === 'durablePush' || transport.kind !== entry.transport.kind
+                    || !arePluginMachineMaterializationRefsEqual(transport.watcherMaterializationRef, entry.caller)) continue;
+                const config = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(definition.sourceConfig);
+                if (!config.success || config.data.delivery === 'webhook'
+                    || definition.eventRef.localId !== buildMcpEventContributionLocalId(config.data.serverId, config.data.eventName)) continue;
+                const sourceIdentity = buildMcpEventSourceIdentity(config.data);
+                const subscriptionId = computeCanonicalDomainSeparatedDigest('happier.mcp.event.subscription.v1',
+                    [definition.automationId, definition.triggerId, String(definition.triggerRevision), sourceIdentity]);
+                next.set(subscriptionId, { entry, definition, sourceIdentity });
+                specs.push({ subscriptionId, serverId: config.data.serverId, eventName: config.data.eventName,
+                    ...(config.data.input ? { input: config.data.input } : {}), mode: transport.kind === 'socket' ? 'stream' : 'poll' });
+            }
+        }
+        mcpDefinitions = next;
+        await mcpEventDemand.reconcileDemand(specs, lifecycle.retirementSignal);
+    }
     async function refreshActivatedPlugin(pluginId?: string): Promise<void> {
         const credentials = input.credentials;
         if (!credentials) return;
@@ -314,6 +344,9 @@ export function assembleAutomationRuntime(input: Readonly<{
             }
         }
         await assembly.replayMachinePresence(pluginId === undefined ? undefined : [pluginId]);
+        if (pluginId === undefined || pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+            await reconcileMcpDemand().catch(() => logger.debug('MCP automation event source activation unavailable'));
+        }
     }
     // The resolver belongs to this assembly, not its initial active snapshot.
     // A dormant source can gain its existing owner before its service starts.
@@ -513,6 +546,9 @@ export function assembleAutomationRuntime(input: Readonly<{
                 }
             }));
             watcherBroker?.reconcileAdopted();
+            if (!pluginIds || pluginIds.includes(SEP3415_MCP_EVENTS_PLUGIN_ID_V1)) {
+                await reconcileMcpDemand().catch(() => logger.debug('MCP automation event source activation unavailable'));
+            }
         },
         resetWatcherBrokerOnReconnect: () => watcherBroker?.resetOnReconnect(),
         bindAutomationEventWatcherRead(request: AutomationEventWatcherBindingInput) {
@@ -560,6 +596,8 @@ export function assembleAutomationRuntime(input: Readonly<{
             return mcpEventObserver?.getOpenConnectionCount() ?? 0;
         },
         async disposeMcpEventObserver(): Promise<void> {
+            mcpDefinitions.clear();
+            await mcpEventDemand?.dispose();
             const observer = mcpEventObserver;
             mcpEventObserver = null;
             if (observer) {

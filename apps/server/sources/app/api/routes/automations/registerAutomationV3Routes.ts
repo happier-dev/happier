@@ -1,6 +1,6 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { removeUnusedManagedRepositoryWebhook, type DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
-import { admitManagedRepositoryWebhookSaves, settleManagedRepositoryWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
+import { admitManagedRepositoryWebhookSaves, settleManagedWebhookSaves } from "@/app/plugins/webhooks/settleManagedRepositoryWebhookSaves";
 import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { readAutomationTriggerEventDeclarations } from '@/app/automations/automationEventPayloadSchemaProjection';
 import { z } from "zod/mini";
@@ -424,12 +424,12 @@ export function registerAutomationV3Routes(
                     ...(body.assignments !== undefined ? { assignments: body.assignments } : {}),
                 },
             });
-            const managedGithubRepositoryHooks = await settleManagedRepositoryWebhookSaves({
-                publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
+            const settled = await settleManagedWebhookSaves({
+                request, publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
-            return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
@@ -533,14 +533,14 @@ export function registerAutomationV3Routes(
                 onDeletedWebhookConsumer: hookRemoval.onDeletedWebhookConsumer,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-            const managedGithubRepositoryHooks = await settleManagedRepositoryWebhookSaves({
-                publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
+            const settled = await settleManagedWebhookSaves({
+                request, publicBaseUrl, accountId: request.userId, automation, mutations: body.triggers,
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
             const managedGithubRepositoryHookRemovalError = await hookRemoval.finish();
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
             return reply.send({ ...detail,
-                ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}),
+                ...settled.webhookSaves,
                 ...(managedGithubRepositoryHookRemovalError ? { managedGithubRepositoryHookRemovalError } : {}),
             });
         } catch (error) {
@@ -588,12 +588,12 @@ export function registerAutomationV3Routes(
                 trigger: body.trigger,
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
-            const managedGithubRepositoryHooks = await settleManagedRepositoryWebhookSaves({
-                publicBaseUrl, accountId: request.userId, automation, mutations: [body],
+            const settled = await settleManagedWebhookSaves({
+                request, publicBaseUrl, accountId: request.userId, automation, mutations: [body],
                 forward: app.forwardManagedPluginWebhookToMachine,
             });
-            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(automation, accountCurrentness);
-            return reply.send({ ...detail, ...(managedGithubRepositoryHooks ? { managedGithubRepositoryHooks } : {}) });
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });
@@ -641,12 +641,14 @@ export function registerAutomationV3Routes(
                     : {}),
             });
             if (!automation) return reply.code(404).send({ error: "automation_not_found" });
+            const settled = await settleManagedWebhookSaves({
+                request, publicBaseUrl: null, accountId: request.userId, automation, mutations: [body],
+                forward: app.forwardManagedPluginWebhookToMachine,
+            });
             const removalError = await hookRemoval.finish();
             if (removalError) request.log.warn({ code: removalError }, "Managed repository hook removal failed");
-            return reply.send(await toAutomationDefinitionDetailWithCurrentEventStatus(
-                automation,
-                accountCurrentness,
-            ));
+            const detail = await toAutomationDefinitionDetailWithCurrentEventStatus(settled.automation, accountCurrentness);
+            return reply.send({ ...detail, ...settled.webhookSaves });
         } catch (error) {
             if (error instanceof AccountScopedWritePolicyChangedError) {
                 return reply.code(409).send({ error: error.code, currentness: error.currentness });

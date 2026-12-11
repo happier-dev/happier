@@ -1,5 +1,5 @@
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
-import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { computeCanonicalDomainSeparatedDigest, computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { z } from '../zodRuntimePolicy.js';
 
 function mcpMethodLiteral<T extends string>(method: T) {
@@ -304,6 +304,15 @@ export const McpEventsSubscribeResultSchema = z.object({
 });
 export type McpEventsSubscribeResult = z.infer<typeof McpEventsSubscribeResultSchema>;
 
+export const SEP3415_MCP_EVENTS_PLUGIN_ID_V1 = 'happier.mcp.events' as const;
+export const SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 = 'sep3415-standard-webhook' as const;
+export const McpSep3415AutomationEventSourceConfigV1Schema = z.strictObject({
+  serverId: z.string().check(z.trim(), z.minLength(1)),
+  eventName: z.string().check(z.trim(), z.minLength(1)),
+  input: z.optional(z.record(z.string(), z.unknown())),
+  delivery: z.optional(z.literal('webhook')),
+});
+
 export const McpEventsUnsubscribeRequestSchema = z.object({
   method: mcpMethodLiteral('events/unsubscribe'),
   params: z.object({
@@ -443,6 +452,11 @@ export function buildSep3415EventSourceIdentityV1(params: Readonly<{
     eventName,
     input: params.input ? normalizeJsonValueForCanonicalIdentity(params.input) : {},
   });
+}
+
+/** Bounded Automation source instance carried by the installed setup Action. */
+export function buildSep3415EventSourceInstanceIdV1(params: Parameters<typeof buildSep3415EventSourceIdentityV1>[0]): string {
+  return computeCanonicalDomainSeparatedDigest('happier.mcp.event.instance.v1', [buildSep3415EventSourceIdentityV1(params)]);
 }
 
 /**

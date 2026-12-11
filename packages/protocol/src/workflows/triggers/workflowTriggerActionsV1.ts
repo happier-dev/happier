@@ -1,5 +1,5 @@
 import * as zMini from '../../zodRuntimePolicy.js';
-import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
+import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from '../../automations/automationEventSetupResultV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
@@ -601,6 +601,7 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
     triggerId: zMini.ZodMiniOptional<typeof AutomationTriggerIdSchema>;
     triggerRevision: z.ZodMiniOptional<typeof Revision>;
     managedGithubRepositoryHook: z.ZodMiniOptional<typeof ManagedGithubRepositoryHookSaveResultV1Schema>;
+    managedSep3415Webhook: z.ZodMiniOptional<typeof ManagedSep3415WebhookSaveResultV1Schema>;
     postWriteFailure: z.ZodMiniOptional<typeof ActionExecuteFailureSchema>;
     triggerDefinition: z.ZodMiniOptional<typeof WorkflowTriggerEventDefinitionV1Schema>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
@@ -608,6 +609,7 @@ export const WorkflowTriggerWriteResultV1Schema: z.ZodMiniObject<{
   triggerId: zMini.optional(AutomationTriggerIdSchema),
   triggerRevision: z.optional(Revision),
   managedGithubRepositoryHook: z.optional(ManagedGithubRepositoryHookSaveResultV1Schema),
+  managedSep3415Webhook: z.optional(ManagedSep3415WebhookSaveResultV1Schema),
   // The Automation mutation committed even when a follow-up could not settle.
   postWriteFailure: z.optional(ActionExecuteFailureSchema),
   triggerDefinition: z.optional(WorkflowTriggerEventDefinitionV1Schema),

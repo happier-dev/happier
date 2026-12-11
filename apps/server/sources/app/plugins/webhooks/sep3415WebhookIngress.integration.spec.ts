@@ -26,6 +26,7 @@ import {
     admitSep3415StandardWebhookV1,
     buildSep3415EventSourceIdentityV1,
     evaluateSep3415WebhookSubscriptionRenewalV1,
+    renewManagedSep3415WebhooksOnMachineOnline,
     setupSep3415WebhookSubscriptionV1,
     sweepSep3415WebhookSubscriptionRenewalsV1,
 } from "./sep3415WebhookIngress";
@@ -947,17 +948,17 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         let capturedSecret = "";
         const homeSub = await setupSep3415WebhookSubscriptionV1({
             accountId: fixtureHome.account.id,
+            automationId: fixtureHome.automation.id,
             triggerId: fixtureHome.triggerId,
+            triggerRevision: 1,
             serverId: "linear-server",
             eventName: "issues.opened",
             publicBaseUrl: "https://home.happier.example",
-            requiresMachineOnlySecret: false,
             ttlMs: 3_600_000,
-            targetMachineId: fixtureHome.machineId,
             subscribe: async (req) => {
                 capturedSecret = req.signingSecret;
                 expect(req.callbackUrl).toMatch(/^https:\/\/home\.happier\.example\/v1\/plugins\/webhooks\/opaque_sep3415_/u);
-                return { id: "sub_home_renew_1", refreshBefore: soonExpiresAt };
+                return { subscription: { id: "sub_home_renew_1", refreshBefore: soonExpiresAt }, requiresMachineOnlySecret: false };
             },
         });
         expect(homeSub.subscriptionId).toBe("sub_home_renew_1");
@@ -965,14 +966,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
 
         const machineSub = await setupSep3415WebhookSubscriptionV1({
             accountId: fixtureMachineSecret.account.id,
+            automationId: fixtureMachineSecret.automation.id,
             triggerId: fixtureMachineSecret.triggerId,
+            triggerRevision: 1,
             serverId: "linear-server",
             eventName: "issues.opened",
             publicBaseUrl: "https://home.happier.example",
-            requiresMachineOnlySecret: true,
             ttlMs: 3_600_000,
-            targetMachineId: fixtureMachineSecret.machineId,
-            subscribe: async () => ({ id: "sub_machine_warn_1", refreshBefore: soonExpiresAt }),
+            subscribe: async () => ({ subscription: { id: "sub_machine_warn_1", refreshBefore: soonExpiresAt }, requiresMachineOnlySecret: true }),
         });
         expect(machineSub.subscriptionId).toBe("sub_machine_warn_1");
 
@@ -1003,6 +1004,43 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         });
     });
 
+    it("keeps the refreshed expiry when a previously started Home sweep finishes after Machine reconnect", async () => {
+        const home = await seedOfflineAutomationTriggerFixture();
+        const machine = await seedOfflineAutomationTriggerFixture();
+        const target = { accountId: machine.account.id, machineId: machine.machineId, installationId: "declaring-installation" };
+        const expiry = new Date(Date.now() + 60_000).toISOString();
+        const refreshedExpiry = new Date(Date.now() + 3_600_000).toISOString();
+        const setup = async (fixture: typeof machine, requiresMachineOnlySecret: boolean) => await setupSep3415WebhookSubscriptionV1({
+            accountId: fixture.account.id, automationId: fixture.automation.id, triggerId: fixture.triggerId, triggerRevision: 1,
+            serverId: "linear-server", eventName: "issues.opened", publicBaseUrl: "https://home.happier.example",
+            ...(requiresMachineOnlySecret ? { target: { ...target, materializationId: "declaring-materialization" } } : {}),
+            subscribe: async () => ({
+                subscription: { id: fixture.triggerId, refreshBefore: expiry }, requiresMachineOnlySecret,
+            }),
+        });
+        const homeSubscription = await setup(home, false);
+        const machineSubscription = await setup(machine, true);
+
+        await sweepSep3415WebhookSubscriptionRenewalsV1({
+            renewSubscription: async ({ endpointId }) => {
+                if (endpointId === homeSubscription.endpointId) {
+                    // This independent provider call keeps the sweep's older warning snapshot in flight.
+                    await renewManagedSep3415WebhooksOnMachineOnline({
+                        target, forward: async () => ({
+                            kind: "subscribedSep3415", subscription: { id: machine.triggerId, refreshBefore: refreshedExpiry },
+                            requiresMachineOnlySecret: true,
+                        }),
+                    });
+                }
+                return { expiresAt: refreshedExpiry };
+            },
+        });
+
+        const endpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: machineSubscription.endpointId } });
+        expect(endpoint.routingPolicy).toMatchObject({ sep3415Subscription: { expiresAt: refreshedExpiry } });
+        expect(endpoint.routingPolicy).not.toHaveProperty("sep3415Subscription.warningCode");
+    });
+
     it.each([
         ["the default policy", {}],
         ["an explicit dry run", { HAPPIER_SERVER_RETENTION__DRY_RUN: "true" }],
@@ -1015,18 +1053,18 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         let capturedSigningSecret = "";
         const setup = await setupSep3415WebhookSubscriptionV1({
             accountId: fixture.account.id,
+            automationId: fixture.automation.id,
             triggerId: fixture.triggerId,
+            triggerRevision: 1,
             serverId: "linear-http-renew",
             eventName: "issues.updated",
             inputArgs: { team: "ENG" },
             publicBaseUrl: "https://home.happier.example",
             mcpEndpointUrl: "https://mcp.linear.example/mcp",
-            requiresMachineOnlySecret: false,
             ttlMs: 3_600_000,
-            targetMachineId: fixture.machineId,
             subscribe: async (req) => {
                 capturedSigningSecret = req.signingSecret;
-                return { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt };
+                return { subscription: { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt }, requiresMachineOnlySecret: false };
             },
         });
 
@@ -1087,15 +1125,15 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         let capturedSecret = "";
         const setup = await setupSep3415WebhookSubscriptionV1({
             accountId: fixture.account.id,
+            automationId: fixture.automation.id,
             triggerId: fixture.triggerId,
+            triggerRevision: 1,
             serverId: "linear-challenge-server",
             eventName: "issues.opened",
             publicBaseUrl: "https://home.happier.example",
-            requiresMachineOnlySecret: false,
-            targetMachineId: fixture.machineId,
             subscribe: async (req) => {
                 capturedSecret = req.signingSecret;
-                return { id: "sub_challenge_1" };
+                return { subscription: { id: "sub_challenge_1" }, requiresMachineOnlySecret: false };
             },
         });
         const keyBytes = Buffer.from(capturedSecret.slice("whsec_".length), "base64");

@@ -1,5 +1,6 @@
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookRoutingPolicyV1Schema, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { randomBytes } from 'node:crypto';
@@ -9,6 +10,7 @@ import type { Tx } from "@/storage/inTx";
 
 import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
+import { isManagedSep3415EndpointKey } from "./endpointStore";
 import {
     DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1,
     isEndpointSetupCompatibleWithRoutingKindV1,
@@ -40,6 +42,7 @@ export type ActivePluginWebhookEndpointV1 = Readonly<{
     targetMaterialization: PluginMachineMaterializationRefV1;
     targetMachineInstallationId: string;
     targetPluginVersion: string;
+    sep3415SetupPending?: true;
 }>;
 
 const ENDPOINT_ROUTE_SELECT_V1 = {
@@ -49,6 +52,8 @@ const ENDPOINT_ROUTE_SELECT_V1 = {
     webhookContributionId: true,
     handlerActionId: true,
     sourceInstanceId: true,
+    ensureIdempotencyKey: true,
+    providerRepositoryHookId: true,
     setupKind: true,
     routeId: true,
     routingKind: true,
@@ -176,7 +181,7 @@ function projectActiveEndpointV1(
 ): ActivePluginWebhookEndpointV1 | null {
     if (!resolved) return null;
     const { endpoint, verifierKind } = resolved;
-    const isSep3415McpEndpoint = verifierKind === "standard_webhooks_v1" && endpoint.pluginId === "happier.mcp.events";
+    const isSep3415McpEndpoint = verifierKind === "standard_webhooks_v1" && endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
     if (
         endpoint.enabled !== activeEndpointV1.enabled
         || endpoint.revokedAt !== activeEndpointV1.revokedAt
@@ -242,6 +247,8 @@ function projectActiveEndpointV1(
         },
         targetMachineInstallationId: endpoint.targetMachineInstallationId ?? "",
         targetPluginVersion: endpoint.targetPluginVersion ?? "",
+        ...(isSep3415McpEndpoint && isManagedSep3415EndpointKey(endpoint.ensureIdempotencyKey) && endpoint.providerRepositoryHookId === null
+            ? { sep3415SetupPending: true as const } : {}),
     };
 }
 

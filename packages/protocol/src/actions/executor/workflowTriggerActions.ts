@@ -1040,7 +1040,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
   const writeResult = async (row: AutomationDefinitionDetail, triggerId?: ReturnType<typeof AutomationTriggerIdSchema.parse>, includeEventDefinition = false, prepared?: PreparedTriggerProjection): Promise<WorkflowTriggerWriteResult> => {
     const trigger = triggerId ? row.triggers.find((item) => item.id === triggerId) : undefined;
     const managedGithubRepositoryHook = row.managedGithubRepositoryHooks?.find(item => item.triggerId === triggerId)?.result;
+    const managedSep3415Webhook = row.managedSep3415Webhooks?.find(item => item.triggerId === triggerId)?.result;
     const receipt = { ...(managedGithubRepositoryHook ? { managedGithubRepositoryHook } : {}),
+      ...(managedSep3415Webhook ? { managedSep3415Webhook } : {}),
       ...(triggerId ? { triggerId } : {}), ...(trigger ? { triggerRevision: trigger.revision } : {}) };
     let set: WorkflowTriggerSetV1;
     try {

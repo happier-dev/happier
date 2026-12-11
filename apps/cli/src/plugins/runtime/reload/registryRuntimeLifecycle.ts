@@ -221,6 +221,8 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
   readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
   happyHomeDir: string;
   publishDaemonDeclarations?: true;
+  connectMcpEventServer?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['connectMcpEventServer'];
+  automationEventWatcherTransport?: NonNullable<Parameters<typeof resolveExecutablePluginRuntimeRegistry>[0]>['automationEventWatcherTransport'];
   /** Daemon-owned live machine identity for host-stamped nested Action callers. */
   resolveCurrentMachineId?: () => string | null;
   localInference?: import('@/daemon/inference/createLocalInferenceService').DaemonLocalInferenceService;
@@ -479,6 +481,8 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           readSpawnFailureLimits: params.readSpawnFailureLimits,
             happyHomeDir: params.happyHomeDir,
             contributes,
+            ...(params.connectMcpEventServer ? { connectMcpEventServer: params.connectMcpEventServer } : {}),
+            ...(params.automationEventWatcherTransport ? { automationEventWatcherTransport: params.automationEventWatcherTransport } : {}),
             ...(params.publishDaemonDeclarations ? { declarationPublication: census ? { census } : {} } : {}),
             generation: activationOccurrenceId,
           ...(params.settleEventWatcherMaterialization

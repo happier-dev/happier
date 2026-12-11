@@ -911,7 +911,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
             }
         },
         async writeManagedGithubRepositoryHook(input: Readonly<{
-            request: ManagedPluginWebhookRequestV1;
+            request: Exclude<ManagedPluginWebhookRequestV1, { kind: 'subscribeSep3415' }>;
             source: NonNullable<ReturnType<typeof readGithubManagedRepositoryHookSource>>;
             event: 'push' | 'pull_request';
             machineId: string;

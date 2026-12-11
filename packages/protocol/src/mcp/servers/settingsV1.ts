@@ -2,6 +2,7 @@ import * as zMini from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
+import { McpEventDefinitionV1Schema } from '../protocol2026V1.js';
 import { McpRemoteOAuthAuthV1Schema, McpRemoteUrlV1Schema } from '../remoteUrlV1.js';
 import { ReachPlaceV1Schema } from '../../reach/reachPlaceV1.js';
 import { ReachRuleV1Schema } from '../../reach/reachRuleV1.js';
@@ -71,6 +72,9 @@ export type McpToolAnnotationsV1 = z.infer<typeof McpToolAnnotationsV1Schema>;
 export const McpServerToolsSnapshotV1Schema = lazyZodSchema(() => z.strictObject({
   checkedAt: z.number(), machineId: z.string().check(z.minLength(1)), protocolVersion: z.optional(z.string()),
   serverInfo: z.optional(z.strictObject({ name: z.string(), version: z.optional(z.string()) })),
+  events: z.optional(z.strictObject({
+    v: z.literal(1), configUpdatedAt: z.number(), descriptors: z.array(McpEventDefinitionV1Schema),
+  })),
   instructions: z.optional(z.string()), tools: z.array(z.strictObject({
     name: z.string(), title: z.optional(z.string()), description: z.optional(z.string()),
     annotations: z.optional(McpToolAnnotationsV1Schema),
@@ -79,6 +83,14 @@ export const McpServerToolsSnapshotV1Schema = lazyZodSchema(() => z.strictObject
   })),
 }));
 export type McpServerToolsSnapshotV1 = z.infer<typeof McpServerToolsSnapshotV1Schema>;
+
+/** Use an Event observation only on the Machine and remote configuration that produced it. */
+export function readMachineMcpServerEventsObservationV1(server: McpServerCatalogEntryV1, machineId: string): McpServerToolsSnapshotV1['events'] {
+  const observation = server.toolsSnapshot?.events;
+  return server.origin?.kind === 'machine' && server.origin.machineId === machineId && server.remote
+    && server.toolsSnapshot?.machineId === machineId && observation?.configUpdatedAt === server.updatedAt
+    ? observation : undefined;
+}
 export const McpServerPluginSettingsV1Schema = lazyZodSchema(() => z.strictObject({
   tools: z.optional(McpServerToolPolicyV1Schema), toolsSnapshot: z.optional(McpServerToolsSnapshotV1Schema),
 }));

@@ -174,11 +174,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         'socket',
         'checkpointedPull',
       ]);
-      expect(issueEntry.event.payloadSchema).toEqual({
-        type: 'object',
+      expect(issueEntry.event.payloadSchema).toMatchObject({
+        type: 'object', required: expect.arrayContaining(['trust', 'eventId', 'data']),
         properties: {
-          issueId: { type: 'string' },
-          title: { type: 'string' },
+          trust: { const: 'untrustedExternalEvent' },
+          data: { type: 'object', properties: { issueId: { type: 'string' }, title: { type: 'string' } } },
         },
       });
       expect(issueEntry.setupAction.identity.pluginId).toBe(issueEntry.event.identity.pluginId);
@@ -815,7 +815,12 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         ];
       },
     });
-    const transport = createMcpClientSep3415Transport(pair.client);
+    const observedEventNames: string[][] = [];
+    const transport = { ...createMcpClientSep3415Transport(pair.client),
+      async publishCatalogObservation(events: { name: string }[]) {
+        observedEventNames.push(events.map(({ name }) => name));
+      },
+    };
     const checkpointStore = createInMemoryCheckpointStore();
     const refreshedCatalogs: string[] = [];
 
@@ -844,6 +849,7 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       await new Promise(resolve => setTimeout(resolve, 25));
       expect(listEventsCalls).toBe(1);
       expect(refreshedCatalogs).toEqual(['shared-mcp']);
+      expect(observedEventNames).toEqual([['ev.one', 'ev.two', 'ev.three']]);
     } finally {
       await manager.dispose();
       await pair.close();

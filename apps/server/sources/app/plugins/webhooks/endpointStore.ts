@@ -2,11 +2,14 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 
 import { PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookEndpointIdV1Schema, PluginWebhookEndpointReadResultV1Schema, PluginWebhookEndpointRetargetResultV1Schema, PluginWebhookEndpointRevokeResultV1Schema, PluginWebhookPublicUrlV1Schema, PluginWebhookRoutingPolicyV1Schema, formatPluginWebhookEndpointIdV1, type PluginWebhookEndpointEnsureInputV1, type PluginWebhookEndpointEnsureResultV1, type PluginWebhookEndpointReadResultV1, type PluginWebhookEndpointRetargetResultV1, type PluginWebhookEndpointRevokeResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
+import type { AutomationPluginEventObservationTransportInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { createPluginWebhookCheckIdDigestV1, createPluginWebhookIdentityFingerprintV1 as fingerprint } from './checkIdDigest';
 export { createPluginWebhookCheckIdDigestV1 } from './checkIdDigest';
 
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { buildPublicHomeUrl } from "@/app/serverUrls/effectiveServerUrls";
 import type { validateHostedTelegramStatusNoticeBinding } from "@/app/workers/hostedWorkerExecution";
 import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDATES_WEBHOOK_VERIFIER } from "@happier-dev/plugins-channel-telegram/hosted";
@@ -22,6 +25,7 @@ import { isPluginWebhookSignedVerifierKindV1, usesProviderWebhookSigningSecretV1
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 
 const MANAGED_GITHUB_ENDPOINT_KEY_PREFIX = 'managed-github-repository:';
+const MANAGED_SEP3415_ENDPOINT_KEY_PREFIX = 'sep3415:';
 
 export function managedGithubEndpointKey(repositoryId: string): string {
     return MANAGED_GITHUB_ENDPOINT_KEY_PREFIX + repositoryId;
@@ -29,6 +33,40 @@ export function managedGithubEndpointKey(repositoryId: string): string {
 
 export function isManagedGithubEndpointKey(key: string | null): boolean {
     return key?.startsWith(MANAGED_GITHUB_ENDPOINT_KEY_PREFIX) ?? false;
+}
+
+export function managedSep3415EndpointKey(triggerId: string, triggerRevision: number): string {
+    return `${MANAGED_SEP3415_ENDPOINT_KEY_PREFIX}${triggerId}:${triggerRevision}`;
+}
+
+export function isManagedSep3415EndpointKey(key: string | null): boolean {
+    return key?.startsWith(MANAGED_SEP3415_ENDPOINT_KEY_PREFIX) ?? false;
+}
+
+export function fingerprintManagedSep3415WebhookWatcher(
+    transport: Exclude<AutomationPluginEventObservationTransportInput, { kind: 'durablePush' }>,
+): string {
+    return fingerprint(transport);
+}
+
+export async function readManagedSep3415WebhookSaveFingerprintsTx(
+    tx: Tx, accountId: string, endpointIds: readonly string[],
+): Promise<ReadonlyMap<string, string>> {
+    const fingerprints = new Map<string, string>();
+    for (const ids of portableQueryChunks({ values: endpointIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+        const endpoints = await tx.pluginWebhookEndpoint.findMany({
+            where: {
+                id: { in: [...ids] }, accountId, pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+                enabled: true, revokedAt: null, releasedAt: null,
+                ensureIdempotencyKey: { startsWith: MANAGED_SEP3415_ENDPOINT_KEY_PREFIX },
+            },
+            select: { id: true, ensureRequestFingerprint: true },
+        });
+        for (const endpoint of endpoints) {
+            if (endpoint.ensureRequestFingerprint !== null) fingerprints.set(endpoint.id, endpoint.ensureRequestFingerprint);
+        }
+    }
+    return fingerprints;
 }
 
 type TelegramStatusNoticeBindingError = Extract<Awaited<ReturnType<typeof validateHostedTelegramStatusNoticeBinding>>, { ok: false }>["error"];
@@ -293,6 +331,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
     }
     if (
         isManagedGithubEndpointKey(params.input.idempotencyKey) !== (params.managed === true)
+        || isManagedSep3415EndpointKey(params.input.idempotencyKey)
         || params.input.webhookContribution.pluginId !== params.contribution.pluginId
         || params.input.webhookContribution.localId !== params.contribution.localId
         || params.input.targetMaterialization.machineId !== params.target.materialization.machineId

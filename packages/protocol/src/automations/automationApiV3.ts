@@ -7,7 +7,7 @@ import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
-import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema } from './automationEventSetupResultV1.js';
+import { ManagedGithubRepositoryIdV1Schema, ManagedGithubRepositoryHookSaveResultV1Schema, ManagedSep3415WebhookSaveResultV1Schema } from './automationEventSetupResultV1.js';
 import { AutomationTriggerActionIdV1Schema, AutomationActionPhaseV1Schema } from './automationActionIdentityV1.js';
 import { AutomationActionTriggerDefinitionEnvelopeV1Schema } from './automationActionTriggerV1.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
@@ -670,6 +670,10 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
         result: typeof ManagedGithubRepositoryHookSaveResultV1Schema;
     }, z.core.$strict>>>;
     managedGithubRepositoryHookRemovalError: z.ZodMiniOptional<z.ZodMiniString<string>>;
+    managedSep3415Webhooks: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
+        triggerId: typeof AutomationTriggerIdSchema;
+        result: typeof ManagedSep3415WebhookSaveResultV1Schema;
+    }, z.core.$strict>>>;
     scheduleOccurrences: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
         triggerId: typeof AutomationTriggerIdSchema;
         triggerRevision: typeof AutomationTriggerRevisionSchema;
@@ -692,6 +696,10 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
     result: ManagedGithubRepositoryHookSaveResultV1Schema,
   }))),
   managedGithubRepositoryHookRemovalError: z.optional(z.string()),
+  managedSep3415Webhooks: z.optional(z.array(z.strictObject({
+    triggerId: AutomationTriggerIdSchema,
+    result: ManagedSep3415WebhookSaveResultV1Schema,
+  }))),
   /** Latest due occurrence per current schedule revision; absence means the server has no exact projection. */
   scheduleOccurrences: z.optional(z.array(z.strictObject({ triggerId: AutomationTriggerIdSchema, triggerRevision: AutomationTriggerRevisionSchema,
     scheduledFor: TIMESTAMP_SCHEMA, startedAt: z.nullable(TIMESTAMP_SCHEMA), held: z.boolean(),

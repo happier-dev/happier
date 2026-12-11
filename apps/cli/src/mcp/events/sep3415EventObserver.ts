@@ -1,6 +1,7 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import {
+  MCP_EVENTS_EXTENSION_ID,
   MCP_SUBSCRIPTION_ID_META_KEY,
   McpEventEnvelopeV1Schema,
   McpEventsActiveNotificationSchema,
@@ -12,6 +13,7 @@ import {
   McpEventsPollResultSchema,
   McpEventsSubscribeResultSchema,
   McpEventsTerminatedNotificationSchema,
+  type McpEventDefinitionV1,
   type McpEventEnvelopeV1,
   type McpEventsListResult,
   type McpEventsPollResult,
@@ -21,7 +23,8 @@ import {
 import { z } from 'zod/mini';
 
 import {
-  discoverMcpAutomationEligibleEvents,
+  discoverMcpEventDefinitions,
+  projectMcpEventsToAutomationCatalog,
   type ProjectMcpEventsToAutomationCatalogParams,
 } from './projectMcpEventsToAutomationCatalog';
 import {
@@ -111,6 +114,7 @@ export type Sep3415ClientTransport = Readonly<{
     signal?: AbortSignal,
   ): Promise<void>;
   onListChanged?(listener: () => void): () => void;
+  publishCatalogObservation?(events: McpEventDefinitionV1[], signal: AbortSignal): Promise<void>;
 }>;
 
 const MCP_RELATED_REQUEST_ID_META_KEY = 'io.modelcontextprotocol/related-request-id';
@@ -156,15 +160,48 @@ type RegisteredStreamCallbacks = Readonly<{
 }>;
 
 /**
+ * Returns true when an MCP server's negotiated capabilities advertise the
+ * published SEP-3415 Events Beta extension (`io.modelcontextprotocol/events`).
+ */
+export function mcpServerAdvertisesEventsExtension(client: Pick<Client, 'getServerCapabilities'>): boolean {
+  const caps = client.getServerCapabilities() as Record<string, unknown> | undefined;
+  if (!caps || typeof caps !== 'object') return false;
+  const experimental = caps.experimental as Record<string, unknown> | undefined;
+  if (experimental && typeof experimental === 'object' && MCP_EVENTS_EXTENSION_ID in experimental) {
+    return true;
+  }
+  const extensions = caps.extensions as Record<string, unknown> | undefined;
+  if (extensions && typeof extensions === 'object' && MCP_EVENTS_EXTENSION_ID in extensions) {
+    return true;
+  }
+  return 'events' in caps && Boolean(caps.events);
+}
+
+/**
  * Adapts a connected `@modelcontextprotocol/sdk` `Client` into a typed
  * SEP-3415 `Sep3415ClientTransport` supporting `events/list`, `events/poll`,
  * `events/stream`, and Beta event lifecycle notifications.
  */
-export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTransport {
+export function createMcpClientSep3415Transport(client: Client, outputRedaction?: Readonly<{
+  redact(value: string): string;
+  project(value: unknown): unknown;
+}>): Sep3415ClientTransport {
   const eventListenersByName = new Map<string, Set<RegisteredStreamCallbacks>>();
   const streamListenersById = new Map<string, RegisteredStreamCallbacks>();
   const listChangedListeners = new Set<() => void>();
   let notificationHandlersRegistered = false;
+
+  const projectCursor = (cursor: string | null | undefined) => typeof cursor === 'string'
+    && outputRedaction && outputRedaction.redact(cursor) !== cursor
+    ? undefined : cursor;
+  const projectEvent = (event: McpEventEnvelopeV1): McpEventEnvelopeV1 => {
+    if (!outputRedaction) return event;
+    if (outputRedaction.redact(event.eventId) !== event.eventId || outputRedaction.redact(event.name) !== event.name) {
+      throw new Error('mcp_event_private_identity');
+    }
+    return McpEventEnvelopeV1Schema.parse({ ...event, data: outputRedaction.project(event.data),
+      cursor: projectCursor(event.cursor), timestamp: outputRedaction.redact(event.timestamp) });
+  };
 
   function findCorrelatedStream(
     params?: Readonly<{
@@ -191,7 +228,7 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
     notificationHandlersRegistered = true;
 
     client.setNotificationHandler(McpEventsEventNotificationSchema, async (notification) => {
-      const event = McpEventEnvelopeV1Schema.parse(notification.params);
+      const event = projectEvent(McpEventEnvelopeV1Schema.parse(notification.params));
       const { correlated, stream } = findCorrelatedStream(notification.params);
       if (correlated) {
         if (stream) {
@@ -210,12 +247,12 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
       const { stream } = findCorrelatedStream(notification.params);
       if (stream) {
         await stream.onActive?.({
-          cursor: notification.params?.cursor,
+          cursor: projectCursor(notification.params?.cursor),
           truncated: notification.params?.truncated,
           heartbeatMs: notification.params?.heartbeatMs,
         });
         if (notification.params?.truncated) {
-          stream.onTruncated?.(notification.params.cursor ?? null);
+          stream.onTruncated?.(projectCursor(notification.params.cursor) ?? null);
         }
       }
     });
@@ -223,7 +260,7 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
     client.setNotificationHandler(McpEventsHeartbeatNotificationSchema, async (notification) => {
       const { stream } = findCorrelatedStream(notification.params);
       if (stream) {
-        await stream.onHeartbeat?.({ cursor: notification.params?.cursor });
+        await stream.onHeartbeat?.({ cursor: projectCursor(notification.params?.cursor) });
       }
     });
 
@@ -233,10 +270,13 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         // Per published MCP Events Beta `events.mdx`, `notifications/events/error`
         // reports a recoverable per-event/stream error and is NOT subscription termination.
         const nested = notification.params?.error;
+        const code = nested?.code ?? notification.params?.code;
+        const message = nested?.message ?? notification.params?.message;
+        const data = nested?.data !== undefined ? nested.data : notification.params?.data;
         stream.onRecoverableError?.({
-          code: nested?.code ?? notification.params?.code,
-          message: nested?.message ?? notification.params?.message,
-          data: nested?.data !== undefined ? nested.data : notification.params?.data,
+          code: outputRedaction && typeof code === 'string' ? outputRedaction.redact(code) : code,
+          message: outputRedaction && message !== undefined ? outputRedaction.redact(message) : message,
+          data: outputRedaction ? outputRedaction.project(data) : data,
         });
       }
     });
@@ -249,10 +289,11 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         const reason = notification.params?.reason
           ?? nested?.message
           ?? (nested?.code !== undefined ? String(nested.code) : undefined);
+        const safeReason = outputRedaction && reason !== undefined ? outputRedaction.redact(reason) : reason;
         if (stream.onTerminated) {
-          stream.onTerminated(reason);
+          stream.onTerminated(safeReason);
         } else {
-          stream.onError?.(new Error(reason ?? 'MCP event stream terminated'));
+          stream.onError?.(new Error(safeReason ?? 'MCP event stream terminated'));
         }
       }
     });
@@ -274,7 +315,10 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         McpEventsListResultSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
       );
-      return McpEventsListResultSchema.parse(raw);
+      const list = McpEventsListResultSchema.parse(raw);
+      if (!outputRedaction) return list;
+      const events = list.events.filter(event => outputRedaction.redact(event.name) === event.name);
+      return McpEventsListResultSchema.parse({ ...list, events: outputRedaction.project(events) });
     },
 
     async pollEvents(params, signal) {
@@ -291,7 +335,8 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         McpEventsPollResultSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
       );
-      return McpEventsPollResultSchema.parse(raw);
+      const poll = McpEventsPollResultSchema.parse(raw);
+      return outputRedaction ? { ...poll, cursor: projectCursor(poll.cursor), events: poll.events.map(projectEvent) } : poll;
     },
 
     async openEventStream(params, handlers, signal) {
@@ -402,7 +447,7 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
           }
           if (!closed && !signal.aborted) {
             if (record?.truncated === true) {
-              handlers.onTruncated?.(typeof record.cursor === 'string' ? record.cursor : null);
+              handlers.onTruncated?.(typeof record.cursor === 'string' ? projectCursor(record.cursor) : null);
             }
             cleanup();
             if (handlers.onTerminated) {
@@ -441,7 +486,13 @@ export function createMcpClientSep3415Transport(client: Client): Sep3415ClientTr
         McpEventsSubscribeResultSchema as unknown as Parameters<Client['request']>[1],
         signal ? { signal } : undefined,
       );
-      return McpEventsSubscribeResultSchema.parse(raw);
+      const result = McpEventsSubscribeResultSchema.parse(raw);
+      if (Object.values(result).some(value => typeof value === 'string' && (
+        value.includes(params.signingSecret) || (outputRedaction && outputRedaction.redact(value) !== value)
+      ))) {
+        throw new Error('mcp_webhook_subscription_invalid');
+      }
+      return result;
     },
 
     async unsubscribeWebhook(params, signal) {
@@ -709,12 +760,13 @@ export function createSep3415EventObserverManager(
   ): Promise<void> {
     if (!options.onCatalogRefreshed || signal.aborted) return;
     try {
-      const catalog = await discoverMcpAutomationEligibleEvents({
+      const events = await discoverMcpEventDefinitions({ transport, signal });
+      await transport.publishCatalogObservation?.(events, signal);
+      const catalog = projectMcpEventsToAutomationCatalog({
         ...options.catalogProjectionOptions,
-        transport,
         serverId,
         ...(serverTitle ? { serverTitle } : {}),
-        signal,
+        events,
       });
       if (!signal.aborted) {
         await options.onCatalogRefreshed(serverId, catalog);

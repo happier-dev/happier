@@ -57,8 +57,10 @@ import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mc
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
 import {
   mcpServerAdvertisesEventsExtension,
-  type DaemonMcpEventActivationOwner,
 } from '@/daemon/automation/mcpEventActivation';
+import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
+import { discoverMcpEventDefinitions } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import { createMcpClientSep3415Transport } from '@/mcp/events/sep3415EventObserver';
 import { logger } from '@/ui/logger';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 
@@ -68,12 +70,10 @@ function redactErrorText(raw: unknown): string {
 
 async function probeMcpRemoteServerTools(params: Readonly<{
   config: RemoteBridgeConfig;
-  serverId?: string;
-  serverTitle?: string;
-  mcpEventActivation?: DaemonMcpEventActivationOwner;
+  discoverEvents?: boolean;
   signal?: AbortSignal;
   assertCurrent?: () => Promise<void>;
-}>): Promise<McpServerProbeResult> {
+}>): Promise<McpServerProbeResult & Pick<McpServerToolsSnapshotV1, 'events'>> {
   params.signal?.throwIfAborted();
   await params.assertCurrent?.();
   params.signal?.throwIfAborted();
@@ -118,21 +118,16 @@ async function probeMcpRemoteServerTools(params: Readonly<{
     const server = client.getServerVersion();
     const instructions = client.getInstructions();
     const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
-    if (params.mcpEventActivation && params.serverId && mcpServerAdvertisesEventsExtension(client)) {
-      const activated = await params.mcpEventActivation.activateConnectedServer({
-        serverId: params.serverId,
-        ...(params.serverTitle ? { serverTitle: params.serverTitle } : {}),
-        client,
-        ...(params.signal ? { signal: params.signal } : {}),
-      }).catch(() => null);
-      activated?.unregister();
-    }
+    const events = params.discoverEvents && mcpServerAdvertisesEventsExtension(client)
+      ? await discoverMcpEventDefinitions({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal }).catch(() => undefined)
+      : undefined;
     await client.close().catch(() => undefined);
     client = undefined;
     params.signal?.throwIfAborted();
     await params.assertCurrent?.();
     return {
       tools,
+      ...(events ? { events: { v: 1, configUpdatedAt: 0, descriptors: events } } : {}),
       ...(typeof transportProtocolVersion === 'string' && transportProtocolVersion.length > 0
         ? { protocolVersion: transportProtocolVersion }
         : {}),
@@ -209,7 +204,8 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
     nativeOperationRuntime?: Pick<import('@/api/apiMachine').ApiMachineClient, 'prepareNativeOperation'>;
     agentIsolation?: Pick<HostAgentIsolationLaunchContext, 'read'>;
     requestAuth?: Parameters<typeof prepareRequesterMcpTestOperation>[0]['requestAuth'];
-    mcpEventActivation?: DaemonMcpEventActivationOwner;
+    connectEventServer?: MachineMcpEventConnector;
+    readLocalMachineId?: () => string;
     /** Installed host composition only; never an RPC-supplied material override. */
     prepareRequesterTest?: (input: Readonly<{
       requesterIdentity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }> & { homeServerIdentityId: string };
@@ -345,6 +341,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
 
         let accountSettingsContext: AccountSettingsContext;
         let resolution: ReturnType<typeof resolveServerForTestRequest>;
+        let accountMcpSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings> | undefined;
         let mcpPluginItems: readonly McpPluginItemV1[] | undefined;
         let operationContext: SavedSecretOperationContextV1 | null = requesterOperation?.operationContext ?? null;
         try {
@@ -360,7 +357,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             if (request.t === 'byId') operationContext = custodianSettings.capture(accountSettingsContext);
           }
           await assertCurrent();
-          const accountMcpSettings = request.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
+          accountMcpSettings = request.t === 'byId' ? readMcpServersSettingsFromAccountSettings(accountSettingsContext) : undefined;
           if (request.t === 'byId' && isMcpPluginItemIdV1(request.serverId)) {
             if (requesterOperation && !requesterOperation.acquirePluginRegistry) return refuseMcpExecutionSource('requester_authority_unavailable');
             pluginLease = requesterOperation
@@ -505,16 +502,18 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           // The held policy, not the daemon placement default: an unread policy stays unread.
           if (!nativeProbe) await assertMcpStdioExecutionSupported({ kind: 'requester', identity: source.identity },
             requesterOperation?.placement === 'daemon' ? isolationSnapshot?.enabled : undefined);
-          const probe = nativeProbe ? await nativeProbe.probe({ config: mcpConfig.config!,
+          const savedSource = request.t === 'byId' ? accountMcpSettings?.servers.find(server => server.id === request.serverId) : undefined;
+          const declaringMachineId = params.deps?.readLocalMachineId?.();
+          const discoverEvents = !requesterOperation && savedSource?.origin?.kind === 'machine'
+            && savedSource.origin.machineId === declaringMachineId;
+          const probe: McpServerProbeResult & Pick<McpServerToolsSnapshotV1, 'events'> = nativeProbe ? await nativeProbe.probe({ config: mcpConfig.config!,
             selectedMaterials: mcpConfig.selectedMaterials ?? [], directory: request.directory,
             sanitizeDiagnosticText: mcpConfig.sanitizeDiagnosticText,
             createDiagnosticStreamingSanitizer: mcpConfig.createDiagnosticStreamingSanitizer })
             : mcpConfig.remoteConfig
               ? await probeMcpRemoteServerTools({
                   config: mcpConfig.remoteConfig,
-                  ...(request.t === 'byId' ? { serverId: request.serverId } : {}),
-                  serverTitle: serverName,
-                  ...(params.deps?.mcpEventActivation ? { mcpEventActivation: params.deps.mcpEventActivation } : {}),
+                  discoverEvents,
                   signal: context?.signal,
                   assertCurrent,
                 })
@@ -526,11 +525,11 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           probeCompleted = true;
           if (operationContext && !await operationContext.isCurrent()) throw new McpServerCatalogUnavailableError('scope-retired');
           await assertCurrent();
-          const { stderrTail, tools: definitions, ...metadata } = probe;
+          const { stderrTail, tools: definitions, events, ...metadata } = probe;
           const tools = definitions.map(({ inputSchema, visibility, ...tool }) => ({ ...tool,
             ...(visibility === undefined ? {} : { visibility: [...visibility] }),
             tokens: estimateTokensV1(tool.name + (tool.description ?? '') + JSON.stringify(inputSchema)) }));
-          const toolsSnapshot: McpServerToolsSnapshotV1 = { ...metadata, tools,
+          const toolsSnapshot: McpServerToolsSnapshotV1 = { ...metadata, tools, ...(events ? { events } : {}),
             checkedAt: nowMs(params.deps?.nowMs), machineId: request.machineId };
           if (request.t === 'byId') {
             const capturedCatalog = accountSettingsContext.mcpServerCatalog;

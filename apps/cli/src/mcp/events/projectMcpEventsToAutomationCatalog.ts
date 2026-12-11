@@ -1,3 +1,4 @@
+import { computeCanonicalDomainSeparatedHexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
   AutomationEligibleEventsCatalogV1Schema,
   projectAutomationEligibleEventsCatalogV1,
@@ -6,6 +7,8 @@ import {
 import type { AutomationObservationTransportKindV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
 import {
   McpEventDefinitionV1Schema,
+  McpUntrustedExternalEventEnvelopeV1Schema,
+  SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
   type McpEventDeliveryModeV1,
   type McpEventDefinitionV1,
   type McpEventsListResult,
@@ -16,8 +19,10 @@ import {
 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { embedProtocolJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
+import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 
-export const DEFAULT_MCP_EVENTS_PLUGIN_ID = 'happier.mcp.events' as const;
+export const DEFAULT_MCP_EVENTS_PLUGIN_ID = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
 export const DEFAULT_MCP_EVENTS_OCCURRENCE_ID = 'mcp-events-runtime-v1' as const;
 export const DEFAULT_MCP_EVENTS_SETUP_ACTION_LOCAL_ID = 'mcp-event-setup' as const;
 export const DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID = 'mcp-event-history-gap-reset' as const;
@@ -38,25 +43,11 @@ function sanitizeLocalIdSegment(raw: string, fallback: string): string {
   return normalized.length > 0 ? normalized : fallback;
 }
 
-function buildUniqueContributionLocalId(
-  serverId: string,
-  eventName: string,
-  used: Set<string>,
-): string {
-  const serverSeg = sanitizeLocalIdSegment(serverId, 'mcp-server');
-  const eventSeg = sanitizeLocalIdSegment(eventName, 'event');
-  const base = `mcp/${serverSeg}/${eventSeg}`;
-  if (!used.has(base)) {
-    used.add(base);
-    return base;
-  }
-  let suffix = 2;
-  while (used.has(`${base}-${suffix}`)) {
-    suffix += 1;
-  }
-  const candidate = `${base}-${suffix}`;
-  used.add(candidate);
-  return candidate;
+export function buildMcpEventContributionLocalId(serverId: string, eventName: string): string {
+  const server = sanitizeLocalIdSegment(serverId, 'mcp-server').slice(0, 40);
+  const event = sanitizeLocalIdSegment(eventName, 'event').slice(0, 40);
+  const digest = computeCanonicalDomainSeparatedHexDigest('happier.mcp.event.contribution.v1', [serverId, eventName]);
+  return `mcp/${server}/${event}-${digest.slice(0, 20)}`;
 }
 
 function mapDeliveryModesToObservationTransports(
@@ -83,6 +74,18 @@ function parseOptionalJsonSchema(raw: Record<string, unknown> | undefined): Plug
   return parsed.success ? parsed.data : undefined;
 }
 
+/** Automation admits the wrapped observation, with the upstream schema under `data`. */
+let baseUntrustedEventSchema: PluginJsonSchemaV2 | undefined;
+function buildUntrustedEventSchema(data: PluginJsonSchemaV2 = {}): PluginJsonSchemaV2 {
+  const base = baseUntrustedEventSchema ??= PluginJsonSchemaV2Schema.parse(zodSchemaToJsonSchemaObject(
+    McpUntrustedExternalEventEnvelopeV1Schema, { target: 'draft-7' },
+  ));
+  return {
+    ...base, additionalProperties: false,
+    properties: { ...base.properties, data: embedProtocolJsonSchema(data, ['properties', 'data']) },
+  };
+}
+
 function buildSourceConfigSchema(
   serverId: string,
   eventName: string,
@@ -93,7 +96,7 @@ function buildSourceConfigSchema(
     properties: {
       serverId: { type: 'string', const: serverId },
       eventName: { type: 'string', const: eventName },
-      input: inputSchema ?? { type: 'object' },
+      input: inputSchema ? embedProtocolJsonSchema(inputSchema, ['properties', 'input']) : { type: 'object' },
     },
     required: ['serverId', 'eventName'],
     additionalProperties: false,
@@ -133,11 +136,11 @@ export function projectMcpEventsToAutomationCatalog(
     : undefined;
   const serverLabel = params.serverTitle?.trim() || params.serverId.trim();
 
-  const usedLocalIds = new Set<string>();
+
   const entries: AutomationEligibleEventCatalogEntryV1[] = [];
   for (const rawEvent of params.events) {
     const event = McpEventDefinitionV1Schema.parse(rawEvent);
-    const localId = buildUniqueContributionLocalId(params.serverId, event.name, usedLocalIds);
+    const localId = buildMcpEventContributionLocalId(params.serverId, event.name);
     const transports = mapDeliveryModesToObservationTransports(
       event.delivery,
       webhookContributionRef !== undefined,
@@ -148,7 +151,7 @@ export function projectMcpEventsToAutomationCatalog(
     const supportsHistoryGapReset =
       transports.includes('checkpointedPull') || supportsDurablePush;
     const inputSchema = parseOptionalJsonSchema(event.inputSchema);
-    const payloadSchema = parseOptionalJsonSchema(event.payloadSchema);
+    const payloadSchema = buildUntrustedEventSchema(parseOptionalJsonSchema(event.payloadSchema));
     const sourceConfigSchema = buildSourceConfigSchema(params.serverId, event.name, inputSchema);
     const description = event.description?.trim() ? event.description.trim() : null;
 
@@ -165,7 +168,7 @@ export function projectMcpEventsToAutomationCatalog(
         sourceCustody,
         title: `MCP event · ${serverLabel}: ${event.name}`,
         description,
-        ...(payloadSchema ? { payloadSchema } : {}),
+        payloadSchema,
         automation: {
           v: 1,
           eligible: true,
@@ -237,6 +240,10 @@ export async function discoverMcpAutomationEligibleEvents(
     signal?: AbortSignal;
   }>,
 ): Promise<AutomationEligibleEventCatalogEntryV1[]> {
+  return projectMcpEventsToAutomationCatalog({ ...params, events: await discoverMcpEventDefinitions(params) });
+}
+
+export async function discoverMcpEventDefinitions(params: Readonly<{ transport: McpEventsListTransport; signal?: AbortSignal }>): Promise<McpEventDefinitionV1[]> {
   const discovered: McpEventDefinitionV1[] = [];
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
@@ -255,8 +262,5 @@ export async function discoverMcpAutomationEligibleEvents(
     cursor = result.nextCursor;
   }
 
-  return projectMcpEventsToAutomationCatalog({
-    ...params,
-    events: discovered,
-  });
+  return discovered;
 }

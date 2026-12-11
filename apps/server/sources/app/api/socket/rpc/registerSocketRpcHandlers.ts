@@ -7,6 +7,8 @@ import { SocketRpcContinuationFrameV1Schema } from '@happier-dev/protocol/socket
 import { projectRpcFailureDiagnostic } from './rpcFailureDiagnostic';
 import { createProtectedRawSessionTargetGuard } from './protectedRawSessionTargetGuard';
 import { forwardManagedInstallationResponse } from './forwardManagedInstallationResponse';
+import { createManagedPluginWebhookDispatcher } from '../managedPluginWebhookDispatcher';
+import { renewManagedSep3415WebhooksOnMachineOnline } from '@/app/plugins/webhooks/sep3415WebhookIngress';
 import { createLiveApprovalOriginTargetGuard, isOrdinaryLiveApprovalOriginSocket, isPresentUserLiveApprovalOriginCaller } from './liveApprovalOrigin';
 import { isLiveCliApprovalOriginMethod } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -1068,6 +1070,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
 
             const availability = parseMachineScopedRpcMethod(method);
+            const managedPluginWebhook = machineScopedSocketMachineId !== null
+                && method === `${machineScopedSocketMachineId}:${MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1}`;
             const managedGuestActivity = machineScopedSocketMachineId !== null
                 && (method === `${machineScopedSocketMachineId}:${MANAGED_ACTIVITY_READ_RPC_METHOD}`
                     || method === `${machineScopedSocketMachineId}:${MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD}`);
@@ -1077,7 +1081,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const previousPresence = (availability && machineScopedSocketMachineId === null || managedGuestActivity) && !ownedMethods.has(method)
                 ? await readRegisteredRpcTargetPresence({ userId: params.userId, io: params.io, method })
                 : "present";
-            return { method, availability, machineScopedSocketMachineId, managedGuestActivity, previousPresence };
+            return { method, availability, machineScopedSocketMachineId, managedGuestActivity, managedPluginWebhook, previousPresence };
         } catch (error) {
             logRegistrationFailure(error);
             reject("Internal error", true);
@@ -1090,7 +1094,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         reportRegistered: (method: string) => void,
         reportError: (error: RegistrationRejection) => void,
     ) => {
-        const { method, availability, machineScopedSocketMachineId, managedGuestActivity } = admitted;
+        const { method, availability, machineScopedSocketMachineId, managedGuestActivity, managedPluginWebhook } = admitted;
         try {
             if (availability && machineScopedSocketMachineId === null && !params.ephemeralRunnerAdmission) {
                 await params.socket.join(buildMachineRpcAvailabilityRoom({ userId: params.userId, machineId: availability.machineId }));
@@ -1101,6 +1105,17 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
             recordRpcRegistration(method);
             reportRegistered(method);
+            if (managedPluginWebhook && becameAvailable && machineScopedSocketMachineId) {
+                const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
+                if (installationId) {
+                    await renewManagedSep3415WebhooksOnMachineOnline({
+                        target: { accountId: params.userId, machineId: machineScopedSocketMachineId, installationId },
+                        forward: createManagedPluginWebhookDispatcher({ io: params.io }),
+                    }).catch(() => {
+                        log({ module: 'plugin-webhooks', level: 'warn', code: 'mcp_webhook_renewal_failed' }, 'MCP webhook renewal on Machine reconnect remains incomplete');
+                    });
+                }
+            }
             if (managedGuestActivity && becameAvailable && machineScopedSocketMachineId) {
                 const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(readSocketData(params.socket));
                 if (installationId) await publishManagedGuestActivityAvailable({ accountId: params.userId,
@@ -1202,7 +1217,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
         // On Machine sockets the acknowledgement is projected synchronously
         // before post-registration side effects, just like a singleton receipt.
         const outcomes = current.map(candidate => {
-            const becameAvailable = candidate.previousPresence === "absent" && !ownedMethods.has(candidate.method);
+            const becameAvailable = (candidate.previousPresence === "absent" || candidate.managedPluginWebhook)
+                && !ownedMethods.has(candidate.method);
             ownedMethods.add(candidate.method);
             return { candidate, becameAvailable };
         });

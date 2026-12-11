@@ -88,10 +88,16 @@ export function applyMcpServerCatalogMutationV1(catalog: McpServerCatalogV1, raw
   if (change.kind === 'tools-snapshot') {
     const server = catalog.servers.find(entry => entry.id === change.serverId && !isMcpPluginItemIdV1(entry.id));
     if (!server && !admittedPluginItem(change.serverId)) throw new Error(`Server not found: ${change.serverId}`);
-    if (server) return McpServerCatalogV1Schema.parse({ ...catalog,
-      servers: catalog.servers.map(entry => entry.id === server.id ? { ...entry, toolsSnapshot: change.snapshot,
-        updatedAt: Math.max(entry.updatedAt, ctx?.nowMs ?? 0, entry.updatedAt + 1) } : entry),
-    });
+    if (server) {
+      const updatedAt = Math.max(server.updatedAt, ctx?.nowMs ?? 0, server.updatedAt + 1);
+      const { events, ...toolsSnapshot } = change.snapshot;
+      const witnessedEvents = events && server.origin?.kind === 'machine' && server.remote
+        && server.origin.machineId === change.snapshot.machineId ? { ...events, configUpdatedAt: updatedAt } : undefined;
+      return McpServerCatalogV1Schema.parse({ ...catalog,
+        servers: catalog.servers.map(entry => entry.id === server.id ? { ...entry, updatedAt,
+          toolsSnapshot: { ...toolsSnapshot, ...(witnessedEvents ? { events: witnessedEvents } : {}) } } : entry),
+      });
+    }
     return McpServerCatalogV1Schema.parse({ ...catalog, pluginServers: { ...catalog.pluginServers,
       [change.serverId]: { ...catalog.pluginServers?.[change.serverId], toolsSnapshot: change.snapshot },
     } });

@@ -1,3 +1,6 @@
+import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { declareMachineMcpEvents, readDeclaringMachineMcpEventSources } from '@/mcp/events/declaredMachineMcpEvents';
+import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
@@ -105,7 +108,7 @@ import type { PreparedPluginDevelopmentActivationGraph } from '@/plugins/authori
 import {
     BUNDLED_FIRST_PARTY_PLUGIN_METADATA,
 } from '../projection/registry/sources/generatedBundledPluginManifests';
-import { createResolvedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
+import { createMergedContributionRegistry, createResolvedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { resolveMergedContributionRegistry } from '../projection/registry/createResolvedContributionRegistry';
 import { projectManifestAgentAcpCatalogPreflight, projectManifestAgentContribution } from '../projection/registry/projectManifestAgentContribution';
 import { projectNativeAgentCliRuntimeDescriptor } from '../projection/registry/agentCliMetadata';
@@ -624,6 +627,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         automationEventWatcherTransport?: import('@/providers/broker/teamCredentialWatcherClient').TeamCredentialWatcherTransport;
         /** Optional SEP-3415 MCP Events collaborator overrides for the daemon's automation assembly. */
         mcpEvents?: Parameters<typeof assembleAutomationRuntime>[0]['mcpEvents'];
+        connectMcpEventServer?: import('@/mcp/events/connectMachineMcpEventServer').MachineMcpEventConnector;
         /** Canonical current Account resolver for dynamic target-Action form refs. */
         actionFormConnectedAccounts?: Pick<
             ConnectedAccountPurposeBindingOwner,
@@ -795,6 +799,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
             ...(params.servingPluginOccurrences?.keys() ?? []),
         ]);
     const packagedRuntimeRoot = resolveAuthoritativePackagedRuntimeCustody();
+    const mcpEventMachineId = params?.connectMcpEventServer && !params.accountExecution ? params.resolveCurrentMachineId?.() : null;
+    const mcpEventSources = mcpEventMachineId ? readDeclaringMachineMcpEventSources(getActiveAccountSettingsSnapshot(), mcpEventMachineId) : [];
+    const cliRoot = mcpEventSources.length > 0 ? packagedRuntimeRoot?.root ?? dirname(resolveCliRuntimeAssetPath('package.json')) : null;
+    const machineMcpEvents = cliRoot ? declareMachineMcpEvents({ sources: mcpEventSources, cliRoot, version: configuration.currentCliVersion }) : null;
+    if (machineMcpEvents) contributes = createMergedContributionRegistry(machineMcpEvents.contributes, contributes);
+
     const resolveBundledActivationSource = createRuntimeBundledActivationSourceResolver({
         activationTargets: params?.accountExecution ? [] : contributes.activationTargets.filter((target) => (
             scopedCandidatePluginIds === undefined || scopedCandidatePluginIds.has(target.pluginId)
@@ -829,7 +839,11 @@ export async function resolveExecutablePluginRuntimeRegistry(
     });
     const resolveCommittedActivationSource: typeof resolveInstalledActivationSource = accountActivationSources
         ? (target) => accountActivationSources.sourcesByPluginId.get(target.pluginId) ?? null
-        : resolveInstalledActivationSource;
+        : (target) => target.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && machineMcpEvents && cliRoot ? {
+            kind: 'prepared', module: machineMcpEvents.module,
+            sourceAuthority: { kind: 'bundled_first_party', resolvedRoot: cliRoot,
+                packagedRuntime: packagedRuntimeRoot?.packagedRuntime ?? { kind: 'source_declaration', packageName: '@happier-dev/cli' } },
+        } : resolveInstalledActivationSource(target);
     const activationTargets = accountActivationSources?.contributes.activationTargets ?? collectActivationTargets(contributes);
     const candidatePluginIds = scopedCandidatePluginIds ?? new Set([
             ...activationTargets.map((target) => target.pluginId),
@@ -3478,10 +3492,43 @@ export async function resolveExecutablePluginRuntimeRegistry(
         string,
         import('@/mcp/events/sep3415EventObserver').Sep3415ClientTransport
     >();
+    function registerMcpEventTransport(serverId: string, transport: import('@/mcp/events/sep3415EventObserver').Sep3415ClientTransport) {
+        registeredMcpEventTransports.set(serverId, transport);
+        return () => {
+            if (registeredMcpEventTransports.get(serverId) === transport) registeredMcpEventTransports.delete(serverId);
+        };
+    }
     const automationAssembly = assembleAutomationRuntime({
         credentials: sessionCredentials,
         ...(params?.resolveAuthenticatedAccountId ? { resolveAccountId: params.resolveAuthenticatedAccountId } : {}),
         ...(params?.automationEventWatcherTransport ? { watcherTransport: params.automationEventWatcherTransport } : {}),
+        ...(params?.connectMcpEventServer ? { mcpEventDemand: {
+            connectServer: params.connectMcpEventServer,
+            registerTransport: registerMcpEventTransport,
+            bindCheckpointStore() {
+                const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+                const occurrenceId = readCurrentPluginOccurrenceId(pluginId);
+                const signal = consumerAssembly.allRetirementSignal;
+                const storage = occurrenceId ? accountStorageHost.bind({ pluginId, occurrenceId, signal,
+                    isOccurrenceCurrent: () => isCurrentPluginOccurrence(pluginId, occurrenceId) }) : null;
+                const requireKv = () => {
+                    if (!storage) throw new Error('mcp_event_checkpoint_storage_unavailable');
+                    return storage.kv;
+                };
+                return {
+                    async loadCursor(subscriptionId) {
+                        const entry = await requireKv().get(`sep3415-cursor:${subscriptionId}`, { signal });
+                        return entry && 'value' in entry && typeof entry.value === 'string' ? entry.value : null;
+                    },
+                    async saveCursor(subscriptionId, cursor) {
+                        const kv = requireKv();
+                        const key = `sep3415-cursor:${subscriptionId}`;
+                        const entry = await kv.get(key, { signal });
+                        await kv.set(key, cursor, { expectedVersion: entry?.version ?? 'absent', signal });
+                    },
+                };
+            },
+        } } : {}),
         mcpEvents: {
             resolveTransport: (serverId) => (
                 registeredMcpEventTransports.get(serverId)
@@ -9010,14 +9057,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             }
         },
         uiResourceWatches,
-        registerMcpEventTransport(serverId, transport) {
-            registeredMcpEventTransports.set(serverId, transport);
-            return () => {
-                if (registeredMcpEventTransports.get(serverId) === transport) {
-                    registeredMcpEventTransports.delete(serverId);
-                }
-            };
-        },
+        registerMcpEventTransport,
         discoverMcpEventCatalog: automationAssembly.discoverMcpEventCatalog,
         readMcpEventCatalog: automationAssembly.readMcpEventCatalog,
         reconcileMcpEventSubscriptions: automationAssembly.reconcileMcpEventSubscriptions,
@@ -9176,6 +9216,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         configurationActivationStart ??= (async () => {
             if (daemonDeclarationPublication) await daemonDeclarationPublication.prepared.promise;
             if (!declaredEventSubscriptionsPublished || !consumerAssembly.isOccurrenceCurrent()) return;
+            if (machineMcpEvents) await automationAssembly.refreshSourceDefinitions([SEP3415_MCP_EVENTS_PLUGIN_ID_V1]);
             configurationActivationObserver = await observePluginConfigurationActivation({
                 // A plugin whose continuous work all belongs to Machine roles that are off is not
                 // activated by configuration; demand (Actions, notifications) still activates it.

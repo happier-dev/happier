@@ -1,3 +1,10 @@
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
+import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
+import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
+import { logger } from '@/ui/logger';
 import { SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS } from '@happier-dev/protocol/rpc';
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '@happier-dev/protocol/automations/automationEventV1';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -25,6 +32,7 @@ const unavailable = { kind: 'unavailable', code: 'target_unavailable' } as const
 export function registerManagedRepositoryHookFromHome(input: Readonly<{
     rpc: RpcHandlerRegistrar;
     readCredentials(): Promise<StoredCredentials | null>;
+    connectMcpEventServer?: MachineMcpEventConnector;
 }>) {
     input.rpc.registerHandler<ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1>(
         MANAGED_PLUGIN_WEBHOOK_DAEMON_RPC_METHOD_V1,
@@ -33,9 +41,6 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
             const { signal } = context;
             const { binding, storedDefinitionEnvelope } = request;
             if (binding.triggerKind !== 'pluginEvent') return unavailable;
-            const event = readManagedGithubRepositoryEventV1(binding.eventRef);
-            if (!event || (request.kind === 'subscribePullRequests' || request.kind === 'unsubscribePullRequests')
-                && event !== 'pull_request') return unavailable;
             try {
                 const credentials = await input.readCredentials();
                 if (!credentials) return unavailable;
@@ -51,6 +56,38 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                 if (opened.kind !== 'available') return unavailable;
                 const definition = createStoredReadSchema(AutomationEventTriggerDefinitionStoredPayloadV1Schema).safeParse(opened.definition);
                 if (!definition.success) return unavailable;
+                if (request.kind === 'subscribeSep3415') {
+                    const config = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(definition.data.sourceConfig);
+                    if (!config.success || config.data.delivery !== 'webhook'
+                        || binding.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
+                        || binding.eventRef.localId !== buildMcpEventContributionLocalId(config.data.serverId, config.data.eventName)
+                        || !input.connectMcpEventServer) return unavailable;
+                    const lease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
+                    try {
+                        const materialization = lease.registry.resolveCurrentPluginMaterializationRef(binding.eventRef.pluginId);
+                        if (materialization?.machineId !== context.authorization.machineId
+                            || materialization.materializationId !== request.materializationId) return unavailable;
+                        const connection = await input.connectMcpEventServer(config.data.serverId, signal);
+                        if (!connection) return unavailable;
+                        try {
+                            const subscription = await connection.transport.subscribeWebhook?.({
+                                name: config.data.eventName,
+                                ...(config.data.input ? { arguments: config.data.input } : {}),
+                                callbackUrl: request.publicUrl,
+                                signingSecret: request.signingSecret,
+                            }, signal);
+                            return subscription ? { kind: 'subscribedSep3415', subscription,
+                                requiresMachineOnlySecret: connection.requiresMachineOnlySecret } : unavailable;
+                        } finally {
+                            await connection.close().catch(() => logger.debug('MCP webhook connection cleanup failed'));
+                        }
+                    } finally {
+                        await lease.release().catch(() => logger.debug('MCP webhook execution cleanup failed'));
+                    }
+                }
+                const event = readManagedGithubRepositoryEventV1(binding.eventRef);
+                if (!event || (request.kind === 'subscribePullRequests' || request.kind === 'unsubscribePullRequests')
+                    && event !== 'pull_request') return unavailable;
                 const { readGithubManagedRepositoryHookSource } = await import('@happier-dev/plugins-scm-github/managed-repository-webhook');
                 signal.throwIfAborted();
                 const source = readGithubManagedRepositoryHookSource(definition.data.sourceInstanceId, definition.data.sourceConfig);
@@ -63,8 +100,18 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                 } finally {
                     await lease.release();
                 }
-            } catch {
+            } catch (error) {
                 // Errors from the writer may have seen verifier bytes. Only typed statuses return.
+                if (request.kind === 'subscribeSep3415') {
+                    if (isRemoteMcpRequestAuthFailure(error)) return { kind: 'unavailable', code: error.code };
+                    if (error instanceof RemoteMcpAuthenticationRequiredError || error instanceof UnauthorizedError
+                        || error instanceof StreamableHTTPError && error.code === 401) {
+                        return { kind: 'unavailable', code: 'mcp_sign_in_required' };
+                    }
+                    if (error instanceof StreamableHTTPError && error.code === 403) {
+                        return { kind: 'unavailable', code: 'mcp_webhook_subscription_forbidden' };
+                    }
+                }
                 return unavailable;
             }
         },

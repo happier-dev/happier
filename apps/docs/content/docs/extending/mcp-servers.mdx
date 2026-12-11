@@ -219,6 +219,29 @@ An MCP selection change in a running Session normally applies at the next settle
 
 Editing a definition changes later server materialization; it does not promise arbitrary hot swapping inside an already-running Agent.
 
+### Claude Code with a managed MCP allowlist
+
+In 0.3 development builds, Claude Code receives Happier's built-in tools and
+bridged managed servers through the Happier session holder. If your organization
+restricts MCP servers by command, ask your administrator to allow the exact path
+to the holder executable followed by `mcp-relay` as its sole argument. Happier
+supplies connection details separately for each session. Use the holder path in
+the environment where Claude Code runs and check the rule after updates that
+change this path. [Claude Code's MCP policy reference](https://code.claude.com/docs/en/managed-mcp#match-servers-by-url-command-or-name)
+
+### Remote servers in ACP sessions
+
+In development builds with direct MCP delivery, Happier can pass a managed HTTP
+or SSE endpoint directly to an ACP agent that advertises the matching transport.
+The endpoint URL must be credential-free and have no query parameters. Happier
+uses its local bridge for plugin servers, configured headers or environment,
+URL templates, OAuth, and sessions that require a tool allowlist. Agents without
+the matching capability also use the bridge.
+
+The CLI spawn preview reports `acpDelivery` as `direct_if_supported` or
+`bridge` for managed remote servers. The agent's live handshake determines
+delivery for that session.
+
 ## Ask an Agent or use the CLI
 
 The catalog, rules, sign-in and tool controls use the same [host Actions](/plugins/api/host-actions) across the app, CLI, Agent and MCP surfaces. Agent and CLI writes ask by default; configure those policies under **Settings → Actions**. Your own reversible control changes apply directly; deletion and sign-out confirm.
@@ -237,12 +260,12 @@ Use `happier mcp servers --help` and subcommand help for current arguments and t
 
 ## MCP Events and triggers (0.3 development)
 
-In **unreleased 0.3 development**, Happier includes protocol and Home ingress support for MCP 2026 event delivery:
+In **unreleased 0.3 development**, an MCP server configured on a Machine can provide events for Workflow triggers. Test the server on the Machine that declares its configuration to discover the events it supports, then choose the event when you set up the trigger.
 
-- **Dual protocol support**: Happier's MCP boundary negotiates both `2025-11-25` and `2026-07-28`, preserving legacy `resources/subscribe` watch flows alongside 2026 discovery and event schemas.
-- **Offline Home webhook ingress**: Home verifies Standard Webhooks signatures on configured MCP webhook endpoints and routes verified deliveries into canonical Automation admission with event-ID deduplication, even while your Machines are offline.
+- **Stream or poll** uses the declaring Machine and its configured credentials. Observation runs while an enabled trigger needs the event and the Machine is online.
+- **Webhook delivery** is available for Plain Accounts when the MCP server advertises it and Home has a public HTTPS address. Keep the declaring Machine online during setup. Home verifies signed deliveries and can start the Workflow after every Machine goes offline. Expiring subscriptions that use Machine credentials renew when that Machine reconnects.
 
-**Current development status:** Daemon-side MCP event catalog discovery, automatic `events/subscribe` registration, and finite-TTL subscription renewal are still being wired into the production daemon and Workflow authoring UI.
+Happier negotiates `2025-11-25` and `2026-07-28`, including legacy resource watches alongside 2026 discovery and events.
 
 ## Happier as an MCP server
 

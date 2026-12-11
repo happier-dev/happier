@@ -782,6 +782,7 @@ export class ApiMachineClient {
     private readonly connectedServicesProjectionRetry = createConnectedServicesProjectionRetryScheduler();
     private pendingChangesSyncDemand: AccountChangesSyncDemand | null = null;
     private projectionSchedulingClosed = false;
+    private connectMcpEventServer: NonNullable<MachineRpcHandlerDeps['mcpServers']>['connectEventServer'];
     private accountChangesObserverTransportGeneration: number | null = null;
     private accountChangesCheckpoint: AccountChangesCheckpoint | undefined;
     private updateListeners = new Set<(update: Update, managedWakeId?: string) => boolean | void>();
@@ -2488,6 +2489,7 @@ export class ApiMachineClient {
         });
         registerManagedRepositoryHookFromHome({
             rpc: this.rpcHandlerManager,
+            connectMcpEventServer: async (id, signal) => this.connectMcpEventServer?.(id, signal) ?? null,
             readCredentials: async () => {
                 if (configuration.activeServerId !== machineRuntimeServerId || this.projectionSchedulingClosed) return null;
                 const credentials = await readStoredCredentialsForServerId(machineRuntimeServerId);
@@ -2568,6 +2570,7 @@ export class ApiMachineClient {
         externalActionIngressOwner?: ExternalActionIngressOwner;
         sessionPendingResetStartInstalled?: boolean;
     }>): MachineRpcLifecycleRegistration {
+        this.connectMcpEventServer = deps?.mcpServers?.connectEventServer;
         const readMachineRuntimeServerHttpBaseUrl = this.readMachineRuntimeServerHttpBaseUrl;
         const executionRunRuntimeAccountId = readAccountIdFromToken(this.token) ?? undefined;
         const executionRunServerId = this.machineRuntimeServerId;
@@ -2760,7 +2763,7 @@ export class ApiMachineClient {
                     readMemberFolderOwner: path => this.readMemberFolderOwner(path),
                     prepareConnectedAccountProcessEnvironment: input => this.prepareConnectedAccountProcessEnvironment(input) },
                 resolveHostHomeServerIdentityId: async signal => (await resolveExternalActionOrigin(signal))?.serverIdentityId ?? null,
-                mcpServers: { ...deps?.mcpServers, readCredentials: readExecutionRunAccountCredentials,
+                mcpServers: { ...deps?.mcpServers, readCredentials: readExecutionRunAccountCredentials, readLocalMachineId: () => this.machine.id,
                     nativeOperationRuntime: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
                     get serverHttpBaseUrl() { return readMachineRuntimeServerHttpBaseUrl(); } },
                 filesystemEffectAdmission: this.filesystemEffectAdmission,

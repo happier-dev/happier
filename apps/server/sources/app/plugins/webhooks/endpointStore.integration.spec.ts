@@ -14,6 +14,7 @@ import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import {
     PluginWebhookEndpointStoreError,
     ensurePluginWebhookEndpointV1,
+    managedSep3415EndpointKey,
     readPluginWebhookEndpointV1,
     retargetPluginWebhookEndpointV1,
     revokePluginWebhookEndpointV1,
@@ -136,6 +137,15 @@ describe("plugin webhook endpoint lifecycle store", () => {
     async function seedAccount() {
         await db.account.create({ data: { id: ACCOUNT_ID, publicKey: null, encryptionMode: "plain" } });
     }
+
+    it("keeps the managed SEP-3415 route namespace under Automation Save", async () => {
+        await seedAccount();
+        await expect(ensurePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID, contribution: CONTRIBUTION, target: TARGET, publicBaseUrl: "https://happier.example",
+            input: ensureInput({ idempotencyKey: managedSep3415EndpointKey("trigger-issued-by-client", 0) }),
+        })).rejects.toMatchObject({ code: "endpoint_unavailable" });
+        expect(await db.pluginWebhookEndpoint.count()).toBe(0);
+    });
 
     async function readWebhookChange() {
         return await db.accountChange.findUniqueOrThrow({

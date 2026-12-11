@@ -51,6 +51,14 @@ describe('daemon Account catalog startup readiness', () => {
         await acpResponse;
         return { status: 200, data: { status: 'absent' } };
       }
+      if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: { status: 'present', revision: 1,
+        content: { t: 'plain', v: { v: 1, bindings: [], servers: [{ id: 'release-server', name: 'release-server', title: 'Release Server',
+          transport: 'http', origin: { kind: 'machine', machineId: 'local-control-machine', agentId: 'codex' },
+          remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,
+          toolsSnapshot: { checkedAt: 2, machineId: 'local-control-machine', tools: [],
+            events: { v: 1, configUpdatedAt: 2, descriptors: [{ name: 'release.ready', delivery: ['poll'] }] } },
+        }] } },
+      } };
       if (path === '/v1/account/entity-rows/notification-channels') return { status: 200, data: {
         status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, channels: [] } },
       } };
@@ -61,17 +69,24 @@ describe('daemon Account catalog startup readiness', () => {
       throw new Error(`Unexpected daemon catalog boundary: ${path}`);
     });
     let ready = false;
-    const warmup = warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal,
-      logger: { debug() {} } }).catalogsReady.then(() => { ready = true; });
+    const startup = warmDaemonAccountCatalogs({ credentials, signal: new AbortController().signal, logger: { debug() {} } });
+    const warmup = startup.catalogsReady.then(() => { ready = true; });
+    const mcpEventSources = startup.prepareMcpEventSources();
     try {
       await requested;
       expect(ready).toBe(false);
       expect(getActiveAccountSettingsSnapshot()).toBeNull();
       expect(reads.filter(path => path === '/v1/account/entity-rows/acp')).toHaveLength(0);
+      expect(reads).not.toContain('/v1/account/entity-rows/mcp');
       releaseSettings();
       await vi.waitFor(() => {
         expect(reads).toContain('/v1/account/entity-rows/acp');
         expect(getActiveAccountSettingsSnapshot()?.notificationChannelCatalog?.status).toBe('ready');
+      });
+      await mcpEventSources;
+      expect(reads.filter(path => path === '/v1/account/entity-rows/mcp')).toHaveLength(1);
+      expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toMatchObject({ status: 'ready', revision: 1,
+        catalog: { servers: [{ toolsSnapshot: { events: { descriptors: [{ name: 'release.ready' }] } } }] },
       });
       const currentnessReads = () => reads.filter(path => path === '/v1/account/encryption/currentness').length;
       const beforeAcpReply = currentnessReads();
