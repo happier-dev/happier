@@ -275,20 +275,22 @@ export const LocalModelsSettingsView = React.memo(function LocalModelsSettingsVi
                     />
                 </ItemGroup>
             ) : null}
-            <ItemGroup
-                title={t('localModels.installedTitle')}
-                description={groups.installed.length ? t('localModels.installedUsed', { size: formatSize(groups.installedBytes) }) : undefined}
-            >
-                {groups.installed.length ? groups.installed.map(renderRow) : (
-                    <Item
-                        testID="local-models-installed-empty"
-                        title={activeCatalog.state.loading ? t('common.loading') : t('localModels.installedEmptyTitle')}
-                        subtitle={activeCatalog.state.loading ? undefined : usingDevice ? t('localModels.deviceInstalledEmptyBody') : t('localModels.installedEmptyBody')}
-                        loading={activeCatalog.state.loading}
-                        showChevron={false}
-                    />
-                )}
-            </ItemGroup>
+            {groups.installed.length > 0 || groups.operable ? (
+                <ItemGroup
+                    title={t('localModels.installedTitle')}
+                    description={groups.installed.length ? t('localModels.installedUsed', { size: formatSize(groups.installedBytes) }) : undefined}
+                >
+                    {groups.installed.length ? groups.installed.map(renderRow) : (
+                        <Item
+                            testID="local-models-installed-empty"
+                            title={activeCatalog.state.loading ? t('common.loading') : t('localModels.installedEmptyTitle')}
+                            subtitle={activeCatalog.state.loading ? undefined : usingDevice ? t('localModels.deviceInstalledEmptyBody') : t('localModels.installedEmptyBody')}
+                            loading={activeCatalog.state.loading}
+                            showChevron={false}
+                        />
+                    )}
+                </ItemGroup>
+            ) : null}
             {groups.available.length ? (
                 <ItemGroup title={t('localModels.availableTitle')} description={t('localModels.availableFooter')}>
                     {groups.available.map(renderRow)}

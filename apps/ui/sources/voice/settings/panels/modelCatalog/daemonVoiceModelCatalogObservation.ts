@@ -33,7 +33,7 @@ const EMPTY_OBSERVATION: DaemonVoiceModelCatalogObservationState = {
     statuses: [], errorCode: null, loading: false, stale: true,
 };
 type CatalogClient = Pick<DaemonVoiceInferenceClient, 'getModelsStatus'>;
-type InstallProgressDemand = Readonly<{ client: CatalogClient }>;
+type InstallProgressDemand = Readonly<{ client: CatalogClient; includeIdlePacks: boolean }>;
 
 export function readDaemonVoiceModelCatalogErrorCode(error: unknown): Exclude<DaemonVoiceModelCatalogErrorCode, null> {
     return readDaemonVoiceInferenceClientErrorCode(error) ?? 'internal_error';
@@ -68,13 +68,14 @@ export function createDaemonVoiceModelCatalogObservation(target: Readonly<{
         progress = null;
     }
     function scheduleInstallProgress() {
-        const demand = progressDemands.values().next().value;
+        const demand = [...progressDemands].find(item => item.includeIdlePacks) ?? progressDemands.values().next().value;
         if (!demand || visibility?.visibilityState === 'hidden' || pending || snapshot.errorCode || !targetIsCurrent()) {
             clearInstallProgress();
             return;
         }
         const observed = snapshot.statuses
-            .filter(status => status.installState === 'installing' || [...activeInstalls].some(install => install.packId === status.packId))
+            .filter(status => demand.includeIdlePacks || status.installState === 'installing'
+                || [...activeInstalls].some(install => install.packId === status.packId))
             .map(({ packId, installState, progress }) => ({ packId, installState, progress }));
         if (observed.length === 0) {
             clearInstallProgress();

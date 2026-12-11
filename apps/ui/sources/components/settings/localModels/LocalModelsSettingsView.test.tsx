@@ -10,6 +10,7 @@ import {
 import {
     DaemonVoiceInferenceModelStatusSchema,
     DaemonVoiceInferenceModelsInstallResponseSchema,
+    DaemonVoiceInferenceModelsStatusRequestSchema,
     type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
 import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -37,8 +38,14 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
 
 const serverIdentityId = 'srv_local_models';
-const catalogReads = () => requests.filter(request => /\.models\.(list|status)$/.test(request.method));
+const catalogReads = () => requests.filter(request => /\.models\.(list|status)$/.test(request.method)
+    && !readStatusWait(request.params));
 const settle = () => flushHookEffects({ cycles: 20, turns: 5 });
+
+function readStatusWait(params: unknown) {
+    const parsed = DaemonVoiceInferenceModelsStatusRequestSchema.safeParse(params);
+    return parsed.success ? parsed.data.waitForInstallChange : undefined;
+}
 
 function status(packId: string, overrides: Partial<DaemonVoiceInferenceModelStatus> = {}) {
     const entry = getModelPackCatalogEntry(packId)!;
@@ -51,8 +58,7 @@ function status(packId: string, overrides: Partial<DaemonVoiceInferenceModelStat
 
 function reply(models: readonly DaemonVoiceInferenceModelStatus[], install?: Promise<unknown>) {
     respond = async (request, context) => {
-        if (request.method.endsWith('.models.status') && request.params && typeof request.params === 'object'
-            && 'waitForInstallChange' in request.params) {
+        if (request.method.endsWith('.models.status') && readStatusWait(request.params)) {
             return await new Promise((_resolve, reject) => {
                 context.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
             });
@@ -152,6 +158,39 @@ describe('LocalModelsSettingsView', () => {
         expect(catalogReads().map(request => request.method)).toEqual([
             'machine-b:daemon.inference.models.status', 'machine-b:daemon.inference.models.status',
         ]);
+    });
+
+    it('offers target recovery when a Machine is already offline on first open', async () => {
+        const { serverId } = await restore({ online: false });
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const tree = await mount();
+
+        expect(byTestId(tree, 'local-models-offline').length).toBeGreaterThan(0);
+        expect(byTestId(tree, 'local-models-choose-another').length).toBeGreaterThan(0);
+        expect(byTestId(tree, 'local-models-installed-empty')).toHaveLength(0);
+        expect(catalogReads()).toEqual([]);
+    });
+
+    it('updates an idle row when another client installs its pack', async () => {
+        const { serverId } = await restore();
+        await account.selectMachine(serverId, 'machine-b', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.localModels);
+        const packId = BIREFNET_LITE_MODEL_PACK_ID;
+        const installedByPeer = createDeferred<unknown>();
+        reply([status(packId)]);
+        const initialRead = respond;
+        respond = (request, context) => readStatusWait(request.params)?.some(observed =>
+            observed.packId === packId && observed.installState === 'not_installed')
+            ? installedByPeer.promise : initialRead(request, context);
+        const tree = await mount();
+        expect(byTestId(tree, `local-model-${packId}-download`).length).toBeGreaterThan(0);
+
+        await act(async () => {
+            installedByPeer.resolve({ ok: true, models: [status(packId, { installState: 'installed' })] });
+        });
+        await settle();
+        expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
+        expect(byTestId(tree, `local-model-${packId}-download`)).toEqual([]);
+        expect(catalogReads()).toHaveLength(1);
     });
 
     it('keeps an away Machine’s last-known rows, withdraws every operation and offers another Machine', async () => {

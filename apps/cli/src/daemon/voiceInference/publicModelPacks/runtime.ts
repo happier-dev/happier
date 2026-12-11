@@ -75,7 +75,7 @@ export type DaemonPublicVoiceModelPackEntry = Readonly<{
 
 export type DaemonPublicVoiceModelPackRuntime = Readonly<{
   ready(): Promise<void>;
-  list(keys?: readonly string[], scope?: 'voice'): Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
+  list(keys?: readonly string[], scope?: 'voice', mode?: 'detail' | 'inventory'): Promise<readonly DaemonPublicVoiceModelPackEntry[]>;
   resolve(key: string): Promise<DaemonPublicVoiceModelPackEntry | null>;
   install(input: Readonly<{
     key: string;
@@ -97,7 +97,7 @@ export type DaemonPublicVoiceModelPackRuntime = Readonly<{
   adopt(key: string, directory: string, options?: Readonly<{ metadata: InstalledVoiceModelPackMetadataV1; beforeEffect?: () => Promise<void> }>): Promise<DaemonPublicVoiceModelPackEntry>;
   /** Called by the worker only after a successful fresh model load. */
   recordLoaded(key: string): Promise<void>;
-  subscribeChanges(listener: () => void): () => void;
+  subscribeChanges(listener: (packId?: string) => void): () => void;
   /** Reload is the existing admission-currentness event for public packs. */
   subscribeInvalidations?: (listener: (changedPluginIds: readonly string[]) => void) => () => void;
 }>;
@@ -174,9 +174,9 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
   });
   const host = params.host ?? defaultHostCapabilities();
   const now = params.now ?? Date.now;
-  const changeListeners = new Set<() => void>();
-  const notifyChanged = () => {
-    for (const listener of changeListeners) listener();
+  const changeListeners = new Set<(packId?: string) => void>();
+  const notifyChanged = (packId?: string) => {
+    for (const listener of changeListeners) listener(packId);
   };
   let reconciliation: Promise<void> | null = null;
 
@@ -292,7 +292,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
     return reconciliation;
   }
 
-  async function project(keys?: readonly string[], scope?: 'voice'): Promise<readonly DaemonPublicVoiceModelPackEntry[]> {
+  async function project(keys?: readonly string[], scope?: 'voice', mode: 'detail' | 'inventory' = 'detail'): Promise<readonly DaemonPublicVoiceModelPackEntry[]> {
     const requestedKeys = keys === undefined ? null : new Set(keys);
     if (requestedKeys?.size === 0) return [];
     const durable = await state.read();
@@ -351,7 +351,6 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         pluginId: descriptor.identity.pluginId,
         localId: descriptor.identity.packId,
       });
-      // Read installed manifests only for the caller's requested packs.
       if (requestedKeys && !requestedKeys.has(key)) continue;
       entries.push((async () => Object.freeze({
         key,
@@ -360,7 +359,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         descriptor,
         installedMetadata,
         ...(installedMetadata?.lastUsedAt !== undefined ? { lastUsedAt: installedMetadata.lastUsedAt } : {}),
-        installedManifest: installedMetadata
+        installedManifest: installedMetadata && mode === 'detail'
           ? await readInstalledVoiceModelPackManifest({
               packsRootDir: params.paths.packsRootDir,
               packId: installedMetadata.directoryKey,
@@ -570,7 +569,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
       }
       const installed = await resolve(key);
       if (!installed) throw new Error('voice_model_pack_install_state_missing');
-      notifyChanged();
+      notifyChanged(key);
       return installed;
     },
     adopt: async (key, directory, options) => {
@@ -634,7 +633,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         try { await state.recordInstalled(metadata, recoveringMovedBytes ? { beforeEffect: options?.beforeEffect } : undefined); }
         catch (error) { if (!recoveringMovedBytes) await rename(destination, directory); throw error; }
       }
-      notifyChanged();
+      notifyChanged(key);
       const adopted = await resolve(key);
       if (!adopted) throw new Error('voice_model_pack_install_state_missing');
       return adopted;
@@ -670,7 +669,7 @@ export function createDaemonPublicVoiceModelPackRuntime(params: Readonly<{
         await removeInstalledVoiceModelPack({ packsRootDir: params.paths.packsRootDir, packId: entry.directoryKey });
         await state.removeInstalled(entry.identity);
       }
-      notifyChanged();
+      notifyChanged(entry.key);
     },
     subscribeInvalidations: (listener) => pluginReloadController.subscribe((result) => {
       if (result.changedPluginIds.length > 0) listener(result.changedPluginIds);

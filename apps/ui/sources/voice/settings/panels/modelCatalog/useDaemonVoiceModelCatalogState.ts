@@ -234,9 +234,9 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     React.useEffect(() => {
         if (!enabled) return;
         return followSignal(presentation, (presented) => {
-            if (presented) return observation.watchInstallProgress({ client });
+            if (presented) return observation.watchInstallProgress({ client, includeIdlePacks: mutationOwner === 'target' });
         });
-    }, [client, enabled, observation, presentation]);
+    }, [client, enabled, mutationOwner, observation, presentation]);
 
     const runAction = React.useCallback(async (
         packId: string,

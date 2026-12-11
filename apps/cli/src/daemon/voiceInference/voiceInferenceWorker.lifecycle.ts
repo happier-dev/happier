@@ -323,10 +323,10 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     return runtimeStateByPackId.get(packId) ?? 'cold';
   }
 
-  async function readPublicModelPackSnapshot(packIds?: readonly string[], scope?: 'voice'): Promise<PublicModelPackSnapshot> {
+  async function readPublicModelPackSnapshot(packIds?: readonly string[], scope?: 'voice', mode: 'detail' | 'inventory' = 'detail'): Promise<PublicModelPackSnapshot> {
     const publicKeys = packIds?.filter(packId => !getModelPackCatalogEntry(packId));
     if (!publicModelPacks || publicKeys?.length === 0) return new Map();
-    const entries = await publicModelPacks.list(publicKeys, scope);
+    const entries = await publicModelPacks.list(publicKeys, scope, mode);
     return new Map(entries.map((entry) => [entry.key, entry]));
   }
 
@@ -378,24 +378,30 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     packId: string,
     publicSnapshot: PublicModelPackSnapshot,
     snapshot?: ModelStatusSnapshot,
+    mode: 'detail' | 'inventory' = 'detail',
   ): Promise<DaemonVoiceInferenceModelStatus> {
     const publicEntry = publicSnapshot.get(packId) ?? null;
+    const catalogEntry = getModelPackCatalogEntry(packId);
     const installed = snapshot ? snapshot.installEntriesByPackId.get(packId) ?? null : await installBookkeeping.status(packId);
+    // Published inventory has a catalog identity. Compatibility and voice choices
+    // still require the installed manifest on an exact read or execution path.
+    const shallow = mode === 'inventory' && Boolean(catalogEntry || publicEntry?.descriptor);
     const statResult = publicEntry
       ? {
-          exists: Boolean(publicEntry.installedMetadata && publicEntry.installedManifest),
+          exists: Boolean(publicEntry.installedMetadata && (shallow
+            ? (await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId: publicEntry.directoryKey })).exists
+            : publicEntry.installedManifest)),
           updatedAtMs: publicEntry.installedMetadata?.verifiedAtMs ?? null,
         }
       : snapshot?.statByPackId.get(packId) ?? await statInstalledVoiceModelPack({ packsRootDir: paths.packsRootDir, packId });
     const manifest = publicEntry ? publicEntry.installedManifest
-      : statResult.exists ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId }) : null;
+      : statResult.exists && !shallow ? await readInstalledVoiceModelPackManifest({ packsRootDir: paths.packsRootDir, packId }) : null;
     const identity = await resolveModelIdentity(packId, manifest, publicSnapshot, installed);
     // Interrupted-install reconciliation is the canonical integrity decision.
     // A retained pack.json is only a shallow recovery/discard locator and must
     // not overrule the verifier's durable error result after restart.
     const reconciledArtifactRejected = isRejectedInterruptedInstall(installed);
     const installedArtifactExists = statResult.exists && !reconciledArtifactRejected;
-    const catalogEntry = getModelPackCatalogEntry(packId);
     const declaredVoices = publicEntry?.descriptor?.contribution?.manifest.voices
       ?? manifest?.voices
       ?? [];
@@ -411,7 +417,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         : false;
     if (reconciledArtifactRejected) {
       runtimeSupported = false;
-    } else if (!publicEntry && runtimeSupported && enforceCatalogRuntimeManifest && installedArtifactExists) {
+    } else if (!shallow && !publicEntry && runtimeSupported && enforceCatalogRuntimeManifest && installedArtifactExists) {
       if (!manifest) {
         runtimeSupported = false;
       } else {
@@ -428,7 +434,8 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       kind: identity.kind,
       task: publicEntry?.descriptor?.contribution?.task ?? manifest?.task ?? catalogEntry?.task,
       model: identity.model,
-      version: installed?.version ?? manifest?.version ?? publicEntry?.descriptor?.contribution?.manifest.version ?? null,
+      version: installed?.version ?? manifest?.version ?? publicEntry?.installedMetadata?.packVersion
+        ?? publicEntry?.descriptor?.contribution?.manifest.version ?? null,
       executionSupport: ['daemon'],
       runtimeFamily: publicEntry?.runtimeDescriptor?.family ?? catalogEntry?.runtimeFamily ?? null,
       runtimeSupported,
@@ -693,9 +700,10 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
     }
   }
 
-  async function getModelsStatus(packIds?: readonly string[] | null) {
+  async function getModelsStatus(packIds?: readonly string[] | null, projection?: 'inventory') {
     const requestedPackIds = packIds && packIds.length > 0 ? [...new Set(packIds)] : undefined;
-    const publicSnapshot = await readPublicModelPackSnapshot(requestedPackIds);
+    const mode = projection ?? (requestedPackIds ? 'detail' : 'inventory');
+    const publicSnapshot = await readPublicModelPackSnapshot(requestedPackIds, undefined, mode);
     const snapshot = requestedPackIds ? undefined : await listKnownPackIds(publicSnapshot);
     // An unscoped read is the Local models screen's one batched observation:
     // every published catalog pack answers, installed or not, beside discovered packs.
@@ -703,7 +711,7 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
       ...snapshot!.packIds,
       ...listModelPackCatalogEntries().filter(isPublishedModelPackCatalogEntry).map(entry => entry.packId),
     ])];
-    return await Promise.all(targetPackIds.map(async (packId) => await buildModelStatus(packId, publicSnapshot, snapshot)));
+    return await Promise.all(targetPackIds.map(packId => buildModelStatus(packId, publicSnapshot, snapshot, mode)));
   }
 
   // One lease on the singleton Vision slot per admitted pack. Callers queued
@@ -845,27 +853,38 @@ export function createVoiceInferenceWorkerLifecycle(params?: VoiceInferenceWorke
         : stopScopedController.signal;
       const byPackId = new Map(observed.map(model => [model.packId, model]));
       const cancelled = () => createVoiceInferenceError('cancelled', 'voice_inference_cancelled');
+      // Bridge changes between the initial inventory response and this wait.
+      // Subsequent checks project only the packs named by the lifecycle owner.
+      const dirty = new Set(byPackId.keys());
       let changed = Promise.withResolvers<void>();
       const onAbort = () => changed.resolve();
-      const unobserve = installBookkeeping.subscribeToModelChanges(modelId => {
-        if (byPackId.has(modelId)) changed.resolve();
-      });
+      const onChange = (packId?: string) => {
+        if (!packId || !byPackId.has(packId)) return;
+        dirty.add(packId);
+        changed.resolve();
+      };
+      const unobserve = installBookkeeping.subscribeToModelChanges(onChange);
+      const unobservePublic = publicModelPacks?.subscribeChanges(onChange);
       signal.addEventListener('abort', onAbort, { once: true });
       try {
         while (!signal.aborted) {
+          const packIds = [...dirty];
+          dirty.clear();
           changed = Promise.withResolvers<void>();
-          const models = await getModelsStatus([...byPackId.keys()]);
+          const models = await getModelsStatus(packIds, 'inventory');
           if (signal.aborted) break;
-          if (models.some(model => {
+          const updates = models.filter(model => {
             const previous = byPackId.get(model.packId);
             return previous && hasDaemonVoiceInferenceInstallChanged(previous, model);
-          })) return models;
+          });
+          if (updates.length > 0) return updates;
           await changed.promise;
         }
         throw cancelled();
       } finally {
         signal.removeEventListener('abort', onAbort);
         unobserve();
+        unobservePublic?.();
       }
     },
     resolveInstalledPack: async (packId) => {

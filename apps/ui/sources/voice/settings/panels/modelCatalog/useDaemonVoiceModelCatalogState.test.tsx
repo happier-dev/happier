@@ -7,6 +7,7 @@ import {
     DaemonVoiceInferenceModelStatusSchema, DaemonVoiceInferenceModelsListResponseSchema,
     DaemonVoiceInferenceModelsStatusResponseSchema, DaemonVoiceInferenceModelsInstallResponseSchema,
     DaemonVoiceInferenceModelsRemoveResponseSchema, DaemonVoiceInferenceModelsInstallRequestSchema,
+    DaemonVoiceInferenceModelsStatusRequestSchema,
     DaemonVoiceInferenceModelLicenseAcceptResponseSchema,
     DaemonVoiceInferenceModelLicenseAcceptRequestSchema, type DaemonVoiceInferenceModelStatus,
 } from '@happier-dev/protocol/daemon/voiceInference';
@@ -191,8 +192,16 @@ describe('useDaemonVoiceModelCatalogState', () => {
     it('installs and removes on the shown Machine without moving the Voice execution Machine', async () => {
         const installedPack = listModelPackCatalogEntries('stt_sherpa')[1]!.packId;
         catalogReply([status(STT_PACK), status(installedPack, { installState: 'installed' })]);
+        const reply = respond;
+        respond = (request, context) => {
+            const params = DaemonVoiceInferenceModelsStatusRequestSchema.safeParse(request.params);
+            if (request.method.endsWith('.models.status') && params.success && params.data.waitForInstallChange?.length) {
+                return new Promise((_, reject) => context.signal.addEventListener('abort', () => reject(context.signal.reason), { once: true }));
+            }
+            return reply(request, context);
+        };
         const tree = await mount({ refreshKey: 'machine-b', mutationOwner: 'target' });
-        expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
+        expect(listingRequests().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
         await act(async () => { await state(tree).install(STT_PACK); });
         await settle();
         const { action } = await start(tree, 'remove', installedPack);

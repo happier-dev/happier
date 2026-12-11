@@ -17,6 +17,7 @@ import { resolveVoiceInferencePaths } from '@/daemon/voiceInference/voiceInferen
 import type { VoiceInferenceRuntime } from '@/daemon/voiceInference/voiceInferenceRuntimeTypes';
 
 import { registerMachineVoiceInferenceRpcHandlers } from './rpcHandlers.voiceInference';
+import { registerMachineInferenceModelRpcHandlers } from './rpcHandlers.inferenceModels';
 
 import { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandler as Handler } from '../rpc/types';
@@ -119,7 +120,7 @@ describe('registerMachineVoiceInferenceRpcHandlers transfer lifecycle', () => {
     const packId = 'kokoro-82m-v1.0-onnx-q8-wasm';
     const worker = await createWorker();
     const manager = createRpcHandlerManager();
-    registrations.push(registerMachineVoiceInferenceRpcHandlers({ rpcHandlerManager: manager, voiceInferenceWorker: worker }));
+    registerMachineInferenceModelRpcHandlers({ rpcHandlerManager: manager, worker });
     const method = RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS;
     const [initial] = await worker.getModelsStatus([packId]);
     if (!initial) throw new Error('Missing installed test fixture');

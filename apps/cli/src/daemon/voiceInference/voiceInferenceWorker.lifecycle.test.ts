@@ -995,6 +995,12 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       await mkdir(packDir, { recursive: true });
       await writeFile(manifestPath, JSON.stringify(manifest), 'utf8');
       vi.mocked(readFile).mockClear();
+      await expect(lifecycle.getModelsStatus(null)).resolves.toEqual(expect.arrayContaining([
+        expect.objectContaining({ packId: manifest.packId, installState: 'installed' }),
+      ]));
+      expect.soft(fileReads()).toBe(0);
+
+      vi.mocked(readFile).mockClear();
       vi.mocked(stat).mockClear();
       await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toMatchObject([
         { packId: manifest.packId, installState: 'installed' },
