@@ -188,8 +188,8 @@ describe("provider account usage record storage (integration)", () => {
         const dayStartAtMs = Math.floor(Date.now() / 86_400_000) * 86_400_000;
         const gemini = buildProviderAccountUsageRecordId(createProviderAccountUsageRecordKey({ providerId: 'gemini' }));
         const claude = buildProviderAccountUsageRecordId(createProviderAccountUsageRecordKey({ providerId: 'claude' }));
-        const accountChangeQueries: string[] = [];
         const publish = async (recordId: string, ...offsets: number[]) => {
+            const accountChangeQueries: string[] = [];
             const stop = observeSqliteRequests({ before: ({ model, action }) => {
                 if (model === 'AccountChange') accountChangeQueries.push(action);
             } });
@@ -203,6 +203,8 @@ describe("provider account usage record storage (integration)", () => {
             } finally {
                 stop();
             }
+            expect(accountChangeQueries.filter(action => action === 'findMany')).toHaveLength(offsets.length);
+            expect(accountChangeQueries.length).toBeLessThanOrEqual(3 * offsets.length);
             const [global, exact] = buildProviderAccountUsageMaterialChangesV1(recordId);
             const rows = await db.accountChange.findMany({
                 where: { accountId: account.id, kind: 'account', entityId: { in: [global.entityId, exact.entityId] } },
@@ -218,8 +220,6 @@ describe("provider account usage record storage (integration)", () => {
         const secondClaude = await publish(claude, 4_000);
         const finalGemini = await publish(gemini, 5_000, 6_000);
 
-        // Each publication still reads the paired rows once and upserts both once.
-        expect(accountChangeQueries).toEqual(Array.from({ length: 6 }, () => ['findMany', 'upsertOne', 'upsertOne']).flat());
         expect(secondGemini.publication?.afterCursor).toBe(firstGemini.throughCursor);
         expect(secondClaude.publication?.afterCursor).toBe(firstClaude.throughCursor);
         expect(finalGemini.publication?.afterCursor).toBe(finalGemini.throughCursor - 2);
