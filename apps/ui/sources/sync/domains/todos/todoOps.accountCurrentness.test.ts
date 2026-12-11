@@ -4,6 +4,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest, setSocketInitialCurrentnessBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { decodeBase64StoredJsonContentEnvelope, encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -119,17 +120,26 @@ describe('Todo reads through Account currentness', () => {
         expect(todoReads).toBe(beforeRetiredKv);
     });
 
-    it('reorders from the plugin Tasks surface without the legacy Zen todo list having loaded', async () => {
+    it('reorders from the plugin Tasks surface without the legacy Zen todo list, writing the full authoritative order', async () => {
         const serverUrl = 'https://todo-plugin-surface.example.test';
         const accountId = 'todo-plugin-surface-account';
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
         const currentness = createPlainAccountEncryptionCurrentnessFixture();
         setSocketInitialCurrentnessBoundary((url, token) =>
             new URL(url).origin === serverUrl && token === credentials.token ? currentness : undefined);
+        const plain = (v: unknown) => encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: v as never });
+        const todo = (id: string, done: boolean) => ({ id, title: id, done, createdAt: 1, updatedAt: 1 });
+        // The Account KV holds more tasks than any local store could: the Zen list is never loaded here.
+        const rows = new Map<string, { key: string; version: number; value: string }>([
+            ...['a', 'b', 'c', 'd'].map(id => [`todo.${id}`, { key: `todo.${id}`, version: 1, value: plain(todo(id, false)) }] as const),
+            ['todo.done', { key: 'todo.done', version: 1, value: plain(todo('done', true)) }],
+            ['todo.index', { key: 'todo.index', version: 7, value: plain({ undoneOrder: ['a', 'b', 'c', 'd'], completedOrder: ['done'] }) }],
+        ]);
+        const writes: Array<{ key: string; version: number; value: string | null }> = [];
         connection = await restoreServerAccountForTest({
             serverUrl, accountId, credentials,
             configureSocket: configureConnectedServerSocketBoundary,
-            request: async input => {
+            request: async (input, init) => {
                 const path = new URL(String(input)).pathname;
                 if (path === '/v1/tasks' || path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
@@ -142,8 +152,21 @@ describe('Todo reads through Account currentness', () => {
                 });
                 if (path === '/v1/machines' || path === '/v1/artifacts') return Response.json([]);
                 if (path === '/v1/friends') return Response.json({ friends: [] });
-                if (path === '/v1/kv') return Response.json({ items: [] });
-                if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (path === '/v1/kv') {
+                    if (init?.method !== 'POST') return Response.json({ items: [] });
+                    const { mutations } = JSON.parse(String(init.body)) as { mutations: typeof writes };
+                    writes.push(...mutations);
+                    const results = mutations.map(row => {
+                        const version = row.version + 1;
+                        rows.set(row.key, { key: row.key, version, value: row.value! });
+                        return { key: row.key, version };
+                    });
+                    return Response.json({ success: true, results });
+                }
+                if (path === '/v1/kv/bulk') {
+                    const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+                    return Response.json({ values: keys.flatMap(key => rows.has(key) ? [rows.get(key)] : []) });
+                }
                 if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
                 if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
                 return null;
@@ -154,8 +177,15 @@ describe('Todo reads through Account currentness', () => {
         expect(storage.getState().todosLoaded).toBe(false);
         const { executeListReorderAction } = await import('@/sync/ops/actions/listReorderAction');
         await expect(executeListReorderAction({ actionId: 'tasks.internal.reorder',
-            input: { scope: { serverId: connection.serverId, accountId }, sourceId: 'deleted', position: { anchorId: null, placement: 'before' } } }))
-            .resolves.toMatchObject({ status: 'refused', reason: 'todo_reorder_stale' });
+            input: { scope: { serverId: connection.serverId, accountId }, sourceId: 'd', position: { anchorId: 'a', placement: 'before' } } }))
+            .resolves.toEqual({ status: 'applied' });
+        // One CAS write on the authoritative index, built from the KV read: every task survives.
+        expect(writes).toHaveLength(1);
+        expect(writes[0]).toMatchObject({ key: 'todo.index', version: 7 });
+        const envelope = decodeBase64StoredJsonContentEnvelope(writes[0]!.value!);
+        expect(envelope).toEqual({ t: 'plain', v: { undoneOrder: ['d', 'a', 'b', 'c'], completedOrder: ['done'] } });
+        // The unloaded Zen store was neither the source of the order nor populated by the write.
+        expect(storage.getState().todosLoaded).toBe(false);
     });
 
     it('refuses Todo reads and preserves prior state when an old Home lacks Account currentness', async () => {
