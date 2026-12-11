@@ -182,6 +182,18 @@ const definitions = {
   }],
 };
 
+function howYouWorkFixtureBudgets(retained) {
+  // Cold Work discovery identifies which encrypted Sessions still need transcripts.
+  const unconverted = Object.fromEntries(Object.entries(retained).map(([fixture, budget]) => [
+    `${fixture}-unconverted`,
+    {
+      ...budget,
+      routes: { ...budget.routes, 'POST /v2/usage/session-evidence': 2 },
+    },
+  ]));
+  return { ...retained, ...unconverted };
+}
+
 // Cut 91 (466a68ba197). Each budget is the maximum across two quiet captures
 // of the named fixture. Route keys are the measured allowlist.
 const measuredBudgets = {
@@ -1589,7 +1601,7 @@ const measuredBudgets = {
       },
     },
   },
-  usageHowYouWork: {
+  usageHowYouWork: howYouWorkFixtureBudgets({
     small: {
       routes: {
         "GET /settings/usage": 1,
@@ -1784,7 +1796,7 @@ const measuredBudgets = {
         "GET /assets/___inputs/artifacts/triage/:id/react-native/triage-entity-drag-drop-native/entry.cjs.b083acaeac44e1ee522ac8e0d71493ea.bundle": { encoded: 0, decoded: 173152 },
       },
     },
-  },
+  }),
   usagePlans: {
     small: {
       routes: {

@@ -4,6 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
+import { registeredBudgets } from './journeys/registry.mjs';
 import { budgetsFromRuns, censusRouteKey, checkCensusBudgets, summarizeCensusFlow } from './request-census.mjs';
 
 const frame = (type, extra = '') => ({ direction: 'received', opcode: 1, payload: `42["update",{"body":{"t":"${type}"${extra}}}]` });
@@ -58,6 +59,26 @@ test('any count above its budget fails, including a route the budget never saw',
   assert.equal(lower.ok, true);
   assert.equal(lower.decreases.length, 2);
   assert.deepEqual(checkCensusBudgets({ flows: {} }, budgets).notRun, ['turn']);
+});
+
+test('How you work budgets one evidence POST for retained records and two for unconverted Sessions', () => {
+  const journey = 'usageHowYouWork';
+  const route = 'POST /v2/usage/session-evidence';
+  const run = count => ({ flows: { [journey]: {
+    status: 'ok', ...summarizeCensusFlow({ requests: Array.from({ length: count }, () => ({
+      method: 'POST', url: '/v2/usage/session-evidence', encodedBytes: 10, decodedBytes: 20,
+    })) }),
+  } } });
+  for (const fixture of ['small', 'large']) {
+    const retained = registeredBudgets(fixture, [journey]);
+    const unconverted = registeredBudgets(`${fixture}-unconverted`, [journey]);
+    const exceedsEvidenceBudget = (count, budgets) => checkCensusBudgets(run(count), budgets).failures
+      .filter(failure => failure.metric === `routes:${route}`);
+    assert.deepEqual(exceedsEvidenceBudget(1, retained), []);
+    assert.deepEqual(exceedsEvidenceBudget(2, retained), [{ flow: journey, metric: `routes:${route}`, budget: 1, observed: 2 }]);
+    assert.deepEqual(exceedsEvidenceBudget(2, unconverted), []);
+    assert.deepEqual(exceedsEvidenceBudget(3, unconverted), [{ flow: journey, metric: `routes:${route}`, budget: 2, observed: 3 }]);
+  }
 });
 
 test('the five-minute idle budget allows transport but catches new application HTTP and RPC', () => {
