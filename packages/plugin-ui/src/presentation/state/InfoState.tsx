@@ -551,6 +551,13 @@ export type HappierInfoTileProps = Readonly<{
   paddingVertical?: number;
   /** The container's size step; sets the readable measure. */
   size?: HappierStateSize;
+  /** An unsized state's type: a page state's hero headline and intro (`HAPPIER_EMPTY_STATE_FRAME.pageType`). */
+  type?: HappierInfoTileType;
+}>;
+
+export type HappierInfoTileType = Readonly<{
+  title: Readonly<{ fontSize: number; lineHeight: number; letterSpacing: number }>;
+  body: Readonly<{ fontSize: number; lineHeight: number; letterSpacing: number }>;
 }>;
 
 export type HappierInfoStateProps = Readonly<{
@@ -606,6 +613,7 @@ export function HappierInfoTile({
   paddingHorizontal,
   paddingVertical,
   size,
+  type,
 }: HappierInfoTileProps) {
   const measure = size ? HAPPIER_STATE_SIZE_METRICS[size].measurePx : INFO_STATE_MEASURE;
   const framed = useContext(InfoStateFramesTile);
@@ -626,13 +634,13 @@ export function HappierInfoTile({
           variant: quietTitle ? 'body' : 'heading',
           tone: tone ?? (quietTitle ? 'secondary' : 'neutral'),
           gap: size ? HAPPIER_STATE_SIZE_METRICS[size].bodyGapPx : INFO_STATE_TITLE_GAP,
-          type: size ? HAPPIER_STATE_SIZE_METRICS[size][quietTitle ? 'body' : 'title'] : undefined,
+          type: size ? HAPPIER_STATE_SIZE_METRICS[size][quietTitle ? 'body' : 'title'] : type?.[quietTitle ? 'body' : 'title'],
         })}
         {renderSlot(description, {
           variant: 'meta',
           tone: 'secondary',
           gap: 0,
-          type: size ? HAPPIER_STATE_SIZE_METRICS[size].body : undefined,
+          type: size ? HAPPIER_STATE_SIZE_METRICS[size].body : type?.body,
         })}
       </View>
     </View>
@@ -717,6 +725,16 @@ export const HAPPIER_EMPTY_STATE_FRAME = Object.freeze({
     paddingBottom: 30,
   }),
   pageTilePaddingVertical: 0,
+  /**
+   * A page state's headline and intro: the page's hero in the title role over one body line (lab E1, Design
+   * Home first run), never a section heading's weight. Core and plugin page states read this one step.
+   */
+  pageType: Object.freeze({
+    title: Object.freeze({ fontSize: HAPPIER_TYPE_SCALE.title.fontSize, lineHeight: HAPPIER_TYPE_SCALE.title.lineHeight,
+      letterSpacing: HAPPIER_TYPE_SCALE.title.letterSpacing }),
+    body: Object.freeze({ fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: HAPPIER_TYPE_SCALE.body.lineHeight,
+      letterSpacing: HAPPIER_TYPE_SCALE.body.letterSpacing }),
+  }),
   /**
    * Only an invitation to add (`variant="add"`: "No pools yet" → New pool) draws the dashed hairline:
    * dashed means "add something here". "All caught up", informational and offline states do not.

@@ -70,6 +70,20 @@ describe('EmptyState', () => {
         expect(heading(centered)).toEqual([undefined, undefined]);
     });
 
+    it('heads a page state with the page hero headline, the same step the plugin page state takes', async () => {
+        const typeOf = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
+            const style = [screen.findHostByTestId(id)!.props.style].flat(Infinity).reduce((all, part) => ({ ...all, ...part }), {});
+            return [style.fontSize, style.lineHeight];
+        };
+        const page = await renderScreen(<ListPresentationProvider value="page">
+            <EmptyState layout="page" title="Design anything" subtitle="Start from a starter" titleTestID="t" subtitleTestID="s" />
+        </ListPresentationProvider>);
+        expect(typeOf(page, 't')).toEqual([22, 28]);
+        expect(typeOf(page, 's')).toEqual([13, 18]);
+        const centered = await renderScreen(<EmptyState title="Nothing here" titleTestID="t" />);
+        expect(typeOf(centered, 't')[0]).not.toBe(22);
+    });
+
     it('renders the action when provided', async () => {
         const screen = await renderScreen(
             <EmptyState

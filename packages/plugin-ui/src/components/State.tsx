@@ -344,6 +344,7 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
         description={description}
         paddingVertical={page ? HAPPIER_EMPTY_STATE_FRAME.pageTilePaddingVertical : undefined}
         size={size}
+        type={page ? HAPPIER_EMPTY_STATE_FRAME.pageType : undefined}
       />
     </HappierInfoState>
   );

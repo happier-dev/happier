@@ -20,6 +20,8 @@ type CenteredInfoTileProps = Readonly<{
     paddingVertical?: number;
     /** The container's size step (pane, details, page, phone): measure, glyph gap and type. */
     size?: HappierStateSize;
+    /** An unsized state's type: a page state's hero headline and intro (`HAPPIER_EMPTY_STATE_FRAME.pageType`). */
+    type?: React.ComponentProps<typeof HappierInfoTile>['type'];
     /** A wait's words: one quiet body line, the shared tile's `quietTitle`. */
     quietTitle?: boolean;
     /** The title is a heading at this level: 1 when the state is the whole page, 2 under a page's own header. */
@@ -38,6 +40,8 @@ type CenteredInfoTileProps = Readonly<{
 export const CenteredInfoTile = React.memo((props: CenteredInfoTileProps) => {
     const { theme } = useUnistyles();
     const metrics = props.size ? HAPPIER_STATE_SIZE_METRICS[props.size] : null;
+    // A sized state takes its size step's type; an unsized page state its hero type; else core's defaults.
+    const type = metrics ?? props.type ?? null;
 
     return (
         <HappierInfoTile
@@ -52,8 +56,9 @@ export const CenteredInfoTile = React.memo((props: CenteredInfoTileProps) => {
                     accessibilityRole={props.headingLevel ? 'header' : undefined}
                     aria-level={props.headingLevel}
                     style={{
-                        fontSize: props.quietTitle ? metrics?.body.fontSize ?? 14 : metrics?.title.fontSize ?? 18,
-                        ...(props.quietTitle ? { lineHeight: metrics?.body.lineHeight ?? 20 } : metrics ? { lineHeight: metrics.title.lineHeight } : null),
+                        fontSize: props.quietTitle ? type?.body.fontSize ?? 14 : type?.title.fontSize ?? 18,
+                        ...(props.quietTitle ? { lineHeight: type?.body.lineHeight ?? 20 } : type ? { lineHeight: type.title.lineHeight } : null),
+                        ...(props.type && !metrics ? { letterSpacing: props.type[props.quietTitle ? 'body' : 'title'].letterSpacing } : null),
                         ...Typography.default(props.quietTitle ? undefined : 'semiBold'),
                         color: props.quietTitle ? theme.colors.text.secondary : theme.colors.text.primary,
                         textAlign: 'center',
@@ -68,11 +73,12 @@ export const CenteredInfoTile = React.memo((props: CenteredInfoTileProps) => {
                 <Text
                     testID={props.descriptionTestID}
                     style={{
-                        fontSize: metrics?.body.fontSize ?? 14,
+                        fontSize: type?.body.fontSize ?? 14,
                         ...Typography.default(),
                         color: theme.colors.text.secondary,
                         textAlign: 'center',
-                        lineHeight: metrics?.body.lineHeight ?? 20,
+                        lineHeight: type?.body.lineHeight ?? 20,
+                        ...(props.type && !metrics ? { letterSpacing: props.type.body.letterSpacing } : null),
                         ...HAPPIER_BALANCED_TEXT_WRAP,
                     }}
                 >

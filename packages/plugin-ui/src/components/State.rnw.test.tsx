@@ -612,6 +612,16 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
     mount.unmount();
   });
 
+  it('heads a page empty state with the page hero headline, not a section heading', () => {
+    const mount = mountSurface(<EmptyState layout="page" title="Design anything" description="Start from a starter or a blank page." />);
+    const typeOf = (words: string) => [...mount.container.querySelectorAll<HTMLElement>('*')]
+      .filter(node => node.textContent === words && node.children.length === 0)
+      .map(node => `${node.style.fontSize}/${node.style.lineHeight}`);
+    expect(typeOf('Design anything')).toEqual(['22px/28px']);
+    expect(typeOf('Start from a starter or a blank page.')).toEqual(['13px/18px']);
+    mount.unmount();
+  });
+
   it('sizes an unsized state by the host container, and an explicit size still wins', () => {
     const inPane = mountInHost(<EmptyState title="No conversations" />, { stateSize: 'pane' });
     expect(measureOf(inPane, 'No conversations')).toBe('272px');

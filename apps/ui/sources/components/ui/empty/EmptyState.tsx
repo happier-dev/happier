@@ -327,6 +327,8 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
                 headingLevel={page ? (inPageColumn && !props.namesPage) || inSection ? 2 : 1 : undefined}
                 paddingHorizontal={props.paddingHorizontal}
                 paddingVertical={page ? HAPPIER_EMPTY_STATE_FRAME.pageTilePaddingVertical : undefined}
+                // The page's hero headline; a state inside a section's sheet stays at the section's scale.
+                type={page && !inSection ? HAPPIER_EMPTY_STATE_FRAME.pageType : undefined}
             />
         </HappierInfoState>
     );
