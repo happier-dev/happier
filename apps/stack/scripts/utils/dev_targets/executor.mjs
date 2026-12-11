@@ -42,6 +42,10 @@ async function defaultStopProcess(child, signal) {
   return await killProcessTree(child, signal, { graceMs: 2_000 });
 }
 
+export class DevTargetSourceNotReadyError extends Error {
+  name = 'DevTargetSourceNotReadyError';
+}
+
 function assertReadySyncStatus(status, { targetName, allowSynchronizing = false, allowRescan = false, allowNeedsFlush = false } = {}) {
   if (status.state === 'ready' || (allowSynchronizing && status.state === 'synchronizing')) return;
   if (allowNeedsFlush && status.state === 'needs-flush') return;
@@ -49,7 +53,7 @@ function assertReadySyncStatus(status, { targetName, allowSynchronizing = false,
   const reason = status.lastError || status.error;
   const detail = reason ? `: ${reason}` : '';
   const recovery = describeDevTargetSyncRecovery(status, targetName);
-  throw new Error(
+  throw new DevTargetSourceNotReadyError(
     `[dev-targets] ${status.sessionName} synchronization is ${status.state}${detail}; `
       + (recovery || 'run hstack dev-targets sync-service start --detached to resume synchronization, '
         + `or run hstack dev-targets status ${targetName} for details`),

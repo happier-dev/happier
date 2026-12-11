@@ -1,3 +1,4 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -8,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import yaml from 'js-yaml';
 import { installWorkspaceAdmissionProcessFixture } from '../../apps/stack/scripts/testkit/core/native_admission_fixture.mjs';
+import { captureDevTargetSyncFixture } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
+import { runDevTargetCommand } from '../../apps/stack/scripts/utils/dev_targets/executor.mjs';
 
 import { BUILD_INPUT_RECORD, ensureWorkspacePackagesBuiltByName, ensureWorkspacePackagesBuiltForComponent, isWorkspacePackageOutputCurrent } from './ensureWorkspacePackagesBuilt.mjs';
 import { copyDirDereferenceContainedSync, vendorRuntimeDependencyTree } from '../../packages/cli-common/workspaceRuntimeDependencies.mjs';
@@ -70,7 +73,7 @@ writeFileSync(join(output, 'index.js'), 'export const value = ' + JSON.stringify
   assert.deepEqual((await runWorkspacePackageBuild(options)).built, [], 'a repeated preparation must reuse current outputs');
 });
 
-test('a configured workspace build refreshes stale controller and target dist before returning', async (t) => {
+test('a configured workspace build refreshes controller and reachable target dist even with a disconnected mirror', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-target-workspace-build-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const native = await installWorkspaceAdmissionProcessFixture(t, root);
@@ -101,13 +104,37 @@ writeFileSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR + '/index.js', readF
     'export const initial = 1;\nexport const newlyAdded = 2;\n');
   const configPath = join(root, 'dev-targets.json');
   writeFileSync(configPath, JSON.stringify({ version: 3,
-    targets: replicas.map((repoDir, index) => ({ name: index ? 'runtime-only-worker' : 'command-worker',
-      ssh: 'fixture-worker', platform: 'posix', repoDir, cliHomeDir: join(root, 'worker-home') })),
+    targets: [...replicas, join(root, 'offline-worker'), join(root, 'ssh-timeout-worker')].map((repoDir, index) => ({
+      name: ['command-worker', 'runtime-only-worker', 'offline-worker', 'ssh-timeout-worker'][index],
+      ssh: 'fixture-worker', platform: 'posix', repoDir, cliHomeDir: join(root, 'worker-home'),
+    })),
     commandExecution: { mode: 'prefer-target', target: 'command-worker', fallback: 'local' } }));
   const cli = fileURLToPath(new URL('./ensureWorkspacePackagesBuiltCli.mjs', import.meta.url));
+  const skips = t.mock.method(console, 'warn', () => {});
   const options = { repoRoot: controller, env: { ...env, HAPPIER_EXEC_CONFIG_PATH: configPath },
     packageNames: [packageName], prepareConfiguredTargets: true,
-    async runDevTargetCommandImpl({ target, commandArgs }) {
+    async runDevTargetCommandImpl(request) {
+      const { target, commandArgs } = request;
+      if (target.name === 'offline-worker') {
+        return await runDevTargetCommand(request, {
+          runCaptureResult({ args }) {
+            const name = args[args.indexOf('list') + 1];
+            return { ok: true, out: JSON.stringify([{ name, paused: false, status: 'connecting-beta' }]) };
+          },
+          spawnProcess() {
+            assert.fail('an unsynchronized target must never start SSH');
+          },
+        });
+      }
+      if (target.name === 'ssh-timeout-worker') {
+        return await runDevTargetCommand(request, {
+          runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
+          spawnProcess({ onLine }) {
+            onLine({ stream: 'stderr', line: 'ssh: connect to host fixture-worker port 22: Connection timed out' });
+            return { completion: Promise.resolve({ code: 255, signal: null }) };
+          },
+        });
+      }
       const child = spawnSync(process.execPath, [cli, ...commandArgs.slice(2)], {
         cwd: target.repoDir, env: { ...env, HAPPIER_DEV_TARGET_EXECUTION: '1' }, encoding: 'utf8',
       });
@@ -116,8 +143,12 @@ writeFileSync(process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR + '/index.js', readF
     },
   };
   const prepared = await runWorkspacePackageBuild(options);
+  assert.equal(prepared.ok, true);
   assert.deepEqual(prepared.preparedTargets, ['command-worker', 'runtime-only-worker']);
-  assert.deepEqual(prepared.built, [packageName]);
+  const warnings = skips.mock.calls.map(({ arguments: [line] }) => line);
+  assert.equal(warnings.length, 2);
+  assert.ok(warnings.some(line => /skipping target offline-worker.*synchronizing/.test(line)));
+  assert.ok(warnings.some(line => /skipping target ssh-timeout-worker.*ssh-connect-timeout/.test(line)));
   for (const replica of [controller, ...replicas]) {
     const child = spawnSync(process.execPath, ['--input-type=module', '--eval',
       `import { newlyAdded } from ${JSON.stringify(pathToFileURL(join(replica, 'packages/example/dist/index.js')).href)}; process.stdout.write(String(newlyAdded));`],

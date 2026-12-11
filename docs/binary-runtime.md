@@ -1213,13 +1213,16 @@ with internal aliases resolving inside the checked graph rather than reopening
 TypeScript source. Pkgroll remains an npm-publication tool, not a prerequisite
 for native executables or source QA.
 
-Explicit workspace preparation through `ensureWorkspacePackagesBuiltCli.mjs`
-refreshes the controller checkout as well as every configured dev-target replica
-before returning success. Each checkout uses the same package-build currentness
-and publication owner for its own ignored outputs; worker preparation does not
-replace controller preparation. Unchanged outputs are reused. Source-runtime
-resolution continues to use authored workspace exports independently of this
-finite preparation command.
+In 0.3 development, explicit workspace preparation through
+`ensureWorkspacePackagesBuiltCli.mjs` refreshes the controller checkout and
+configured dev-target replicas that can accept the build. It logs each skip
+when source admission refuses an unready mirror or SSH reports a connection
+timeout or unreachable host. Worker build failures still fail the command.
+Each checkout uses the same package-build currentness and publication owner
+for its own ignored outputs. Dispatch prepares required workspace outputs on
+the selected host before a validation payload runs, including after a worker
+reconnects. Current outputs are reused. Source-runtime resolution continues
+to use authored workspace exports independently of finite preparation.
 
 On a sibling command checkout, the dispatcher publishes its reservation under
 the replica lifecycle lock. After settlement, the last reservation on a

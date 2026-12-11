@@ -46,9 +46,9 @@ export async function runWorkspacePackageBuild({
   if (normalizedPackageNames.length === 0 && normalizedComponentDirs.length === 0) {
     throw new Error('Workspace package build requires at least one workspace package name or component.');
   }
-  // Replicas publish their own ignored dist on their own hosts. One failed
-  // replica still fails this invocation, but settles only after the
-  // controller's own publication so it never withholds local outputs.
+  // Replicas publish their own ignored dist on their own hosts. Preparation
+  // reports unreachable targets and surfaces build failures after the
+  // controller's own publication has finished.
   const targetPreparation = prepareConfiguredTargets
     ? import('./prepareWorkspacePackageBuildTargets.mjs')
       .then(({ prepareWorkspacePackageBuildTargets }) => prepareWorkspacePackageBuildTargets({ repoRoot, env,
