@@ -121,19 +121,22 @@ export function OfferSheet(props: OfferSheetProps) {
     // The preview pass carries the number this purchase would give, when the server can say.
     const nextNumber = useAccountPlanValue(selectNextSupporterNumber);
     const joined = supporter?.active === true && supporter.number !== null;
-    // Set only by this sheet's own purchase: a checkout it opened or a code it applied.
-    const [purchaseStarted, setPurchaseStarted] = React.useState(false);
+    // Set only by this sheet's own purchase (a checkout it opened or a code it applied), to whether the
+    // person was already a Supporter when that purchase began.
+    const [purchaseStartedJoined, setPurchaseStartedJoined] = React.useState<boolean | null>(null);
 
     // The thank-you follows the supporter fact arriving after this flow's own purchase (the push
     // after a checkout, Check again, or an applied code). A plan read that merely lands while the
     // sheet is open — an existing supporter, or a gift — never reaches it, and never writes the ring.
+    // An existing Supporter opening another checkout already holds the fact, so that alone is not a
+    // purchase: their checkout can still be cancelled, and their ring stays as they set it.
     // The thank-you is a full-screen moment with its own stage, so the sheet hands over to it.
     const { onClose, profileName } = props;
     React.useEffect(() => {
-        if (!purchaseStarted || !joined) return;
+        if (purchaseStartedJoined !== false || !joined) return;
         onClose();
         showSupporterThanks({ editionLabel: t('planSurface.passSupporterEdition'), profileName: profileName ?? null });
-    }, [joined, onClose, profileName, purchaseStarted]);
+    }, [joined, onClose, profileName, purchaseStartedJoined]);
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -152,6 +155,7 @@ export function OfferSheet(props: OfferSheetProps) {
         }
         setBusy(true);
         setError(null);
+        const joinedAtStart = joined;
         try {
             const result = await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, {
                 offerId: 'supporter',
@@ -163,14 +167,14 @@ export function OfferSheet(props: OfferSheetProps) {
                 setError(formatPlanCheckoutActionError(result.errorCode));
                 return;
             }
-            setPurchaseStarted(true);
+            setPurchaseStartedJoined(joinedAtStart);
             setStep('pending');
         } catch {
             setError(t('planSurface.checkoutOpenFailed'));
         } finally {
             setBusy(false);
         }
-    }, [actions, amountMinor, belowMinimum, checkoutAvailable, hosted, interval, props.accountId]);
+    }, [actions, amountMinor, belowMinimum, checkoutAvailable, hosted, interval, joined, props.accountId]);
 
     const checkAgain = React.useCallback(async () => {
         if (step !== 'pending' || busy) return;
@@ -188,11 +192,12 @@ export function OfferSheet(props: OfferSheetProps) {
     const applyCode = React.useCallback(async () => {
         setBusy(true);
         setError(null);
+        const joinedAtStart = joined;
         const result = await applySupporterCode(code);
         setBusy(false);
-        if (result === 'applied') setPurchaseStarted(true);
+        if (result === 'applied') setPurchaseStartedJoined(joinedAtStart);
         else setError(supporterCodeApplyError(result));
-    }, [code]);
+    }, [code, joined]);
 
     const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
     const perks = [
