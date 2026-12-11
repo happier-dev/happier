@@ -1,4 +1,4 @@
-import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/sessions/control/sessionRunnerRestartV1';
 
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
@@ -18,6 +18,8 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 function showComposerSendFailure(error: Readonly<{
     details?: unknown; failureCause?: unknown; requestId?: unknown;
 }>, reason: string, code: string | null): void {
+    // The person declined their own confirmation: the Send did not run and nothing failed.
+    if (isActionApprovalDeclinedErrorCode(code)) return;
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
     const withdrawal = cause.success && resolveMachineAccessWithdrawalCopy(cause.data.errorCode);
     alertActionFailure({

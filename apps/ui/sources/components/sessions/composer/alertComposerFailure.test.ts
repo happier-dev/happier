@@ -45,6 +45,13 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it.each(['approval_canceled', 'approval_rejected'])('stays quiet when the person declined the confirmation (%s)', code => {
+        // A choice the person made is not a failure: nothing ran and nothing is wrong.
+        alertComposerError(new HappyError(code, false, { code }));
+        alertComposerActionResultFailure({ ok: false, errorCode: code, error: code });
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
     it('explains how a viewer can get permission to send', () => {
         const code = 'session_access_forbidden';
         alertComposerActionResultFailure({ ok: false, errorCode: code, error: code });

@@ -8662,7 +8662,7 @@ describe('SessionView (direct sessions)', () => {
     await settleDirectSessionView();
     expect(readComposerText(findAgentInput(screen))).toBe('wait for my approval');
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voiceSurface.actionCanceled', expect.any(Array));
+    expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
     await clearCanonicalSessionDraft();
   });
 
@@ -8719,7 +8719,7 @@ describe('SessionView (direct sessions)', () => {
     expect(readAcpSessionModeIntentFromMetadata(readSessionOwnerMetadataView(storage.getState().sessions.s1) ?? {})).toEqual(priorIntent);
     confirmation.settle(false);
     await settleDirectSessionView();
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voiceSurface.actionCanceled', expect.any(Array));
+    expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
     expect(readAcpSessionModeIntentFromMetadata(readSessionOwnerMetadataView(storage.getState().sessions.s1) ?? {})).toEqual(priorIntent);
   });
 
@@ -8737,7 +8737,7 @@ describe('SessionView (direct sessions)', () => {
     confirmation.settle(false);
     await act(async () => { await aborting; });
     expect(externalRpcRequests.filter((request) => request.method === 'abort')).toHaveLength(0);
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'voiceSurface.actionCanceled', expect.any(Array));
+    expect(modalAlertSpy.mock.calls.some(([title]) => title === 'common.error')).toBe(false);
   });
 
   it('shows definitive API-token Send refusal in the standalone embedded composer and retains the draft', async () => {
