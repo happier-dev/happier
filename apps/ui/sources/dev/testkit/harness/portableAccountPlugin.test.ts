@@ -45,7 +45,8 @@ it('admits authored Triage Collections at Home and retains source custody throug
     const install = await prepareSourceDeclaredAccountPluginsForTest([{ packageName: triagePackage.name, manifest, activate }]);
     const accountId = 'source-triage-account';
     const home = createHomeHubArtifactHttpBoundary(accountId);
-    let claimed: ReturnType<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse> | undefined;
+    let claimed: Extract<ReturnType<typeof PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse>,
+        { manifest: unknown }> | undefined;
     const refs = normalizePluginAccountCollectionContractsV1({ pluginId: manifest.id,
         contributions: manifest.contributes.accountCollections }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) =>
         ({ pluginId, collectionId, schemaVersion, contractDigest }));
@@ -55,7 +56,11 @@ it('admits authored Triage Collections at Home and retains source custody throug
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.collectionWriters.claim']) {
-                claimed = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+                const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.parse(JSON.parse(String(init?.body)));
+                if (!('manifest' in claim)) {
+                    return Response.json({ error: 'plugin_declaration_not_found' }, { status: 404 });
+                }
+                claimed = claim;
                 return Response.json(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse({ intent: intent() }));
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
