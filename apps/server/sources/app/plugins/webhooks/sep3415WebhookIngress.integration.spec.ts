@@ -9,7 +9,7 @@ import {
 } from "@happier-dev/protocol";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
-import { McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { buildSep3415EventDedupeKeyV1, McpUntrustedExternalEventEnvelopeV1Schema } from "@happier-dev/protocol/mcp/protocol2026V1";
 
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
@@ -519,7 +519,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         expect(result.kind).toBe("admitted");
     });
 
-    it("P1-03: admits SEP-3415 Standard Webhooks through the public HTTP route with the Machine offline and deduplicates replays", async () => {
+    it("admits an MCP webhook event into one Run with the same occurrence identity as Machine delivery", async () => {
         const fixture = await seedOfflineAutomationTriggerFixture();
         const sourceIdentity = buildSep3415EventSourceIdentityV1({
             serverId: "linear-server",
@@ -627,6 +627,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(storedEvidence.v.payload.trust).toBe("untrustedExternalEvent");
             expect(storedEvidence.v.payload.sourceIdentity).toBe(sourceIdentity);
             expect(storedEvidence.v.payload.eventId).toBe("evt_http_route_001");
+            expect(storedEvidence.v.occurrenceId).toBe(buildSep3415EventDedupeKeyV1(sourceIdentity, "evt_http_route_001"));
 
             // 3. Replaying the same event (both same webhook-id and a new webhook-id with same eventId)
             // returns 202 and converges idempotently with 0 new runs.

@@ -1,4 +1,5 @@
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { z } from '../zodRuntimePolicy.js';
 
 function mcpMethodLiteral<T extends string>(method: T) {
@@ -445,19 +446,15 @@ export function buildSep3415EventSourceIdentityV1(params: Readonly<{
 }
 
 /**
- * Canonical SEP-3415 deduplication key: strictly `(sourceIdentity, eventId)` — NEVER cursor.
+ * Shared occurrence ID for both delivery paths. Keep the durable Home digest
+ * stable across webhook retries and treat the provider's event ID as opaque.
  */
 export function buildSep3415EventDedupeKeyV1(sourceIdentity: string, eventId: string): string {
-  const normalizedSource = sourceIdentity.trim();
-  const normalizedEventId = eventId.trim();
-  if (!normalizedSource) {
+  if (!sourceIdentity) {
     throw new Error('MCP event dedupe key requires a non-empty sourceIdentity');
   }
-  if (!normalizedEventId) {
+  if (!eventId) {
     throw new Error('MCP event dedupe key requires a non-empty eventId');
   }
-  return createCanonicalJsonSigningInput({
-    sourceIdentity: normalizedSource,
-    eventId: normalizedEventId,
-  });
+  return computeSha256HexDigest(createCanonicalJsonSigningInput([sourceIdentity, eventId]));
 }
