@@ -191,6 +191,7 @@ export function createNativeAgentSessionPublications(params: Readonly<{
 
   const dispose = (): void => {
     if (disposed) return;
+    params.signal.removeEventListener('abort', dispose);
     publishWorkStatus(null);
     disposed = true;
     modelPublication.dispose();

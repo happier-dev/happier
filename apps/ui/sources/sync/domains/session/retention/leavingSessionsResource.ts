@@ -193,13 +193,14 @@ function subscribe(listener: () => void): () => void {
 
 /** Retire account-owned notice data when a Home changes Accounts or credentials are removed. */
 export function retireLeavingSessions(homeId?: string): void {
-    const knownServerIds = new Set([...entries.keys(), ...inFlight.keys()]);
+    const knownServerIds = new Set([...entries.keys(), ...inFlight.keys(), ...idleEntries.keys()]);
     let changed = false;
     for (const serverId of knownServerIds) {
         if (homeId !== undefined && !areServerProfileIdentifiersEquivalent(homeId, serverId)) continue;
         const running = inFlight.get(serverId);
         inFlight.delete(serverId);
         running?.controller.abort();
+        idleEntries.delete(serverId);
         changed = entries.delete(serverId) || changed;
     }
     if (changed) for (const listener of listeners) listener();

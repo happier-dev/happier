@@ -148,7 +148,7 @@ export function createConnectedAccountContributionRegistry(params: Readonly<{
         occurrenceId: PluginRuntimeOccurrenceId;
         sourceCustody: PluginSourceCustody;
         owner?: 'plugin';
-        authentication: { runtime: CredentialedConnectedAccountAuthenticationRuntime | null };
+        authentication: { runtime: CredentialedConnectedAccountAuthenticationRuntime | null; detachAbortListener: (() => void) | null };
     }> | ConnectedAccountHostRuntimeLease;
     const descriptorsByKey = new Map<string, Declared>();
     const duplicateKeys = new Set<string>();
@@ -188,7 +188,7 @@ export function createConnectedAccountContributionRegistry(params: Readonly<{
             descriptor,
             occurrenceId,
             sourceCustody,
-            authentication: { runtime: null },
+            authentication: { runtime: null, detachAbortListener: null },
         }));
     }
     let disposed = false;
@@ -269,11 +269,14 @@ export function createConnectedAccountContributionRegistry(params: Readonly<{
                 if (disposed || !signal || signal.aborted) throw new ConnectedAccountRuntimeInvocationNotStartedError();
                 const retained = create();
                 declared.authentication.runtime = retained;
-                signal.addEventListener('abort', () => {
+                const onAbort = () => {
+                    declared.authentication.detachAbortListener = null;
                     const current = declared.authentication.runtime;
                     declared.authentication.runtime = null;
                     current?.dispose();
-                }, { once: true });
+                };
+                declared.authentication.detachAbortListener = () => signal.removeEventListener('abort', onAbort);
+                signal.addEventListener('abort', onAbort, { once: true });
                 return retained;
             } }),
         });
@@ -329,6 +332,9 @@ export function createConnectedAccountContributionRegistry(params: Readonly<{
             disposed = true;
             for (const declared of descriptorsByKey.values()) {
                 if (declared.owner !== 'host') {
+                    const detach = declared.authentication.detachAbortListener;
+                    declared.authentication.detachAbortListener = null;
+                    detach?.();
                     const runtime = declared.authentication.runtime;
                     declared.authentication.runtime = null;
                     runtime?.dispose();

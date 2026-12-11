@@ -205,16 +205,35 @@ export function normalizeSocketHandshakeClientType(clientType: unknown): SocketC
     return 'user-scoped';
 }
 
-export function scheduleApiTokenSocketExpiry(socket: Pick<Socket, "once" | "disconnect">, expiresAt: Date): void {
+export function scheduleApiTokenSocketExpiry(
+    socket: Pick<Socket, "once" | "disconnect"> & Partial<Pick<Socket, "connected">>,
+    expiresAt: Date,
+): void {
+    if (socket.connected === false) return;
     const expiresAtMs = expiresAt.getTime();
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    let disconnected = false;
+    const clearExpiryTimer = (): void => {
+        disconnected = true;
+        if (expiryTimer !== undefined) {
+            clearTimeout(expiryTimer);
+            expiryTimer = undefined;
+        }
+    };
     const expire = (): void => {
+        expiryTimer = undefined;
+        if (disconnected || socket.connected === false) return;
         const remaining = expiresAtMs - Date.now();
-        if (remaining <= 0) { socket.disconnect(true); return; }
+        if (remaining <= 0) {
+            clearExpiryTimer();
+            socket.disconnect(true);
+            return;
+        }
         // The platform timer range is not a credential lifetime limit.
         expiryTimer = setTimeout(expire, Math.min(remaining, 2_147_483_647));
+        expiryTimer.unref?.();
     };
-    socket.once("disconnect", () => { if (expiryTimer) clearTimeout(expiryTimer); });
+    socket.once("disconnect", clearExpiryTimer);
     expire();
 }
 

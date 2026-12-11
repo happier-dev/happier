@@ -96,6 +96,19 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             return () => empty.remove();
         }
 
+        const viewerAbort = new AbortController();
+        const segmentAborts = new Map<HTMLElement, AbortController>();
+        let pinsAbort: AbortController | null = null;
+        const abortViewerListeners = () => {
+            pinsAbort?.abort();
+            pinsAbort = null;
+            for (const controller of segmentAborts.values()) controller.abort();
+            segmentAborts.clear();
+            viewerAbort.abort();
+        };
+        const onInputAbort = () => abortViewerListeners();
+        input.signal.addEventListener('abort', onInputAbort, { once: true });
+
         const preview = document.createElement('div');
         preview.className = 'design-preview';
         const stylesheet = document.createElement('link');
@@ -137,13 +150,13 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             toolbar.append(line);
             return line;
         }
-        function button(parent: HTMLElement, name: string, content: readonly (string | Node)[], action: () => void) {
+        function button(parent: HTMLElement, name: string, content: readonly (string | Node)[], action: () => void, signal: AbortSignal = viewerAbort.signal) {
             const button = document.createElement('button');
             button.type = 'button';
             button.append(...content);
             button.setAttribute('aria-label', name);
             button.title = name;
-            button.addEventListener('click', action, { signal: input.signal });
+            button.addEventListener('click', action, { signal });
             parent.append(button);
             return button;
         }
@@ -157,9 +170,12 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         }
         function setSegments(group: HTMLElement, items: readonly Readonly<{ id: string; name: string; content: readonly (string | Node)[] }>[],
             selected: string | undefined, choose: (id: string) => void) {
+            segmentAborts.get(group)?.abort();
+            const groupAbort = new AbortController();
+            segmentAborts.set(group, groupAbort);
             group.replaceChildren();
             for (const entry of items) {
-                const option = button(group, entry.name, entry.content, () => choose(entry.id));
+                const option = button(group, entry.name, entry.content, () => choose(entry.id), groupAbort.signal);
                 option.setAttribute('aria-pressed', String(entry.id === selected));
             }
         }
@@ -255,6 +271,9 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         }
         function placePins() {
             if (!review) return;
+            pinsAbort?.abort();
+            pinsAbort = new AbortController();
+            const pinSignal = pinsAbort.signal;
             const box = frameBox.getBoundingClientRect();
             pinLayer.replaceChildren(...pins.flatMap(pin => {
                 const element = anchorElement(pin.anchor);
@@ -268,7 +287,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
                 if (pin.selected) marker.setAttribute('aria-current', 'true');
                 marker.style.left = `${rect.left - box.left + pin.anchor.x * rect.width}px`;
                 marker.style.top = `${rect.top - box.top + pin.anchor.y * rect.height}px`;
-                marker.addEventListener('click', event => { event.stopPropagation(); review.selectPin(pin.id); }, { signal: input.signal });
+                marker.addEventListener('click', event => { event.stopPropagation(); review.selectPin(pin.id); }, { signal: pinSignal });
                 return [marker];
             }));
         }
@@ -333,11 +352,11 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             selectFrame(next);
             stage.focus();
         }
-        framePicker.addEventListener('change', () => selectFrame(framePicker.value), { signal: input.signal });
-        stage.addEventListener('click', event => { if (!pick(event)) follow(event); }, { signal: input.signal });
+        framePicker.addEventListener('change', () => selectFrame(framePicker.value), { signal: viewerAbort.signal });
+        stage.addEventListener('click', event => { if (!pick(event)) follow(event); }, { signal: viewerAbort.signal });
         stage.addEventListener('keydown', event => {
             if ((event.key === 'Enter' || event.key === ' ') && !event.composedPath().some(node => node instanceof HTMLButtonElement)) follow(event);
-        }, { signal: input.signal });
+        }, { signal: viewerAbort.signal });
 
         let pan: { pointerId: number; x: number; y: number; left: number; top: number } | undefined;
         stage.addEventListener('pointerdown', event => {
@@ -345,11 +364,11 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             pan = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, left: stage.scrollLeft, top: stage.scrollTop };
             stage.setPointerCapture(event.pointerId);
             stage.setAttribute('data-panning', '');
-        }, { signal: input.signal });
+        }, { signal: viewerAbort.signal });
         stage.addEventListener('pointermove', event => {
             if (pan?.pointerId === event.pointerId) stage.scrollTo(pan.left + pan.x - event.clientX, pan.top + pan.y - event.clientY);
-        }, { signal: input.signal });
-        stage.addEventListener('lostpointercapture', () => { pan = undefined; stage.removeAttribute('data-panning'); }, { signal: input.signal });
+        }, { signal: viewerAbort.signal });
+        stage.addEventListener('lostpointercapture', () => { pan = undefined; stage.removeAttribute('data-panning'); }, { signal: viewerAbort.signal });
 
         draw();
         const observer = new ResizeObserver(layout);
@@ -363,7 +382,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
                 anchorElement(anchor)?.scrollIntoView({ block: 'center', inline: 'center' });
             },
         });
-        return () => { unobserve?.(); observer.disconnect(); renderer.dispose(); preview.remove(); };
+        return () => { input.signal.removeEventListener('abort', onInputAbort); abortViewerListeners(); unobserve?.(); observer.disconnect(); renderer.dispose(); preview.remove(); };
     },
 };
 

@@ -4,16 +4,38 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { resolveSessionHandoffRuntimeConfig } from './sessionHandoffRuntimeConfig';
 
 type PeerCapabilityCacheEntry = Readonly<{
+    serverId: string | null;
     daemonStateVersion: number | null;
     available: boolean;
 }>;
 
 const peerCapabilityCache = new Map<string, PeerCapabilityCacheEntry>();
 const peerCapabilityInFlight = new Map<string, Promise<boolean>>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (peerCapabilityCache.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        for (const [key, entry] of [...peerCapabilityCache]) {
+            if (entry.serverId !== null && !areServerProfileIdentifiersEquivalent(entry.serverId, event.serverId)) continue;
+            peerCapabilityCache.delete(key);
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+    });
+}
 
 const selectMachineDaemonStateVersion = (machine: Machine | null): number | null =>
     machine?.daemonStateVersion ?? null;
@@ -65,7 +87,8 @@ function probeExistingStatePeerCapability(
             && typeof daemonStateVersion === 'number'
             && current.daemonStateVersion > daemonStateVersion;
         if (!supersededByNewerVersion) {
-            peerCapabilityCache.set(peerKey, { daemonStateVersion, available });
+            peerCapabilityCache.set(peerKey, { serverId, daemonStateVersion, available });
+            ensureCredentialChangeSubscription();
         }
         return available;
     }).finally(() => {
@@ -81,6 +104,8 @@ function probeExistingStatePeerCapability(
 export function resetSessionHandoffExistingStateAvailabilityCacheForTests(): void {
     peerCapabilityCache.clear();
     peerCapabilityInFlight.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
 }
 
 function useExistingStatePeerCapability(serverId: string | null, machineId: string | null): boolean | null {

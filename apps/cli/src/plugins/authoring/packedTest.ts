@@ -267,20 +267,30 @@ function waitForChildExit(child: ChildProcess): Promise<void> {
   return new Promise((resolveExit) => child.once('exit', () => resolveExit()));
 }
 
-async function stopDisposableDaemon(child: ChildProcess): Promise<void> {
+async function raceChildExitWithTimeout(exited: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      exited.then(() => true),
+      new Promise<false>((resolveTimeout) => {
+        const handle = setTimeout(() => resolveTimeout(false), timeoutMs);
+        timer = handle;
+        (handle as unknown as { unref?: () => void })?.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+export async function stopDisposableDaemon(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   const exited = waitForChildExit(child);
   child.kill('SIGTERM');
-  const graceful = await Promise.race([
-    exited.then(() => true),
-    new Promise<false>((resolveTimeout) => setTimeout(() => resolveTimeout(false), 12_000)),
-  ]);
+  const graceful = await raceChildExitWithTimeout(exited, 12_000);
   if (graceful) return;
   child.kill('SIGKILL');
-  const forced = await Promise.race([
-    exited.then(() => true),
-    new Promise<false>((resolveTimeout) => setTimeout(() => resolveTimeout(false), 2_000)),
-  ]);
+  const forced = await raceChildExitWithTimeout(exited, 2_000);
   if (!forced) throw new Error(`Disposable plugin daemon ${child.pid ?? 'unknown'} did not stop`);
 }
 

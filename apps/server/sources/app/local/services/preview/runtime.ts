@@ -176,6 +176,15 @@ export function createLocalServicePreviewRuntime(
     const generateTokenId = runtimeInput.generateTokenId ?? randomUUID;
     const generateRawToken = runtimeInput.generateRawToken ?? defaultRawToken;
 
+    function pruneExpiredTokenRecords(
+        tokenRecords: Map<string, LocalServicePreviewTokenRecord>,
+        now: number,
+    ): void {
+        for (const [hash, existing] of tokenRecords) {
+            if (existing.expiresAt !== null && existing.expiresAt <= now) tokenRecords.delete(hash);
+        }
+    }
+
     function retireConnections(entry: PreviewRuntimeEntry): void {
         for (const { controller } of entry.nativeRegistrations.values()) controller.abort();
         for (const connection of entry.connections) connection.close();
@@ -272,9 +281,7 @@ export function createLocalServicePreviewRuntime(
         }
 
         const tokenRecords = previous?.tokenRecords ?? new Map<string, LocalServicePreviewTokenRecord>();
-        for (const [hash, existing] of tokenRecords) {
-            if (existing.expiresAt !== null && existing.expiresAt <= issuedAt) tokenRecords.delete(hash);
-        }
+        pruneExpiredTokenRecords(tokenRecords, issuedAt);
         tokenRecords.set(record.tokenHash, record);
         if (previous && !isDeepStrictEqual(previous.resource.policy, resource.policy)) {
             retireConnections(previous);
@@ -340,16 +347,21 @@ export function createLocalServicePreviewRuntime(
 
         const record = entry.tokenRecords.get(hashLocalServicePreviewToken(tokenSecret, input.rawToken));
         if (!record) return { ok: false, reasonCode: "token_mismatch" };
-        return validateLocalServicePreviewToken({
+        const now = nowMs();
+        const validation = validateLocalServicePreviewToken({
             secret: tokenSecret,
             rawToken: input.rawToken,
             record,
             previewId: input.previewId,
             sessionId: input.sessionId,
             machineId: input.machineId,
-            nowMs: nowMs(),
+            nowMs: now,
             expectedExchangeMode: "cookie",
         });
+        if (!validation.ok && validation.reasonCode === "expired") {
+            pruneExpiredTokenRecords(entry.tokenRecords, now);
+        }
+        return validation;
     }
 
     function exchangeAccessToken(input: Readonly<{
@@ -373,6 +385,7 @@ export function createLocalServicePreviewRuntime(
 
         const urlRecord = entry.tokenRecords.get(hashLocalServicePreviewToken(tokenSecret, input.rawToken));
         if (!urlRecord) return { ok: false, reasonCode: "token_mismatch" };
+        const now = nowMs();
         const tokenValidation = validateLocalServicePreviewToken({
             secret: tokenSecret,
             rawToken: input.rawToken,
@@ -380,10 +393,13 @@ export function createLocalServicePreviewRuntime(
             previewId: input.previewId,
             sessionId: input.sessionId,
             machineId: input.machineId,
-            nowMs: nowMs(),
+            nowMs: now,
             expectedExchangeMode: "url",
         });
         if (!tokenValidation.ok) {
+            if (tokenValidation.reasonCode === "expired") {
+                pruneExpiredTokenRecords(entry.tokenRecords, now);
+            }
             return tokenValidation;
         }
 
@@ -394,7 +410,7 @@ export function createLocalServicePreviewRuntime(
             previewId: entry.resource.previewId,
             sessionId: entry.resource.sessionId,
             machineId: entry.resource.machineId,
-            issuedAt: nowMs(),
+            issuedAt: now,
             // Admission is short-lived and one-use; an admitted viewer remains authorized
             // by this registration until it is explicitly unregistered.
             expiresAt: null,
@@ -402,6 +418,7 @@ export function createLocalServicePreviewRuntime(
             ...(urlRecord.actorAccountId ? { actorAccountId: urlRecord.actorAccountId } : {}),
         });
         entry.tokenRecords.delete(urlRecord.tokenHash);
+        pruneExpiredTokenRecords(entry.tokenRecords, now);
         entry.tokenRecords.set(record.tokenHash, record);
         return {
             ok: true,

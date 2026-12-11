@@ -1,6 +1,8 @@
 import type { ConnectedAccountCatalogDiagnosticV1, ConnectedAccountCatalogKeyV1, ConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { ConnectedAccountCatalogSnapshotV1 } from '@happier-dev/protocol/connect/connectedAccountCatalogV1';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 import { admitAgentConnectedAccountPurposeBindings } from '@happier-dev/protocol/account/settings/connected-services';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -15,6 +17,28 @@ type StoredSnapshot = Readonly<{ scope: ServerAccountScope; key: ConnectedAccoun
     catalog: ConnectedAccountCatalogSnapshotV1; value: ConnectedAccountCatalogValueSnapshot<ConnectedAccountCatalogKeyV1> }>;
 const snapshots = new Map<string, StoredSnapshot>();
 const listeners = new Set<() => void>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        let removed = false;
+        for (const [key, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(key);
+            removed = true;
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (removed) for (const listener of [...listeners]) listener();
+    });
+}
 const OMIT_UNDEFINED_MEMBERS = Object.freeze({ omitUndefinedObjectMembers: true as const });
 const loading = Object.freeze({ status: 'loading', value: null, revision: 'absent', stale: true } as const);
 const snapshotKey = (scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1) => `${serverAccountScopeKeySuffix(scope)}:${key}`;
@@ -46,6 +70,7 @@ export function applyAcknowledgedConnectedAccountCatalog(scope: ServerAccountSco
     const catalog: ConnectedAccountCatalogSnapshotV1 = { status: 'ready', record, revision };
     if (sameStrictJsonValue(old, value) && getConnectedAccountCatalogSnapshot(scope, record.key)?.status === 'ready') return;
     snapshots.set(snapshotKey(scope, record.key), { scope, key: record.key, catalog, value });
+    ensureCredentialChangeSubscription();
     for (const listener of [...listeners]) listener();
 }
 export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, key: ConnectedAccountCatalogKeyV1,
@@ -72,6 +97,7 @@ export function applyConnectedAccountCatalogSnapshot(scope: ServerAccountScope, 
     }
     if (old && sameStrictJsonValue(old, next, OMIT_UNDEFINED_MEMBERS)) next = old;
     snapshots.set(addressedKey, { scope, key, catalog, value: next });
+    ensureCredentialChangeSubscription();
     if (next === old) return;
     for (const listener of [...listeners]) listener();
 }
@@ -80,4 +106,9 @@ export function beginConnectedAccountCatalogLoad(scope: ServerAccountScope, key:
     if (!invalidate && getConnectedAccountCatalogSnapshot(scope, key)) return;
     applyConnectedAccountCatalogSnapshot(scope, key, { status: 'loading' }, true);
 }
-export function resetConnectedAccountCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); }
+export function resetConnectedAccountCatalogSnapshotsForTests(): void {
+    snapshots.clear();
+    listeners.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
+}

@@ -67,10 +67,16 @@ export default class FontFaceObserver {
             return resolvedAttempt;
         }
 
+        let timer: ReturnType<typeof setTimeout> | undefined;
         const timeoutPromise = new Promise<FontFaceObserver>((resolve) => {
-            setTimeout(() => resolve(this), timeoutMs);
+            timer = setTimeout(() => resolve(this), timeoutMs);
         });
 
-        return Promise.race([resolvedAttempt, timeoutPromise]);
+        return Promise.race([resolvedAttempt, timeoutPromise]).finally(() => {
+            if (timer !== undefined) {
+                clearTimeout(timer);
+                timer = undefined;
+            }
+        });
     }
 }

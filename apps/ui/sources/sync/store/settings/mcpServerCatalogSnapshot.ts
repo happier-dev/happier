@@ -2,6 +2,8 @@ import type { McpServerCatalogSnapshotV1, McpServerCatalogSourceCleanupV1 } from
 import type { McpServerCatalogV1, McpServerCatalogDiagnosticV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { canPublishCatalogReceipt, retainCatalogRevision } from './wholeCatalogReceiptOrdering';
 import { admitCatalogBrandMark } from '@/components/ui/media/catalogBrandMark';
 import type { HostCatalogMark } from '@/components/ui/media/HappierBrandMark';
@@ -16,6 +18,28 @@ const loading: McpServerCatalogValueSnapshot = Object.freeze({ status: 'loading'
     revision: 'absent', authority: 'inactive', stale: true, diagnostics: [] });
 const snapshots = new Map<string, Readonly<{ scope: ServerAccountScope; value: McpServerCatalogValueSnapshot }>>();
 const listeners = new Set<() => void>();
+let unsubscribeCredentialChange: (() => void) | null = null;
+
+function teardownCredentialChangeSubscriptionIfEmpty(): void {
+    if (snapshots.size > 0 || !unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange();
+    unsubscribeCredentialChange = null;
+}
+
+function ensureCredentialChangeSubscription(): void {
+    if (unsubscribeCredentialChange) return;
+    unsubscribeCredentialChange = subscribeHomeCredentialChange((event, { accountLeft }) => {
+        if (!accountLeft) return;
+        let removed = false;
+        for (const [key, entry] of [...snapshots]) {
+            if (!areServerProfileIdentifiersEquivalent(entry.scope.serverId, event.serverId)) continue;
+            snapshots.delete(key);
+            removed = true;
+        }
+        teardownCredentialChangeSubscriptionIfEmpty();
+        if (removed) for (const listener of [...listeners]) listener();
+    });
+}
 
 function reconcileRows<T extends { id: string }>(previous: T[], incoming: T[]): T[] {
     return retainKeyedRows(previous, incoming, row => row.id, { freeze: false }) as T[];
@@ -86,6 +110,7 @@ export function applyMcpServerCatalogSnapshot(scope: ServerAccountScope, snapsho
     const next = projectMcpServerCatalogSnapshot(snapshot, previous, stale);
     if (previous === next) return;
     snapshots.set(key, { scope, value: next });
+    ensureCredentialChangeSubscription();
     for (const listener of [...listeners]) listener();
 }
 export function beginMcpServerCatalogLoad(scope: ServerAccountScope): void {
@@ -94,4 +119,9 @@ export function beginMcpServerCatalogLoad(scope: ServerAccountScope): void {
 export function invalidateMcpServerCatalogsForServer(serverId: string): void {
     for (const snapshot of snapshots.values()) if (snapshot.scope.serverId === serverId) beginMcpServerCatalogLoad(snapshot.scope);
 }
-export function resetMcpServerCatalogSnapshotsForTests(): void { snapshots.clear(); listeners.clear(); }
+export function resetMcpServerCatalogSnapshotsForTests(): void {
+    snapshots.clear();
+    listeners.clear();
+    unsubscribeCredentialChange?.();
+    unsubscribeCredentialChange = null;
+}

@@ -564,10 +564,12 @@ export function mountDesignStudioView(
   const unmount = () => {
     if (mounted) {
       mounted = false;
+      base.signal.removeEventListener('abort', unmount);
       lifetime.abort();
       root.unmount();
     }
   };
-  base.signal.addEventListener('abort', unmount, { once: true });
+  if (base.signal.aborted) unmount();
+  else base.signal.addEventListener('abort', unmount, { once: true });
   return unmount;
 }
