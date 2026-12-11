@@ -8,6 +8,7 @@ import type { ForkBackendResolution, ForkSpawnSession } from './forkLifecycleTyp
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { withCliApiToken } from '@/auth/cliApiToken';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createForkSessionLifecycleActionHandler } from '../createForkSessionLifecycleActionHandler';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolveSessionForkBackendTarget } from '@/session/fork/backendTarget';
@@ -200,6 +201,74 @@ describe('createReplayForkSession', () => {
     ));
     expect(spawnSession).not.toHaveBeenCalled();
     expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { strategy: 'auto', effectAttempted: false, replays: true },
+    { strategy: 'native', effectAttempted: false, replays: false },
+    { strategy: 'auto', effectAttempted: undefined, replays: false },
+  ] as const)('uses the child open refusal for $strategy with effectAttempted=$effectAttempted', async ({
+    strategy, effectAttempted, replays,
+  }) => {
+    setActiveAccountSettingsSnapshot({
+      source: 'network', settings: accountSettingsParse({ sessionReplayEnabled: true }),
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+    });
+    const parentSessionId = 'parent-session';
+    const nativeChildId = 'native-child';
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      id: parentSessionId, seq: 3, encryptionMode: 'plain', metadata: JSON.stringify({
+        flavor: 'kiro', path: '/tmp/parent', machineId: 'machine',
+        nativeResumeIdentityV1: { v: 1, vendorResumeId: 'provider-parent' },
+        agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionFork: { conversation: 'supported' } } },
+      }),
+    });
+    const spawnSession = vi.fn<ForkSpawnSession>().mockImplementation(async options => ({
+      type: 'success', sessionId: options.nativeForkSource ? nativeChildId : 'child-session',
+    }));
+    const handler = createForkSessionLifecycleActionHandler({
+      sessionHostBridge: getSessionHostBridge(),
+      resolveExecutionSurfaces: async () => ({
+        terminalRuntime: null, externalSession: null, attach: null, handoff: null, fork: null, checkpoint: null,
+      }),
+      handlers: { spawnSession, stopSession: async () => true },
+      deps: {
+        awaitAgentSessionOpen: async ({ sessionId }) => {
+          const launch = spawnSession.mock.calls[0]?.[0];
+          if (!launch?.nativeForkSource) throw new Error('Expected the native fork launch');
+          return {
+            status: 'construction_failed',
+            request: { kind: 'fork', sessionId, cwd: launch.directory, source: launch.nativeForkSource },
+            expectedTrackedRunner: { tracked: {
+              startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4321), pid: 4321, happySessionId: sessionId,
+            } },
+            failure: { phase: 'agent_runtime_open', code: 'agent_session_fork_unavailable',
+              ...(effectAttempted === false ? { effectAttempted } : {}) },
+          };
+        },
+      },
+    });
+    const executor = createActionExecutor({
+      sessionFork: ({ sessionId, strategy: requestedStrategy, forkPoint }) =>
+        handler({ v: 1, parentSessionId: sessionId, strategy: requestedStrategy, forkPoint }),
+    });
+    const result = await withReplayHome('machine', () => withCliApiToken(
+      `hap_v1_123e4567-e89b-42d3-a456-426614174000_${'A'.repeat(43)}`, () => executor.execute('session.fork', {
+        sessionId: parentSessionId, strategy, forkPoint: { type: 'latest' },
+      }, { surface: 'cli', defaultSessionId: parentSessionId }),
+    ));
+
+    expect(spawnSession.mock.calls[0]?.[0].nativeForkSource).toMatchObject({
+      sessionId: parentSessionId, providerSessionId: 'provider-parent',
+    });
+    if (replays) {
+      expect(result).toMatchObject({ ok: true, result: { childSessionId: 'child-session' } });
+    } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'agent_session_fork_unavailable' });
+      if (effectAttempted === false) expect(result).toHaveProperty('effectAttempted', false);
+      else expect(result).not.toHaveProperty('effectAttempted');
+      expect(getOrCreateSessionByTagMock).not.toHaveBeenCalled();
+    }
   });
 
   it('uses provider replay child launch directory hints for spawning', async () => {
