@@ -8122,6 +8122,26 @@ function placementIn(
 }
 
 describe('state placement in the rows region', () => {
+  it('shows the empty state when the mounted board loses its last card', async () => {
+    const view = mount({
+      presentation: 'board',
+      items: entries.slice(0, 1),
+      empty: <Text testID="empty-state">Nothing here</Text>,
+    });
+    try {
+      view.measure(1440, 800);
+      expect(view.query('row:a')).not.toBeNull();
+      expect(view.query('empty-state')).toBeNull();
+
+      await view.update({ items: [] });
+
+      expect(view.query('row:a')).toBeNull();
+      expect(view.query('empty-state')).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
   it("stands the first window's skeleton rows from the top of the rows region, under the table's own column titles", () => {
     const view = mount({
       items: [],
