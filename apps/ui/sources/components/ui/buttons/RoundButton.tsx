@@ -3,7 +3,7 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { useHappierThemeSurfaceOverridesEnabled } from '@happier-dev/plugin-ui/presentation';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import type { SurfaceAddress } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierHoverPaintTransitionStyle, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HAPPIER_TYPE_SCALE, HappierPressable, happierRaisedEdgeStyle, type HappierPressableProps, type HappierTypeRole } from '@happier-dev/plugin-ui/presentation';
 import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/plugin-ui/environment';
 import * as React from 'react';
 import { Platform, StyleProp, TextStyle, View, type ViewStyle } from 'react-native';
@@ -21,7 +21,6 @@ import { type HappierHitReach } from '@happier-dev/plugin-ui/environment';
 import { happierMaterialGradient, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 import { readSurfaceStyleProperty } from '@/components/ui/surfaces/surfaceStyle';
 import { fixedThemePaint } from '@/theme/profiles/themePaint';
-import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 export { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 import { GlassBackedInkContext, glassThemeInkWebStyle, useGlassOwnFillOnPicture } from '@/components/ui/glass/glassBackedInk';
@@ -477,8 +476,6 @@ export const RoundButton = React.memo((props: {
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                         happierRaisedEdgeStyle(resolveRoundButtonEdge(theme, props.display ?? 'default', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })),
                         resolveAndroidTranslucentUnlift(resolvedPillBackgroundColor),
-                        // The fill's shared hover timing: in at once under the pointer, out over the hover fade.
-                        Platform.OS === 'web' ? happierHoverPaintTransitionStyle(state.hovered || state.pressed, readReducedMotionPreference()) : null,
                         Platform.OS === 'web' && pillGradient ? combinedWebGradientStyle(
                             happierMaterialGradient(pillGradient, color => paintColor(color, undefined, 'solidControl')),
                             resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled }),
@@ -506,6 +503,9 @@ export const RoundButton = React.memo((props: {
                         />
                     ) : null}
                     {!pillGradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
+                    {/* A translucent ink over the fill: a material plane replaces an opaque inner fill with its own, so a
+                        hover painted by swapping that fill would not show on glass, while an authored ink passes through. */}
+                    {hoverPaint?.hoverWash ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: paintColor(hoverPaint.hoverWash.color) }]} /> : null}
                     <View
                         style={[
                             styles.contentContainer,

@@ -60,7 +60,7 @@ export function resolveRoundButtonPaint(theme: Pick<Theme, 'colors'>, input: Rea
     secondaryFill: ThemePaint;
     /** The pointer rests on the button. A disabled button has no hover; a bare text button answers with its words. */
     hovered?: boolean;
-}>): Readonly<{ background: ThemePaint; foreground: ThemePaint; border: ThemePaint; gradient?: Theme['colors']['button']['primary']['gradient'] }> {
+}>): Readonly<{ background: ThemePaint; foreground: ThemePaint; border: ThemePaint; hoverWash?: ThemePaint; gradient?: Theme['colors']['button']['primary']['gradient'] }> {
     const display = input.display ?? 'default';
     if (display === 'default') {
         if (input.disabled) return { ...resolveDisabledPrimaryPaint(theme), border: fixedThemePaint('transparent') };
@@ -74,15 +74,13 @@ export function resolveRoundButtonPaint(theme: Pick<Theme, 'colors'>, input: Rea
     }
     const destructive = display === 'destructive' || display === 'quietDestructive';
     const outlined = display === 'secondary' || display === 'destructive';
-    const hovered = input.hovered === true && !input.disabled;
-    // A raised, bordered control takes the raised-control hover step (as the toolbar button); the quiet ghost takes the
-    // row and quiet-control hover ink. A bare text button has no fill to move.
-    const restFill = outlined ? input.secondaryFill : fixedThemePaint('transparent');
-    const fill = !hovered ? restFill
-        : outlined ? fixedThemePaint(theme.colors.surface.pressed)
-            : display === 'ghost' ? fixedThemePaint(theme.colors.surface.hover) : restFill;
+    // A raised bordered control and the quiet ghost take the hover ink IconButton hovers with, laid over their fill
+    // (`hoverWash`). A bare text button has no fill to move.
+    const hoverWash = input.hovered === true && !input.disabled && (outlined || display === 'ghost')
+        ? fixedThemePaint(theme.colors.surface.selected) : undefined;
     return {
-        background: fill,
+        background: outlined ? input.secondaryFill : fixedThemePaint('transparent'),
+        hoverWash,
         foreground: tokenThemePaint(theme, destructive ? 'state.danger.textForeground' : display === 'ghost' ? 'text.secondary' : 'text.primary'),
         border: outlined ? tokenThemePaint(theme, destructive ? 'state.danger.border' : 'border.strong') : fixedThemePaint('transparent'),
     };
