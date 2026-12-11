@@ -1893,28 +1893,35 @@ describe('createOpenCodeServerClient (OpenCode V2 beta dialect)', () => {
     expect(readJsonRequestBody(requests.at(1))).toEqual({ answer: { ship: 'opaque yes' } });
   });
 
-  it('reads V2 skills after native activation, including an empty catalog after reload', async () => {
+  it('shares V2 activation across catalogs and keeps warm catalog reads fresh', async () => {
     const requests: ManagedServiceRequest[] = [];
-    let ready = false;
     let skills = [{ name: 'review', location: '/repo/.opencode/skills/review', content: '' }];
     const request = vi.fn<ManagedServiceHandle['request']>(async (input) => {
       requests.push(input);
       if (input.pathAndQuery.startsWith('/api/plugin?')) {
-        expect(input.pathAndQuery).toBe('/api/plugin?location%5Bdirectory%5D=%2Frepo');
-        ready = true;
         return createJsonResponse({ data: [{ id: 'skills' }] });
       }
-      return createJsonResponse({ location: { directory: '/repo' }, data: ready ? skills : [] });
+      return createJsonResponse({ location: { directory: '/repo' }, data: skills });
     });
     const client = createClient({ request, directory: '/repo', dialect: 'v2' });
 
-    await expect(client.appSkills({ directory: '/repo' })).resolves.toEqual([
+    const [initialSkills] = await Promise.all([
+      client.appSkills({ directory: '/repo' }),
+      client.appCommands({ directory: ' /repo ' }),
+    ]);
+    expect(initialSkills).toEqual([
       { name: 'review', location: '/repo/.opencode/skills/review', content: '' },
     ]);
-    ready = false;
     skills = [];
     await expect(client.appSkills({ directory: '/repo' })).resolves.toEqual([]);
-    expect(ready).toBe(true);
+    expect(requests.filter(request => request.pathAndQuery.startsWith('/api/plugin?'))).toHaveLength(1);
+    expect(requests.filter(request => request.pathAndQuery.startsWith('/api/skill?'))).toHaveLength(2);
+    expect(requests.filter(request => request.pathAndQuery.startsWith('/api/command?'))).toHaveLength(1);
+    await client.appSkills({ directory: '/other-repo' });
+    await createClient({ request, directory: '/repo', dialect: 'v2' }).appSkills({ directory: '/repo' });
+    expect(requests.filter(request => request.pathAndQuery.startsWith('/api/plugin?')).map(request => request.pathAndQuery))
+      .toEqual(['/api/plugin?location%5Bdirectory%5D=%2Frepo',
+        '/api/plugin?location%5Bdirectory%5D=%2Fother-repo', '/api/plugin?location%5Bdirectory%5D=%2Frepo']);
     expect(requests.every((request) => request.method === 'GET')).toBe(true);
   });
 

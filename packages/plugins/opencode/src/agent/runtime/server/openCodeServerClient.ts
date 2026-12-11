@@ -901,6 +901,7 @@ export function createOpenCodeServerClient(input: Readonly<{
   ): Readonly<Record<string, string | undefined>> => (
     openCodeV2LocationQuery(resolveDirectory(value))
   );
+  const v2LocationActivation = new Map<string | null, Promise<void>>();
   const waitForV2LocationPlugins = async (
     query: ReturnType<typeof locationQuery>,
     operation?: OpenCodeServerRequestOperation,
@@ -929,13 +930,27 @@ export function createOpenCodeServerClient(input: Readonly<{
       // endpoint itself still owns the outcome of the requested read.
     }
   };
+  const prepareV2CatalogLocation = async (value?: string | null, operation?: OpenCodeServerRequestOperation) => {
+    const directory = resolveDirectory(value);
+    const query = openCodeV2LocationQuery(directory);
+    let activation = v2LocationActivation.get(directory);
+    if (!activation) {
+      activation = waitForV2LocationPlugins(query, operation).catch(error => {
+        v2LocationActivation.delete(directory);
+        throw error;
+      });
+      v2LocationActivation.set(directory, activation);
+    }
+    await activation;
+    lifecycleSignal?.throwIfAborted();
+    return query;
+  };
   const readV2Catalog = async (
     path: '/api/command' | '/api/skill',
     directory?: string | null,
   ): Promise<readonly unknown[]> => {
-    const query = locationQuery(directory);
     const operation = path === '/api/command' ? 'command_catalog' : 'skill_catalog';
-    await waitForV2LocationPlugins(query, operation);
+    const query = await prepareV2CatalogLocation(directory, operation);
     const response = await requestJson({ fetch: params.fetch, method: 'GET', path, query, operation });
     return readOpenCodeV2DataArray(response);
   };
@@ -1563,8 +1578,7 @@ export function createOpenCodeServerClient(input: Readonly<{
         // V2 split the single V1 `/provider` answer in two: `Provider.Info` no
         // longer carries a `models` map, so the model inventory is its own
         // location-scoped read keyed back by `providerID`.
-        const query = locationQuery();
-        await waitForV2LocationPlugins(query);
+        const query = await prepareV2CatalogLocation();
         const providers = await requestJson({
           fetch: params.fetch,
           method: 'GET',
