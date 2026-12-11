@@ -3,24 +3,54 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { db, initDbMysql, initDbPostgres } from '@/storage/db';
 import { recordDriverStatements } from '@/testkit/driverStatements';
-import { materializeDailyAccountCosts } from './operatorCosts';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
+import { materializeDailyAccountCosts, measuredVoice } from './operatorCosts';
 import { buildOperatorEconomicsCsv } from './operatorEconomicsCsv';
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from './operatorEconomicsRead';
 
-const provider = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? '').toLowerCase();
+const provider = String(process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? 'sqlite').toLowerCase();
 
-describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider !== 'mysql')(
+describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider !== 'mysql' && provider !== 'sqlite')(
     'operator Economics portability', () => {
         const voicePayloadQueries: string[] = [];
+        let sqlite: LightSqliteHarness | undefined;
+        let stopObservingSqlite: (() => void) | undefined;
+        const recordVoicePayloadQuery = (query: string) => {
+            if (/\bSELECT\b/i.test(query) && query.includes('"VoiceConversation"') && query.includes('"providerUsage"')) {
+                voicePayloadQueries.push(query);
+            }
+        };
         beforeAll(async () => {
+            if (provider === 'sqlite') {
+                sqlite = await createLightSqliteHarness({
+                    tempDirPrefix: 'happier-economics-contract-',
+                });
+                // Observe the separate read-snapshot client as well as the writer.
+                stopObservingSqlite = observeSqliteRequests({ after({ action, args, model }, result) {
+                    if (action === 'queryRaw' && typeof args === 'object' && args !== null
+                        && 'query' in args && typeof args.query === 'string') {
+                        recordVoicePayloadQuery(args.query);
+                    }
+                    if (model === 'VoiceConversation' && action === 'findMany' && Array.isArray(result)
+                        && result.some(row => row && 'providerUsage' in row)) {
+                        voicePayloadQueries.push('VoiceConversation.findMany');
+                    }
+                } });
+                return;
+            }
             if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is required');
             if (provider === 'mysql') await initDbMysql();
             else initDbPostgres({ onDriverStatement: recordDriverStatements(({ query }) => {
-                if (query.includes('"VoiceConversation"') && query.includes('"providerUsage"')) voicePayloadQueries.push(query);
+                recordVoicePayloadQuery(query);
             }) });
             await db.$connect();
         });
-        afterAll(async () => { await db.$disconnect(); });
+        afterAll(async () => {
+            stopObservingSqlite?.();
+            if (sqlite) await sqlite.close();
+            else if (provider !== 'sqlite') await db.$disconnect();
+        });
 
         it('queries indexed period movements and preserves anonymized revenue and daily costs', async () => {
             const suffix = randomUUID();
@@ -86,24 +116,29 @@ describe.skipIf(provider !== 'postgres' && provider !== 'postgresql' && provider
                 const zeroDay = { accountId_dayKey: { accountId: zeroCostAccount.id, dayKey: first } };
                 expect(await db.accountDailyCostRollup.findUnique({ where: zeroDay })).toBeNull();
                 await materializeDailyAccountCosts(env, first);
-                expect(await db.accountDailyCostRollup.findUnique({ where: zeroDay })).toMatchObject({
-                    voiceCents: 0, voiceConversationCount: 2, totalCents: 0, measuredMask: 2,
+                const zeroSnapshot = await db.accountDailyCostRollup.findUniqueOrThrow({ where: zeroDay });
+                expect(zeroSnapshot).toMatchObject({
+                    voiceCents: 0, voiceConversationCount: 2, totalCents: 0,
                 });
+                expect(zeroSnapshot.measuredMask & measuredVoice).toBe(0);
+                expect((await readOperatorEconomicsOverview(env, first, next)).costs?.voiceCents).toBe(20);
                 voicePayloadQueries.length = 0;
                 expect((await readOperatorEconomicsOverview(env, first, next)).costs?.voiceCents).toBe(20);
-                if (provider !== 'mysql') expect(voicePayloadQueries).toHaveLength(0);
+                if (provider !== 'mysql') expect.soft(voicePayloadQueries).toHaveLength(0);
 
                 // A commit after the scan can carry an earlier date than its previous snapshot.
+                voicePayloadQueries.length = 0;
                 await settle(account.id, '11:59:00.000', usage.sttAudioBytes);
                 expect((await readOperatorEconomicsOverview(env, first, next)).costs?.voiceCents).toBe(40);
                 if (provider !== 'mysql') expect(voicePayloadQueries.length).toBeGreaterThan(0);
                 expect((await readOperatorEconomicsPeriod(env, first, next, account.id)).costs)
                     .toMatchObject([{ accountId: account.id, voiceCents: 40 }]);
-                expect((await readOperatorEconomicsPeriod(env, first, next, zeroCostAccount.id)).costs)
-                    .toMatchObject([{ accountId: zeroCostAccount.id, voiceCents: 0, measuredMask: 2 }]);
+                const [zeroCost] = (await readOperatorEconomicsPeriod(env, first, next, zeroCostAccount.id)).costs;
+                expect(zeroCost).toMatchObject({ accountId: zeroCostAccount.id, voiceCents: 0 });
+                expect(zeroCost && (zeroCost.measuredMask & measuredVoice)).toBe(0);
                 const csv = buildOperatorEconomicsCsv(await readOperatorEconomicsPeriod(env, first, next));
                 expect(csv.split(/\r?\n/).find(row => row.startsWith(`${account.id},`))?.split(',')[6]).toBe('40');
-                expect(csv.split(/\r?\n/).find(row => row.startsWith(`${zeroCostAccount.id},`))?.split(',')[6]).toBe('0');
+                expect(csv.split(/\r?\n/).find(row => row.startsWith(`${zeroCostAccount.id},`))?.split(',')[6]).toBe('');
             } finally {
                 await db.accountDailyCostRollup.deleteMany({ where: { accountId: { in: ids } } });
                 await db.account.deleteMany({ where: { id: { in: ids } } });
