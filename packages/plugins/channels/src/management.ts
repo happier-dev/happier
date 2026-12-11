@@ -1167,6 +1167,7 @@ function samePairingBinding(left: ConversationBindingV1, right: ConversationBind
     && sameConversationBindingTarget(left.target, right.target)
     && sameStringSequence(left.allowedPrincipalIds, right.allowedPrincipalIds)
     && left.allowBotSenders === right.allowBotSenders
+    && left.defaultApprovalProfileId === right.defaultApprovalProfileId
     && left.inputMode === right.inputMode
     && left.inboundDebounceMs === right.inboundDebounceMs
     && left.linkPreviewPolicy === right.linkPreviewPolicy
@@ -1342,6 +1343,7 @@ type ConversationBindingRowCreateInput = Readonly<{
   target: ConversationBindingTargetV1;
   allowedPrincipalIds: readonly string[];
   allowBotSenders: boolean;
+  defaultApprovalProfileId?: string | null;
   inputMode: ConversationBindingInputModeV1;
   inboundDebounceMs: number;
   linkPreviewPolicy: ConversationBindingV1['linkPreviewPolicy'];
@@ -1364,6 +1366,7 @@ function createConversationBindingRow(input: ConversationBindingRowCreateInput):
     target: input.target,
     allowedPrincipalIds: input.target.kind === 'threadRouter' ? conversationThreadRouterAllowedPrincipalIdsV1(input.target) : [...input.allowedPrincipalIds],
     allowBotSenders: input.allowBotSenders,
+    ...(input.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.defaultApprovalProfileId }),
     inputMode: input.inputMode,
     inboundDebounceMs: input.inboundDebounceMs,
     linkPreviewPolicy: input.linkPreviewPolicy,
@@ -1391,6 +1394,7 @@ function createConversationBindingRow(input: ConversationBindingRowCreateInput):
         target: binding.target,
         allowedPrincipalIds: binding.allowedPrincipalIds,
         allowBotSenders: binding.allowBotSenders,
+        ...(binding.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: binding.defaultApprovalProfileId }),
         inputMode: binding.inputMode,
         inboundDebounceMs: binding.inboundDebounceMs,
         linkPreviewPolicy: binding.linkPreviewPolicy,
@@ -1414,6 +1418,7 @@ function assertNewConversationBindingCanPersist(binding: ConversationBindingV1):
       target: binding.target,
       allowedPrincipalIds: binding.allowedPrincipalIds,
       allowBotSenders: binding.allowBotSenders,
+      ...(binding.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: binding.defaultApprovalProfileId }),
       inputMode: binding.inputMode,
       inboundDebounceMs: binding.inboundDebounceMs,
       linkPreviewPolicy: binding.linkPreviewPolicy,
@@ -4050,6 +4055,7 @@ export async function createConversationThreadBindingForInvocation(input: Readon
     bindingId, parentBindingId: router.id, connectionId: router.connectionId,
     endpoint: input.endpoint, target: narrowed.target, allowedPrincipalIds: input.allowedPrincipalIds,
     allowBotSenders: router.allowBotSenders,
+    ...(router.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: router.defaultApprovalProfileId }),
     inboundDebounceMs: router.inboundDebounceMs,
     linkPreviewPolicy: router.linkPreviewPolicy,
     senderFeedback: router.senderFeedback,
@@ -4197,6 +4203,7 @@ async function createConversationBindingWithAudience(
     target,
     allowedPrincipalIds,
     allowBotSenders: createInput.allowBotSenders ?? defaults.allowBotSenders,
+    ...(createInput.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: createInput.defaultApprovalProfileId }),
     inputMode,
     inboundDebounceMs: createInput.inboundDebounceMs ?? defaults.inboundDebounceMs,
     linkPreviewPolicy: createInput.linkPreviewPolicy ?? defaults.linkPreviewPolicy,
@@ -5079,6 +5086,7 @@ async function mutateConversationBinding(
       target,
       allowedPrincipalIds: audience?.allowedPrincipalIds ?? current.binding.allowedPrincipalIds,
       allowBotSenders: updateInput.allowBotSenders ?? current.binding.allowBotSenders,
+      ...(updateInput.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: updateInput.defaultApprovalProfileId }),
       inputMode: requestedInputMode,
       inboundDebounceMs: updateInput.inboundDebounceMs ?? current.binding.inboundDebounceMs,
       linkPreviewPolicy: updateInput.linkPreviewPolicy ?? current.binding.linkPreviewPolicy,

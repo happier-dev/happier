@@ -14,7 +14,7 @@ import {
   type PluginCollectionMutation,
   type PluginAccountCollectionForDefinition,
 } from '@happier-dev/plugin-sdk/collections';
-import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
+import { ApprovalProfileIdV1ProtocolSchema, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { matchesConversationBindingEndpoint } from './bindingEndpoints.js';
 import { notifyInboundConversation } from './inboundConversationNotice.js';
 import { createConversationDiscussionInputLocalId, readConversationDiscussionInputOrigin, postConversationDiscussionInput } from './discussionInput.js';
@@ -38,7 +38,7 @@ import {
   type AutomationConversationAdmitResultV1,
   type AutomationConversationResultDeliveryV1,
 } from '@happier-dev/plugin-sdk/automations';
-import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';
+import { projectSessionSpawnNewActionInputV2, renderSessionInputContextPromptV1, resolveDefaultSessionApprovalProfileIdForSource, SessionInputForgeEvidenceV1Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/plugin-sdk/sessions';
 import { hasReviewCommentPublicationMarkerV1 } from '@happier-dev/plugin-sdk/reviews';
 import {
   areConversationEndpointIdentitiesEqual,
@@ -257,6 +257,8 @@ type FrozenSessionTarget = Readonly<{
   sessionId: string;
   idempotencyKey: string;
   requestedPermissionCeiling: Extract<ConversationBindingTargetV1, Readonly<{ kind: 'session' }>>['policy']['permissionCeiling'];
+  /** Absent on obligations admitted before sources carried profile references. */
+  approvalProfileId?: string | null;
   /**
    * The owner-configured remote-approval ceiling, frozen with the rest of the
    * target so a retry after the first attempt stamps the same disclosure the
@@ -678,6 +680,8 @@ function readFrozenIngressTarget(value: JsonValue | undefined): FrozenIngressTar
       ['off', 'request', 'session'] as const,
     );
     if (remoteApprovalMaxScope === undefined) return undefined;
+    const approvalProfileId = ApprovalProfileIdV1ProtocolSchema.nullable().optional().safeParse(own(value, 'approvalProfileId'));
+    if (!approvalProfileId.success) return undefined;
     const frozenNewSession = own(value, 'newSession');
     let newSession: FrozenSessionTarget['newSession'];
     if (frozenNewSession === undefined || frozenNewSession === null) {
@@ -750,6 +754,7 @@ function readFrozenIngressTarget(value: JsonValue | undefined): FrozenIngressTar
       idempotencyKey,
       requestedPermissionCeiling,
       remoteApprovalMaxScope,
+      ...(approvalProfileId.data === undefined ? {} : { approvalProfileId: approvalProfileId.data }),
       newSession,
       approval,
       userActionAnswer,
@@ -1820,6 +1825,8 @@ async function bindingsForThreadObservation(input: Readonly<{
     const threadTitle = threadEndpoint.label?.trim();
     const spawnInput = SessionSpawnNewInputV2Schema.parse({
       ...decision.route.recipe,
+      ...(decision.route.recipe.approvalProfileId === undefined && router.value.payload.defaultApprovalProfileId !== undefined
+        ? { approvalProfileId: router.value.payload.defaultApprovalProfileId } : {}),
       ...(threadTitle ? { title: threadTitle } : {}),
       creationKey: `channel-thread:${router.value.id}:${shell.endpoint.id}`,
       attestedContext: { externalPrincipalId: principalId, sourceMessageId: shell.message.id },
@@ -1874,11 +1881,16 @@ function frozenTargetForBinding(input: Readonly<{
   };
   if (binding.payload.target.kind === 'session') {
     const approvals = binding.payload.target.policy.approvals;
+    const approvalProfileId = resolveDefaultSessionApprovalProfileIdForSource({
+      sourceKind: 'external_channel',
+      defaultApprovalProfileId: binding.payload.defaultApprovalProfileId,
+    });
     const target: FrozenSessionTarget = {
       kind: 'session',
       sessionId: binding.payload.target.sessionId,
       idempotencyKey: `channels:input:v1:${input.obligationId}`,
       requestedPermissionCeiling: binding.payload.target.policy.permissionCeiling,
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       remoteApprovalMaxScope: binding.payload.target.pullRequestLink === undefined
         && approvals.kind === 'enabled' ? approvals.maximumScope : 'off',
       newSession: input.newSession === null ? null : { recipe: input.newSession.recipe },
@@ -2832,6 +2844,7 @@ function bindingState(binding: ChannelBindingRecord): ConversationBindingStateV1
     target: binding.payload.target,
     allowedPrincipalIds: binding.payload.allowedPrincipalIds,
     allowBotSenders: binding.payload.allowBotSenders,
+    ...(binding.payload.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: binding.payload.defaultApprovalProfileId }),
     inputMode: binding.payload.inputMode,
     inboundDebounceMs: binding.payload.inboundDebounceMs,
     linkPreviewPolicy: binding.payload.linkPreviewPolicy,
@@ -2866,6 +2879,7 @@ function bindingValueForTransition(input: Readonly<{
       target: input.next.target,
       allowedPrincipalIds: input.next.allowedPrincipalIds,
       allowBotSenders: input.next.allowBotSenders,
+      ...(input.next.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.next.defaultApprovalProfileId }),
       inputMode: input.next.inputMode,
       inboundDebounceMs: input.next.inboundDebounceMs,
       linkPreviewPolicy: input.next.linkPreviewPolicy,
@@ -3116,6 +3130,7 @@ async function admitNewSessionInitialPrompt(input: Readonly<{
       sourceRevisionOrEpoch: `${input.obligation.payload.sourceAuthority.connectionAuthorityEpoch}:${input.obligation.payload.sourceAuthority.bindingAuthorityEpoch}`,
       remoteApprovalMaxScope: input.target.remoteApprovalMaxScope,
       requestedPermissionCeiling: input.target.requestedPermissionCeiling,
+      ...(input.target.approvalProfileId === undefined ? {} : { approvalProfileId: input.target.approvalProfileId }),
       ...(displayNameSnapshot === undefined ? {} : { displayNameSnapshot }),
       ...sessionExternalProvenance(fullText),
     },
@@ -3243,6 +3258,8 @@ async function dispatchNewSessionRotation(input: Readonly<{
   const spawnInput = isChannelSessionSpawnRecipeAuthorableV1(target.newSession.recipe)
     ? SessionSpawnNewInputV2Schema.safeParse({
       ...target.newSession.recipe,
+      ...(target.newSession.recipe.approvalProfileId === undefined && target.approvalProfileId !== undefined
+        ? { approvalProfileId: target.approvalProfileId } : {}),
       creationKey,
       ...(attestedContext === undefined ? {} : { attestedContext }),
     })
@@ -4844,6 +4861,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         remoteApprovalMaxScope: carried.length || fullText.endpoint.kind === 'githubPullRequest' ? 'off' : target.remoteApprovalMaxScope,
         requestedPermissionCeiling: carried.length && target.requestedPermissionCeiling !== 'plan' ? 'read-only'
           : requestedPermissionCeiling ?? target.requestedPermissionCeiling,
+        ...(target.approvalProfileId === undefined ? {} : { approvalProfileId: target.approvalProfileId }),
         ...(displayNameSnapshot === undefined ? {} : { displayNameSnapshot }),
         ...sessionExternalProvenance(fullText),
         ...(carried.length ? { contentProvenance: 'forwarded' as const } : {}),
@@ -5795,7 +5813,9 @@ async function dispatchThreadResume(input: Readonly<{
     const result = await session.send({ kind: 'userText', text: 'Resume the preceding task from the last failed turn.',
       idempotencyKey: target.idempotencyKey, source: { sourceRef: `channels:binding:${obligation.value['binding-id']}`,
         sourceRevisionOrEpoch: `${connectionAuthorityEpoch}:${bindingAuthorityEpoch}`, remoteApprovalMaxScope: 'off',
-        requestedPermissionCeiling: target.requestedPermissionCeiling, ...sessionExternalProvenance(observation),
+        requestedPermissionCeiling: target.requestedPermissionCeiling,
+        ...(target.approvalProfileId === undefined ? {} : { approvalProfileId: target.approvalProfileId }),
+        ...sessionExternalProvenance(observation),
         recovery: { kind: 'resume', ...witness } } }, { signal: context.signal });
     if (result.status === 'outcomeUnknown') {
       await putIngressObligationLifecycle({ context, obligation,
@@ -5895,6 +5915,8 @@ export async function continueConversationAfterEmptyReply(input: Readonly<{
   if (!relation || accepted?.localId !== originalLocalId || accepted.emptyReplyLocalId !== undefined
     || accepted.projectedReplySeq !== null || relation.value.payload.observationShell.endpoint.kind !== 'thread') return;
   const { connectionAuthorityEpoch, bindingAuthorityEpoch } = relation.value.payload.sourceAuthority;
+  const target = relation.value.payload.target;
+  const approvalProfileId = target?.kind === 'session' ? target.approvalProfileId : undefined;
   if (input.sourceRevisionOrEpoch !== `${connectionAuthorityEpoch}:${bindingAuthorityEpoch}`) return;
   const session = await context.services.sessions.get(sessionId, { signal: context.signal });
   if (!session || !await input.isCurrent()) return;
@@ -5907,6 +5929,7 @@ export async function continueConversationAfterEmptyReply(input: Readonly<{
       sourceRevisionOrEpoch: input.sourceRevisionOrEpoch,
       remoteApprovalMaxScope: 'off',
       requestedPermissionCeiling: 'read-only',
+      ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...sessionExternalProvenance(retainedIngressShell(relation.value.payload)),
       recovery: { kind: 'emptyReply', turnId: input.turnId, originalLocalId },
     },

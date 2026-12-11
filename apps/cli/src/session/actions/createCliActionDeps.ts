@@ -18,7 +18,7 @@ import { openDeploymentReceiptForHost } from '@/deployments/readReceiptForHost';
 import { createCliWorkspaceSyncActionDeps } from './cliActionDeps/workspaceSync';
 import { createDeploymentArtifactHeaderReader } from '@/deployments/readArtifactHeadersForHost';
 import { prepareDeploymentTargetEnablementRetention } from '@/deployments/targetEnablementRetention';
-import { buildUnavailableSessionInputTargetFailureV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildUnavailableSessionInputTargetFailureV1, SessionInputCausalPermissionAuthorityV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputTargetMachineId } from '@/session/services/sessionInputAdmissionIdentity';
 import { createCliOccurrenceAction } from './cliActionDeps/occurrences';
 import { createPrepareDeployment } from '@/workspaces/prepareDeployment';
@@ -1411,7 +1411,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
         return null;
       });
       if (!caller?.metadata) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
-      const approvalProfileId = resolveSessionApprovalProfileReferenceV1(caller.metadata);
+      const causalPermissionAuthority = context.causalPermissionAuthority == null ? undefined
+        : SessionInputCausalPermissionAuthorityV1Schema.safeParse(context.causalPermissionAuthority).data;
+      const approvalProfileId = resolveSessionApprovalProfileReferenceV1(caller.metadata, causalPermissionAuthority);
       return { approvalProfileId, approvalProfileTeamOrGroupDerived: caller.metadata.approvalProfileTeamOrGroupDerived === true };
     },
     readApprovalProfile: (id, context) => {

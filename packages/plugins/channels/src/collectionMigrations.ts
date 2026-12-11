@@ -478,6 +478,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
         || !isChannelStateJsonRecord(payload) || payload.pendingOldTransportStop === null) return value;
       return { ...value, payload: { ...payload, pendingOldTransportStop: null } };
     },
+  }, {
+    id: 'channel-state-v33-to-v34',
+    fromSchemaVersion: 33,
+    toSchemaVersion: 34,
+    // Optional binding and admitted input profile references require no data rewrite.
+    migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{
     id: 'channel-deliveries-v1-to-v2',

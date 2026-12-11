@@ -2920,6 +2920,7 @@
 | `./protocol` | `AccountNoticeActivityV1ProtocolSchema` | value | any |
 | `./protocol` | `ActionOperationGetV1Response` | type | any |
 | `./protocol` | `ActionOperationGetV1ResponseProtocolSchema` | value | any |
+| `./protocol` | `ApprovalProfileIdV1ProtocolSchema` | value | any |
 | `./protocol` | `CHANNEL_STATE_COLLECTION_ID` | value | any |
 | `./protocol` | `CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1` | value | any |
 | `./protocol` | `CONVERSATION_CORE_PLUGIN_ID_V1` | value | any |
@@ -4022,6 +4023,7 @@
 | `./sessions` | `readStructuredInputMentionSourcesV1` | value | any |
 | `./sessions` | `readTranscriptPeerSenderV1` | value | any |
 | `./sessions` | `renderSessionInputContextPromptV1` | value | any |
+| `./sessions` | `resolveDefaultSessionApprovalProfileIdForSource` | value | any |
 | `./sessions` | `resolveSessionInputHandoffDeliveryV1` | value | any |
 | `./sessions` | `resolveSessionInputHandoffSelectionV1` | value | any |
 | `./sessions` | `resolveSessionMutationRetryDelayMs` | value | daemon |

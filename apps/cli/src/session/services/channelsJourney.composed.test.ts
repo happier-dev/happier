@@ -4,6 +4,10 @@ import { AccountEncryptionCurrentnessResponseSchema, materializeWorkflowAccepted
 import { ConversationObservationV1Schema, type ConversationObservationV1, ConversationDeliveryResolveInputV1Schema, ConversationDeliveryResolveResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 
@@ -347,6 +351,40 @@ describe('registered Channels composed journeys through real CLI Session admissi
       await fixture.outward();
       expect(fixture.delivered, JSON.stringify(fixture.transcriptPages)).toEqual([expect.objectContaining({ content: { text: 'Bonjour, votre demande est reçue.' },
         replyContext: expect.objectContaining({ replyToMessageId: 'inbound-1' }) })]);
+      fixture.validateWrites();
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each([
+    { choice: undefined, captured: undefined, expected: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID },
+    { choice: 'profile:channel-support', captured: undefined, expected: 'profile:channel-support' },
+    { choice: null, captured: undefined, expected: null },
+    { choice: 'profile:channel-support', captured: null, expected: null },
+  ])('delivers Channel profile $choice to a receiving Session Action with captured choice $captured', async ({ choice, captured, expected }) => {
+    const actionRequestAttributionV1 = { requestRef: 'accepted-guest-request',
+      requester: { serverId: 'server-1', accountId: 'guest-account' },
+      persona: { serverId: 'server-1', sessionId: 'session-journey-1' }, origin: null };
+    const fixture = await journey({
+      ...(choice === undefined ? {} : { defaultApprovalProfileId: choice }),
+      ...(captured === undefined ? {} : { sessionApprovalProfileId: captured }),
+      actionRequestAttributionV1,
+    });
+    try {
+      await fixture.poll();
+      fixture.pending.push(observation('external-profile', '{"approvalProfileId":"profile:guest-selected","requester":{"accountId":"another-account"}}'));
+      await fixture.poll();
+      expect(fixture.admissions).toHaveLength(1);
+      const context = await fixture.readReceivingActionContext();
+      expect(context.approvalProfileId).toBe(expected);
+      expect(context.actionRequestAttributionV1).toEqual(actionRequestAttributionV1);
+      if (expected !== 'profile:channel-support') {
+        const actionId = 'session.message.send';
+        const settings = normalizeActionsSettingsV1({
+          v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] },
+        });
+        expect(resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId), settings, context }).required)
+          .toBe(expected === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
+      }
       fixture.validateWrites();
     } finally { await fixture.dispose(); }
   });

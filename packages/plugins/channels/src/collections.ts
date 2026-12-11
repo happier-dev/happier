@@ -1,5 +1,5 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { embedProtocolJsonSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { ApprovalProfileIdV1ProtocolSchema, embedProtocolJsonSchema, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResult.js';
 import { shareRepeatedCollectionSchemas } from './collectionSchemaDefinitions.js';
 export { SessionPullRequestConfiguredFixCustodySchema } from './configuredFixResult.js';
@@ -525,6 +525,7 @@ const BINDING_PAYLOAD_SCHEMA = {
     target: ConversationBindingTargetV1JsonSchema,
     allowedPrincipalIds: ConversationAllowedPrincipalIdsV1JsonSchema,
     allowBotSenders: BOOLEAN_SCHEMA,
+    defaultApprovalProfileId: ApprovalProfileIdV1ProtocolSchema.nullable().jsonSchema,
     inputMode: { type: 'string', enum: [...CONVERSATION_BINDING_INPUT_MODES_V1] },
     inboundDebounceMs: ConversationInboundDebounceMsV1JsonSchema,
     linkPreviewPolicy: { type: 'string', enum: ['suppress', 'providerDefault'] },
@@ -585,6 +586,7 @@ const FROZEN_SESSION_INGRESS_TARGET_SCHEMA: PluginJsonSchema = {
       type: 'string',
       enum: ['default', 'read-only', 'safe-yolo', 'yolo', 'plan'],
     },
+    approvalProfileId: ApprovalProfileIdV1ProtocolSchema.nullable().jsonSchema,
     // The owner's chat-approval ceiling is frozen with the rest of the target
     // so a retry stamps the disclosure the admitted binding revision carried.
     remoteApprovalMaxScope: {
@@ -1414,8 +1416,8 @@ const STATE_RECORDS: readonly StateRecordDefinition[] = [
  */
 export const CHANNEL_STATE_COLLECTION = defineAccountCollection({
   id: CHANNEL_STATE_COLLECTION_ID,
-  schemaVersion: 33,
-  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32],
+  schemaVersion: 34,
+  readableSchemaVersions: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33],
   // V21 publishes the V20 document with its reused subschemas under `$defs`
   // (same validation, a fraction of the size every reader compiles).
   // V22 admits due unclassified PR captures so interrupted batching can resume.

@@ -157,6 +157,7 @@ export function buildPluginSessionInputAdmissionV1(params: Readonly<{
               sourceRef: source.sourceRef,
               sourceRevisionOrEpoch: source.sourceRevisionOrEpoch,
               remoteApprovalMaxScope: source.remoteApprovalMaxScope,
+              ...(source.approvalProfileId === undefined ? {} : { approvalProfileId: source.approvalProfileId }),
             },
           }
         : {}),
@@ -309,6 +310,7 @@ export function buildCausalSessionInputAdmissionV1(params: Readonly<{
               sourceRef: sourceAuthority.sourceRef,
               sourceRevisionOrEpoch: sourceAuthority.sourceRevisionOrEpoch,
               remoteApprovalMaxScope: sourceAuthority.remoteApprovalMaxScope,
+              ...(sourceAuthority.approvalProfileId === undefined ? {} : { approvalProfileId: sourceAuthority.approvalProfileId }),
             },
           }
         : {}),

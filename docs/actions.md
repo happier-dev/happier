@@ -10942,19 +10942,25 @@ A profile is a per-Action overlay of the Account's Approval settings:
 `{ id, name, actions?, approvalWaivedSurfaces? }`, where each `actions` row holds
 only `enabled`, `disabledSurfaces` and `approvalRequiredSurfaces` and only the
 Actions the person changed are stored. Placements and tool exposure stay Account
-settings. There are no built-in profiles; a Blank profile equals Account settings.
+settings. A Blank profile equals Account settings. External / Restricted is a
+built-in profile that requires approval for outbound sends, memory writes, and
+mutating Actions covered by the preset.
 Sessions, execution Runs, Workflow defaults and step execution selections, and
 trigger context retain `approvalProfileId` references. Omission inherits the
 owning invocation's selection; `null` detaches it. Session metadata stores the
 reference privately in its runtime owner. Agent permission modes continue to
-govern Agent tools separately from Action approval.
+govern Agent tools separately from Action approval. For input admitted from a
+Channel, the receiving Session uses the binding's admitted profile for that turn
+when its runtime metadata contains no profile choice. An explicit Session choice,
+including `null` for Account settings, takes precedence.
 
 `actionsSettingsV1.machineApprovalProfiles` maps a Machine id to the person's
 profile for new Sessions on that Machine. In unreleased Team setup source, the
 creation context builder fills an absent member approval choice from this map;
 the shared defaults resolver applies the [one field order](teams.md#managed-session-defaults)
-and birth stores its result. Later Action admissions read only that stored id;
-`null` or absence uses Account settings and never selects a Machine default.
+and birth stores its result. Later Action admissions never resolve a Machine
+default. They use the captured Session choice or the admitted source profile
+when there is one, with Account settings as the default.
 Changing the map therefore affects new Sessions. An inherited project, Team or
 Group choice also stores `approvalProfileTeamOrGroupDerived: true`, which the
 existing profile applier consumes in tighten-only mode. An explicit choice,

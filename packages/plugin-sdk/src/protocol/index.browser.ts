@@ -3,6 +3,7 @@ export type { AccountNoticeActivityV1 } from './reviews.js';
 export { AccountNoticeActivityV1ProtocolSchema } from './reviews.js';
 export type { ActionOperationGetV1Response } from './projectExecution.js';
 export { ActionOperationGetV1ResponseProtocolSchema } from './projectExecution.js';
+export { ApprovalProfileIdV1ProtocolSchema } from './actionApproval.js';
 export { CHANNEL_STATE_COLLECTION_ID } from './conversationDelivery.js';
 export { CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1 } from './channelsPullRequestWatch.js';
 export { CONVERSATION_CORE_PLUGIN_ID_V1 } from './conversationDelivery.js';

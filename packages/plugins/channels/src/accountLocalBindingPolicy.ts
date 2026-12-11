@@ -745,6 +745,7 @@ export function readConversationBindingUpdateRow(input: Readonly<{
         target: ownChannelStateValue(payload, 'target'),
         allowedPrincipalIds: ownChannelStateValue(payload, 'allowedPrincipalIds'),
         allowBotSenders: ownChannelStateValue(payload, 'allowBotSenders'),
+        defaultApprovalProfileId: ownChannelStateValue(payload, 'defaultApprovalProfileId'),
         inputMode: ownChannelStateValue(payload, 'inputMode'),
         inboundDebounceMs: ownChannelStateValue(payload, 'inboundDebounceMs'),
         linkPreviewPolicy: ownChannelStateValue(payload, 'linkPreviewPolicy'),
@@ -859,6 +860,7 @@ export function withConversationBindingPolicy(input: Readonly<{
       target: input.binding.target,
       allowedPrincipalIds: input.binding.allowedPrincipalIds,
       allowBotSenders: input.binding.allowBotSenders,
+      ...(input.binding.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.binding.defaultApprovalProfileId }),
       inputMode: input.binding.inputMode,
       inboundDebounceMs: input.binding.inboundDebounceMs,
       linkPreviewPolicy: input.binding.linkPreviewPolicy,
@@ -1427,6 +1429,7 @@ export type ConversationBindingPolicyUpdateInput = Readonly<{
    */
   revokedPrincipalIds?: readonly string[];
   allowBotSenders?: boolean;
+  defaultApprovalProfileId?: string | null;
   inputMode?: ConversationBindingInputModeV1;
   inboundDebounceMs?: number;
   linkPreviewPolicy?: ConversationBindingV1['linkPreviewPolicy'];
@@ -1650,6 +1653,7 @@ async function mutateConversationBindingPolicyInAccountCollection(input: Convers
       target: audience.target,
       allowedPrincipalIds: audience.allowedPrincipalIds,
       allowBotSenders: input.allowBotSenders ?? current.binding.allowBotSenders,
+      ...(input.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.defaultApprovalProfileId }),
       inputMode: input.inputMode ?? current.binding.inputMode,
       inboundDebounceMs: input.inboundDebounceMs ?? current.binding.inboundDebounceMs,
       linkPreviewPolicy: input.linkPreviewPolicy ?? current.binding.linkPreviewPolicy,

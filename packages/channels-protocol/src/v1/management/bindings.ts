@@ -2,6 +2,7 @@ import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { AutomationIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 
 import {
+    ApprovalProfileIdV1ProtocolSchema,
     defineProtocolLiteral,
     defineProtocolNumber,
     defineProtocolObject,
@@ -59,6 +60,7 @@ const protocolBoolean = defineProtocolUnion([
 const mutableBindingPolicyFieldsV1 = {
     target: ConversationBindingTargetV1ProtocolSchema,
     allowBotSenders: protocolBoolean,
+    defaultApprovalProfileId: ApprovalProfileIdV1ProtocolSchema.nullable(),
     inputMode: defineProtocolUnion([
         defineProtocolLiteral(CONVERSATION_BINDING_INPUT_MODES_V1[0]),
         defineProtocolLiteral(CONVERSATION_BINDING_INPUT_MODES_V1[1]),
@@ -293,6 +295,7 @@ const conversationBindingCreateFieldsV1 = {
     expectedConnectionRevision: collectionRowRevision,
     endpointSelection: ConversationBindingEndpointSelectionV1ProtocolSchema,
     target: mutableBindingPolicyFieldsV1.target,
+    defaultApprovalProfileId: mutableBindingPolicyFieldsV1.defaultApprovalProfileId.optional(),
     inputMode: mutableBindingPolicyFieldsV1.inputMode.optional(),
     inboundDebounceMs: mutableBindingPolicyFieldsV1.inboundDebounceMs.optional(),
     linkPreviewPolicy: mutableBindingPolicyFieldsV1.linkPreviewPolicy.optional(),
@@ -353,6 +356,7 @@ const conversationBindingUpdateFieldsV1 = {
     bindingId: ConversationBindingIdV1ProtocolSchema,
     expectedRevision: collectionRowRevision,
     target: mutableBindingPolicyFieldsV1.target.optional(),
+    defaultApprovalProfileId: mutableBindingPolicyFieldsV1.defaultApprovalProfileId.optional(),
     inputMode: mutableBindingPolicyFieldsV1.inputMode.optional(),
     inboundDebounceMs: mutableBindingPolicyFieldsV1.inboundDebounceMs.optional(),
     linkPreviewPolicy: mutableBindingPolicyFieldsV1.linkPreviewPolicy.optional(),

@@ -8055,6 +8055,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
           schema.parse(actionInput);
           expect(actionInput).toEqual({
             creationKey: 'channel-new:binding-1:telegram:update:9001',
+            approvalProfileId: 'builtin:external_restricted',
             organizationPlacement: { sectionId: null, tagIds: [] },
             executionTarget: { serverId: 'server-1', machineId: 'machine-1' },
             directory: { kind: 'path', path: '/workspace/channels' },
@@ -8069,6 +8070,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
               expectedRevision: 2,
               inboundDebounceMs: 1_500,
               linkPreviewPolicy: 'providerDefault',
+              defaultApprovalProfileId: null,
             }), harness.context)).resolves.toMatchObject({
               kind: 'updated', revision: 3, authorityEpoch: 7,
             });
@@ -8110,7 +8112,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
 
     expect(harness.send).toHaveBeenCalledWith(expect.objectContaining({
       text: 'investigate incident',
-      source: expect.objectContaining({ sourceRef: 'channels:binding:binding-1' }),
+      source: expect.objectContaining({ sourceRef: 'channels:binding:binding-1', approvalProfileId: 'builtin:external_restricted' }),
     }), { signal: harness.context.signal });
     const sentSource = sentUserTextRequest(harness.send.mock.calls[0]![0]).source;
     const mediation = await readConversationPermissionWaitMediationSource({

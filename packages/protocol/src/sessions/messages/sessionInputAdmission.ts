@@ -201,6 +201,8 @@ export const PluginSessionInputSourceV1Schema = lazyZodSchema(() => z.strictObje
   sourceRevisionOrEpoch: SourceRevisionOrEpochSchema,
   remoteApprovalMaxScope: z.enum(['off', 'request', 'session']),
   requestedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
+  /** The source's admitted configuration, independent of external message content. */
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   displayNameSnapshot: z.optional(DisplayNameSnapshotSchema),
   externalActor: z.optional(ExternalActorV1Schema),
   contentProvenance: z.optional(ContentProvenanceV1Schema),
@@ -468,6 +470,7 @@ export const SessionInputSourceAuthorityV1Schema = lazyZodSchema(() => z.strictO
   sourceRef: SourceRefSchema,
   sourceRevisionOrEpoch: SourceRevisionOrEpochSchema,
   remoteApprovalMaxScope: z.enum(['off', 'request', 'session']),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 export type SessionInputSourceAuthorityV1 = z.infer<typeof SessionInputSourceAuthorityV1Schema>;
 
@@ -1283,17 +1286,7 @@ export function materializeSessionInputCausalPermissionAuthorityV1(
     kind: 'admittedSessionInputV1',
     admittedPermissionCeiling: parsed.data.admittedPermissionCeiling,
     ...(sourceAuthority
-      ? {
-          sourceAuthority: Object.freeze({
-            kind: 'mediatedExternal' as const,
-            mediatorPluginId: sourceAuthority.mediatorPluginId,
-            sourceRef: sourceAuthority.sourceRef,
-            sourceRevisionOrEpoch: sourceAuthority.sourceRevisionOrEpoch,
-            admittedPermissionCeiling:
-              sourceAuthority.admittedPermissionCeiling,
-            remoteApprovalMaxScope: sourceAuthority.remoteApprovalMaxScope,
-          }),
-        }
+      ? { sourceAuthority: Object.freeze(sourceAuthority) }
       : {}),
   });
 }
@@ -1367,11 +1360,8 @@ export function readSessionPermissionSourceAuthorityV1(
   if (!authority?.sourceAuthority) return null;
   return {
     kind: 'mediatedExternal',
-    mediatorPluginId: authority.sourceAuthority.mediatorPluginId,
-    sourceRef: authority.sourceAuthority.sourceRef,
-    sourceRevisionOrEpoch: authority.sourceAuthority.sourceRevisionOrEpoch,
+    ...authority.sourceAuthority,
     admittedPermissionCeiling: authority.permission.admittedPermissionCeiling,
-    remoteApprovalMaxScope: authority.sourceAuthority.remoteApprovalMaxScope,
   };
 }
 

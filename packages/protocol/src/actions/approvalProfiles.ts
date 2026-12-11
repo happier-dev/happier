@@ -14,7 +14,8 @@ import { applySessionApprovalConsentsV1 } from './sessionApprovalConsentsV1.js';
 import { FollowNeedsYouTypeV1Schema } from '../sessions/follow/sessionFollowPolicyV1.js';
 
 import { ApprovalProfileIdV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
-export { ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
+import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
+export { ApprovalProfileIdV1ProtocolSchema, ApprovalProfileIdV1Schema, ApprovalProfileResolutionV1Schema, type ApprovalProfileResolutionV1 } from './approvalProfileIdV1.js';
 const ApprovalProfileSurfaceListV1Schema = lazyZodSchema(() => z.array(z.keyof(ActionSurfaceSchema)));
 
 export type ApprovalProfileMergeModeV1 = 'full' | 'tighten-only';
@@ -196,14 +197,19 @@ export type BoundApprovalProfileV1 = Readonly<{
 }>;
 
 /**
- * The Session's captured choice. Machine defaults are resolved only when creating a root.
+ * The Session's captured choice wins, including an explicit return to the
+ * Account default. A Session without a captured choice inherits the current
+ * turn's admitted source profile for its Actions.
  */
 export function resolveSessionApprovalProfileReferenceV1(
   metadata: Readonly<{ approvalProfileId?: unknown }>,
+  causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null,
 ): string | null {
-  const own = ApprovalProfileIdV1Schema.safeParse(metadata.approvalProfileId);
-  if (own.success) return own.data;
-  return null;
+  if (metadata.approvalProfileId !== undefined) {
+    const own = ApprovalProfileIdV1Schema.safeParse(metadata.approvalProfileId);
+    return own.success ? own.data : null;
+  }
+  return causalPermissionAuthority?.sourceAuthority?.approvalProfileId ?? null;
 }
 
 const EMPTY_ACTION_ROW: ActionSettingsOverride = Object.freeze({ enabledPlacements: [], disabledPlacements: [],

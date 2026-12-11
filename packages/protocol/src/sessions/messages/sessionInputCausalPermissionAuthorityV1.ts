@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { AgentPermissionIntentV1Schema } from '../../runtime/permissionIntentV1.js';
+import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfileIdV1.js';
 import { preservedBoundedNfcString } from '../../strings/preservedBoundedNfcString.js';
 
 export const SourceRefSchema = preservedBoundedNfcString(256, 'Source references');
@@ -15,6 +16,7 @@ export const SessionPermissionSourceAuthorityV1Schema = lazyZodSchema(() => z.st
   sourceRevisionOrEpoch: SourceRevisionOrEpochSchema,
   admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
   remoteApprovalMaxScope: z.enum(['off', 'request', 'session']),
+  approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
 }));
 export type SessionPermissionSourceAuthorityV1 = z.infer<
   typeof SessionPermissionSourceAuthorityV1Schema

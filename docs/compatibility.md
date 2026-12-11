@@ -11541,6 +11541,20 @@ entry. A predecessor result that omits the binding uses the existing exact
 refresh. Strict predecessor readers require a matching Channels declaration to
 accept the new receipt. The enablement Action keeps its existing result shape.
 
+## Channels source approval profiles (unreleased 0.3)
+
+A Channel binding can set `defaultApprovalProfileId` to a saved Approval Profile or to
+`null` to use Account defaults. Omission selects the built-in External / Restricted
+profile for new external input. The Channel freezes the selection for the input it
+admits, including retries. The receiving Session's Actions use that source profile
+for the admitted turn when the Session has no captured profile. A Session profile
+or its explicit Account-default selection takes precedence.
+
+The optional fields widen the closed binding and protected Session input contracts.
+Channel state V34 reads V33 bindings and admitted obligations without a rewrite.
+Earlier pending inputs without a profile keep their original authority. Use matching
+Channels, Protocol, SDK and runtime builds for new settings and inputs.
+
 ## Plugin Platform direct-cut frontier
 
 ### Saved provisioner display roles (unreleased 0.3)

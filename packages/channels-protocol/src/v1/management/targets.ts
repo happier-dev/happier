@@ -1,6 +1,5 @@
-import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
-
 import {
+    ApprovalProfileIdV1ProtocolSchema,
     defineProtocolArray,
     defineProtocolLiteral,
     defineProtocolNumber,
@@ -9,6 +8,7 @@ import {
     defineProtocolUnion,
     defineProtocolUtf8String,
     defineProtocolUniqueArray,
+    type PluginJsonSchema,
 } from '@happier-dev/plugin-sdk/protocol';
 import {
     AgentPermissionIntentV1Schema,
@@ -202,6 +202,7 @@ const conversationBindingV1CommonFields = {
     target: ConversationBindingTargetV1ProtocolSchema,
     allowedPrincipalIds: ConversationAllowedPrincipalIdsV1ProtocolSchema,
     allowBotSenders: protocolBoolean,
+    defaultApprovalProfileId: ApprovalProfileIdV1ProtocolSchema.nullable().optional(),
     inputMode: defineProtocolUnion([
         defineProtocolLiteral(CONVERSATION_BINDING_INPUT_MODES_V1[0]),
         defineProtocolLiteral(CONVERSATION_BINDING_INPUT_MODES_V1[1]),

@@ -2261,7 +2261,13 @@ describe('daemon Session Account authority', () => {
       : { status: 200, data: { session: createSessionRecordFixture({ id: 'bob-session',
           share: { accessLevel: 'admin', canApprovePermissions: true } }) } });
     const harness = createHarness();
-    expect(await harness.execute(operation, { sessionId: 'bob-session', isCurrent: async () => true, signal: new AbortController().signal }))
+    const channelOperation: Operation = { ...operation, witness: { ...operation.witness,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default', sourceAuthority: {
+        kind: 'mediatedExternal', mediatorPluginId: 'happier.channels', sourceRef: 'channels:binding:shared', sourceRevisionOrEpoch: '1:1',
+        admittedPermissionCeiling: 'default', remoteApprovalMaxScope: 'off', approvalProfileId: null,
+      } },
+    } };
+    expect(await harness.execute(channelOperation, { sessionId: 'bob-session', isCurrent: async () => true, signal: new AbortController().signal }))
       .toMatchObject({ ok: false, errorCode: 'target_unavailable', details: {
         reason: kind === 'missing' ? 'session_owner_missing' : 'session_not_owner',
       } });

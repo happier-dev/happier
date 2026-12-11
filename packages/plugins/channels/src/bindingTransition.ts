@@ -23,6 +23,7 @@ export type ConversationBindingStateV1 = Readonly<{
   target: ConversationBindingTargetV1;
   allowedPrincipalIds: readonly string[];
   allowBotSenders: boolean;
+  defaultApprovalProfileId?: string | null;
   inputMode: ConversationBindingInputModeV1;
   inboundDebounceMs: number;
   linkPreviewPolicy: 'suppress' | 'providerDefault';
@@ -181,6 +182,7 @@ function sameBinding(
     && pluginJsonValuesEqual(left.target, right.target)
     && sameStringSequence(left.allowedPrincipalIds, right.allowedPrincipalIds)
     && left.allowBotSenders === right.allowBotSenders
+    && left.defaultApprovalProfileId === right.defaultApprovalProfileId
     && left.inputMode === right.inputMode
     && left.inboundDebounceMs === right.inboundDebounceMs
     && left.linkPreviewPolicy === right.linkPreviewPolicy
@@ -246,6 +248,7 @@ export function transitionConversationBinding(input: Readonly<{
 
   const endpointIdentityChanged = !areConversationEndpointIdentitiesEqual(current.endpoint, requested.endpoint);
   const target = requested.target;
+  // The profile is frozen at admission, so changing it only affects subsequent inputs.
   const authorityChanged = endpointIdentityChanged
     || !sameTargetAuthority(current.target, target)
     || !sameStringMembership(current.allowedPrincipalIds, requested.allowedPrincipalIds)
@@ -264,6 +267,7 @@ export function transitionConversationBinding(input: Readonly<{
     target,
     allowedPrincipalIds: requested.allowedPrincipalIds,
     allowBotSenders: requested.allowBotSenders,
+    ...(requested.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: requested.defaultApprovalProfileId }),
     inputMode: requested.inputMode,
     inboundDebounceMs: requested.inboundDebounceMs,
     linkPreviewPolicy: requested.linkPreviewPolicy,

@@ -189,6 +189,8 @@ export { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1, ProtocolCollectio
 export { DeploymentDataParentBranchRefV1ProtocolSchema } from '../deploymentTargets.js';
 /** Canonical Launch Profile V2 identity admission for feature Action references. */
 export { ProtocolLaunchProfileIdV2Schema } from './launchProfileId.js';
+/** Canonical Approval Profile references for feature Action and configuration schemas. */
+export { ApprovalProfileIdV1ProtocolSchema } from './actionApproval.js';
 export { ProtocolLaunchProfilePlacementPreferenceV1Schema, ProtocolLaunchProfileCheckoutPreferenceV1Schema, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from './launchProfilePreferences.js';
 /** Canonical policy deferral for feature protocols forwarding host Action results. */
 export { ProtocolActionApprovalRequestCreatedResultSchema } from './actionApproval.js';

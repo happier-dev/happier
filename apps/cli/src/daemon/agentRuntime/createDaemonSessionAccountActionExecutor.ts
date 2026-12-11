@@ -257,7 +257,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           if (credentials && accountEncryptionMode) {
             const metadata = tryDecryptSessionOwnerMetadataView({ credentials, accountEncryptionMode, rawSession: session });
             admitted.sessionOwnerMetadata = metadata;
-            admitted.approvalProfile = metadata ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(metadata),
+            admitted.approvalProfile = metadata ? { approvalProfileId: resolveSessionApprovalProfileReferenceV1(metadata, witness.causalPermissionAuthority),
               approvalProfileTeamOrGroupDerived: metadata.approvalProfileTeamOrGroupDerived === true } : null;
           }
           return !authority.signal?.aborted && await authority.isCurrent() ? null : 'runtime_authority_unavailable';

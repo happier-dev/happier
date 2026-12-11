@@ -40,6 +40,8 @@ import { createTargetComposerAttachmentRegistry } from '@/plugins/runtime/lifecy
 import { SessionExternalShareableMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createStablePluginSettingsHost, type StablePluginSettingsRecordStore } from '@/plugins/runtime/invocation/services/settings';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import { materializeSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority, readSessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 const pluginId = 'test.channel.journey';
 const policy = { deliveryMode: 'repliesOnly', permissionCeiling: 'read-only', approvals: { kind: 'off' }, newSession: { kind: 'off' } } as const;
@@ -59,6 +61,9 @@ export async function createCliChannelsJourney(input: {
   settingsRecordStore?: StablePluginSettingsRecordStore;
   router?: boolean; socket?: boolean; wrongDelivery?: boolean; wrongSessionCaller?: boolean;
   ambiguousStart?: boolean; failedBirth?: boolean; refuseSecondCreation?: boolean;
+  defaultApprovalProfileId?: string | null;
+  sessionApprovalProfileId?: string | null;
+  actionRequestAttributionV1?: ActionRequestAttributionV1;
 } = {}) {
   const machineId = input.machineId ?? 'machine-1';
   const sessionId = input.sessionId ?? 'session-journey-1';
@@ -112,7 +117,10 @@ export async function createCliChannelsJourney(input: {
     const session = V2SessionByIdResponseSchema.parse({ session: { id, seq: 0, createdAt: 1, updatedAt: 2,
       active: true, activeAt: 2, encryptionMode: 'plain', metadata: JSON.stringify({ v: 1 }), metadataVersion: 1, metadataLayoutVersion: 1,
       ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(SessionOwnerMetadataV1Schema.parse({ v: 1,
-        workspace: { path: '/repo/channels', host: 'fixture', machineId: machineId }, system: attestedContext ? { attestedContext } : {} })),
+        workspace: { path: '/repo/channels', host: 'fixture', machineId: machineId },
+        system: attestedContext ? { attestedContext } : {},
+        ...(id === sessionId && input.sessionApprovalProfileId !== undefined ? { runtime: { approvalProfileId: input.sessionApprovalProfileId } } : {}),
+      })),
       dataEncryptionKey: null, share: null, agentState: null, agentStateVersion: 1 } }).session;
     sessions.set(id, session);
     return session;
@@ -242,7 +250,7 @@ export async function createCliChannelsJourney(input: {
     }),
   });
   let attachments: ReturnType<typeof createTargetComposerAttachmentRegistry> | undefined;
-  const { executor } = createCliActionExecutorHarness({ token: 'journey-token', credentials: { token: 'journey-token', encryption: null },
+  const { executor, deps } = createCliActionExecutorHarness({ token: 'journey-token', credentials: { token: 'journey-token', encryption: null },
     sessionId: sessionId, mode: 'plain', ctx: null, rawSession: {}, serverId: 'server-1', serverHttpBaseUrl: 'https://channels-home.example.test',
     actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}) }),
     resolveComposerAttachmentSendPreparation: () => attachments ?? null,
@@ -303,7 +311,9 @@ export async function createCliChannelsJourney(input: {
     executeMessageAction: params => executePluginSessionMessageAction({ ...params, execute: executor.execute,
       pluginId: input.wrongSessionCaller ? '' : 'happier.channels', contributionLocalId: 'journey/poll',
       occurrenceId: currentCore().occurrenceId, sourceCustody: currentCore().sourceCustody,
-      resolveCallerMaterialization: () => channelMaterialization }),
+      resolveCallerMaterialization: () => channelMaterialization,
+      ...(input.actionRequestAttributionV1 ? { admittedAuthority: { actionRequestAttributionV1: input.actionRequestAttributionV1 } } : {}),
+    }),
   } satisfies PluginSessionsInventoryParams);
   const actions = createPluginInvocationActionsService({ seed: {
     plugin: { id: 'happier.channels', version: '0.0.0' }, contribution: { id: 'journey/poll', qualifiedId: 'happier.channels/actions/journey/poll' },
@@ -330,7 +340,8 @@ export async function createCliChannelsJourney(input: {
             configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: 'recipe-model', updatedAtMs: 1 },
               permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} } } : {}) } }] }
         : { kind: 'session', sessionId: sessionId, policy }), allowedPrincipalIds: ['sender-1'], allowBotSenders: false,
-      inputMode: 'allAllowedMessages', inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off' } };
+      inputMode: 'allAllowedMessages', inboundDebounceMs: 0, linkPreviewPolicy: 'suppress', senderFeedback: 'off',
+      ...(input.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: input.defaultApprovalProfileId }) } };
   const core = await createChannelsJourneyFixture({ provider, connection, binding, sessions: inventory, actions,
     ...(settings ? { settings } : {}),
     logger: { debug() {}, info: (_message, fields) => { diagnostics.push(fields); },
@@ -371,7 +382,24 @@ export async function createCliChannelsJourney(input: {
       for (const row of collection.rows.values()) expect(isValidPluginJsonSchemaValue(compiled, row.value), row.rowId).toBe(true);
     }
   }
-  return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, validateWrites, rpcRequests,
+  async function readReceivingActionContext() {
+    const user = [...rows].reverse().find(row => row.messageRole === 'user');
+    const content = record(user?.content);
+    if (content.t !== 'plain') throw new Error('Expected the receiving Session input');
+    const { meta } = record(content.v);
+    const context = {
+      surface: 'agent' as const,
+      authority: 'account_automation' as const,
+      defaultSessionId: sessionId,
+      actionCaller: { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 },
+      causalPermissionAuthority: materializeSessionInputCausalPermissionAuthorityV1(readSessionInputCausalPermissionAuthorityV1(meta, 'stored')),
+      actionRequestAttributionV1: readSessionInputAuthority(meta, 'stored')?.actionRequestAttributionV1,
+    };
+    const reference = await deps.readActionApprovalProfileId?.(context);
+    if (!reference || 'ok' in reference) throw new Error('Expected the receiving Session Action profile');
+    return { ...context, ...reference };
+  }
+  return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, validateWrites, rpcRequests, readReceivingActionContext,
     async dispose() { await core.dispose(); await provider.dispose(); http.mockRestore(); writes.mockRestore(); rpcBoundary.mockRestore();
       exactMachineRpcBoundary.mockRestore(); machineRpcBoundary.mockRestore();
       activeCore = undefined;
