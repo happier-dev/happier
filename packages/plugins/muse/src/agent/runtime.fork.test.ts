@@ -23,6 +23,30 @@ it('refuses a relocated native fork before starting a process or changing the so
   } finally { await fixture.dispose(); await rm(targetCwd, { recursive: true, force: true }); }
 });
 
+it('rejects a native fork receipt that returns the source session as the child', async () => {
+  const capture = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/isolated-resume-fork-after.json', import.meta.url), 'utf8')));
+  if (!Array.isArray(capture.rows)) throw new Error('Expected captured native fork rows');
+  const sourceSessionId = '00000000-0000-7000-8000-000000000002';
+  const replyRow = readMuseRecord(capture.rows[25]);
+  const reply = readMuseRecord(replyRow.message);
+  const result = readMuseRecord(reply.result);
+  const sourceIdentityReply = { ...replyRow, message: { ...reply, result: {
+    ...result, session: { ...readMuseRecord(result.session), sessionId: sourceSessionId },
+  } } };
+  const fixture = await createAdmittedMuseSessionFixture({ native: {
+    recording: { rows: [...capture.rows.slice(0, 3), ...capture.rows.slice(23, 25), sourceIdentityReply] },
+    playbackSteps: [{ requestRow: 3, receiveUntilRow: 6 }],
+  } });
+  try {
+    const outcome = await fixture.open({ kind: 'fork', sessionId: fixture.context.session.id, cwd: process.cwd(),
+      source: { sessionId: 'host-source-muse', providerSessionId: sourceSessionId, cwd: process.cwd(),
+        target: { turnId: 'source-host-first-turn', providerCheckpoint: { lastTurnId: '00000000-0000-7000-8000-000000000003' } },
+      },
+    }).then(session => ({ providerSessionId: session.runtimeDescriptorV1?.agent.providerSessionId }), error => error);
+    expect(outcome).toMatchObject({ code: 'PLUGIN_EXEC_PROTOCOL_ERROR' });
+  } finally { await fixture.dispose(); }
+});
+
 it('forks the native conversation at the actual cut and continues only the new native identity', async () => {
   const capture = readMuseRecord(JSON.parse(await readFile(new URL('./testkit/fixtures/isolated-resume-fork-after.json', import.meta.url), 'utf8')));
   if (!Array.isArray(capture.rows)) throw new Error('Expected captured native fork rows');
