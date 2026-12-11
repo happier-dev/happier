@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TmuxCommandResult, TmuxSpawnOptions } from '@/integrations/tmux';
-import { parseAndStripTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { requireCatalogEntry } from '@/backends/catalog';
+import { parseAndStripTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
 vi.mock('chalk', () => ({

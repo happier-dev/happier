@@ -1,14 +1,4 @@
-const printFlags = ['-p', '--print'];
-export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
-
-export function isClaudeCliPrintFlag(arg: string): boolean {
-    const [flag] = arg.split('=', 1);
-    return printFlags.includes(flag);
-}
-
-export function isClaudeCliContinueFlag(arg: string): boolean {
-    return CLAUDE_CONTINUE_FLAGS.some((flag) => flag === arg);
-}
+import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 
 const flagsWithRequiredValue = new Set<string>([
     '--add-dir',
@@ -34,7 +24,6 @@ const flagsWithRequiredValue = new Set<string>([
     '-n',
     '--output-format',
     '--permission-mode',
-    ...printFlags,
     '--plugin-dir',
     '--plugin-url',
     '--remote-control-session-name-prefix',
@@ -45,7 +34,9 @@ const flagsWithRequiredValue = new Set<string>([
     '--tools',
 ]);
 
-const flagsWithOptionalValue = new Set<string>(['--resume', '-r']);
+export const CLAUDE_RESUME_FLAGS = ['--resume', '-r'] as const;
+export const CLAUDE_CONTINUE_FLAGS = ['--continue', '-c'] as const;
+const flagsWithOptionalValue = new Set<string>(CLAUDE_RESUME_FLAGS);
 
 export function claudeCliFlagHasRequiredValue(flag: string): boolean {
     return flagsWithRequiredValue.has(flag);
@@ -55,21 +46,29 @@ export function claudeCliFlagHasOptionalValue(flag: string): boolean {
     return flagsWithOptionalValue.has(flag);
 }
 
+export function isClaudePrintFlag(flag: string): boolean {
+    return flag === '--print' || flag === '-p';
+}
+
 export function claudeCliFlagCanConsumeNextArg(flag: string, nextArg: string | undefined): boolean {
     if (nextArg === undefined) return false;
+    if (flag === '--permission-mode' && nextArg.startsWith('-')) return false;
     if (claudeCliFlagHasRequiredValue(flag)) return true;
-    return claudeCliFlagHasOptionalValue(flag) && !nextArg.startsWith('-');
+    return (claudeCliFlagHasOptionalValue(flag) || isClaudePrintFlag(flag)) && !nextArg.startsWith('-');
 }
+
 
 /** Find a bare word that would launch Claude without an explicit print or continuation option. */
 export function findImplicitClaudeCliPositional(args: readonly string[]): string | null {
+    const options = argvBeforeOptionTerminator(args);
+    const continuationFlags = new Set<string>([...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS]);
     let positional: string | null = null;
-    for (let index = 0; index < args.length; index += 1) {
-        const arg = args[index];
-        if (arg === '--') break;
-        if (isClaudeCliPrintFlag(arg) || isClaudeCliContinueFlag(arg)) return null;
+    for (let index = 0; index < options.length; index += 1) {
+        const arg = options[index];
+        const [option] = arg.split('=', 1);
+        if (isClaudePrintFlag(option) || continuationFlags.has(option)) return null;
         if (arg.startsWith('-')) {
-            if (claudeCliFlagCanConsumeNextArg(arg, args[index + 1])) index += 1;
+            if (claudeCliFlagCanConsumeNextArg(arg, options[index + 1])) index += 1;
             continue;
         }
         positional ??= arg;

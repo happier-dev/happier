@@ -1,5 +1,3 @@
-import { isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
-
 import { createClaudeSessionModelsReconciler } from './sessionModels/reconcileClaudeSessionModelsState';
 import { MessageQueue2 } from "@/agent/runtime/modeMessageQueue";
 import type { EnhancedMode } from "./loop";
@@ -35,7 +33,13 @@ import { resolveSessionCriticalMetadataDrainTimeoutMs } from '@/session/transpor
 import { canPublishSessionResumeIdentity } from '@/session/metadata/sessionIdentityPublication';
 import { hasClaudeMaterializedSessionTranscript } from './utils/claudeCheckSession';
 import { getProjectPath } from './utils/path';
-import { readExplicitClaudeResumeSessionIdFromArgs } from './utils/claudeResumeArgs';
+import {
+    CLAUDE_CONTINUE_FLAGS,
+    CLAUDE_RESUME_FLAGS,
+    CLAUDE_SESSION_ID_FLAGS,
+    stripClaudeSessionOptions,
+    readExplicitClaudeResumeSessionIdFromArgs,
+} from './utils/claudeResumeArgs';
 import {
     createClaudeProviderActivityLedger,
 } from './providerActivity/createClaudeProviderActivityLedger';
@@ -296,6 +300,7 @@ export class Session {
     accountSettingsSecretsReadKeys: readonly Uint8Array[];
     readonly queue: MessageQueue2<EnhancedMode>;
     claudeArgs?: string[];  // Made mutable to allow filtering
+    initialPrompt?: string;
     readonly _onModeChange: (mode: 'local' | 'remote') => void;
     /** Path to temporary settings file with non-hook config (required for session tracking) */
     readonly hookSettingsPath: string;
@@ -395,6 +400,7 @@ export class Session {
         logPath: string,
         sessionId: string | null,
         claudeArgs?: string[],
+        initialPrompt?: string,
         messageQueue: MessageQueue2<EnhancedMode>,
         onModeChange: (mode: 'local' | 'remote') => void,
         /** Path to temporary settings file with non-hook config (required for session tracking) */
@@ -443,6 +449,7 @@ export class Session {
         this.sessionIdMustBeResumed = Boolean(opts.sessionId);
         this.queue = opts.messageQueue;
         this.claudeArgs = opts.claudeArgs;
+        this.initialPrompt = opts.initialPrompt;
         this.adoptExplicitResumeSessionIdFromArgs();
         this._onModeChange = opts.onModeChange;
         this.hookSettingsPath = opts.hookSettingsPath;
@@ -1134,47 +1141,11 @@ export class Session {
      * Handles: --resume (with or without session ID), --continue
      */
     consumeOneTimeFlags = (): void => {
+        this.initialPrompt = undefined;
         if (!this.claudeArgs) return;
-        
-        const filteredArgs: string[] = [];
-        for (let i = 0; i < this.claudeArgs.length; i++) {
-            const arg = this.claudeArgs[i];
-            
-            if (isClaudeCliContinueFlag(arg)) {
-                logger.debug('[Session] Consumed --continue flag');
-                continue;
-            }
-
-            if (arg === '--session-id') {
-                if (i + 1 < this.claudeArgs.length) {
-                    const nextArg = this.claudeArgs[i + 1];
-                    if (!nextArg.startsWith('-')) {
-                        i++; // Skip the value
-                        logger.debug(`[Session] Consumed --session-id flag with value: ${nextArg}`);
-                    } else {
-                        logger.debug('[Session] Consumed --session-id flag (missing value)');
-                    }
-                } else {
-                    logger.debug('[Session] Consumed --session-id flag (missing value)');
-                }
-                continue;
-            }
-            
-            if (arg === '--resume' || arg === '-r') {
-                const nextArg = i + 1 < this.claudeArgs.length ? this.claudeArgs[i + 1] : undefined;
-                if (nextArg && !nextArg.startsWith('-')) {
-                    i++; // Skip the value
-                    logger.debug(`[Session] Consumed ${arg} flag with session ID: ${nextArg}`);
-                } else {
-                    logger.debug(`[Session] Consumed ${arg} flag (no session ID)`);
-                }
-                continue;
-            }
-            
-            filteredArgs.push(arg);
-        }
-        
+        const filteredArgs = stripClaudeSessionOptions(this.claudeArgs, [
+            ...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS, ...CLAUDE_SESSION_ID_FLAGS,
+        ]);
         this.claudeArgs = filteredArgs.length > 0 ? filteredArgs : undefined;
-        logger.debug(`[Session] Consumed one-time flags, remaining args:`, this.claudeArgs);
     }
 }

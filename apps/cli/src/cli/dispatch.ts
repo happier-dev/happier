@@ -3,7 +3,6 @@ import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFla
 import { commandRegistry } from '@/cli/commandRegistry';
 import { buildRootHelpText } from '@/cli/buildRootHelpText';
 import { AGENTS, requireCatalogEntry, type AgentCatalogEntry } from '@/backends/catalog';
-import { findImplicitClaudeCliPositional } from '@/backends/claude/cli/flagArity';
 import { DEFAULT_CATALOG_AGENT_ID } from '@/backends/types';
 import { partitionProviderSessionArgs, type ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
@@ -15,7 +14,7 @@ import { applyDaemonAutostartEnvForSession } from '@/daemon/ensureDaemon';
 import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
 import packageJson from '../../package.json';
 import { fail } from '@happier-dev/cli-common/output';
-import { argvBeforeOptionTerminator, readRootPromptFlag, type RootPromptFlagResult } from '@/cli/commands/shared/argvFlags';
+import { argvBeforeOptionTerminator, argvOptionIndices, readRootPromptFlag } from '@/cli/commands/shared/argvFlags';
 
 function getCommandHandler(command: string | undefined): CommandHandler | undefined {
   return command && Object.hasOwn(commandRegistry, command) ? commandRegistry[command] : undefined;
@@ -94,16 +93,37 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  const tmux = extractTmuxLaunchFlag(args);
+  const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
+  const firstWord = args.find((value) => value !== '--tmux');
+  const firstHandler = getCommandHandler(firstWord);
+  const firstAgent = firstHandler ? findAgentCommand(firstWord) : undefined;
+  const defaultPolicy = defaultEntry.defaultSessionCli;
+  const consumesValue = firstHandler
+    ? firstAgent?.defaultSessionCli?.optionConsumesValue
+    : defaultPolicy?.optionConsumesValue;
+  const tmux = extractTmuxLaunchFlag(args, consumesValue);
   args = tmux.args;
+  const commandWord = args[0];
+  let command = commandWord;
+  let commandHandler = getCommandHandler(command);
+  let agent = commandHandler ? findAgentCommand(command) : undefined;
+  const rootPrompt = commandHandler ? null : readRootPromptFlag(args, consumesValue);
+  if (rootPrompt && !rootPrompt.ok) {
+    console.error(fail(rootPrompt.error));
+    process.exit(1);
+    return;
+  }
+  const initialPrompt = rootPrompt?.text;
+  args = rootPrompt?.args ?? args;
   const optionArgs = argvBeforeOptionTerminator(args);
-  const helpRequested = optionArgs.includes('-h') || optionArgs.includes('--help');
-  const versionRequested = optionArgs.includes('-v') || optionArgs.includes('--version');
-  if (args.length === 1 && versionRequested) {
+  const optionNames = [...argvOptionIndices(args, consumesValue)].map((index) => args[index]);
+  const helpRequested = optionNames.includes('-h') || optionNames.includes('--help');
+  const versionRequested = optionNames.includes('-v') || optionNames.includes('--version');
+  if (initialPrompt === undefined && args.length === 1 && versionRequested) {
     console.log(packageJson.version);
     return;
   }
-  if (args.length === 1 && helpRequested) {
+  if (initialPrompt === undefined && args.length === 1 && helpRequested) {
     console.log(buildRootHelpText());
     return;
   }
@@ -113,32 +133,21 @@ export async function dispatchCli(params: Readonly<{
     logger.debug('Starting happy CLI with args: ', rawArgv);
   }
 
-  let command = args[0];
-  let commandHandler = getCommandHandler(command);
-  let agent = commandHandler ? findAgentCommand(command) : undefined;
-
-  // On the root default-agent path, --prompt is a Happier flag. It is validated here so a bad
-  // value fails before the tmux launcher opens a window; the flag itself stays in `args` for the
-  // agent handler (and, across a tmux launch, for this same read in the child process).
-  let rootPrompt: RootPromptFlagResult | null = null;
   let parsed: ProviderSessionArgPartitionResult | null = null;
   if (!commandHandler) {
-    rootPrompt = readRootPromptFlag(args);
-    if (!rootPrompt.ok) {
-      console.error(fail(rootPrompt.error));
-      process.exit(1);
-      return;
-    }
-
-    parsed = partitionProviderSessionArgs({ args: argvBeforeOptionTerminator(rootPrompt.args) });
-    const explicitLaunch = rootPrompt.applied || args.includes('--')
-      || parsed.profileQuery || parsed.startedBy || parsed.existingSessionId || parsed.resume;
+    parsed = partitionProviderSessionArgs({
+      args: optionArgs,
+      providerOptionConsumesValue: consumesValue,
+      forwardResumeFlag: true,
+    });
+    const explicitLaunch = initialPrompt !== undefined || args.length !== optionArgs.length
+      || parsed.profileQuery || parsed.startedBy || parsed.existingSessionId;
     let unknownWord: string | null = null;
     if (helpRequested || versionRequested) {
       // A word before an information flag addresses a command, not a session prompt.
-      if (command && !command.startsWith('-')) unknownWord = command;
+      if (commandWord && !commandWord.startsWith('-')) unknownWord = commandWord;
     } else if (!explicitLaunch && (tmux.requested || !isInteractiveTerminal())) {
-      unknownWord = findImplicitClaudeCliPositional(parsed.providerArgs);
+      unknownWord = defaultPolicy?.findImplicitPositional(parsed.providerArgs) ?? null;
     }
     if (unknownWord !== null) {
       const suggestion = findClosestCommand(unknownWord);
@@ -161,7 +170,7 @@ export async function dispatchCli(params: Readonly<{
       // Let the child resolve implicit profiles before it sets daemon policy.
       if (commandHandler) applySessionInvocationEnvironment(agent, optionArgs);
       const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
-      await startHappyHeadlessInTmux(args, agent ?? requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID));
+      await startHappyHeadlessInTmux(tmux.args, agent ?? defaultEntry);
     } catch (error) {
       console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
       if (process.env.DEBUG) {
@@ -180,15 +189,12 @@ export async function dispatchCli(params: Readonly<{
     });
     sessionStart = prepared.sessionStart;
     const target = prepared.backendTarget;
-    // Only the default agent's handler delivers a root --prompt; any other routed target
-    // must refuse it here rather than pass an unknown option to the vendor CLI.
     const promptUnsupportedFor = target?.kind === 'configuredAcpBackend'
       ? `backend "${target.backendId}"`
-      : target?.kind === 'builtInAgent'
-        && requireCatalogEntry(target.agentId).cliSubcommand !== requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID).cliSubcommand
+      : target?.kind === 'builtInAgent' && !requireCatalogEntry(target.agentId).defaultSessionCli
         ? `agent "${target.agentId}"`
         : null;
-    if (rootPrompt?.applied && promptUnsupportedFor) {
+    if (initialPrompt !== undefined && promptUnsupportedFor) {
       console.error(fail(
         `--prompt is not supported for ${promptUnsupportedFor} selected by the launch profile. `
         + 'Only the default agent takes a first prompt. Start it without --prompt.',
@@ -207,12 +213,13 @@ export async function dispatchCli(params: Readonly<{
   }
   const startsSession = !commandHandler || isRegisteredSessionCommand(command, agent);
   if (startsSession && !helpRequested && !versionRequested) {
-    applySessionInvocationEnvironment(agent, optionArgs);
+    applySessionInvocationEnvironment(agent ?? (!commandHandler ? defaultEntry : undefined), optionArgs);
   }
   if (commandHandler) {
     await commandHandler({
       args,
       rawArgv,
+      initialPrompt,
       ...(sessionStart ? { sessionStart } : {}),
       terminalRuntime: startsSession
         ? await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env })
@@ -221,7 +228,6 @@ export async function dispatchCli(params: Readonly<{
     return;
   }
 
-  const defaultEntry = requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID);
   if (!defaultEntry.getCliCommandHandler) {
     throw new Error(`Default agent '${DEFAULT_CATALOG_AGENT_ID}' has no CLI command handler registered`);
   }
@@ -229,6 +235,7 @@ export async function dispatchCli(params: Readonly<{
   await defaultHandler({
     args,
     rawArgv,
+    initialPrompt,
     ...(sessionStart ? { sessionStart } : {}),
     terminalRuntime: await resolveInheritedHerdrRuntime({ terminalRuntime, env: process.env }),
   });

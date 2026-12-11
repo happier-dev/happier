@@ -9,6 +9,7 @@
  */
 import chalk from 'chalk';
 
+import type { ArgvOptionConsumesValue } from '@/cli/commands/shared/argvFlags';
 import { isPermissionMode, type PermissionMode } from '@/api/types';
 import { parsePermissionModeAlias as parsePermissionModeAliasShared } from '@happier-dev/agents';
 import { SESSION_PERMISSION_INTENT_INPUTS } from '@happier-dev/protocol';
@@ -38,6 +39,7 @@ export interface ProviderSessionArgPartitionResult {
 export interface ProviderSessionArgPartitionOptions {
   readonly args: readonly string[];
   readonly providerSubcommand?: string | null;
+  readonly providerOptionConsumesValue?: ArgvOptionConsumesValue;
   readonly directoryFlags?: readonly string[];
   readonly forwardModelFlag?: boolean;
   readonly forwardResumeFlag?: boolean;
@@ -123,6 +125,11 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
 
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
+
+    if (arg === '--') {
+      providerArgs.push(...args.slice(i));
+      break;
+    }
 
     if (arg === '-h' || arg === '--help') {
       helpRequested = true;
@@ -307,6 +314,11 @@ export function partitionProviderSessionArgs(options: ProviderSessionArgPartitio
     }
 
     providerArgs.push(arg);
+    const next = args[i + 1];
+    if (next !== undefined && next !== '--' && options.providerOptionConsumesValue?.(arg, next)) {
+      providerArgs.push(next);
+      i += 1;
+    }
   }
 
   if (connectedServicesAuthRaw !== undefined && connectedServicesAuthJsonRaw !== undefined) {

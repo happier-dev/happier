@@ -1,5 +1,7 @@
 import { AGENTS_CORE } from '@happier-dev/agents';
 
+import { claudeCliFlagCanConsumeNextArg, findImplicitClaudeCliPositional } from '@/backends/claude/cli/flagArity';
+
 import { createClaudeConnectedServiceRuntimeAuthAdapter } from '@/backends/claude/connectedServices/createClaudeConnectedServiceRuntimeAuthAdapter';
 import { createClaudeConnectedServicesMaterializer } from '@/backends/claude/connectedServices/createClaudeConnectedServicesMaterializer';
 import { claudeUsageLimitRecoveryControlAdapter } from '@/backends/claude/connectedServices/claudeUsageLimitRecoveryControlAdapter';
@@ -80,6 +82,10 @@ export const agent = {
   id: AGENTS_CORE.claude.id,
   cliSubcommand: AGENTS_CORE.claude.cliSubcommand,
   getCliCommandHandler: async () => (await import('@/backends/claude/cli/command')).handleClaudeCliCommand,
+  defaultSessionCli: {
+    optionConsumesValue: claudeCliFlagCanConsumeNextArg,
+    findImplicitPositional: findImplicitClaudeCliPositional,
+  },
   getCliCapabilityOverride: async () => (await import('@/backends/claude/cli/capability')).cliCapability,
   getCliDetect: async () => (await import('@/backends/claude/cli/detect')).cliDetect,
   getCliAuthSpec: async () => (await import('@/backends/claude/cli/auth/claudeCliAuthSpec')).claudeCliAuthSpec,

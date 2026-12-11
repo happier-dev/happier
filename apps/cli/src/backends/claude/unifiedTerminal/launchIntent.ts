@@ -1,4 +1,10 @@
-import { isClaudeCliContinueFlag } from '@/backends/claude/cli/flagArity';
+import { appendArgvOptions } from '@/cli/commands/shared/argvFlags';
+import {
+  CLAUDE_CONTINUE_FLAGS,
+  CLAUDE_RESUME_FLAGS,
+  CLAUDE_SESSION_ID_FLAGS,
+  stripClaudeSessionOptions,
+} from '@/backends/claude/utils/claudeResumeArgs';
 
 import type { ClaudeUnifiedStartupLifecycleIntent } from './startupLifecycle';
 
@@ -10,31 +16,15 @@ export function applyClaudeUnifiedTerminalLaunchIntent(
   args: readonly string[],
   intent: ClaudeUnifiedStartupLifecycleIntent,
 ): readonly string[] {
-  const argsWithoutSessionIdentity: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (isClaudeCliContinueFlag(arg) || arg === '--fork-session') continue;
-    if (arg === '--resume' || arg === '-r' || arg === '--session-id') {
-      const next = args[index + 1];
-      if (typeof next === 'string' && !next.startsWith('-')) index += 1;
-      continue;
-    }
-    if (
-      arg.startsWith('--resume=')
-      || arg.startsWith('-r=')
-      || arg.startsWith('--session-id=')
-      || arg.startsWith('--fork-session=')
-    ) {
-      continue;
-    }
-    argsWithoutSessionIdentity.push(arg);
-  }
+  const argsWithoutSessionIdentity = stripClaudeSessionOptions(args, [
+    ...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS, ...CLAUDE_SESSION_ID_FLAGS, '--fork-session',
+  ]);
 
   if (intent.kind === 'resume_native') {
-    return [...argsWithoutSessionIdentity, '--resume', intent.providerSessionId];
+    return appendArgvOptions(argsWithoutSessionIdentity, ['--resume', intent.providerSessionId]);
   }
   if (intent.kind === 'continue_native') {
-    return [...argsWithoutSessionIdentity, '--continue'];
+    return appendArgvOptions(argsWithoutSessionIdentity, ['--continue']);
   }
   return argsWithoutSessionIdentity;
 }

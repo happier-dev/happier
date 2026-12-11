@@ -474,6 +474,11 @@ export type AgentCatalogEntry = Readonly<{
    * Used by the CLI `--tmux` launcher before it spawns a child `happy ...` process.
    */
   getHeadlessTmuxArgvTransform?: () => Promise<HeadlessTmuxArgvTransform>;
+  /** Root first-prompt support and option boundaries for default session admission. */
+  defaultSessionCli?: {
+    optionConsumesValue: import('@/cli/commands/shared/argvFlags').ArgvOptionConsumesValue;
+    findImplicitPositional: (args: readonly string[]) => string | null;
+  };
   /**
    * Optional ACP backend factory for this agent.
    *

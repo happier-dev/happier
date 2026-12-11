@@ -1,4 +1,4 @@
-import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+import { appendArgvOptions, argvOptionIndices, type ArgvOptionConsumesValue } from '@/cli/commands/shared/argvFlags';
 
 export const HAPPY_STARTING_MODE_REMOTE = 'remote';
 export const HAPPY_STARTING_MODE_UNIFIED = 'unified';
@@ -6,36 +6,27 @@ export const HAPPY_STARTING_MODE_UNIFIED = 'unified';
 const STARTING_MODE_FLAG = '--happy-starting-mode';
 const TMUX_LAUNCH_FLAG = '--tmux';
 
-export function extractTmuxLaunchFlag(argv: string[]): { args: string[]; requested: boolean } {
-  const options = argvBeforeOptionTerminator(argv);
-  if (!options.includes(TMUX_LAUNCH_FLAG)) return { args: argv, requested: false };
-  return {
-    args: [...options.filter((arg) => arg !== TMUX_LAUNCH_FLAG), ...argv.slice(options.length)],
-    requested: true,
-  };
+export function extractTmuxLaunchFlag(
+  argv: string[],
+  consumesValue?: ArgvOptionConsumesValue,
+): { args: string[]; requested: boolean } {
+  const matches = new Set([...argvOptionIndices(argv, consumesValue)].filter((index) => argv[index] === TMUX_LAUNCH_FLAG));
+  if (matches.size === 0) return { args: argv, requested: false };
+  return { args: argv.filter((_, index) => !matches.has(index)), requested: true };
 }
 
-function insertStartingModeFlag(argv: readonly string[], mode: string): string[] {
-  const options = argvBeforeOptionTerminator(argv);
-  return [...options, STARTING_MODE_FLAG, mode, ...argv.slice(options.length)];
+export function findStartingModeFlagIndexes(
+  argv: readonly string[],
+  consumesValue?: ArgvOptionConsumesValue,
+): number[] {
+  return [...argvOptionIndices(argv, consumesValue)].filter((index) => argv[index] === STARTING_MODE_FLAG);
 }
 
-function findStartingModeFlagIndexes(argv: readonly string[]): number[] {
-  const modeFlagIndexes: number[] = [];
-  const options = argvBeforeOptionTerminator(argv);
-  for (let index = 0; index < options.length; index++) {
-    if (options[index] === STARTING_MODE_FLAG) {
-      modeFlagIndexes.push(index);
-    }
-  }
-  return modeFlagIndexes;
-}
-
-export function ensureRemoteStartingModeArgs(argv: string[]): string[] {
-  const modeFlagIndexes = findStartingModeFlagIndexes(argv);
+export function ensureRemoteStartingModeArgs(argv: string[], consumesValue?: ArgvOptionConsumesValue): string[] {
+  const modeFlagIndexes = findStartingModeFlagIndexes(argv, consumesValue);
 
   if (modeFlagIndexes.length === 0) {
-    return insertStartingModeFlag(argv, HAPPY_STARTING_MODE_REMOTE);
+    return appendArgvOptions(argv, [STARTING_MODE_FLAG, HAPPY_STARTING_MODE_REMOTE]);
   }
 
   for (const index of modeFlagIndexes) {
@@ -55,11 +46,11 @@ export function ensureRemoteStartingModeArgs(argv: string[]): string[] {
   return argv;
 }
 
-export function ensureUnifiedTerminalStartingModeArgs(argv: string[]): string[] {
-  const modeFlagIndexes = findStartingModeFlagIndexes(argv);
+export function ensureUnifiedTerminalStartingModeArgs(argv: string[], consumesValue?: ArgvOptionConsumesValue): string[] {
+  const modeFlagIndexes = findStartingModeFlagIndexes(argv, consumesValue);
 
   if (modeFlagIndexes.length === 0) {
-    return insertStartingModeFlag(argv, HAPPY_STARTING_MODE_UNIFIED);
+    return appendArgvOptions(argv, [STARTING_MODE_FLAG, HAPPY_STARTING_MODE_UNIFIED]);
   }
 
   for (const index of modeFlagIndexes) {

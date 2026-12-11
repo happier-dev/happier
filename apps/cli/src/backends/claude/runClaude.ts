@@ -144,6 +144,7 @@ export interface StartOptions {
         startingMode?: 'local' | 'remote'
         shouldStartDaemon?: boolean
         claudeArgs?: string[]
+        initialPrompt?: string
         startedBy?: 'daemon' | 'terminal'
         /** JavaScript runtime to use for spawning Claude Code (default: 'node') */
         jsRuntime?: JsRuntime
@@ -291,6 +292,9 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
     const startingMode = options.startingMode ?? 'local';
     const daemonUnifiedTerminalPin = readDaemonClaudeUnifiedTerminalPin(startedBy, process.env);
     const initialClaudeRemoteMetaState = resolveInitialClaudeRemoteMetaState({ metaDefaults: options.claudeRemoteMetaDefaults, requestedTerminalHost: options.terminalRuntime?.requested, pinnedUnifiedTerminalEnabled: daemonUnifiedTerminalPin });
+    if (options.initialPrompt !== undefined && startingMode === 'remote' && !initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled) {
+        throw new Error('--prompt needs the Claude unified terminal in remote mode. Enable it in account settings, or start without --prompt.');
+    }
     const existingSessionId =
         typeof options.existingSessionId === 'string' && options.existingSessionId.trim().length > 0
             ? options.existingSessionId.trim()
@@ -474,6 +478,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                                 onThinkingChange: () => {},
                                 abort: abortController.signal,
                                 claudeArgs: withClaudeSessionModelArgs(options.claudeArgs, initialModelId),
+                                initialPrompt: options.initialPrompt,
                                 systemPromptText: offlineSystemPromptText,
                             });
                     } finally {
@@ -1374,6 +1379,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                 });
             },
             claudeArgs: options.claudeArgs,
+            initialPrompt: options.initialPrompt,
             hookSettingsPath,
             hookPluginDir,
             statuslineForwarder: {
@@ -2235,6 +2241,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                         },
                         session: artifacts.deferredSession,
                         claudeArgs: options.claudeArgs,
+                        initialPrompt: options.initialPrompt,
                         hookSettingsPath,
                         hookPluginDir,
                         statuslineForwarder: artifacts.hookServer

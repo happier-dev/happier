@@ -1,3 +1,4 @@
+import { claudeCliFlagCanConsumeNextArg } from './flagArity';
 import {
   partitionProviderSessionArgs,
   type ProviderSessionArgPartitionResult,
@@ -11,10 +12,11 @@ import {
  * Claude runtime reads a passthrough `--model` as a fixed override, which silently pinned the
  * startup model for the whole session.
  */
-export function partitionClaudeSessionArgs(args: readonly string[]): ProviderSessionArgPartitionResult {
+export function partitionClaudeSessionArgs(args: readonly string[], providerSubcommand: string | null = 'claude'): ProviderSessionArgPartitionResult {
   return partitionProviderSessionArgs({
     args,
-    providerSubcommand: 'claude',
+    providerSubcommand,
+    providerOptionConsumesValue: claudeCliFlagCanConsumeNextArg,
     forwardModelFlag: false,
     forwardResumeFlag: true,
     yoloProviderArgs: ['--dangerously-skip-permissions'],

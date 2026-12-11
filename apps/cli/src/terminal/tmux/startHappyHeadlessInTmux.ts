@@ -6,7 +6,6 @@ import type { AgentCatalogEntry } from '@/backends/catalog';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
 import { fail } from '@happier-dev/cli-common/output';
 import { withTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
-
 function buildWindowEnv(): Record<string, string> {
   const excludedKeys = new Set(['TMUX', 'TMUX_PANE']);
   return Object.fromEntries(
