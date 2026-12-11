@@ -234,10 +234,13 @@ it.each([false, true])("settles monthly before pack credit (lot expires after ad
     voiceRoutes(app, () => true);
     const internalApp = createAuthenticatedTestApp();
     registerVoiceBridgeLeaseRoutes(internalApp);
+    let accountId: string | undefined;
     try {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        accountId = account.id;
         const headers = { "x-test-user-id": account.id };
-        await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: "test-order", grantSeconds: 60, refund: null }]));
+        const orderId = randomUUID();
+        await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{ id: orderId, grantSeconds: 60, refund: null }]));
         const balance = async () => (await app.inject({ method: "GET", url: "/v1/voice/balance", headers })).json();
         expect(await balance()).toMatchObject({ remainingSeconds: 120, packRemainingSeconds: 60, monthlyIncludedSeconds: 60, canPurchaseTopUp: false });
         const mint = await app.inject({ method: "POST", url: "/v1/voice/token", headers, payload: {} });
@@ -245,7 +248,7 @@ it.each([false, true])("settles monthly before pack credit (lot expires after ad
         const { leaseId } = mint.json();
         expect(mint.json()).toMatchObject({ reservedSeconds: 120 });
         expect(await balance()).toMatchObject({ remainingSeconds: 0, packRemainingSeconds: 0 });
-        const sessionId = "pack-metering-session";
+        const sessionId = `pack-metering-${randomUUID()}`;
         const callback = (action: string, payload: object) => internalApp.inject({
             method: "POST", url: `/internal/voice/leases/${leaseId}/${action}`,
             headers: { authorization: "Bearer pack-test-internal" }, payload,
@@ -257,7 +260,7 @@ it.each([false, true])("settles monthly before pack credit (lot expires after ad
         const afterExpiry = new Date("2027-12-07T12:00:00Z");
         if (expiresAfterAdmission) {
             await db.voicePackCreditEntry.update({
-                where: { key: "polar:voice-pack:test-order" },
+                where: { key: `polar:voice-pack:${orderId}` },
                 data: { createdAt: new Date("2026-12-07T00:00:00Z") },
             });
             await db.voiceSessionLease.update({ where: { id: leaseId }, data: { createdAt: admittedAt } });
@@ -270,7 +273,7 @@ it.each([false, true])("settles monthly before pack credit (lot expires after ad
             expect(await db.voicePackCreditEntry.findUnique({ where: { key: `voice:lease:${leaseId}` } }))
                 .toMatchObject({ seconds: -15, createdAt: admittedAt });
             await inTx(tx => reconcileVoicePackOrdersInTx(tx, account.id, [{
-                id: "replacement-order", grantSeconds: 60, refund: null, purchasedAt: afterExpiry,
+                id: randomUUID(), grantSeconds: 60, refund: null, purchasedAt: afterExpiry,
             }]));
             expect(await inTx(tx => readVoicePackBalanceInTx(tx, account.id, afterExpiry))).toMatchObject({ balance: 60 });
             return;
@@ -279,9 +282,14 @@ it.each([false, true])("settles monthly before pack credit (lot expires after ad
         expect(await db.voicePackCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { seconds: "desc" } }))
             .toMatchObject([{ seconds: 60 }, { seconds: -15 }]);
     } finally {
-        await internalApp.close();
-        await app.close();
-        await harness.close();
+        try {
+            await internalApp.close();
+            await app.close();
+            // The expiry case writes a future-dated lease. Keep it out of later shared daily censuses.
+            if (accountId) await db.account.delete({ where: { id: accountId } });
+        } finally {
+            await harness.close();
+        }
     }
 });
 
@@ -293,7 +301,9 @@ it.each([
 ] as const)("preserves Voice Pack credit through $billingState", async ({ billingState, monthlySeconds }) => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-pack-grace-", env: {
         HAPPIER_FEATURE_VOICE__ENABLED: "true",
-        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "1",
+        // The PostgreSQL contract shares today's provider usage with earlier fixtures.
+        // Budget contention is exercised by the dedicated cross-account admission test.
+        VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: "10",
         VOICE_PROVIDER_USD_PER_MINUTE: "0.10",
         HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 90, plans: [paidVoicePlan], teams: null, supporter: null }),
         HAPPIER_VOICE_PACKS__CONFIG: undefined,
