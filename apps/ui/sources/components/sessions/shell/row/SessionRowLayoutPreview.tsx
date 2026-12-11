@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import type { SessionListIdentityDisplay, SessionRowLayout, SessionRowLayoutSlot } from '@happier-dev/protocol/account/settings/accountSettings';
 import { CollectionRowTitle, useTouchCompactRow } from '@/components/ui/lists/collection/CollectionRowContent';
 import { resolveSessionRowLayout } from '@/components/ui/lists/collection/collectionDisplaySettings';
+import type { IconName } from '@/components/ui/icons/Icon';
 import { t, usePreferredLanguage } from '@/text';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { resolveSessionListRowContext } from '@/sync/domains/session/listing/sessionListRowContext';
@@ -30,6 +31,23 @@ export const SESSION_ROW_SLOT_LABELS = {
     tags: 'settingsSession.sessionList.tagsTitle',
     spacer: 'sessionRowLayout.slotSpacer',
 } as const satisfies Record<SessionRowLayoutSlot, string>;
+
+/** The glyph that leads each slot's chip in the layout editor: a line reads by icon before word. */
+export const SESSION_ROW_SLOT_ICONS = {
+    title: 'text-t',
+    status: 'clock',
+    currentWork: 'pulse',
+    progress: 'list-checks',
+    project: 'folder',
+    machine: 'laptop',
+    branch: 'git-branch',
+    engine: 'cpu',
+    pullRequest: 'git-pull-request',
+    changes: 'git-diff',
+    latestMessage: 'chat-circle',
+    tags: 'tag',
+    spacer: 'arrows-left-right',
+} as const satisfies Record<SessionRowLayoutSlot, IconName>;
 
 const PREVIEW_SESSION: SessionListRenderableSession = {
     id: 'layout-preview', seq: 0, createdAt: 0, updatedAt: 0, active: true, activeAt: 0,

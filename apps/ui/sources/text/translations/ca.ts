@@ -1437,6 +1437,8 @@ export const ca: TranslationStructure = {
         hideAge: "Amaga el temps",
         hideDecoration: "Amaga la decoració",
         previewTitle: "Prepara les notes de versió",
+        previewSidebar: "Barra lateral",
+        previewPhone: "Telèfon",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessió marxa' : `${count} sessions marxen`),

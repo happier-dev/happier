@@ -1469,6 +1469,8 @@ export const it: TranslationStructure = {
         hideAge: "Nascondi il tempo",
         hideDecoration: "Nascondi la decorazione",
         previewTitle: "Prepara le note di rilascio",
+        previewSidebar: "Barra laterale",
+        previewPhone: "Telefono",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessione in uscita' : `${count} sessioni in uscita`),

@@ -1454,6 +1454,8 @@ export const ja: TranslationStructure = {
         hideAge: "経過時間を非表示",
         hideDecoration: "装飾を非表示",
         previewTitle: "リリースノートを準備",
+        previewSidebar: "サイドバー",
+        previewPhone: "スマートフォン",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 件のセッションがクラウドを離れます`,

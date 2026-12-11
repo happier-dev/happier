@@ -1484,6 +1484,8 @@ export const ru: TranslationStructure = {
         hideAge: "Скрыть время",
         hideDecoration: "Скрыть оформление",
         previewTitle: "Подготовить заметки о выпуске",
+        previewSidebar: "Боковая панель",
+        previewPhone: "Телефон",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия уходит', few: 'сессии уходят', many: 'сессий уходят' })}`,

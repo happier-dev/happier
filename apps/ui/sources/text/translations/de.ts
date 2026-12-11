@@ -1249,6 +1249,8 @@ export const de: TranslationStructure = {
         hideAge: "Zeit ausblenden",
         hideDecoration: "Dekoration ausblenden",
         previewTitle: "Versionshinweise vorbereiten",
+        previewSidebar: "Seitenleiste",
+        previewPhone: "Telefon",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 Session verlässt' : `${count} Sessions verlassen`),

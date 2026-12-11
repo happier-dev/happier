@@ -1483,6 +1483,8 @@ export const pl: TranslationStructure = {
         hideAge: "Ukryj czas",
         hideDecoration: "Ukryj ozdobniki",
         previewTitle: "Przygotuj informacje o wydaniu",
+        previewSidebar: "Panel boczny",
+        previewPhone: "Telefon",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })}`,

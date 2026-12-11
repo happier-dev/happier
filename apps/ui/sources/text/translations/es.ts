@@ -1470,6 +1470,8 @@ export const es: TranslationStructure = {
         hideAge: "Ocultar antigüedad",
         hideDecoration: "Ocultar decoración",
         previewTitle: "Preparar notas de la versión",
+        previewSidebar: "Barra lateral",
+        previewPhone: "Teléfono",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sesión se va' : `${count} sesiones se van`),

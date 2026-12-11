@@ -26450,6 +26450,8 @@ const enSessionRowLayout = {
     hideAge: "Hide age",
     hideDecoration: "Hide decoration",
     previewTitle: "Prepare release notes",
+    previewSidebar: "Sidebar",
+    previewPhone: "Phone",
 };
 
 export const en: TranslationStructure = {

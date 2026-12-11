@@ -5,11 +5,24 @@ import { act } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
+import { StyleSheet } from 'react-native';
+import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
+
+const viewport = vi.hoisted(() => ({ klass: 'medium' as 'compact' | 'medium' }));
+// The window size is the platform boundary that makes this a phone.
+vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/platform/useViewportClass')>()),
+  useViewportClass: () => viewport.klass,
+}));
 
 const { SessionRowLayoutEditor } = await import('./SessionRowLayoutEditor');
+const { SessionRowLayoutPreview } = await import('./SessionRowLayoutPreview');
+const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
 
 const initial = storage.getState();
 afterEach(() => {
+  viewport.klass = 'medium';
   standardCleanup();
   storage.setState(initial, true);
 });
@@ -48,10 +61,57 @@ describe('SessionRowLayoutEditor', () => {
     }
     expect(tileChecked(screen, 'calm')).toBe(true);
     expect(tileChecked(screen, 'detailed')).toBe(false);
-    // Each tile previews the row itself, so the row's title appears once per layout.
+    // Each tile previews the row itself, and the draft is previewed twice more (Sidebar, Phone), so the row's title
+    // appears once per tile and once per preview.
     expect(
       screen.getTextContent().split(t('sessionRowLayout.previewTitle')).length - 1,
-    ).toBe(4);
+    ).toBe(6);
+  });
+
+  // UI system R1 R3-1 (Plan 02 U2, lab t3 round 3): the person sees the real row at the widths it is drawn at.
+  it('previews the draft as the real row at the sidebar column width and at phone width, following the chosen layout', async () => {
+    const screen = await renderEditor();
+    const previewOf = (surface: 'sidebar' | 'phone') => {
+      const frame = screen.findByTestId(`session-row-layout-draft-preview:${surface}`);
+      expect(frame).not.toBeNull();
+      // The testkit's screen query resolves memo components; scope it to this frame by its ancestry.
+      const rows = screen.findAllByType(SessionRowLayoutPreview).filter((row) => {
+        for (let node = row.parent; node; node = node.parent) if (node === frame) return true;
+        return false;
+      });
+      expect(rows).toHaveLength(1);
+      return { frame: frame!, layout: rows[0]!.props.layout };
+    };
+    expect(previewOf('sidebar').layout).toEqual({ preset: 'calm' });
+    expect(previewOf('phone').layout).toEqual({ preset: 'calm' });
+    expect(StyleSheet.flatten(previewOf('sidebar').frame.props.style).width).toBe(HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX);
+    await screen.pressByTestIdAsync('session-row-layout-preset:detailed');
+    expect(previewOf('sidebar').layout).toEqual({ preset: 'detailed' });
+    expect(previewOf('phone').layout).toEqual({ preset: 'detailed' });
+  });
+
+  it('leaves the preview to the tiles on a phone, where each tile is already a row at the list width', async () => {
+    viewport.klass = 'compact';
+    const screen = await renderEditor();
+    expect(screen.findByTestId('session-row-layout-draft-preview:sidebar')).toBeNull();
+    expect(screen.findByTestId('session-row-layout-draft-preview:phone')).toBeNull();
+    expect(screen.findAllByType(SessionRowLayoutPreview)).toHaveLength(4);
+  });
+
+  it('draws each preset tile wide enough for the real row to read untruncated (one sidebar column)', async () => {
+    const screen = await renderEditor();
+    const tiles = screen.findByType(SelectionTiles);
+    expect(tiles.props.minimumTileWidth).toBe(HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX);
+  });
+
+  it('gives every slot chip a leading glyph, so a line reads by icon before word', async () => {
+    const screen = await renderEditor();
+    await screen.pressByTestIdAsync('session-row-layout-preset:custom');
+    const slotChips = screen.findAllByType(SelectionListFilterChip)
+      .map((node) => node.props.filter)
+      .filter((filter) => filter.testID?.startsWith('session-row-move-') && !filter.testID.startsWith('session-row-move-spacer'));
+    expect(slotChips.length).toBeGreaterThan(8);
+    for (const filter of slotChips) expect(filter.icon, filter.testID).toBeTruthy();
   });
 
   it('chooses a preset from its tile, and Custom opens the lane editor', async () => {

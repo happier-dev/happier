@@ -1505,6 +1505,8 @@ export const pt: TranslationStructure = {
         hideAge: "Ocultar tempo",
         hideDecoration: "Ocultar decoração",
         previewTitle: "Preparar notas de lançamento",
+        previewSidebar: "Barra lateral",
+        previewPhone: "Telefone",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessão saindo' : `${count} sessões saindo`),

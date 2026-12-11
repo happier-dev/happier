@@ -1450,6 +1450,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         hideAge: "隱藏時間",
         hideDecoration: "隱藏裝飾",
         previewTitle: "準備版本資訊",
+        previewSidebar: "側邊欄",
+        previewPhone: "手機",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 個工作階段即將離開`,

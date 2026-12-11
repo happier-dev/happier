@@ -6,6 +6,7 @@ import {
     type SessionListIdentityDisplay,
     type SessionRowCustomLayout,
 } from '@happier-dev/protocol/account/settings/accountSettings';
+import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { useUnistyles } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -26,7 +27,8 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { t } from '@/text';
 import { resolveSessionListIdentityItems } from '../sessionListViewOptionsPresentation';
 import { useSaveSessionRowDisplay } from '../useSessionListViewOptionWriter';
-import { SESSION_ROW_SLOT_LABELS, SessionRowLayoutPreview } from './SessionRowLayoutPreview';
+import { SessionRowLayoutDraftPreview } from './SessionRowLayoutDraftPreview';
+import { SESSION_ROW_SLOT_ICONS, SESSION_ROW_SLOT_LABELS, SessionRowLayoutPreview } from './SessionRowLayoutPreview';
 
 type Lane = typeof SESSION_ROW_LAYOUT_LANES[number];
 type Preset = typeof SESSION_ROW_LAYOUT_PRESETS[number] | 'custom';
@@ -96,10 +98,15 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
     return (
         <View testID="session-row-layout-editor" style={{ gap: theme.space.s8 }}>
             <ItemGroup>
+                <SessionRowLayoutDraftPreview layout={draft} mark={draftMark} words={draftWords} />
                 <SectionContentRow>
                     <SelectionTiles<Preset>
                         variant="visual"
                         tileSizing="fill"
+                        // A tile is as wide as a Sessions column, so the row it pictures reads whole instead of cut to its first word.
+                        minimumTileWidth={HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX}
+                        maximumColumns={2}
+                        previewAspectRatio={SESSION_ROW_PRESET_PREVIEW_ASPECT_RATIO}
                         accessibilityLabel={t('sessionRowLayout.preset')}
                         testIdPrefix="session-row-layout-preset"
                         value={draft.preset}
@@ -140,6 +147,8 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
 }
 
 const LANE_LABEL_STYLE = { flexShrink: 0 } as const;
+/** A tile's preview is a column wide and holds up to three lines of row: wide and short, like the row itself. */
+const SESSION_ROW_PRESET_PREVIEW_ASPECT_RATIO = 4.4;
 
 /** One line of the row as a lane of chips: the slots it holds, in order, and a spacer to push what follows to the end. */
 function SessionRowLayoutLane(props: Readonly<{
@@ -150,7 +159,8 @@ function SessionRowLayoutLane(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { lane, lanes, onEdit } = props;
-    const items = lanes[lane].map((slot, index) => ({ id: slot === 'spacer' ? `${slot}:${index}` : slot, title: t(SESSION_ROW_SLOT_LABELS[slot]) }));
+    const items = lanes[lane].map((slot, index) => ({ id: slot === 'spacer' ? `${slot}:${index}` : slot, slot, title: t(SESSION_ROW_SLOT_LABELS[slot]) }));
+    const hidden = lane === 'hidden';
     const orderedIds = items.map(item => item.id);
     const binding = buildPlacementReorderBinding({
         scope: props.scope, dragSurfaceId: `session-row-layout:${lane}`, items, orderedIds,
@@ -177,7 +187,10 @@ function SessionRowLayoutLane(props: Readonly<{
         .map(id => ({ id, label: t(`sessionRowLayout.${id}`), disabled: lanes[lane][index] === 'title' && id !== 'top' }));
     return <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 }}>
         <Text variant="meta" style={[LANE_LABEL_STYLE, { minWidth: theme.space.s48, color: theme.colors.text.secondary }]}>{laneLabel}</Text>
-        <View style={{ flex: 1, minWidth: 0, borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset, padding: theme.space.s4 }}>
+        {/* The lines are quiet tracks; Hidden is the pool beside them: an open, dashed outline with nothing filling it. */}
+        <View style={[{ flex: 1, minWidth: 0, borderRadius: theme.borderRadius.md, padding: theme.space.s4 },
+            hidden ? { borderWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border.default }
+                : { backgroundColor: theme.colors.surface.inset }]}>
             <EntityFlatReorderList binding={binding} axis="horizontal" alwaysOrganizing testID={`session-row-lane-${lane}`}>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s4 }}>
                     {items.map((item, index) => <EntityFlatReorderRow key={item.id} id={item.id}>
@@ -187,7 +200,8 @@ function SessionRowLayoutLane(props: Readonly<{
                             {lane !== 'hidden' ? renderHandle(`session-row-grip-${item.id}`) : null}
                             <SelectionListFilterChip filter={{
                             id: `session-row-slot:${item.id}`, testID: `session-row-move-${item.id}`,
-                            label: item.title, valueLabel: item.title,
+                            label: item.title, valueLabel: item.title, muted: hidden,
+                            icon: <Icon name={SESSION_ROW_SLOT_ICONS[item.slot]} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />,
                             options: lanes[lane][index] === 'spacer'
                                 ? [...placeOptions(index), { id: 'remove', label: t('common.remove') }] : placeOptions(index),
                             selectedId: lane,

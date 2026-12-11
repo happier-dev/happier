@@ -1470,6 +1470,8 @@ export const zhHans: TranslationStructure = {
         hideAge: "隐藏时间",
         hideDecoration: "隐藏装饰",
         previewTitle: "准备发行说明",
+        previewSidebar: "侧边栏",
+        previewPhone: "手机",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 个会话即将离开`,
