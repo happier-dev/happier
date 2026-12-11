@@ -8,6 +8,15 @@ import { recordPromptPreparationFailure } from './homeReadPreparationError';
 describe('recordPromptPreparationFailure', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
+  it('records a typed catalog refusal without inventing a transport error', () => {
+    const logs = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+
+    recordPromptPreparationFailure('prompt-library.read', undefined, 'encryption-material-unavailable');
+
+    expect(logs.mock.lastCall?.[1]).toMatchObject({ step: 'prompt-library.read', reason: 'encryption-material-unavailable' });
+    expect(logs.mock.lastCall?.[1]).not.toHaveProperty('kind');
+  });
+
   it.each([
     'voice_target_binding_missing', 'voice_target_binding_invalid', 'voice_target_binding_target_is_carrier',
     'voice_target_binding_changed', 'voice_target_binding_control_retired',

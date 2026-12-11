@@ -64,18 +64,19 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
     expect(reads.filter(path => path !== '/v1/account/entity-rows/prompt-library'
       && path !== '/v1/account/encryption/currentness')).toEqual([]);
   });
-  it('reports missing Account content custody when a valid v2 Prompt Library row cannot open', async () => {
+  it('settles Prompt Library preparation and finite reads when valid v2 rows require the Account root', async () => {
     const machineKey = new Uint8Array(32).fill(17);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const credentials: persistence.StoredCredentials = { ...seedAccount('prompt-root-required'),
       encryption: { type: 'dataKey', machineKey, publicKey } };
     const mode = 'e2ee';
     const accountScopedWriteV2At = 1;
-    const content = sealPromptLibraryContentV1({ mode,
-      material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(9) },
-      writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At }),
-      record: emptyPromptLibraryRecordV1('coding', 1),
-    });
+    const contentRoot = new Uint8Array(32).fill(9);
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At });
+    const rows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+      content: sealPromptLibraryContentV1({ mode, material: { type: 'contentRoot', contentRoot },
+        writePolicy, record: emptyPromptLibraryRecordV1(key, 1) }),
+    }));
     const logs = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
@@ -85,13 +86,19 @@ describe('CLI prompt catalog acknowledged mutation publication', () => {
         accountScopedWriteV2At, updatedAt: 1,
       } };
       expect(path).toBe('/v1/account/entity-rows/prompt-library');
-      return { status: 200, data: { status: 'listed', rows: [{ key: 'coding', revision: 1, content }] } };
+      return { status: 200, data: { status: 'listed', rows } };
     });
-    expect(await refreshActivePromptLibraryCatalog({ credentials })).toEqual({
-      status: 'unavailable', reason: 'encryption-material-unavailable',
+    const refusal = { status: 'unavailable', reason: 'encryption-material-unavailable' };
+    const rootedCredentials = { ...credentials, encryption: { type: 'dataKey' as const, machineKey, publicKey, contentRoot } };
+    await expect(createCliPromptLibraryStore({ credentials: rootedCredentials }).readCatalog(undefined, 'coding')).resolves.toMatchObject({
+      catalog: { status: 'ready', diagnostics: [] },
     });
+    await expect(createCliPromptLibraryStore({ credentials }).readCatalog(undefined, 'coding')).resolves.toEqual({ catalog: refusal });
+    await expect(prepareActivePromptLibraryRecord({ credentials, key: 'coding', refresh: true,
+      scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+    })).resolves.toEqual(refusal);
     expect(logs).toHaveBeenCalledWith('[Session] Prompt preparation failed', expect.objectContaining({
-      step: 'prompt-library.read', errorClass: 'AccountScopedContentRootRequiredError', errorCode: 're_link_required',
+      step: 'prompt-library.read', reason: 'encryption-material-unavailable',
     }));
   });
   it('retains confirmed database rollback through prompt catalog hydration', async () => {

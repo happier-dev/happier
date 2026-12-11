@@ -85,11 +85,11 @@ export function recordPromptPreparationFailure(step: PromptPreparationStep, erro
     cause = next;
   }
   const original = project(cause);
-  const classification = classifyServerEndpointError(error);
+  const classification = error === undefined ? undefined : classifyServerEndpointError(error);
   logger.infoFile('[Session] Prompt preparation failed', {
     step, ...project(error), causeClass: original.errorClass, causeCode: original.errorCode,
-    kind: classification.kind,
-    ...(classification.statusCode === undefined ? {} : { statusCode: classification.statusCode }),
+    ...(classification ? { kind: classification.kind } : {}),
+    ...(classification?.statusCode === undefined ? {} : { statusCode: classification.statusCode }),
     ...(reason && diagnosticCodes.has(reason) ? { reason } : {}),
     ...(schemaError ? { schemaIssues: schemaError.issues.map(issue => {
       const code = issue.code;

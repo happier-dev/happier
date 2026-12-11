@@ -1,5 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
+import { AccountScopedContentRootRequiredError, createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '../../crypto/accountScopedCipher.js';
 import type { AccountSettingsHistoryLegacyRoleArtifactTransferV1 } from '../../account/settings/accountSettingsApiV2.js';
 import { LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1 } from '../../account/settings/rolesV1Migration.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -90,6 +90,9 @@ async function readCatalog(input: PromptLibraryLoadInputV1): Promise<PromptLibra
       else return opened;
     }
     return { status: diagnostics.length ? 'partial' : 'ready', rows, tombstones, diagnostics };
+  } catch (error) {
+    if (!(error instanceof AccountScopedContentRootRequiredError)) throw error;
+    return { status: 'unavailable', reason: input.signal?.aborted ? 'cancelled' : 'encryption-material-unavailable' };
   } finally {
     history.dispose();
   }
