@@ -401,7 +401,9 @@ function optionId(target: typeof codexTarget | typeof apiTarget) {
 }
 async function open() {
   const row = requireNode('voice-credential-source-api_key');
-  const trigger = row.querySelector<HTMLElement>('[tabindex="0"],[role="button"],button');
+  // DropdownMenu forwards its testID onto the item trigger (eb9014fe499), so the row is the pressable itself.
+  const trigger = row.matches('[tabindex="0"],[role="button"],button')
+    ? row : row.querySelector<HTMLElement>('[tabindex="0"],[role="button"],button');
   if (!trigger) throw new Error('Missing actual source dropdown trigger');
   await act(async () => { pointerPress(trigger); });
   await vi.waitFor(async () => { await flush(); expect(requireNode('dropdown-option-none')).toBeTruthy(); });
