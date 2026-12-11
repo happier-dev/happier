@@ -100,12 +100,11 @@ listener's per-IP rate budget. `DNT: 1` or `Sec-GPC: 1` skips events before
 usage is reserved.
 
 The Account or owning Team's `hostedAnalyticsEventsPerMonth` allowance is
-reserved before the ClickHouse write and settled against inserted rows. A
-failed write releases its reservation. Retried batches are deduplicated before
-debiting `HostedUsageBucket` (using ClickHouse primary-key `existingEventIds`
-lookup plus process-local and fail-closed owner-checked Redis `SET NX PX`
-in-flight locks across replicas), and transient settlement errors are retried
-without ever releasing a reservation after a durable ClickHouse write.
+charged before the ClickHouse write. A completed constraint rejection refunds
+the events ClickHouse confirms are absent, while any rows that were stored
+remain charged. If the response is lost, the charge is held until the write's
+outcome can be verified. Retrying with stable event IDs reconciles the original
+charge and avoids charging twice for an event already stored.
 
 Set `HAPPIER_ANALYTICS_VISITOR_SALT_SECRET` to the same dedicated secret on all
 replicas so daily rotating visitor hashes remain consistent across restarts.

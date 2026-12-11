@@ -109,6 +109,10 @@ type CatalogWindow = AnalyticsWindow & { limit: number; offset?: number };
 type CatalogNames = { events: { name: string; count: number }[]; hasMore: boolean };
 type CatalogProperties = { propertyKeys: string[]; hasMore: boolean };
 
+const violatedConstraintCode = '469'; // ClickHouse VIOLATED_CONSTRAINT.
+
+type InsertObservation = Readonly<{ queryId: string; writeBefore?: number; failure?: unknown }>;
+
 function httpError(status?: number, clickhouseCode?: string | null) {
     if (status === undefined || status >= 500) {
         return Object.assign(new Error('ClickHouse analytics store is unavailable'), {
@@ -127,7 +131,7 @@ export function createClickHouseAnalyticsStore(options: {
 }): AnalyticsStore & { existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     clearAccount(accountId: string): Promise<void>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
-    hasQuiescentInserts(inserts: readonly Readonly<{ queryId: string; writeBefore?: number }>[]): Promise<boolean> } {
+    hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -175,7 +179,14 @@ export function createClickHouseAnalyticsStore(options: {
             throw httpError();
         }
         const code = response.headers.get('X-ClickHouse-Exception-Code');
-        if (!response.ok || code) throw httpError(response.status, code);
+        if (!response.ok || code) {
+            const error = httpError(response.status, code);
+            if (queryId && code === violatedConstraintCode && response.headers.get('X-ClickHouse-Query-Id') === queryId) {
+                // A complete, matching constraint response ends this synchronous insert. Earlier blocks may have landed.
+                throw Object.assign(error, { finishedInsertQueryId: queryId });
+            }
+            throw error;
+        }
         return { body, headers: response.headers };
     }
 
@@ -315,7 +326,9 @@ export function createClickHouseAnalyticsStore(options: {
         },
         ingest,
         async hasQuiescentInserts(inserts) {
-            const pending = new Map(inserts.map(insert => [insert.queryId, insert.writeBefore]));
+            const pending = new Map(inserts.filter(({ queryId, failure }) =>
+                !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
+            ).map(insert => [insert.queryId, insert.writeBefore]));
             if (!pending.size) return true;
             const bounded = [...pending].filter(([, writeBefore]) => writeBefore !== undefined);
             if (bounded.length) {

@@ -82,6 +82,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let rows: Map<string, Row>;
     let writes: Row[][];
     let failInsert: boolean;
+    let rejectInsertAfter: number | undefined;
+    let quiescenceQueries: number;
     let loseInsertResponse: boolean;
     let failClear: boolean;
     let onClear: ((signal: AbortSignal) => Response) | undefined;
@@ -101,6 +103,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         rows = new Map();
         writes = [];
         failInsert = false;
+        rejectInsertAfter = undefined;
+        quiescenceQueries = 0;
         loseInsertResponse = false;
         failClear = false;
         onClear = undefined;
@@ -170,12 +174,20 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                     return new Response('', { status: 500 });
                 }
                 const incoming = (init.body as FormData).get('incoming') as Blob;
-                const batch: Row[] = (await incoming.text()).split('\n').map(line => JSON.parse(line));
+                const submitted: Row[] = (await incoming.text()).split('\n').map(line => JSON.parse(line));
+                const batch = submitted.slice(0, rejectInsertAfter ?? submitted.length);
                 writes.push(batch);
                 for (const row of batch) {
                     expect(row.partition).toBe(partition);
                     const key = JSON.stringify([row.partition, row.id]);
                     if (!rows.has(key)) rows.set(key, row);
+                }
+                if (rejectInsertAfter !== undefined) {
+                    // ClickHouse 25.8 may report written_rows even for a rejected block.
+                    return new Response('Code: 469. DB::Exception: (VIOLATED_CONSTRAINT)', { status: 500, headers: {
+                        'X-ClickHouse-Exception-Code': '469', 'X-ClickHouse-Query-Id': lastInsertId,
+                        'X-ClickHouse-Summary': JSON.stringify({ written_rows: String(submitted.length) }),
+                    } });
                 }
                 if (loseInsertResponse) throw new Error('connection lost after ClickHouse stored the batch');
                 return new Response('', { headers: { 'X-ClickHouse-Summary': JSON.stringify({ written_rows: batch.length }) } });
@@ -187,11 +199,13 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
                 return new Response();
             }
             if (sql.includes('FROM system.query_log')) {
+                quiescenceQueries++;
                 const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
                 return new Response(queryIds.filter(id => terminalInsertIds.has(id))
                     .map(id => JSON.stringify({ query_id: id })).join('\n'));
             }
             if (sql.includes('FROM system.processes')) {
+                quiescenceQueries++;
                 const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
                 return new Response(JSON.stringify({
                     observedAt: clickhouseNowSeconds, runningIds: queryIds.filter(id => runningInsertIds.has(id)),
@@ -717,6 +731,40 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(concurrent.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 2 });
         };
         expect((await ingest(f, { origin }, two)).statusCode).toBe(200);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+    });
+
+    it('refunds a confirmed ClickHouse constraint rejection before a replay or another event needs the quota', async () => {
+        await start();
+        const f = await fixture();
+        expect((await ingest(f, { origin }, [{ name: 'one', actorId }, { name: 'two', actorId }])).statusCode).toBe(200);
+        rejectInsertAfter = 0;
+        const rejected = [{ id: 'check-constraint-rejection', name: 'purchase', actorId }];
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const response = await ingest(f, { origin }, rejected);
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toMatchObject({ code: 'analytics_store_unavailable' });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+        }
+        expect(quiescenceQueries).toBe(0);
+        rejectInsertAfter = undefined;
+        const next = await ingest(f, { origin }, [{ id: 'after-rejection', name: 'purchase', actorId }]);
+        expect(next.json()).toMatchObject({ ok: true, accepted: 1 });
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it('refunds only absent rows when a constraint rejects a later ClickHouse block', async () => {
+        await start();
+        const f = await fixture();
+        rejectInsertAfter = 1;
+        const events = [{ id: 'committed-block', name: 'one', actorId }, { id: 'rejected-block', name: 'two', actorId }];
+        expect((await ingest(f, { origin }, events)).statusCode).toBe(503);
+        expect(rows.size).toBe(1);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        rejectInsertAfter = undefined;
+        expect((await ingest(f, { origin }, events)).json()).toMatchObject({ ok: true, accepted: 1 });
+        expect(rows.size).toBe(2);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
     });
 

@@ -401,17 +401,18 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             };
 
             let accepted: number | undefined;
+            let failure: unknown;
             try {
                 ({ accepted } = await clickhouse.ingest(partition, fresh.map(claim => claim.event), queryId, writeBefore));
-            } catch {
-                // Retain the submitted claims until a retry or the store can prove the outcome.
+            } catch (error) {
+                failure = error;
             }
             if (accepted === delta) {
                 cleanup.push({ key: { in: freshKeys }, value: submission });
             } else {
                 try {
                     // A failed or partial acknowledgement cannot identify which rows reached storage.
-                    if (accepted === undefined && !await clickhouse.hasQuiescentInserts([submittedInsert(submission)])) {
+                    if (accepted === undefined && !await clickhouse.hasQuiescentInserts([{ queryId, writeBefore, failure }])) {
                         return storeUnavailable;
                     }
                     const written = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
