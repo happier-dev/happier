@@ -1,6 +1,6 @@
-import { createRequire } from 'node:module';
+import Module, { createRequire } from 'node:module';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -39,9 +39,10 @@ function normalizeCss(raw: string): string {
 }
 
 describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
-    it('P03-1: excludes /dev/* routes from production web export via expo-router/_ctx while honoring EXPO_PUBLIC_DEBUG=1 and dev builds', () => {
-        const expectedCtxPath = join(UI_DIR, 'scripts/expoRouterWebProductionCtx.js');
+    it('P03-1: excludes /dev/* routes from production web export via expo-router/_ctx while honoring EXPO_PUBLIC_DEBUG=1 and dev builds', async () => {
+        const expectedCtxPath = join(UI_DIR, 'scripts/expo-router/_ctx.web-production.js');
         expect(existsSync(expectedCtxPath)).toBe(true);
+        expect(existsSync(join(UI_DIR, 'scripts/expoRouterWebProductionCtx.js'))).toBe(false);
 
         const prodConfig = loadMetroConfig({ NODE_ENV: 'production', EXPO_PUBLIC_DEBUG: null });
         const debugProdConfig = loadMetroConfig({ NODE_ENV: 'production', EXPO_PUBLIC_DEBUG: '1' });
@@ -69,46 +70,95 @@ describe('W80 Web Cold Bundle P2 cuts (P03-1, P03-2, P03-7)', () => {
         expect(prodConfig.cacheVersion).not.toBe(debugProdConfig.cacheVersion);
         expect(prodConfig.cacheVersion).not.toBe(devConfig.cacheVersion);
 
-        // Verify root path and import mode stay locked to app.config.js (zero drift)
+        // Exercise Metro's real transform pipeline including @expo/cli's
+        // pruneCustomTransformOptions (which strips asyncRoutes and resets routerRoot
+        // unless the resolved ctx file path matches /\/expo-router\/_ctx/).
+        // - `expo export --platform web` sets asyncRoutes="true" -> must inline "lazy"
+        //   (stripping it inlines all routes synchronously into index-*.js!).
+        // - `expo start --no-dev` omits asyncRoutes -> must inline "sync"
+        //   (hard-coding "lazy" hands Router a Promise -> React #130 crash).
         const uiRequire = createRequire(join(UI_DIR, 'package.json'));
         const { getConfig } = uiRequire('@expo/config');
-        const { getAsyncRoutesFromExpoConfig } = uiRequire('@expo/cli/build/src/start/server/middleware/metroOptions');
+        const {
+            getAsyncRoutesFromExpoConfig,
+            getMetroDirectBundleOptionsForExpoConfig,
+        } = uiRequire('@expo/cli/build/src/start/server/middleware/metroOptions');
         const { exp } = getConfig(UI_DIR);
         const routerPlugin = (exp.plugins ?? []).find((entry: unknown) => Array.isArray(entry) && entry[0] === 'expo-router');
         const configuredRoot = resolve(UI_DIR, String(routerPlugin?.[1]?.root ?? './app'));
         const ctxSource = readFileSync(expectedCtxPath, 'utf8');
-        const rootLiteral = ctxSource.match(/require\.context\(\s*"([^"]+)"/u)?.[1];
-        expect(rootLiteral).toBeDefined();
-        expect(resolve(dirname(expectedCtxPath), rootLiteral!)).toBe(configuredRoot);
+        const ctxBuffer = Buffer.from(ctxSource, 'utf8');
 
-        // The replaced ctx must load routes the way the bundle's expo-router runtime renders them.
-        // `expo export` bundles with async routes (lazy); `expo start --no-dev` bundles without (sync).
-        // A fixed "lazy" ctx in a sync bundle hands Router a Promise, so every route renders an
-        // undefined component (React #130) — the 2026-12-10 cold-boot crash.
-        const babel = uiRequire('@babel/core');
-        const transformedImportMode = (asyncRoutes: boolean) => {
-            const result = babel.transformFileSync(expectedCtxPath, {
-                cwd: UI_DIR,
-                root: UI_DIR,
-                babelrc: false,
-                configFile: join(UI_DIR, 'babel.config.js'),
-                caller: {
-                    name: 'metro',
-                    bundler: 'metro',
-                    platform: 'web',
-                    isDev: false,
-                    isServer: false,
-                    asyncRoutes,
-                    routerRoot: './sources/app',
-                    projectRoot: UI_DIR,
-                },
+        // Load real pruneCustomTransformOptions directly from @expo/cli (zero regex duplication)
+        const instantiateMetroPath = uiRequire.resolve('@expo/cli/build/src/start/server/metro/instantiateMetro.js');
+        const instantiateMetroMod = new Module(instantiateMetroPath);
+        instantiateMetroMod.filename = instantiateMetroPath;
+        instantiateMetroMod.paths = (Module as unknown as { _nodeModulePaths(dir: string): string[] })._nodeModulePaths(dirname(instantiateMetroPath));
+        (instantiateMetroMod as unknown as { _compile(code: string, filename: string): void })._compile(
+            readFileSync(instantiateMetroPath, 'utf8') + '\nexports.__pruneCustomTransformOptions = pruneCustomTransformOptions;\n',
+            instantiateMetroPath,
+        );
+        const pruneCustomTransformOptions = instantiateMetroMod.exports.__pruneCustomTransformOptions as (
+            projectRoot: string,
+            filePath: string,
+            transformOptions: Record<string, unknown>,
+        ) => { customTransformOptions?: Record<string, unknown> };
+        expect(typeof pruneCustomTransformOptions).toBe('function');
+
+        const transformWorker = uiRequire(prodConfig.transformerPath);
+        const directExportOptions = getMetroDirectBundleOptionsForExpoConfig(UI_DIR, exp, {
+            mainModuleName: 'index',
+            platform: 'web',
+            mode: 'production',
+            isExporting: true,
+        });
+        expect(getAsyncRoutesFromExpoConfig(exp, 'production', 'web')).toBe(true);
+        expect(directExportOptions.customTransformOptions?.asyncRoutes).toBe('true');
+
+        const transformViaMetro = async (asyncRoutes: boolean) => {
+            const customTransformOptions: Record<string, unknown> = {
+                ...directExportOptions.customTransformOptions,
+            };
+            if (asyncRoutes) {
+                customTransformOptions.asyncRoutes = 'true';
+            } else {
+                delete customTransformOptions.asyncRoutes;
+            }
+            const pruned = pruneCustomTransformOptions(UI_DIR, expectedCtxPath, {
+                dev: false,
+                minify: false,
+                platform: 'web',
+                type: 'module',
+                experimentalImportSupport: true,
+                customTransformOptions: Object.assign(Object.create(null), customTransformOptions),
             });
-            return String(result?.code ?? '').match(/["'](lazy|sync)["']\s*\)/u)?.[1];
+            const transformed = await transformWorker.transform(
+                prodConfig.transformer,
+                UI_DIR,
+                relative(UI_DIR, expectedCtxPath),
+                ctxBuffer,
+                pruned,
+            );
+            const contextDep = (transformed.dependencies ?? []).find(
+                (dep: { data?: { contextParams?: unknown } }) => dep?.data?.contextParams != null,
+            );
+            return { pruned, contextDep };
         };
-        expect(transformedImportMode(getAsyncRoutesFromExpoConfig(exp, 'production', 'web'))).toBe('lazy');
-        expect(transformedImportMode(false)).toBe('sync');
 
-        // Verify exact regex contract in expoRouterWebProductionCtx.js
+        const exportTransform = await transformViaMetro(true);
+        expect(exportTransform.pruned.customTransformOptions?.asyncRoutes).toBe('true');
+        expect(exportTransform.pruned.customTransformOptions?.routerRoot).toBe(
+            directExportOptions.customTransformOptions?.routerRoot,
+        );
+        expect(exportTransform.contextDep?.data?.contextParams?.mode).toBe('lazy');
+        expect(resolve(dirname(expectedCtxPath), String(exportTransform.contextDep?.name ?? ''))).toBe(configuredRoot);
+
+        const noDevSyncTransform = await transformViaMetro(false);
+        expect(noDevSyncTransform.pruned.customTransformOptions?.asyncRoutes).toBeUndefined();
+        expect(noDevSyncTransform.contextDep?.data?.contextParams?.mode).toBe('sync');
+        expect(resolve(dirname(expectedCtxPath), String(noDevSyncTransform.contextDep?.name ?? ''))).toBe(configuredRoot);
+
+        // Verify exact regex contract in scripts/expo-router/_ctx.web-production.js
         const regexMatch = ctxSource.match(/(\/\^\(\?:\\\.\\\/\).+\/)/);
         expect(regexMatch).not.toBeNull();
         const pattern = new RegExp(regexMatch![1]!.slice(1, -1));

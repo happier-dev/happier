@@ -5,9 +5,14 @@
 // production unless `EXPO_PUBLIC_DEBUG === "1"`.
 const path = require("node:path");
 
+// Path MUST match `@expo/cli`'s `pruneCustomTransformOptions` pattern
+// (`/\/expo-router\/_ctx/`) so Metro preserves `customTransformOptions.asyncRoutes`
+// and `routerRoot` instead of stripping `asyncRoutes` to `"sync"` during
+// `expo export --platform web`.
 const WEB_PRODUCTION_DEV_EXCLUDED_CTX_PATH = path.join(
   __dirname,
-  "expoRouterWebProductionCtx.js",
+  "expo-router",
+  "_ctx.web-production.js",
 );
 
 function shouldExcludeWebProductionDevRoutes({ platform, env = process.env } = {}) {
