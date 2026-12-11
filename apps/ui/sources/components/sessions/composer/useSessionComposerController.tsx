@@ -1755,6 +1755,8 @@ export function useSessionComposerController({
         ...composeInSessionAgentPickerOptions(currentAgentOptions),
     ], [composeInSessionAgentPickerOptions, sessionRolesRail]);
     const restoredArmedContinuationOutcomeKeyRef = React.useRef<string | null>(null);
+    // The sending state paints in a transition, so the live dispatch is named here at the instant it takes custody.
+    const liveArmedContinuationLocalIdRef = React.useRef<string | null>(null);
     React.useLayoutEffect(() => {
         const intent = inSessionAgentPicker.armedContinuation
             ?? inSessionAgentPicker.armedContinuationSubmissionIntent;
@@ -1769,7 +1771,7 @@ export function useSessionComposerController({
         // evidence that this mount lost the RPC outcome. While the composer owns
         // the live promise, its spinner is the truthful state; only a later mount
         // with no live submission reconstructs outcome_unknown from the snapshot.
-        if (isComposerSending) return;
+        if (isComposerSending || liveArmedContinuationLocalIdRef.current === submission.localId) return;
         // A nested submission proves a transition left this mount, but carries no
         // daemon result to replay. Establish the same mount-local unknown outcome
         // the RPC path records before this composer can accept input, so the
@@ -8238,8 +8240,11 @@ export function useSessionComposerController({
                             const { disposition, result } = await continueSessionWithArmedAgent(prepared, {
                                 signal: callerSignal,
                                 isCurrent: () => outboundAccountLifetime.isCurrent(),
-                                onBeforeTransitionDispatch: () => inSessionAgentPicker.recordArmedContinuationSubmission(issuedSubmission),
-                            });
+                                onBeforeTransitionDispatch: () => {
+                                    liveArmedContinuationLocalIdRef.current = issuedSubmission.localId;
+                                    return inSessionAgentPicker.recordArmedContinuationSubmission(issuedSubmission);
+                                },
+                            }).finally(() => { liveArmedContinuationLocalIdRef.current = null; });
                             if (!outboundAccountLifetime.isCurrent() || callerSignal.aborted) return { status: 'rejected' };
                             if (result === null) {
                                 if (disposition.notice) setArmedContinuationOutcome({
