@@ -113,6 +113,30 @@ test('final source publication reclaims a superseded preparation when it release
     assert.ok(existsSync(serving.entrypoint));
   });
 
+test('publishing a checkout product reclaims superseded checkout and committed products',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-publication-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const obsoleteCommit = await completedBundle(stacksRoot, 'old-commit', 1000, { revision: '1'.repeat(40) });
+    const retainedCommit = await completedBundle(stacksRoot, 'previous-commit', 2000, { revision: '2'.repeat(40) });
+    const obsoleteCheckout = await completedBundle(stacksRoot, 'old-checkout', 3000);
+    const outputDir = join(stacksRoot, 'source-bundles', 'runtime-new-checkout');
+    const entrypoint = join(outputDir, 'entry.mjs');
+    await mkdir(outputDir);
+    await writeFile(entrypoint, 'export const ready = true;');
+
+    await withSourceBundlePublication({
+      stackBaseDir: join(stacksRoot, 'producer'),
+      outputDir,
+      record: { component: 'server', entrypoint },
+    }, async () => entrypoint);
+
+    assert.equal(existsSync(obsoleteCheckout.directory), false, 'a superseded checkout retires at publication');
+    assert.equal(existsSync(obsoleteCommit.directory), false, 'an older committed product shares the same retention budget');
+    assert.ok(existsSync(retainedCommit.entrypoint), 'the previous slot keeps the newest committed build');
+    assert.ok(existsSync(entrypoint), 'the new checkout product remains reusable');
+  });
+
 test('maintenance retains unselected compiled, source and web products of the latest two named cuts',
   { skip: process.platform !== 'linux' }, async t => {
     withPatchedProcessEnv(t, { HAPPIER_STACK_RETAINED_QA_CUTS: '' });
@@ -336,7 +360,7 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     try { preview = await reclaimSourceBundles({ stacksRoot }); }
     finally { mkdirMock.mock.restore(); syncBuiltinESMExports(); }
     assert.equal(existsSync(obsolete.entrypoint), true, 'maintenance defaults to dry-run');
-    const reclaimable = [obsolete.directory, oldRevision.directory, overlay.directory].sort();
+    const reclaimable = [obsolete.directory, oldRevision.directory, previousRevision.directory, overlay.directory].sort();
     assert.deepEqual(preview.sharedRoots.sort(), reclaimable, 'dry-run retains the newest committed fallback alongside live checkout products');
     const reclaimed = await reclaimSourceBundles({ stacksRoot, dryRun: false });
     assert.deepEqual(reclaimed.sharedRoots.sort(), reclaimable);
@@ -344,7 +368,7 @@ test('shared bundle maintenance reclaims obsolete products without changing sele
     assert.equal(existsSync(selected.entrypoint), true, 'selected older products remain pinned');
     assert.equal(existsSync(newest.entrypoint), true, 'newest completed fallback remains available');
     assert.equal(existsSync(latestRevision.entrypoint), true, 'a newer checkout build keeps the latest committed publication available');
-    assert.equal(existsSync(previousRevision.entrypoint), true, 'the previous committed product remains available');
+    assert.equal(existsSync(previousRevision.entrypoint), false, 'only one committed fallback survives beside the new checkout');
     assert.equal(existsSync(privateOutput), true, 'shared maintenance does not nominate private products');
     assert.equal(await readFile(selectionPath, 'utf8'), selection);
   });

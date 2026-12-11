@@ -2280,9 +2280,11 @@ envelope.
 Source bundles use the measured 10 GiB worker envelope;
 web preparation/export keeps its separate validation envelope. A newer pending source start
 supersedes only that stack's previous pending start. The bundle owner retains live/selected
-bundles, the newest completed product and one previous product for each role, and
-the two newest committed server or daemon products for each service configuration.
-The immutable completion records establish product order. The owner reclaims
+bundles, the two latest named QA cuts and the verified cut, and a current and previous
+completed product for each service configuration. If the newest server or daemon
+product is a checkout capture, the previous slot favors the newest committed
+product so QA can reuse it. Immutable completion records establish product order.
+The owner reclaims
 unreferenced bundles when process visibility is available
 (shared bundles are retained outside Linux, where the descriptor/inode census is unavailable).
 A finalized Stack stop invokes the same owner after releasing source selections.

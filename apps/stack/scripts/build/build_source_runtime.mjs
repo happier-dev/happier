@@ -655,7 +655,7 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
   const candidates = [];
   const privateWeb = [];
   const runtimeStacks = [];
-  const newestBuilt = new Map();
+  const completedByService = new Map();
   const namedCuts = await readRetainedNamedQaCuts({ repoDir, stacksRoot });
   // Completion and selection share publication custody. Allocation names bind
   // unfinished graphs to existing fingerprint custody, so cancellation leaves
@@ -687,26 +687,26 @@ async function retainSourceBundles({ stacksRoot, repoDir, bundleRoot, newest, dr
     const component = record.component ?? (record.cliDir ? 'daemon' : 'server');
     // Interrupted retirement remains ordinary cleanup input, never a reusable
     // product or a replacement for the newest completed fallback.
-    // Overlay builds are retained by their declaring Stack's selection. Keep
-    // a committed fallback for each service configuration so a repo-dev
-    // checkout capture cannot evict the publication that QA reloads share.
+    // Overlay builds are retained by their declaring Stack's selection.
     if (!entry.name.startsWith('.retired-') && !record.sourceCapture?.overlayDigest) {
-      const keys = [component];
-      if (record.sourceCapture?.revision && (component === 'daemon' || component === 'server')) {
-        keys.push(JSON.stringify([component, record.serverComponent, record.dbProvider]));
-      }
-      for (const key of keys) {
-        const retained = newestBuilt.get(key) ?? [];
-        retained.push({ directory, createdMs });
-        retained.sort((a, b) => b.createdMs - a.createdMs || a.directory.localeCompare(b.directory));
-        if (retained.length > 2) retained.pop();
-        newestBuilt.set(key, retained);
-      }
+      const key = JSON.stringify([component, record.serverComponent, record.dbProvider]);
+      const products = completedByService.get(key) ?? [];
+      products.push({ directory, createdMs,
+        committedRuntime: (component === 'daemon' || component === 'server') && Boolean(record.sourceCapture?.revision) });
+      completedByService.set(key, products);
     }
     if (fingerprint && isWorkspaceBundleLockActive(sourceBundleBuildLockPath(bundleRoot, fingerprint), {staleAfterMs:Infinity})) continue;
     candidates.push({ directory, info, completion, fingerprint });
   }
-  references.push(...[...newestBuilt.values()].flatMap(builds => builds.map(({ directory }) => directory)));
+  for (const products of completedByService.values()) {
+    products.sort((a, b) => b.createdMs - a.createdMs || a.directory.localeCompare(b.directory));
+    const [latest, ...older] = products;
+    references.push(latest.directory);
+    // When the head is a runtime checkout, use the same predecessor slot for
+    // QA's newest committed fallback. Checkout and commit history share the budget.
+    const previous = (latest.committedRuntime ? undefined : older.find(product => product.committedRuntime)) ?? older[0];
+    if (previous) references.push(previous.directory);
+  }
   for (const entry of await readdir(stacksRoot, {withFileTypes:true})) {
     if (!entry.isDirectory() || entry.name === 'source-bundles') continue;
     const stackBaseDir = join(stacksRoot, entry.name);
