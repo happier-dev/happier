@@ -1,4 +1,4 @@
-import { createServer, type Server as HttpServer } from 'node:http';
+import { createServer, type RequestListener, type Server as HttpServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Server } from 'socket.io';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,8 +7,8 @@ import { createHappierSocket } from './createHappierSocket.js';
 let http: HttpServer;
 let server: Server;
 const disposers: Array<() => Promise<void>> = [];
-async function start(options: Partial<ConstructorParameters<typeof Server>[1]> = {}) {
-  http = createServer();
+async function start(options: Partial<ConstructorParameters<typeof Server>[1]> = {}, fallback?: RequestListener) {
+  http = createServer(fallback);
   server = new Server(http, { path: '/v1/updates/', ...options });
   await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve));
   const address = http.address();
@@ -21,6 +21,24 @@ afterEach(async () => {
 });
 
 describe('shared Socket.IO transport', () => {
+  it('connects scoped RPC to the configured Home prefix through polling', async () => {
+    const prefix = '/qa/owned-home';
+    const origin = await start({ path: `${prefix}/v1/updates/` }, (_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'text/html' });
+      response.end('<!doctype html><title>Shared root</title>');
+    });
+    server.on('connection', socket => {
+      socket.on('fixture-echo', (value, ack) => ack(value));
+    });
+    const { socket, transport } = createHappierSocket({
+      endpoint: `${origin}${prefix}/`, token: 'test', clientType: 'user-scoped', clientPurpose: 'scoped-rpc',
+      transports: ['polling'],
+    });
+    disposers.push(() => transport.destroy());
+    await transport.connect();
+    expect(await socket.emitWithAck('fixture-echo', 'exact Home')).toBe('exact Home');
+  });
+
   it('keeps all settled UI purposes on WebSocket with zero polling or connection churn for an idle minute', async () => {
     const endpoint = await start();
     let pollingRequests = 0, connections = 0, disconnects = 0;

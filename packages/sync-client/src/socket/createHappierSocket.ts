@@ -28,9 +28,14 @@ export function createHappierSocket(params: CreateHappierSocketParams): Readonly
   } else if (params.clientType === 'machine-scoped') auth.machineId = params.machineId;
   if (params.clientPurpose !== undefined) auth.clientPurpose = params.clientPurpose;
   const transports = params.websocketFactory ? websocketFactoryTransport(params.websocketFactory) : params.transports ? [...params.transports] : undefined;
-  const socket = io(params.endpoint.trim().replace(/\/+$/, ''), {
+  const endpoint = new URL(params.endpoint.trim());
+  // Socket.IO treats a path in its connection URL as a namespace. A Home
+  // mounted under a reverse-proxy prefix needs that path on the Engine.IO transport.
+  const updatesPath = `${endpoint.pathname.replace(/\/+$/, '')}/v1/updates/`;
+  endpoint.pathname = '/';
+  const socket = io(endpoint.href, {
     ...params.engineOptions,
-    path: '/v1/updates/', auth,
+    path: updatesPath, auth,
     ...(transports ? { transports } : {}),
     withCredentials: params.withCredentials ?? false,
     forceNew: true, multiplex: false, reconnection: false, autoConnect: false,

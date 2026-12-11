@@ -614,12 +614,17 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each(['unavailable', 'outcomeUnknown'] as const)('keeps failure diagnostics collapsed and reveals selectable code and request identity on request for %s', async status => {
+    it.each([
+        { status: 'unavailable', code: 'connected_account_daemon_unavailable' },
+        { status: 'unavailable', code: 'MACHINE_RPC_UNREACHABLE' },
+        { status: 'outcomeUnknown', code: 'provider_response_lost' },
+    ] as const)('keeps $code diagnostics collapsed and reveals selectable code and request identity on request', async ({ status, code }) => {
         const attemptId = 'attempt-1';
-        const code = status === 'unavailable' ? 'connected_account_daemon_unavailable' : 'provider_response_lost';
-        handleAuthentication = command => command.operation === 'submitManual'
-            ? status === 'outcomeUnknown' ? { status, attemptId, diagnostic: { code } } : { status, attemptId, code }
-            : { status: 'awaitingManual', attemptId };
+        handleAuthentication = command => {
+            if (command.operation !== 'submitManual') return { status: 'awaitingManual', attemptId };
+            if (code === 'MACHINE_RPC_UNREACHABLE') throw new RpcError('Scoped RPC socket connection failed', code);
+            return status === 'outcomeUnknown' ? { status, attemptId, diagnostic: { code } } : { status, attemptId, code };
+        };
         await installNativeConfigurationAttemptBoundary();
         const screen = await renderScreen(element());
         try {
@@ -630,6 +635,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
             if (status === 'outcomeUnknown') {
                 const { t } = await import('@/text');
                 expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountStateUncertain'));
+            }
+            if (code === 'MACHINE_RPC_UNREACHABLE') {
+                expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountMachineUnavailable'));
             }
             expect(screen.findByTestId('connected-account:error-details-code')).toBeNull();
             await screen.pressByTestIdAsync('connected-account:error-details-toggle');
