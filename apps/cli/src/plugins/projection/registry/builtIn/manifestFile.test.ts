@@ -1,7 +1,10 @@
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { readBundledPluginManifest } from './manifestFile';
+import { PLUGIN_MANIFEST as copilotManifest } from '../../../../../../../packages/plugins/copilot/src/manifest';
+import { readAgentPrimaryRuntime } from '../agentContributionDefinition';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '../sources/generatedBundledPluginManifests';
+import { ingestBundledPluginManifest, readBundledPluginManifest } from './manifestFile';
 import { readIndexedBundledDeclarationManifest } from './declarationAssetFormat.mjs';
 
 const cliRoot = resolve(__dirname, '../../../../..');
@@ -21,6 +24,21 @@ function containers(value: unknown): { occurrences: number; distinct: Set<object
 }
 
 describe('bundled plugin manifest reader', () => {
+    it('preserves the authored Copilot permission control in the built-in declaration', () => {
+        const locator = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(entry => entry.pluginId === copilotManifest.id);
+        if (!locator) throw new Error('Missing built-in Copilot manifest locator');
+
+        const [authoredAgent] = copilotManifest.contributes.agents ?? [];
+        const authoredControl = readAgentPrimaryRuntime(authoredAgent)?.readOnlyPermissionModeConfigOptionId;
+        expect(authoredControl).toBeDefined();
+
+        const bundled = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator));
+        if (!bundled.ok) throw new Error('Built-in Copilot manifest failed canonical ingestion');
+
+        const [bundledAgent] = bundled.manifest.contributes.agents ?? [];
+        expect(readAgentPrimaryRuntime(bundledAgent)?.readOnlyPermissionModeConfigOptionId).toBe(authoredControl);
+    });
+
     it('keeps one object per repeated declaration subtree in the retained manifest', () => {
         const manifest = readBundledPluginManifest({ manifestRelativePath: relativePath }, cliRoot);
         const { occurrences, distinct } = containers(manifest);
