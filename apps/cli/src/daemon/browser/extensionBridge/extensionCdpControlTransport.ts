@@ -15,6 +15,7 @@ import {
   assertExtensionCdpCommandAllowed,
 } from './cdpPolicy';
 import {
+  EXTENSION_BRIDGE_CONNECTION_HEADER,
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
 } from './nativeHost';
@@ -132,6 +133,16 @@ type PendingBridgeRequest = Readonly<{
   cleanup(): void;
 }>;
 
+type BridgeEventStream = Readonly<{
+  id: string;
+  close(): void;
+}>;
+
+type BridgeConnection = Readonly<{
+  write(frame: Record<string, unknown>): void;
+  stream?: BridgeEventStream;
+}>;
+
 export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTransport & Readonly<{
   isConnected(): boolean;
   waitForConnection(timeoutMs?: number): Promise<void>;
@@ -139,6 +150,7 @@ export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTranspor
     url: string;
     focus: boolean;
     browserSessionId?: string;
+    viewId?: string;
     sessionLabel?: string;
   }>): Promise<BrowserSidecarCdpPageHandle>;
   attachTab(input: BrowserSidecarCdpCommandScope & Readonly<{
@@ -155,7 +167,8 @@ export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTranspor
   subscribeConnection(listener: (event: ExtensionBridgeConnectionEvent) => void): () => void;
   subscribeCaptures(listener: (capture: ExtensionBridgeCapturePayload) => Promise<void> | void): () => void;
   /** Internal ingress called by the authenticated controlServer.ts route. */
-  attachBridgeWriter(writer: (frame: Record<string, unknown>) => void): () => void;
+  attachBridgeWriter(writer: BridgeConnection['write'], stream?: BridgeEventStream): () => void;
+  ownsBridgeConnection(id: unknown): boolean;
   handleIncomingBridgeMessage(message: unknown): void;
   handleCaptureSubmit(message: unknown): Promise<ExtensionBridgeCaptureDeliveryResult>;
   setDragInAuthorizer(authorizer: (() => ExtensionBridgeDragInAuthorizeResult) | null): () => void;
@@ -187,7 +200,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
-  let activeWriter: ((frame: Record<string, unknown>) => void) | null = null;
+  let activeConnection: BridgeConnection | null = null;
   let dragInAuthorizer: (() => ExtensionBridgeDragInAuthorizeResult) | null = null;
   let disposed = false;
   let settleClosed!: (error: BrowserSidecarCdpTransportError) => void;
@@ -231,11 +244,37 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
   }
 
+  function retireConnection(connection: BridgeConnection): void {
+    if (activeConnection !== connection) return;
+    activeConnection = null;
+    rejectAllPending(new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.'));
+    emitConnection({ connected: false });
+    connection.stream?.close();
+  }
+
+  // Chromium tab IDs are local to a profile. Do not let a retained CDP handle
+  // address a tab with the same ID through a replacement native stream.
+  function qualifyTargetId(localId: string): string {
+    const streamId = activeConnection?.stream?.id;
+    return streamId ? `${streamId}:${localId}` : localId;
+  }
+
+  function readLocalTargetId(targetId: string): string {
+    const streamId = activeConnection?.stream?.id;
+    if (!streamId) return targetId;
+    const prefix = `${streamId}:`;
+    if (!targetId.startsWith(prefix)) {
+      throw new ExtensionBridgeTransportError('adapter_unavailable', 'Browser target belongs to a disconnected extension.');
+    }
+    return targetId.slice(prefix.length);
+  }
+
   async function sendBridgeRequest(
     frame: Record<string, unknown>,
     scope?: BrowserSidecarCdpCommandScope & Readonly<{ targetId?: string }>,
   ): Promise<unknown> {
-    if (disposed || !activeWriter) {
+    const connection = activeConnection;
+    if (disposed || !connection) {
       throw new ExtensionBridgeTransportError(
         'adapter_unavailable',
         'Browser extension bridge is not connected.',
@@ -249,9 +288,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     }
 
     const requestId = randomUUID();
-    const writer = activeWriter;
-
-    return await new Promise<unknown>((resolve, reject) => {
+    const result = await new Promise<unknown>((resolve, reject) => {
       let timeout: NodeJS.Timeout | undefined;
       const onAbort = () =>
         rejectPending(
@@ -281,7 +318,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         );
       }
       try {
-        writer({ ...frame, requestId });
+        connection.write({ ...frame, requestId });
       } catch {
         rejectPending(
           req,
@@ -289,6 +326,10 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         );
       }
     });
+    if (activeConnection !== connection) {
+      throw new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.');
+    }
+    return result;
   }
 
   function parseCaptureSubmit(message: Record<string, unknown>): ExtensionBridgeCapturePayload {
@@ -364,7 +405,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         ? rawTabs
             .filter((entry): entry is Record<string, unknown> => isRecord(entry) && typeof entry.targetId === 'string')
             .map((entry) => ({
-              targetId: entry.targetId as string,
+              targetId: qualifyTargetId(entry.targetId as string),
               ...(typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
               ...(typeof entry.browserSessionId === 'string' ? { browserSessionId: entry.browserSessionId } : {}),
               ...(typeof entry.viewId === 'string' ? { viewId: entry.viewId } : {}),
@@ -427,7 +468,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
       const lifecycleEvent: ExtensionBridgeTabLifecycleEvent = {
         event,
-        targetId: message.targetId,
+        targetId: qualifyTargetId(message.targetId),
         ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
         ...(typeof message.browserSessionId === 'string' ? { browserSessionId: message.browserSessionId } : {}),
         ...(typeof message.viewId === 'string' ? { viewId: message.viewId } : {}),
@@ -477,9 +518,9 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
 
   return {
     closed,
-    isConnected: () => !disposed && activeWriter !== null,
+    isConnected: () => !disposed && activeConnection !== null,
     async waitForConnection(timeoutMs = 5_000): Promise<void> {
-      if (activeWriter) return;
+      if (activeConnection) return;
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           connectionWaiters.delete(onConnect);
@@ -495,12 +536,15 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     async openPage(input) {
       assertCustody(input);
       assertAllowedExtensionNavigationUrl(input.url);
+      const captureSessionId = input.sessionBrowserAccess?.sessionId;
       const result = await sendBridgeRequest(
         {
           kind: 'open_tab',
           url: input.url,
           focus: input.focus,
-          ...(input.browserSessionId ? { sessionId: input.browserSessionId } : {}),
+          ...(input.browserSessionId ? { browserSessionId: input.browserSessionId } : {}),
+          ...(input.viewId ? { viewId: input.viewId } : {}),
+          ...(captureSessionId ? { captureSessionId } : {}),
           ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
         },
         input,
@@ -509,18 +553,20 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension open_tab returned malformed targetId.');
       }
       return {
-        targetId: result.targetId,
+        targetId: qualifyTargetId(result.targetId),
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
       };
     },
     async attachTab(input) {
       assertCustody(input);
+      const captureSessionId = input.sessionBrowserAccess?.sessionId;
       const result = await sendBridgeRequest(
         {
           kind: 'attach_tab',
           tabId: input.tabId,
-          ...(input.browserSessionId ? { sessionId: input.browserSessionId } : {}),
+          ...(input.browserSessionId ? { browserSessionId: input.browserSessionId } : {}),
           ...(input.viewId ? { viewId: input.viewId } : {}),
+          ...(captureSessionId ? { captureSessionId } : {}),
           ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
         },
         input,
@@ -529,19 +575,20 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         throw new ExtensionBridgeTransportError('bridge_command_failed', 'Extension attach_tab returned malformed targetId.');
       }
       return {
-        targetId: result.targetId,
+        targetId: qualifyTargetId(result.targetId),
         ...(typeof result.sessionId === 'string' ? { sessionId: result.sessionId } : {}),
         mine: false,
       };
     },
     async closeTab(input) {
       assertCustody(input);
+      const targetId = readLocalTargetId(input.targetId);
       const result = await sendBridgeRequest(
         {
           kind: 'close_tab',
-          targetId: input.targetId,
+          targetId,
         },
-        { ...input, targetId: input.targetId },
+        { ...input, targetId },
       );
       const closedTab = isRecord(result) && result.closed === true;
       return { closed: closedTab };
@@ -553,15 +600,16 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     async dispatchPageCommand(input) {
       assertCustody(input);
       assertExtensionCdpCommandAllowed({ method: input.method, params: input.params });
+      const targetId = readLocalTargetId(input.targetId);
       return await sendBridgeRequest(
         {
           kind: 'cdp_command',
-          targetId: input.targetId,
+          targetId,
           ...(input.sessionId ? { sessionId: input.sessionId } : {}),
           method: input.method,
           ...(input.params ? { params: input.params } : {}),
         },
-        { ...input, targetId: input.targetId },
+        { ...input, targetId },
       );
     },
     async dispatchBrowserCommand(input) {
@@ -600,22 +648,17 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
         captureListeners.delete(listener);
       };
     },
-    attachBridgeWriter(writer) {
-      activeWriter = writer;
+    attachBridgeWriter(write, stream) {
+      if (activeConnection) retireConnection(activeConnection);
+      const connection = { write, stream };
+      activeConnection = connection;
       for (const resolve of [...connectionWaiters]) {
         connectionWaiters.delete(resolve);
         resolve();
       }
-      return () => {
-        if (activeWriter === writer) {
-          activeWriter = null;
-          rejectAllPending(
-            new ExtensionBridgeTransportError('adapter_unavailable', 'Browser extension disconnected.'),
-          );
-          emitConnection({ connected: false });
-        }
-      };
+      return () => retireConnection(connection);
     },
+    ownsBridgeConnection: (id) => !disposed && typeof id === 'string' && activeConnection?.stream?.id === id,
     handleIncomingBridgeMessage,
     handleCaptureSubmit,
     setDragInAuthorizer(authorizer) {
@@ -630,7 +673,7 @@ export function createExtensionCdpControlTransport(options?: Readonly<{
     dispose() {
       if (disposed) return;
       disposed = true;
-      activeWriter = null;
+      if (activeConnection) retireConnection(activeConnection);
       dragInAuthorizer = null;
       const err = new BrowserSidecarCdpTransportError(
         'cdp_transport_disposed',
@@ -655,25 +698,27 @@ export function registerExtensionBridgeControlRoutes(
     EXTENSION_BRIDGE_EVENTS_PATH,
     { preHandler: options.requireAuth },
     async (request, reply) => {
+      const id = randomUUID();
       reply.hijack();
       reply.raw.writeHead(200, {
         'content-type': 'application/x-ndjson',
         'cache-control': 'no-cache',
         connection: 'keep-alive',
+        [EXTENSION_BRIDGE_CONNECTION_HEADER]: id,
       });
-      reply.raw.write(`${JSON.stringify({ kind: 'bridge_ready' })}\n`);
 
       const detach = options.bridge.attachBridgeWriter((frame) => {
         if (!reply.raw.destroyed && reply.raw.writable) {
           reply.raw.write(`${JSON.stringify(frame)}\n`);
         }
-      });
+      }, { id, close: () => reply.raw.end() });
 
       const onClose = () => {
         detach();
       };
       request.raw.once('close', onClose);
       reply.raw.once('close', onClose);
+      reply.raw.write(`${JSON.stringify({ kind: 'bridge_ready' })}\n`);
     },
   );
 
@@ -681,6 +726,9 @@ export function registerExtensionBridgeControlRoutes(
     EXTENSION_BRIDGE_REPLY_PATH,
     { preHandler: options.requireAuth },
     async (request, reply) => {
+      if (!options.bridge.ownsBridgeConnection(request.headers[EXTENSION_BRIDGE_CONNECTION_HEADER])) {
+        return reply.code(409).send({ ok: false, errorCode: 'adapter_unavailable', error: 'Browser extension disconnected.' });
+      }
       if (isRecord(request.body) && request.body.kind === 'drag_in_authorize') {
         const decision = options.bridge.handleDragInAuthorize(request.body);
         return reply.code(200).send({

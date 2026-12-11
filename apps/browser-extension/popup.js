@@ -17,9 +17,8 @@ function resolveColorVar(color, fallbackIndex) {
 }
 
 /**
- * Group attached tabs by sessionLabel preserving insertion order.
- * Supports both minimal `{ targetId, sessionLabel, mine }` payloads from background.js
- * and enriched live status metadata (`color`, `status`, `activity`, `skippedCount`, `sessionId`).
+ * Group attached tabs by their Browser group key in insertion order.
+ * The admitted Session ID is only a capture destination.
  */
 export function groupAttachedTabs(attachedTabs) {
   if (!Array.isArray(attachedTabs) || attachedTabs.length === 0) {
@@ -34,9 +33,9 @@ export function groupAttachedTabs(attachedTabs) {
         ? tab.sessionId.trim()
         : null;
     const key =
-      canonicalSessionId ||
       (typeof tab.groupKey === 'string' && tab.groupKey.trim() ? tab.groupKey.trim() : null) ||
-      label;
+      (typeof tab.targetId === 'string' && tab.targetId.trim() ? tab.targetId.trim() : null);
+    if (!key) continue;
     let entry = byKey.get(key);
     if (!entry) {
       const idx = byKey.size;

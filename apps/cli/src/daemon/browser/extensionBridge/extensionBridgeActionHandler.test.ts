@@ -15,6 +15,7 @@ import {
   type ExtensionBridgeCapturePayload,
 } from './extensionCdpControlTransport';
 import {
+  EXTENSION_BRIDGE_CONNECTION_HEADER,
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
 } from './nativeHost';
@@ -164,10 +165,6 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
 
       // Connect simulated extension over live controlServer HTTP routes
       const baseUrl = `http://127.0.0.1:${controlServer.port}`;
-      const authHeaders = {
-        'x-happier-daemon-token': controlToken,
-        'content-type': 'application/json',
-      };
       let resolveReady!: () => void;
       const bridgeReady = new Promise<void>((resolve) => {
         resolveReady = resolve;
@@ -176,6 +173,11 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         headers: { 'x-happier-daemon-token': controlToken },
         signal: streamAbort.signal,
       });
+      const authHeaders = {
+        'x-happier-daemon-token': controlToken,
+        'content-type': 'application/json',
+        [EXTENSION_BRIDGE_CONNECTION_HEADER]: eventsResponse.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!,
+      };
       const streamTask = readNdjsonStream(eventsResponse, async (frame) => {
         if (frame.kind === 'bridge_ready') {
           resolveReady();
@@ -225,7 +227,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       });
       expect(custodianAttach).toEqual({
         status: 'attached',
-        targetId: 'chrome-tab-42',
+        targetId: expect.stringMatching(/:chrome-tab-42$/),
         sessionId: 'cdp-sess-attach-1',
         mine: false,
       });
@@ -538,6 +540,9 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
         errorCode: 'capture_target_unavailable',
       });
 
+      const stream = await fetch(`http://127.0.0.1:${unboundServer.port}${EXTENSION_BRIDGE_EVENTS_PATH}`, {
+        headers: { 'x-happier-daemon-token': unboundControlToken },
+      });
       const unboundSubmitResponse = await fetch(
         `http://127.0.0.1:${unboundServer.port}${EXTENSION_BRIDGE_REPLY_PATH}`,
         {
@@ -545,6 +550,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           headers: {
             'x-happier-daemon-token': unboundControlToken,
             'content-type': 'application/json',
+            [EXTENSION_BRIDGE_CONNECTION_HEADER]: stream.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!,
           },
           body: JSON.stringify({
             kind: 'capture_submit',
@@ -625,6 +631,9 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(publishedControl).not.toBeNull();
 
       // 1. Extension capture_submit via POST /reply -> subscribeCaptures -> redacted sink
+      const stream = await fetch(`http://127.0.0.1:${boundServer.port}${EXTENSION_BRIDGE_EVENTS_PATH}`, {
+        headers: { 'x-happier-daemon-token': boundControlToken },
+      });
       const submitRes = await fetch(
         `http://127.0.0.1:${boundServer.port}${EXTENSION_BRIDGE_REPLY_PATH}`,
         {
@@ -632,6 +641,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           headers: {
             'x-happier-daemon-token': boundControlToken,
             'content-type': 'application/json',
+            [EXTENSION_BRIDGE_CONNECTION_HEADER]: stream.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!,
           },
           body: JSON.stringify({
             kind: 'capture_submit',

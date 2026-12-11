@@ -1572,18 +1572,20 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     expect(html).toContain('id="openHappierBtn"');
   });
 
-  it('groupAttachedTabs groups tabs by sessionLabel with counts, status, and deterministic swatch colors', async () => {
+  it('groupAttachedTabs keeps Browser groups distinct when they share a capture Session', async () => {
     const { groupAttachedTabs } = await import('../../../../../browser-extension/popup.js');
 
     const groups = groupAttachedTabs([
-      { targetId: 'tab-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
-      { targetId: 'tab-2', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
-      { targetId: 'tab-3', sessionLabel: 'Billing QA', mine: false, color: 'orange', status: 'idle', activity: 'last step 8 min ago' },
+      { groupKey: 'browser-auth', targetId: 'tab-1', sessionId: 'sess-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
+      { groupKey: 'browser-auth', targetId: 'tab-2', sessionId: 'sess-1', sessionLabel: 'Auth refactor', mine: true, color: 'blue', status: 'working', activity: 'clicking “Sign in”' },
+      { groupKey: 'browser-billing', targetId: 'tab-3', sessionId: 'sess-1', sessionLabel: 'Billing QA', mine: false, color: 'orange', status: 'idle', activity: 'last step 8 min ago' },
     ]);
 
     expect(groups).toHaveLength(2);
     expect(groups[0]).toMatchObject({
       label: 'Auth refactor',
+      key: 'browser-auth',
+      sessionId: 'sess-1',
       count: 2,
       color: 'blue',
       status: 'working',
@@ -1592,6 +1594,8 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     });
     expect(groups[1]).toMatchObject({
       label: 'Billing QA',
+      key: 'browser-billing',
+      sessionId: 'sess-1',
       count: 1,
       color: 'orange',
       status: 'idle',
@@ -1638,7 +1642,7 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     expect(firefox.captureDisabled).toBe(false);
   });
 
-  it('carries canonical sessionId through popup_status and popup destination resolution without ever reusing sessionLabel or collapsing identical labels', async () => {
+  it('routes global and named Browser groups separately after an extension worker restart', async () => {
     const mock = createMockChrome();
     mock.tabs.set(71, { id: 71, url: 'https://example.com/a', title: 'A', groupId: -1, windowId: 1 });
     mock.tabs.set(72, { id: 72, url: 'https://example.com/b', title: 'B', groupId: -1, windowId: 1 });
@@ -1654,21 +1658,26 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     const controller = createExtensionController(mock.chrome);
     await controller.init();
 
-    // Attach two distinct sessions with the EXACT same custom label
+    // Both groups share a label. Only the second has an admitted capture Session.
     await controller.handleNativeMessage({
       kind: 'attach_tab',
       requestId: 'req-id-1',
       tabId: 71,
-      sessionId: 'sess-canonical-alpha',
+      sessionId: 'browser_surface:details:browser_launchpad',
       sessionLabel: 'Design Review',
     });
     await controller.handleNativeMessage({
       kind: 'attach_tab',
       requestId: 'req-id-2',
       tabId: 72,
-      sessionId: 'sess-canonical-beta',
+      browserSessionId: 'browser_surface:session:design_review',
+      captureSessionId: 'sess-canonical-beta',
       sessionLabel: 'Design Review',
     });
+
+    controller.disconnect();
+    const restartedController = createExtensionController(mock.chrome);
+    await restartedController.init();
 
     let popupStatus: Record<string, unknown> | null = null;
     runtimeMessageListener!({ kind: 'popup_status' }, {}, (res) => {
@@ -1680,29 +1689,42 @@ describe('apps/browser-extension popup visual craft & state contracts (VISUAL-LA
     expect(attachedList).toHaveLength(2);
     expect(attachedList[0]).toMatchObject({
       targetId: 'tab-71',
-      sessionId: 'sess-canonical-alpha',
+      groupKey: 'browser_surface:details:browser_launchpad',
       sessionLabel: 'Design Review',
     });
+    expect(attachedList[0]).not.toHaveProperty('sessionId');
     expect(attachedList[1]).toMatchObject({
       targetId: 'tab-72',
+      groupKey: 'browser_surface:session:design_review',
       sessionId: 'sess-canonical-beta',
       sessionLabel: 'Design Review',
     });
-    // Never leaks CDP ext-tab-* id as canonical sessionId
-    expect(attachedList[0]!.sessionId).not.toMatch(/^ext-tab-/);
 
     const { derivePopupViewModel, resolveDestinationOptions } = await import('../../../../../browser-extension/popup.js');
 
     const vm = derivePopupViewModel(popupStatus!, { destination: 'active_session' });
-    // Identical display labels with distinct sessionIds MUST NOT collapse
+    // Identical display labels do not collapse independent browser groups.
     expect(vm.groups).toHaveLength(2);
-    expect(vm.groups.map((g) => g.sessionId)).toEqual(['sess-canonical-alpha', 'sess-canonical-beta']);
 
     const options = resolveDestinationOptions(vm);
     expect(options).toEqual([
-      { value: 'sess-canonical-alpha', sessionId: 'sess-canonical-alpha', label: 'Design Review' },
-      { value: 'sess-canonical-beta', sessionId: 'sess-canonical-beta', label: 'Design Review' },
+      { value: 'browser_surface:details:browser_launchpad', sessionId: '', label: 'Design Review' },
+      { value: 'browser_surface:session:design_review', sessionId: 'sess-canonical-beta', label: 'Design Review' },
     ]);
+
+    mock.chrome.scripting.executeScript.mockResolvedValue([{ result: { kind: 'tab', text: 'page' } }]);
+    mock.chrome.tabs.query.mockResolvedValue([mock.tabs.get(72)!]);
+    for (const option of options) {
+      expect(await restartedController.triggerActiveTabCapture({
+        mode: 'tab', destination: 'active_session', sessionId: option.sessionId,
+      })).toEqual({ ok: true });
+    }
+    const captures = mock.postedNativeMessages.filter(
+      (message) => (message as Record<string, unknown>).kind === 'capture_submit',
+    );
+    expect(captures).toHaveLength(2);
+    expect(captures[0]).not.toHaveProperty('sessionId');
+    expect(captures[1]).toMatchObject({ sessionId: 'sess-canonical-beta' });
 
     // Unscoped tab (no sessionId) NEVER reuses sessionLabel as sessionId
     const unscopedVm = derivePopupViewModel(

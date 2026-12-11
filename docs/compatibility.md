@@ -3233,6 +3233,16 @@ extension Action contract, shared input-field contract nor daemon profile store
 at the affected paths, including local changes; no released predecessor adapter
 is introduced.
 
+## Browser companion connection and capture routing (unreleased 0.3)
+
+Run matching daemon, Native Messaging host, and companion extension builds. The
+daemon returns `x-happier-bridge-connection` on the event stream, and the native
+host echoes it on every reply POST. The daemon accepts incoming messages only
+from the current stream. Replacing a stream retires its daemon view bindings.
+
+Retained tab groups keep their Browser grouping identity. When a group has no
+admitted Happier Session ID, capture uses the daemon’s existing Session resolver.
+
 ## Deployment Domain, binding and preview facts (unreleased 0.3)
 
 An own-server Deploy that uses the local collector returns the existing

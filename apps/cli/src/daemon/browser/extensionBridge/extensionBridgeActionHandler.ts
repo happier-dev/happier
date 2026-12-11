@@ -77,6 +77,13 @@ export function createExtensionBridgeActionHandler(
       attachedTargetIds.delete(event.targetId);
     }
   });
+  const unsubscribeConnection = options.bridge.subscribeConnection((event) => {
+    if (event.connected && !event.attachedTabs) return;
+    attachedTargetIds.clear();
+    if (event.connected) {
+      for (const tab of event.attachedTabs ?? []) attachedTargetIds.add(tab.targetId);
+    }
+  });
 
   function resolveExtensionPolicy(scope: BrowserCommandScope): BrowserUserBrowserExtensionPolicyV1 {
     const raw = typeof options.userBrowserExtensionPolicy === 'function'
@@ -354,6 +361,7 @@ export function createExtensionBridgeActionHandler(
     },
     dispose() {
       unsubscribeLifecycle();
+      unsubscribeConnection();
       unsubscribeCaptures?.();
       attachedTargetIds.clear();
     },

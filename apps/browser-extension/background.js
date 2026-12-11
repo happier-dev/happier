@@ -200,9 +200,10 @@ function base64ToUtf8(base64) {
 }
 
 export function createExtensionController(chromeApi) {
-  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, sessionLabel: string, groupId: number, mine: boolean }>} */
+  // The persisted ownerSessionId is a Browser group key. sessionId belongs to CDP.
+  /** @type {Map<number, { tabId: number, targetId: string, sessionId: string, ownerSessionId: string, captureSessionId?: string, sessionLabel: string, groupId: number, mine: boolean }>} */
   const attachedTabs = new Map();
-  /** @type {Map<string, { groupId: number, sessionLabel: string }>} */
+  /** @type {Map<string, { groupId: number, sessionLabel: string, captureSessionId?: string }>} */
   const sessionGroups = new Map();
   /** @type {Map<string, { total: number, parts: Array<string | undefined>, received: number }>} */
   const inboundChunks = new Map();
@@ -270,7 +271,11 @@ export function createExtensionController(chromeApi) {
             typeof entry.sessionLabel === 'string' && entry.sessionLabel.trim()
               ? entry.sessionLabel.trim()
               : 'session';
-          sessionGroups.set(ownerKey, { groupId: entry.groupId, sessionLabel: displayLabel });
+          sessionGroups.set(ownerKey, {
+            groupId: entry.groupId,
+            sessionLabel: displayLabel,
+            captureSessionId: entry.captureSessionId,
+          });
         }
       }
     }
@@ -435,7 +440,7 @@ export function createExtensionController(chromeApi) {
     return undefined;
   }
 
-  async function ensureSessionTabGroup(tabId, ownerSessionId, sessionLabel) {
+  async function ensureSessionTabGroup(tabId, ownerSessionId, sessionLabel, captureSessionId) {
     const label = typeof sessionLabel === 'string' && sessionLabel.trim() ? sessionLabel.trim() : 'session';
     const existing = sessionGroups.get(ownerSessionId);
     const existingGroupId = existing?.groupId;
@@ -449,7 +454,7 @@ export function createExtensionController(chromeApi) {
     } else {
       groupId = await chromeApi.tabs.group({ tabIds: [tabId] });
     }
-    sessionGroups.set(ownerSessionId, { groupId, sessionLabel: label });
+    sessionGroups.set(ownerSessionId, { groupId, sessionLabel: label, captureSessionId });
     if (chromeApi.tabGroups?.update) {
       await chromeApi.tabGroups.update(groupId, {
         title: formatGroupTitle(label),
@@ -508,7 +513,7 @@ export function createExtensionController(chromeApi) {
     );
   }
 
-  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, sessionLabel, groupId, mine }) {
+  async function attachDebuggerToTab({ tabId, ownerSessionId, viewId, captureSessionId, sessionLabel, groupId, mine }) {
     await chromeApi.debugger.attach({ tabId }, '1.3');
     if (typeof groupId === 'number' && groupId >= 0 && typeof chromeApi.tabs?.get === 'function') {
       let currentTab = null;
@@ -539,6 +544,7 @@ export function createExtensionController(chromeApi) {
       sessionId,
       ownerSessionId,
       ...(typeof viewId === 'string' && viewId.trim() ? { viewId: viewId.trim() } : {}),
+      ...(captureSessionId ? { captureSessionId } : {}),
       sessionLabel: sessionLabel || 'session',
       groupId,
       mine: Boolean(mine),
@@ -704,13 +710,17 @@ export function createExtensionController(chromeApi) {
           url: message.url,
           active: Boolean(message.focus),
         });
-        const ownerSessionId = resolveOwnerSessionId(message.sessionId);
+        // A legacy frame's sessionId identified the Browser group only.
+        const ownerSessionId = resolveOwnerSessionId(message.browserSessionId ?? message.sessionId);
+        const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
         const hadExistingGroup = sessionGroups.has(ownerSessionId);
         try {
-          const groupId = await ensureSessionTabGroup(tab.id, ownerSessionId, message.sessionLabel);
+          const groupId = await ensureSessionTabGroup(tab.id, ownerSessionId, message.sessionLabel, captureSessionId);
           const record = await attachDebuggerToTab({
             tabId: tab.id,
             ownerSessionId,
+            viewId: message.viewId,
+            captureSessionId,
             sessionLabel: message.sessionLabel || 'session',
             groupId,
             mine: true,
@@ -740,16 +750,18 @@ export function createExtensionController(chromeApi) {
         }
         const existingTab = await chromeApi.tabs.get(tabId);
         const previousGroupId = typeof existingTab?.groupId === 'number' ? existingTab.groupId : -1;
-        const ownerSessionId = resolveOwnerSessionId(message.sessionId);
+        const ownerSessionId = resolveOwnerSessionId(message.browserSessionId ?? message.sessionId);
+        const captureSessionId = typeof message.captureSessionId === 'string' ? message.captureSessionId.trim() : undefined;
         const hadExistingGroup = sessionGroups.has(ownerSessionId);
         let assignedGroupId = null;
         try {
-          const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, message.sessionLabel);
+          const groupId = await ensureSessionTabGroup(tabId, ownerSessionId, message.sessionLabel, captureSessionId);
           assignedGroupId = groupId;
           const record = await attachDebuggerToTab({
             tabId,
             ownerSessionId,
             viewId: message.viewId,
+            captureSessionId,
             sessionLabel: message.sessionLabel || 'session',
             groupId,
             mine: false,
@@ -936,20 +948,7 @@ export function createExtensionController(chromeApi) {
       pendingCaptureAcks.set(captureRequestId, resolve);
     });
     const resolvedDestination = destination || 'active_session';
-    const attachedActiveTab = attachedTabs.get(activeTab.id);
-    const explicitSessionId =
-      typeof sessionId === 'string' &&
-      sessionId.trim() &&
-      !sessionId.trim().startsWith('unscoped-session-')
-        ? sessionId.trim()
-        : undefined;
-    const resolvedSessionId =
-      explicitSessionId ||
-      (resolvedDestination !== 'side_chat' &&
-      attachedActiveTab?.ownerSessionId &&
-      !attachedActiveTab.ownerSessionId.startsWith('unscoped-session-')
-        ? attachedActiveTab.ownerSessionId
-        : undefined);
+    const resolvedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
     postToNativeHost({
       kind: 'capture_submit',
       requestId: captureRequestId,
@@ -1088,6 +1087,7 @@ export function createExtensionController(chromeApi) {
                 const record = await attachDebuggerToTab({
                   tabId,
                   ownerSessionId,
+                  captureSessionId: activeGroup.captureSessionId,
                   sessionLabel: groupInfo.sessionLabel,
                   groupId: newGroupId,
                   mine: false,
@@ -1153,21 +1153,13 @@ export function createExtensionController(chromeApi) {
             connected,
             supportsCdpAutomation,
             attachedCount: attachedTabs.size,
-            attachedTabs: [...attachedTabs.values()].map((t) => {
-              const canonicalSessionId =
-                typeof t.ownerSessionId === 'string' &&
-                t.ownerSessionId.trim() &&
-                !t.ownerSessionId.startsWith('unscoped-session-')
-                  ? t.ownerSessionId.trim()
-                  : null;
-              return {
-                targetId: t.targetId,
-                ...(canonicalSessionId ? { sessionId: canonicalSessionId } : {}),
-                groupKey: t.ownerSessionId,
-                sessionLabel: t.sessionLabel,
-                mine: t.mine,
-              };
-            }),
+            attachedTabs: [...attachedTabs.values()].map((tab) => ({
+              targetId: tab.targetId,
+              ...(tab.captureSessionId ? { sessionId: tab.captureSessionId } : {}),
+              groupKey: tab.ownerSessionId,
+              sessionLabel: tab.sessionLabel,
+              mine: tab.mine,
+            })),
           });
           return false;
         }

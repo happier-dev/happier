@@ -13,6 +13,7 @@ import type { BrowserContextRoutes } from '../context/routes';
 import type { BrowserAutomationRoutes } from '../automation/routes';
 import { createExtensionCdpControlTransport } from '../extensionBridge/extensionCdpControlTransport';
 import {
+  EXTENSION_BRIDGE_CONNECTION_HEADER,
   EXTENSION_BRIDGE_EVENTS_PATH,
   EXTENSION_BRIDGE_REPLY_PATH,
 } from '../extensionBridge/nativeHost';
@@ -228,6 +229,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       const authHeaders = {
         'x-happier-daemon-token': controlToken,
         'content-type': 'application/json',
+        [EXTENSION_BRIDGE_CONNECTION_HEADER]: '',
       };
 
       const receivedFrames: Array<Record<string, unknown>> = [];
@@ -241,6 +243,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         signal: streamAbort.signal,
       });
       expect(eventsResponse.status).toBe(200);
+      authHeaders[EXTENSION_BRIDGE_CONNECTION_HEADER] = eventsResponse.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!;
 
       const streamTask = readNdjsonStream(eventsResponse, async (frame) => {
         receivedFrames.push(frame);
@@ -465,6 +468,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
       const authHeaders = {
         'x-happier-daemon-token': controlToken,
         'content-type': 'application/json',
+        [EXTENSION_BRIDGE_CONNECTION_HEADER]: '',
       };
       let resolveReady!: () => void;
       const bridgeReady = new Promise<void>((resolve) => {
@@ -474,6 +478,7 @@ describe('daemon live extension bridge wiring (composed)', () => {
         headers: { 'x-happier-daemon-token': controlToken },
         signal: streamAbort.signal,
       });
+      authHeaders[EXTENSION_BRIDGE_CONNECTION_HEADER] = eventsResponse.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER)!;
       const streamTask = readNdjsonStream(eventsResponse, async (frame) => {
         if (frame.kind === 'bridge_ready') {
           resolveReady();

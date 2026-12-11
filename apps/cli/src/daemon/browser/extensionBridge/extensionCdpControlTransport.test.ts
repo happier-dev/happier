@@ -1,9 +1,12 @@
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { PassThrough } from 'node:stream';
 import fastify from 'fastify';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { createDaemonControlAuthGuard } from '../../controlAuth';
+import { createBrowserDaemonControlBroker } from '../control/broker';
 import { CdpPolicyViolationError } from './cdpPolicy';
+import { createExtensionBridgeControlAdapter } from './extensionBridgeBrokerAdapter';
 import {
   checkExtensionBridgeCustodyAccess,
   createExtensionCdpControlTransport,
@@ -14,6 +17,7 @@ import {
   connectNativeMessagingHostToDaemon,
   createNativeMessageFrameDecoder,
   encodeNativeMessageFrame,
+  EXTENSION_BRIDGE_CONNECTION_HEADER,
 } from './nativeHost';
 
 describe('extensionBridge composed transport + controlServer auth + custody', () => {
@@ -58,6 +62,74 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       body: JSON.stringify({ kind: 'hello' }),
     });
     expect(resWrong.status).toBe(401);
+  });
+
+  it('retires the previous native stream and isolates replies and lifecycle when browsers reuse tab IDs', async () => {
+    const { port, controlToken, bridge } = await startControlServer();
+    const broker = createBrowserDaemonControlBroker();
+    const adapter = createExtensionBridgeControlAdapter({ bridge, custodianAccountId: 'acct-alice' });
+    cleanups.push(() => adapter.dispose(), broker.registerAdapter(adapter));
+    const baseUrl = `http://127.0.0.1:${port}/browser/extension-bridge`;
+
+    async function connectBrowser() {
+      const response = await fetch(`${baseUrl}/events`, { headers: { 'x-happier-daemon-token': controlToken } });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      cleanups.push(() => reader.cancel());
+      await reader.read(); // bridge_ready
+      return {
+        reader,
+        async post(body: Record<string, unknown>) {
+          return await fetch(`${baseUrl}/reply`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'x-happier-daemon-token': controlToken,
+              [EXTENSION_BRIDGE_CONNECTION_HEADER]: response.headers.get(EXTENSION_BRIDGE_CONNECTION_HEADER) ?? '',
+            },
+            body: JSON.stringify(body),
+          });
+        },
+      };
+    }
+
+    const scope = { requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' } };
+    const firstView = { browserSessionId: 'browser-first', viewId: 'view-first' };
+    const secondView = { browserSessionId: 'browser-second', viewId: 'view-second' };
+    const tab = { targetId: 'tab-7', sessionId: 'ext-tab-7' };
+    const navigate = (view: typeof firstView) => broker.dispatchCommand({
+      ...view, kind: 'navigate', commandId: `navigate-${view.viewId}`, url: 'https://example.test/',
+    }, scope);
+    const first = await connectBrowser();
+    expect((await first.post({ kind: 'hello', attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(200);
+    expect(broker.ownsView(firstView)).toBe(true);
+    const firstHandle = adapter.contextCapture.resolvePageHandle(firstView)!;
+    const pending = navigate(firstView);
+    const firstFrame = await first.reader.read();
+    expect(firstFrame.done).toBe(false);
+
+    const second = await connectBrowser();
+    expect(broker.ownsView(firstView)).toBe(false);
+    await expect(pending).resolves.toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
+    expect((await first.reader.read()).done).toBe(true);
+    expect((await second.post({ kind: 'hello', attachedTabs: [{ ...tab, ...secondView }] })).status).toBe(200);
+    expect(broker.ownsView(secondView)).toBe(true);
+    await expect(navigate(firstView)).resolves.toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
+    await expect(adapter.contextCapture.transport.dispatchPageCommand({
+      ...scope, ...firstHandle, method: 'Page.reload',
+    })).rejects.toMatchObject({ code: 'adapter_unavailable' });
+
+    const command = navigate(secondView);
+    const outgoing = await second.reader.read();
+    const frame = JSON.parse(new TextDecoder().decode(outgoing.value)) as Record<string, unknown>;
+    expect(frame).toMatchObject({ kind: 'cdp_command', method: 'Page.navigate', ...tab });
+    expect((await first.post({ kind: 'hello', attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(409);
+    expect((await first.post({ kind: 'tab_lifecycle', event: 'detached', ...tab, reason: 'user_revoked' })).status).toBe(409);
+    expect((await first.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: false, errorCode: 'user_revoked' })).status).toBe(409);
+    expect(broker.ownsView(firstView)).toBe(false);
+    expect(broker.ownsView(secondView)).toBe(true);
+    expect((await second.post({ kind: 'bridge_reply', requestId: frame.requestId, ok: true, result: {} })).status).toBe(200);
+    await expect(command).resolves.toMatchObject({ status: 'dispatched' });
   });
 
   it('connects native host over authenticated controlServer, runs openPage/attachTab/CDP, blocks forbidden methods, and settles on user_revoked', async () => {
@@ -149,7 +221,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       focus: false,
       requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
     });
-    expect(handle).toEqual({ targetId: 'tab-101', sessionId: 'ext-tab-101' });
+    expect(handle).toEqual({ targetId: expect.stringMatching(/:tab-101$/), sessionId: 'ext-tab-101' });
 
     // 2. Dispatch allowed CDP command
     const evalResult = await bridge.dispatchPageCommand({
@@ -193,12 +265,12 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
       sessionLabel: 'auth-fix',
       requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
     });
-    expect(attached).toEqual({ targetId: 'tab-55', sessionId: 'ext-tab-55', mine: false });
+    expect(attached).toEqual({ targetId: expect.stringMatching(/:tab-55$/), sessionId: 'ext-tab-55', mine: false });
 
     // 5. Mid-command Chrome Cancel infobar immediately settles pending promise with typed user_revoked
     await expect(
       bridge.dispatchPageCommand({
-        targetId: 'tab-55',
+        targetId: attached.targetId,
         sessionId: 'ext-tab-55',
         method: 'Page.captureScreenshot',
         requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
@@ -206,6 +278,11 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     ).rejects.toSatisfy(
       (err: unknown) => err instanceof ExtensionBridgeTransportError && err.code === 'user_revoked',
     );
+
+    await expect(bridge.closeTab({
+      targetId: handle.targetId,
+      requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+    })).resolves.toEqual({ closed: true });
 
     // 6. Stdio EOF cleanly disconnects bridge
     stdin.end();
@@ -290,7 +367,7 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     ).rejects.toMatchObject({ code: 'permission_denied' });
   });
 
-  it('forwards browserSessionId as sessionId on open_tab and attach_tab frames', async () => {
+  it('sends browser grouping and view identity separately from an admitted capture Session', async () => {
     const bridge = createExtensionCdpControlTransport({ custodianAccountId: 'acct-alice' });
     cleanups.push(() => bridge.dispose());
 
@@ -312,12 +389,23 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     await bridge.openPage({
       url: 'https://example.test/',
       focus: true,
-      browserSessionId: 'sess-stable-1',
+      browserSessionId: 'browser_surface:details:browser_launchpad',
+      viewId: 'view-global',
       requester,
     });
     await bridge.attachTab({
       tabId: 10,
-      browserSessionId: 'sess-stable-2',
+      browserSessionId: 'browser-session-view',
+      sessionBrowserAccess: {
+        kind: 'session.browser',
+        sessionId: 'sess-stable-2',
+        actorAccountId: 'acct-alice',
+        custodianAccountId: 'acct-alice',
+        machineId: 'machine-1',
+        installationId: 'installation-1',
+        effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
+      },
       sessionLabel: 'Docs',
       requester,
     });
@@ -325,13 +413,16 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(sentFrames[0]).toMatchObject({
       kind: 'open_tab',
       url: 'https://example.test/',
-      sessionId: 'sess-stable-1',
+      browserSessionId: 'browser_surface:details:browser_launchpad',
+      viewId: 'view-global',
     });
     expect(sentFrames[1]).toMatchObject({
       kind: 'attach_tab',
       tabId: 10,
-      sessionId: 'sess-stable-2',
+      browserSessionId: 'browser-session-view',
+      captureSessionId: 'sess-stable-2',
       sessionLabel: 'Docs',
     });
+    expect(sentFrames[0]).not.toHaveProperty('captureSessionId');
   });
 });

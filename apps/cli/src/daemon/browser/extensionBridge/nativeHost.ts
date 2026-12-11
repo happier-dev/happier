@@ -15,6 +15,7 @@ const SINGLE_FRAME_CHUNK_THRESHOLD_BYTES = 900 * 1024;
 
 export const EXTENSION_BRIDGE_EVENTS_PATH = '/browser/extension-bridge/events';
 export const EXTENSION_BRIDGE_REPLY_PATH = '/browser/extension-bridge/reply';
+export const EXTENSION_BRIDGE_CONNECTION_HEADER = 'x-happier-bridge-connection';
 
 type NativeChunkEnvelope = Readonly<{
   __happierChunk: true;
@@ -292,6 +293,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
   }
 
   const replyAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  let connectionId: string | undefined;
 
   async function postToDaemon(message: unknown): Promise<Record<string, unknown> | null> {
     if (isClosed) return null;
@@ -308,6 +310,7 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
             'content-type': 'application/json',
             'content-length': Buffer.byteLength(body, 'utf8'),
             'x-happier-daemon-token': input.controlToken,
+            ...(connectionId ? { [EXTENSION_BRIDGE_CONNECTION_HEADER]: connectionId } : {}),
           },
         },
         (res) => {
@@ -452,6 +455,8 @@ export async function connectNativeMessagingHostToDaemon(input: Readonly<{
           reject(new Error(`Daemon bridge events rejected with HTTP ${res.statusCode ?? 'unknown'}`));
           return;
         }
+        const connectionHeader = res.headers[EXTENSION_BRIDGE_CONNECTION_HEADER];
+        connectionId = typeof connectionHeader === 'string' ? connectionHeader : undefined;
         res.setEncoding('utf8');
         res.on('data', (chunk: string) => {
           ndjsonBuffer += chunk;
