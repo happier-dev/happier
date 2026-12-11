@@ -1,14 +1,19 @@
 
 /** Action identity leaf: schema modules and the registry share these constants. */
+export const MACHINE_POOL_LIST_ACTION_ID_V1 = 'machines.pools.list';
+export const MACHINE_POOL_GET_ACTION_ID_V1 = 'machines.pools.get';
+export const MACHINE_POOL_CREATE_ACTION_ID_V1 = 'machines.pools.create';
+export const MACHINE_POOL_UPDATE_ACTION_ID_V1 = 'machines.pools.update';
+
 /**
  * Six genuine user intents for personal Machine Pools, carried by one Action family so hosts wire a
  * single `machinePoolAction` dependency instead of six.
  */
 export const MACHINE_POOL_ACTION_IDS_V1 = [
-  'machines.pools.list',
-  'machines.pools.get',
-  'machines.pools.create',
-  'machines.pools.update',
+  MACHINE_POOL_LIST_ACTION_ID_V1,
+  MACHINE_POOL_GET_ACTION_ID_V1,
+  MACHINE_POOL_CREATE_ACTION_ID_V1,
+  MACHINE_POOL_UPDATE_ACTION_ID_V1,
   'machines.pools.delete',
   'machines.pools.resolve',
 ] as const;

@@ -135,6 +135,42 @@ afterAll(async () => {
 });
 
 describe('signed Account Action transport purpose', () => {
+  it.each(['machines.pools.create', 'machines.pools.update'] as const)(
+    'lets %s prepare an authored private label with the requester Account', async actionId => {
+      const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+      const keys = tweetnacl.sign.keyPair();
+      const installationId = crypto.randomUUID();
+      const machine = await db.machine.create({ data: {
+        id: crypto.randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+        metadata: encodePlainMachineStoredContent({ host: 'controller', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/home/controller', happyHomeDir: '/home/controller/.happier' }), metadataVersion: 1,
+        dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+      } });
+      const target = { kind: 'machine', machineId: machine.id } as const;
+      const input = { poolId: crypto.randomUUID(), name: 'Selected Pool', members: [{ machineId: machine.id, priorityTier: 0, enabled: true }],
+        ...(actionId === 'machines.pools.update' ? { expectedRevision: 0 } : {}) };
+      const root = await auth.mintExternalActionExecutionAuthorization({ accountId: account.id,
+        serverIdentityId: await getOrCreateServerIdentityId(), authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+        actionId, machineId: machine.id, target, requestId: crypto.randomUUID(), requestEnvelopeDigest: 'a'.repeat(43),
+      }, { input });
+      const verify = async (method: string, path: string, body?: unknown) =>
+        (await verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token, effectActionId: actionId,
+          encodedTarget: encodeExternalActionResolvedTargetV1(target), method, path, body, routeInput: body,
+          machineSignature: signExternalActionMachineRequestV1({ authorizationToken: root.token, effectActionId: actionId,
+            target, installationId, requestId: root.binding.requestId, method, path,
+            ...(body === undefined ? {} : { body }), privateKey: keys.secretKey }) })) !== null;
+      expect(await verify('GET', '/v1/account/encryption/currentness')).toBe(true);
+      expect(await verify('POST', PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, { owner: { kind: 'account', accountId: account.id } })).toBe(true);
+      expect(await verify('POST', PRIVATE_LABEL_RECIPIENT_CENSUS_PATH, { owner: { kind: 'account', accountId: other.id } })).toBe(false);
+      expect(await verify('POST', getActionSpec('machines.pools.get').serverTransport!.path, { poolId: input.poolId }))
+        .toBe(actionId === 'machines.pools.update');
+      const path = getActionSpec(actionId).serverTransport!.path;
+      expect(await verify('POST', path, { ...input, name: plainPrivateLabel(input.name) })).toBe(true);
+      expect(await verify('POST', path, input)).toBe(false);
+    },
+  );
+
   it('creates a personal Saved Secret with its signed effect and refuses direct or expanded authority', async () => {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const otherAccount = await db.account.create({ data: { encryptionMode: 'plain' } });

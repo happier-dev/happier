@@ -70,6 +70,8 @@ import { buildActionExecuteResultFromRecordedApprovalExecution, buildApprovalDec
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { decodeExternalActionHttpBodyV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
 /** Owner-row fields whose shared metadata opens under the Session key, so a reseal can prove the key is this Session's. */
 function sessionKeyBoundRowFields(params: Readonly<{ sessionDataKey: Uint8Array; ownerMachineKey: Uint8Array }>) {
@@ -1266,6 +1268,55 @@ describe('Account API token HTTP adapter', () => {
     expect(JSON.stringify(observed)).toContain('Home-readable administration');
     expect(observed[5]?.body).toEqual({ poolId, requestKey: 'deliberate-selection-1' });
     expect(observed[2]?.body).toEqual(observed[6]?.body);
+  });
+
+  it('prepares Agent Pool labels with its admitted requester custody and refuses a different Account', async () => {
+    const accountId = 'pool-requester';
+    const jwt = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
+    const serverId = 'home-a';
+    const serverIdentityId = 'srv_pool';
+    const serverHttpBaseUrl = 'http://account.test';
+    const target = { kind: 'machine', machineId: 'worker' } as const;
+    const key = tweetnacl.sign.keyPair();
+    const actionId = 'machines.pools.create';
+    const installedToken = jwt('installed-custodian');
+    const deps = createAccountServerActionDeps({ token: installedToken, credentials: { token: installedToken, encryption: null },
+      serverId, serverIdentityId, serverHttpBaseUrl, externalActionMachineInstallationId: 'installation-1',
+      externalActionMachineRequestPrivateKey: key.secretKey });
+    const authorize = (sub: string): ExternalActionExecutionAuthorizationV1 => {
+      const authorization: ExternalActionExecutionAuthorizationV1 = { v: 1, token: 'signed-root', binding: {
+        accountId, custodianAccountId: 'installed-custodian', serverIdentityId, machineId: target.machineId,
+        installationId: 'installation-1', actionId, target, requestId: 'agent-pool-label', requestEnvelopeDigest: 'A'.repeat(43),
+        principalId: 'principal', credentialId: 'credential', grant: API_TOKEN_FULL_GRANT_V1,
+      } };
+      const custody: RequesterAccountActionTransportContext = { authorization, credentials: { token: jwt(sub), encryption: null },
+        serverHttpBaseUrl, isCurrent: async () => true, resolveEncryption: async () => null };
+      Object.defineProperty(authorization, 'requesterAccountProjection', { value: { [requesterActionContext]: custody } });
+      return authorization;
+    };
+    const prepare = (sub: string) => deps.privateLabelPrepare!({ actionId, owner: { kind: 'account', accountId },
+      labels: [{ binding: { entity: 'machine_pool', field: 'name', id: '99d55938-f860-4af8-8023-01fecec86f35' }, value: 'Requester pool' }],
+    }, { surface: 'agent', authority: 'account_automation', serverId, runtimeAccountId: accountId,
+      externalActionTarget: target, externalActionExecutionAuthorization: authorize(sub) });
+    const reads: string[] = [];
+    app.post('/v1/account/encryption/currentness', async request => {
+      reads.push(request.url);
+      expect(request.headers.authorization).toBeUndefined();
+      expect(decodeExternalActionHttpBodyV1(request.body)?.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
+      return createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
+    });
+    app.post('/v1/account/private-labels/recipient-census', async request => {
+      reads.push(request.url);
+      expect(request.headers.authorization).toBeUndefined();
+      const framed = decodeExternalActionHttpBodyV1(request.body);
+      expect(framed?.headers[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]).toBe(actionId);
+      expect(framed?.body).toEqual({ owner: { kind: 'account', accountId } });
+      return { contentEncryptionMode: 'plain', recipients: [] };
+    });
+    await expect(prepare(accountId)).resolves.toEqual([{ content: { t: 'plain', v: 'Requester pool' }, recipients: [] }]);
+    await expect(prepare('someone-else')).rejects.toMatchObject({ ok: false, effectAttempted: false,
+      details: { authorizationRefusalReason: 'requester_account_custody_mismatch' } });
+    expect(reads).toEqual(['/v1/account/encryption/currentness', '/v1/account/private-labels/recipient-census']);
   });
 
   it('preserves Pool CAS/current data, non-disclosing not-found, and old-Home unsupported errors', async () => {

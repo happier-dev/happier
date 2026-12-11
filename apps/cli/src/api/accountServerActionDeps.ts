@@ -49,6 +49,7 @@ import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePresetActionInputSchemasV1, MachinePresetActionOutputSchemasV1, machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -675,17 +676,34 @@ export function createAccountServerActionDeps(input: Readonly<{
   const standaloneQuotaRead = createQuotaReader();
   let historyPort = input.usageHistoryPort;
   const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
+  const resolveMachinePoolLabelCustody = async (context: ActionExecutorContext) => {
+    const authorization = context.externalActionExecutionAuthorization;
+    if (!authorization) return { ok: true as const, credentials, endpoint: serverHttpBaseUrl };
+    const requester = readRequesterAccountActionTransportContext(authorization);
+    if (!requester || readAccountIdFromToken(requester.credentials.token) !== authorization.binding.accountId) {
+      return externalActionHeaderRefusalFailure(refuseExternalActionHeaders('requester_account_custody_mismatch', authorization.binding.requestId));
+    }
+    if (!await requester.isCurrent()) {
+      return { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+    }
+    return { ok: true as const, credentials: requester.credentials, endpoint: requester.serverHttpBaseUrl };
+  };
   const deps: AccountServerActionDeps = {
     privateLabelPrepare: async (request, context) => {
       const mismatch = await accountServerTargetMismatch(context);
       if (mismatch) throw Object.assign(new Error(mismatch.errorCode), { code: mismatch.errorCode });
-      const custody = resolveRequesterSavedSecretActionCustody({
+      const poolLabel = request.actionId === MACHINE_POOL_CREATE_ACTION_ID_V1 || request.actionId === MACHINE_POOL_UPDATE_ACTION_ID_V1;
+      const savedSecret = poolLabel ? null : resolveRequesterSavedSecretActionCustody({
         authorization: context.externalActionExecutionAuthorization, credentials,
       });
+      const custody = savedSecret
+        ? { ok: true as const, credentials: savedSecret.credentials, endpoint: savedSecret.operation?.serverHttpBaseUrl ?? serverHttpBaseUrl }
+        : await resolveMachinePoolLabelCustody(context);
+      if (!custody.ok) throw createActionExecuteFailureError(custody);
       const effectActionId = request.actionId;
       const currentnessHeaders = requireExternalActionHeaders(resolveRequestHeaders({ context, effectActionId,
         method: 'GET', path: '/v1/account/encryption/currentness' }));
-      const endpoint = custody.operation?.serverHttpBaseUrl ?? serverHttpBaseUrl;
+      const { endpoint } = custody;
       const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: endpoint,
         authorizationHeaders: currentnessHeaders, ...(request.signal ? { signal: request.signal } : {}) });
       const path = PRIVATE_LABEL_RECIPIENT_CENSUS_PATH;
@@ -1579,9 +1597,12 @@ export function createAccountServerActionDeps(input: Readonly<{
       if (mismatch) return mismatch;
       const path = machinePoolActionEndpointPathV1(actionId);
       const body = MachinePoolWireInputSchemasV1[actionId].parse(actionInput);
+      const root = actionContext.externalActionExecutionAuthorization?.binding.actionId;
+      const effectActionId = actionId === MACHINE_POOL_GET_ACTION_ID_V1 && root === MACHINE_POOL_UPDATE_ACTION_ID_V1
+        ? root : actionId;
       const requestHeaders = resolveRequestHeaders({
         context: actionContext,
-        effectActionId: actionId,
+        effectActionId,
         method: 'POST',
         path,
         body,
@@ -1621,11 +1642,12 @@ export function createAccountServerActionDeps(input: Readonly<{
       });
       if ('ok' in wire && wire.ok === false) return wire;
       if (!('pool' in wire) && !('pools' in wire)) return wire;
-      const credentials = input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null };
-      const authorization = resolveRequestHeaders({ context: actionContext, effectActionId: actionId,
+      const custody = await resolveMachinePoolLabelCustody(actionContext);
+      if (!custody.ok) return custody;
+      const authorization = resolveRequestHeaders({ context: actionContext, effectActionId,
         method: 'GET', path: '/v1/account/encryption/currentness' });
       if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
-      const storage = await resolveCliAccountContentStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
+      const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: custody.endpoint,
         authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
       const opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
         view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null,

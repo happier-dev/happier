@@ -12,6 +12,7 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { isManagedReferenceCensusActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MachineDeploymentReferencesInputV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
+import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
@@ -4875,20 +4876,26 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     const retainedCredentialLabel = isTeamCredentialRetainedLabelActionIdV1(root);
     const accountTokenLabel = isAccountApiTokenLabelActionIdV1(root);
+    const machinePoolLabelWrite = root === MACHINE_POOL_CREATE_ACTION_ID_V1 || root === MACHINE_POOL_UPDATE_ACTION_ID_V1;
+    const machinePoolLabelRead = root === MACHINE_POOL_GET_ACTION_ID_V1 || root === MACHINE_POOL_LIST_ACTION_ID_V1;
     const teamLabel = root === TEAM_GROUP_CREATE_ACTION_ID_V1 || isTeamGroupUpdateActionIdV1(root)
         || root === TEAM_CREDENTIAL_CREATE_ACTION_ID_V1 || retainedCredentialLabel;
     const labelCensus = proof.method.toUpperCase() === 'POST' && proof.path === PRIVATE_LABEL_RECIPIENT_CENSUS_PATH;
-    if (teamLabel || (accountTokenLabel && (labelCensus || isAccountEncryptionCurrentnessHttpRead(proof)))) {
+    const labelCurrentness = isAccountEncryptionCurrentnessHttpRead(proof);
+    if (teamLabel || machinePoolLabelWrite || machinePoolLabelRead && labelCurrentness
+        || accountTokenLabel && (labelCensus || labelCurrentness)) {
         if (verified.effectActionId !== root) return false;
-        if (isAccountEncryptionCurrentnessHttpRead(proof)) return true;
+        if (labelCurrentness) return true;
         if (retainedCredentialLabel && isAccountActionHttpOperation(TEAM_CREDENTIAL_GET_ACTION_ID_V1, proof)) return true;
+        // An authored update opens the existing Pool's audience before preparing its labels.
+        if (root === MACHINE_POOL_UPDATE_ACTION_ID_V1 && isAccountActionHttpOperation(MACHINE_POOL_GET_ACTION_ID_V1, proof)) return true;
         if (labelCensus) {
             const census = PrivateLabelRecipientCensusRequestV1Schema.safeParse(proof.body);
             // The installed host derives the Team from encrypted intent; the
             // census route retains its canonical Team membership admission.
-            return census.success && (accountTokenLabel
-                ? census.data.owner.kind === 'account' && census.data.owner.accountId === verified.binding.accountId
-                : census.data.owner.kind === 'team')
+            return census.success && (census.data.owner.kind === 'account'
+                ? (accountTokenLabel || machinePoolLabelWrite) && census.data.owner.accountId === verified.binding.accountId
+                : teamLabel || machinePoolLabelWrite)
                 && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, census.data));
         }
         return isAccountActionHttpOperation(root, proof);
