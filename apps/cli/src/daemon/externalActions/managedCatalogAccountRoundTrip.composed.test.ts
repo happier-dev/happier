@@ -3924,6 +3924,7 @@ describe('managed catalog original Account transport', () => {
   ] as const)('delivers a named delegated preset acquire through installed controller admission ($credentialKind/$memberMode/$identityKind, requireChildReview=$requireChildReview, teamManage=$teamManage)', async (vector) => {
     const { memberMode, credentialKind, identityKind } = vector;
     const requireChildReview = 'requireChildReview' in vector && vector.requireChildReview;
+    const teamManage = 'teamManage' in vector && vector.teamManage;
     const machineKey = new Uint8Array(32).fill(49);
     const signing = tweetnacl.sign.keyPair();
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -3935,7 +3936,7 @@ describe('managed catalog original Account transport', () => {
       { teamId: team.id, accountId: member.id, role: 'member' }] });
     const homeId = await getOrCreateServerIdentityId();
     const installation = tweetnacl.sign.keyPair();
-    const fixtureId = `${credentialKind}-${memberMode}-${identityKind}-${requireChildReview ? 'require' : 'default'}-${'teamManage' in vector && vector.teamManage ? 'delegated-manage' : 'delegated'}`;
+    const fixtureId = `${credentialKind}-${memberMode}-${identityKind}-${requireChildReview ? 'require' : 'default'}-${teamManage ? 'delegated-manage' : 'delegated'}`;
     const controller = { machineId: `named-preset-controller-${fixtureId}`, installationId: `named-preset-installation-${fixtureId}` };
     const nativeLaunches: unknown[] = [];
     // The external provider refuses acquisition; all Home/controller owners stay real.
@@ -3956,9 +3957,11 @@ describe('managed catalog original Account transport', () => {
       dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'), active: true, lastActiveAt: new Date(),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
       operationProtocolCapabilitiesRevision: 1, pluginMaterializationRevision: BigInt(1) } });
-    if ('teamManage' in vector && vector.teamManage) {
+    if (teamManage) {
       expect(await inTx(tx => setMachineAccessGrantInTx(tx, { machineId: controller.machineId, actorAccountId: owner.id,
         principal: { kind: 'team', teamId: team.id }, level: 'admin' }))).toMatchObject({ kind: 'saved' });
+    } else {
+      expect(await db.machineGrant.count({ where: { machineId: controller.machineId } })).toBe(0);
     }
     await db.pluginMachineMaterialization.create({ data: { accountId: owner.id, serverIdentityId: homeId,
       machineId: controller.machineId, materializationId: controller.installationId, pluginId: manifest.id,
@@ -4024,7 +4027,7 @@ describe('managed catalog original Account transport', () => {
       resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({ serverUrl,
         resolveCurrentServerIdentityId: () => homeId, resolveCurrentMachineId: () => controller.machineId }),
       acquireRuntimeRegistryLease: async () => ({ registry: provisioner.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }) });
-    const controllerPolicy = 'teamManage' in vector && vector.teamManage
+    const controllerPolicy = teamManage
       ? normalizeActionsSettingsV1({ ...policy, approvalWaivedSurfaces: { ...policy.approvalWaivedSurfaces,
         'machines.managed.acquire': [] } }) : policy;
     const daemonExecutor = (admitted?: RequesterAccountActionContext) => createCliActionExecutorFromCredentials({
@@ -4041,6 +4044,10 @@ describe('managed catalog original Account transport', () => {
       // admission to the installed receiver without deciding it again.
       expect(request.admittedMachineTarget).toMatchObject({ ...controller, custodianAccountId: owner.id });
       expect(request.machineAdmission).toMatchObject({ ...controller, custodianAccountId: owner.id });
+      if (!teamManage && admitted.actionId === 'machines.managed.acquire') {
+        expect(admitted.executionAuthorization?.binding).toMatchObject({ accountId: member.id,
+          custodianAccountId: owner.id, restrictedTarget: true, managedAcquireDelegation: true });
+      }
       const machineAdmission = request.machineAdmission;
       const result = await executeExternalAction({ actionId: admitted.actionId, envelope: admitted.envelope,
         principal: admitted.principal, executionAuthorization: admitted.executionAuthorization,

@@ -4664,6 +4664,11 @@ access when relaying Queries reads, including for readers whose Machine access
 class is unresolved. Unresolved Machine access continues to withhold Account
 credentials.
 
+A Home-signed delegated preset acquire can use its foreign controller's
+installation codec without a Machine grant. The controller receives the scoped
+acquisition material and the admitted invocation. The requester Account bearer
+and encryption keys stay with the requester.
+
 Home admits a Restricted installation's foreign `session.spawn_new` relay when
 the enrolled installation bearer and the existing signed Action root name the
 same Home, custodian, Machine and installation. The signed proof also binds the
