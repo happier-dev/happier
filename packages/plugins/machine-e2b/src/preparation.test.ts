@@ -112,7 +112,7 @@ describe('E2B native preparation through admitted public Actions', () => {
       const dir = mkdtempSync(join(tmpdir(), 'e2b-preparation-'));
       try {
         const archive = join(dir, 'context.tar'); writeFileSync(archive, v.uploads[0]!.bytes);
-        // The vendor COPY extractor explicitly requests gzip.
+        // E2B runtime 08b89af151af03fd58f215de5f776412a35684e8, commands/copy.go:92, uses tar -xzvf.
         expect(spawnSync('tar', ['-xzf', archive, '-C', dir]).status).toBe(0);
         expect(readFileSync(join(dir, 'payload/payload/cli'))).toEqual(Buffer.from([0, 1, 2, 255]));
         expect(readFileSync(join(dir, 'install.sh'), 'utf8')).toBe(input.input.cli.installScript);
