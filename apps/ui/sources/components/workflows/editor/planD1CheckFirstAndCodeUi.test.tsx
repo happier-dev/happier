@@ -9,6 +9,9 @@ import {
 } from './stepIo/WorkflowStepIoCodeTab';
 import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
+import { validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
+import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { projectWorkflowStepRowPresentation } from './workflowActionRowPresentation';
 
 describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run history)', () => {
     it('renders the Check first condition on the draft canvas before Save', () => {
@@ -25,6 +28,22 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         const validation = validateWorkflowDefinition(definition);
         expect(validation.valid).toBe(true);
         expect(validation.issues).toEqual([]);
+    });
+
+    it('reads the generated Agent input as the whole Check result in the draft List', () => {
+        const draft = createWorkflowEditorDraft({
+            draftId: 'check-first',
+            blocks: buildCheckFirstSugarBlocks(new Set()),
+        });
+        const condition = draft.blocks[1];
+        const agent = condition?.kind === 'if' ? condition.otherwise?.[0] : undefined;
+        if (agent?.kind !== 'step') throw new Error('Check first must include an Agent branch');
+
+        const row = projectWorkflowStepRowPresentation(draft, agent, validateWorkflowEditorDraft(draft));
+
+        expect(row.trailingReferenceLabels.map(({ label }) => label)).toEqual([
+            expect.stringMatching(/Check for work.*result|result.*Check for work/iu),
+        ]);
     });
 
     it('extracts visibility-only happier.* and mcp.* tool references while ignoring comments', () => {

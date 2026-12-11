@@ -84,6 +84,7 @@ export function buildCheckFirstSugarBlocks(
                         {
                             kind: 'result',
                             producer: { blockId: checkId, scope: { kind: 'outer', levels: 1 } },
+                            path: [],
                         },
                     ],
                     result: { kind: 'text' },
