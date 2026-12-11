@@ -1,17 +1,125 @@
 import axios from 'axios';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1, createAccountRecoveryRotationPossessionSigningInputV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { MachineContentKeyTransitionInputV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { adoptServerProfileHomeConnectionDescriptor, addServerProfile } from '@/server/serverProfiles';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
 import { ApiClient } from './api';
 import { decodeBase64, decrypt, encodeBase64, encrypt, getRandomBytes } from './encryption';
 import predecessor from './machine/machineLegacyContent.predecessor.fixture.json';
 
 // Home HTTP is mocked, but custody still reads the authenticated fixture Account subject.
 const ownerToken = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+const serverUrl = 'https://machine-recovery.test';
+const homeId = 'srv_machine_recovery';
+
+async function mockMachineHome(readRow: () => { id: string }, accountSecret: Uint8Array) {
+  const accountRecipient = await createArtifactOwnerRecipientFixture({ homeId, accountId: 'owner', accountSecret });
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+    const row = readRow();
+    const path = new URL(url).pathname;
+    const machinePath = `/v1/machines/${row.id}`;
+    if (path === machinePath) return { status: 200, data: { machine: row } };
+    if (path === `${machinePath}/content-key/transition`) return { status: 200, data: { machine: row, accountRecipient } };
+    expect(path).toBe('/v1/account/encryption');
+    return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+  });
+  onTestFinished(() => { get.mockRestore(); });
+}
 
 describe('ApiClient Machine content-key preparation', () => {
+  let releaseProfile: (() => Promise<void>) | undefined;
+  afterEach(async () => { await releaseProfile?.(); releaseProfile = undefined; });
+  beforeEach(async () => {
+    const home = await createTempDir('machine-preparation-');
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    releaseProfile = async () => { env.restore(); reloadConfiguration(); await removeTempDir(home); };
+    env.patch({ HAPPIER_HOME_DIR: home, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+    reloadConfiguration();
+    const profile = await addServerProfile({ name: 'recovery home', serverUrl, webappUrl: serverUrl, use: true });
+    await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+      v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }],
+    } });
+    reloadConfiguration();
+    expect(configuration.activeServerId).toBe(profile.id);
+  });
+
+  it('converts an unwrapped rotated owner Machine using authenticated recovery history', async () => {
+    const oldSecret = new Uint8Array(32).fill(17);
+    const recoverySecret = new Uint8Array(32).fill(28);
+    const legacyContentKey = deriveAccountMachineKeyFromRecoverySecret(oldSecret);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
+    const locator = tweetnacl.sign.keyPair.fromSeed(oldSecret).publicKey;
+    const xWing = await deriveAccountXWingDraft11PublicKey(contentRoot);
+    const wire = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64url');
+    const capsule = sealAccountRecoveryHistoryV1({ scope: { homeId, accountId: 'owner', locator }, recoverySecret,
+      legacyContentKey, legacySecretboxKey: oldSecret, predecessorContentRoots: [deriveAccountContentRootV2(oldSecret)], randomBytes: getRandomBytes });
+    const binding = { v: 2 as const, homeId, accountId: 'owner', ed25519Pk: wire(locator), xWingDraft11Pk: wire(xWing),
+      mlDsa65Pk: wire(await deriveAccountMlDsa65PublicKey(signingSeed)), previousBindingDigest: wire(new Uint8Array(32).fill(13)),
+      historyDigest: computeAccountRecoveryHistoryDigestV1(capsule), expectedPasswordRevision: null, passwordEnvelopeDigest: null };
+    const possessionSignature = wire(await signAccountMlDsa65(createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes));
+    const metadata = { host: 'old-host', homeDir: '/home/owner', platform: 'linux', happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier',
+      retained: { private: 'original raw value' } };
+    const daemonState = { status: 'running', pid: 42 };
+    let row: { id: string; storageMode: 'e2ee'; managedMachineRef: null; dataEncryptionKey: string | null; metadata: string; metadataVersion: number; daemonState: string | null; daemonStateVersion: number } = {
+      id: 'rotated-machine', storageMode: 'e2ee', managedMachineRef: null, dataEncryptionKey: null, metadataVersion: 4, daemonStateVersion: 3,
+      metadata: encodeBase64(encrypt(legacyContentKey, 'dataKey', metadata)),
+      daemonState: encodeBase64(encrypt(legacyContentKey, 'dataKey', daemonState)),
+    };
+    const machinePath = '/v1/machines/rotated-machine';
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === machinePath) return { status: 200, data: { machine: row } };
+      if (path === `${machinePath}/content-key/transition`) return { status: 200, data: { machine: row,
+        accountRecipient: { signedXWingRecipient: { binding, possessionSignature }, recipientEd25519Pk: binding.ed25519Pk } } };
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1,
+        signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator), contentKeyFingerprint: null,
+        accountScopedWriteV2At: 1, rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(xWing) } };
+      expect(path).toBe('/v1/account/encryption');
+      return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+    });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(String(url)).toBe(`${serverUrl}/v1/features/authenticated`);
+      expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${ownerToken}`);
+      return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+    });
+    let writes = 0;
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url: string, raw, options) => {
+      expect(options?.headers?.Authorization).toBe(`Bearer ${ownerToken}`);
+      if (new URL(url).pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
+        expect(raw).toEqual({ homeId, accountId: 'owner', locator: wire(locator) });
+        return { status: 200, data: { binding, possessionSignature, historyCapsule: wire(capsule) } };
+      }
+      expect(new URL(url).pathname).toBe(`${machinePath}/content-key/transition`);
+      const proposal = MachineContentKeyTransitionInputV1Schema.parse(raw);
+      expect(proposal.expected).toEqual({ dataEncryptionKey: null, metadataVersion: 4, daemonStateVersion: 3 });
+      writes++;
+      row = { ...row, ...proposal.next, metadataVersion: 5, daemonStateVersion: 4 };
+      return { status: 200, data: { kind: 'committed', machine: row } };
+    });
+    onTestFinished(() => { get.mockRestore(); post.mockRestore(); fetch.mockRestore(); });
+    const api = await ApiClient.create({ token: ownerToken, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: locator } });
+    const converted = await api.prepareMachineContentKey(row.id);
+    if (converted.encryptionMode !== 'e2ee') throw new Error('Expected independently encrypted Machine');
+    expect(converted.encryptionKey).not.toEqual(legacyContentKey);
+    expect(decrypt(converted.encryptionKey, 'dataKey', decodeBase64(row.metadata))).toEqual(metadata);
+    expect(row.daemonState && decrypt(converted.encryptionKey, 'dataKey', decodeBase64(row.daemonState))).toEqual(daemonState);
+    expect(writes).toBe(1);
+
+  });
+
   it.each(['legacy', 'resource'] as const)('refuses a withheld %s metadata projection before preparing a key', async keyKind => {
     const machineKey = new Uint8Array(32).fill(17);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
@@ -28,8 +136,8 @@ describe('ApiClient Machine content-key preparation', () => {
   });
   it.each(predecessor.rows.flatMap(fixture => ['committed', 'lost-ack'].map(reply => ({ ...fixture, reply }))))('reconstructs a fresh reader of predecessor $credentialKind content after $reply conversion without replay', async (fixture) => {
     let row = fixture.machine;
-    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith(`/v1/machines/${row.id}`)
-      ? { status: 200, data: { machine: row } } : { status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+    const secret = decodeBase64(fixture.accountSecret);
+    await mockMachineHome(() => row, secret);
     const post = vi.spyOn(axios, 'post').mockImplementation(async (_url: string, input) => {
       const transition = MachineContentKeyTransitionInputV1Schema.parse(input);
       if (transition.next.daemonState === null) throw new Error('Transition dropped the existing daemon content');
@@ -38,11 +146,10 @@ describe('ApiClient Machine content-key preparation', () => {
       if (fixture.reply === 'lost-ack') throw new Error('Acknowledgement dropped after commit');
       return { status: 200, data: { kind: 'committed', machine: row } };
     });
-    onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
-    const secret = decodeBase64(fixture.accountSecret);
+    onTestFinished(() => { post.mockRestore(); });
     const credential = { token: ownerToken, encryption: fixture.credentialKind === 'legacy'
       ? { type: 'legacy' as const, secret }
-      : { type: 'dataKey' as const, machineKey: secret, publicKey: decodeBase64(fixture.accountPublicKey!) } };
+      : { type: 'dataKey' as const, machineKey: secret, publicKey: decodeBase64(fixture.accountPublicKey!), contentRoot: deriveAccountContentRootV2(secret) } };
     const api = await ApiClient.create(credential);
     const converted = await api.prepareMachineContentKey(row.id);
     if (converted.encryptionMode === 'plain') throw new Error('Expected encrypted Machine');
@@ -79,9 +186,7 @@ describe('ApiClient Machine content-key preparation', () => {
       dataEncryptionKey: type === 'legacy' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey, recipientPublicKey: publicKey, randomBytes: getRandomBytes })),
       metadata: encodeBase64(encrypt(oldKey, type, completeMetadata)), metadataVersion: 4,
       daemonState: encodeBase64(encrypt(oldKey, type, daemonState)), daemonStateVersion: 3 };
-    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/v1/machines/legacy-machine')
-      ? { status: 200, data: { machine: row } }
-      : { status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+    await mockMachineHome(() => row, secret);
     const post = vi.spyOn(axios, 'post').mockImplementation(async (_url: string, input) => {
       const transition = MachineContentKeyTransitionInputV1Schema.parse(input);
       expect(transition.expected).toEqual({ dataEncryptionKey: row.dataEncryptionKey, metadataVersion: 4, daemonStateVersion: 3 });
@@ -90,9 +195,9 @@ describe('ApiClient Machine content-key preparation', () => {
       if (reply === 'committed') return { status: 200, data: { kind: 'committed', machine: row } };
       throw new Error('Acknowledgement dropped after commit');
     });
-    onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
+    onTestFinished(() => { post.mockRestore(); });
     const api = await ApiClient.create({ token: ownerToken, encryption: type === 'legacy'
-      ? { type, secret } : { type, machineKey, publicKey } });
+      ? { type, secret } : { type, machineKey, publicKey, contentRoot: deriveAccountContentRootV2(secret) } });
     const adopted = await api.prepareMachineContentKey(row.id);
     expect(adopted).toMatchObject({ metadata, daemonState, metadataVersion: 5, daemonStateVersion: 4,
       encryptionVariant: 'dataKey', dataEncryptionKey: row.dataEncryptionKey });
@@ -113,8 +218,7 @@ describe('ApiClient Machine content-key preparation', () => {
       metadata: encodeBase64(encrypt(machineKey, 'dataKey', { host: 'old-host', homeDir: '/home/owner', platform: 'linux',
         happyCliVersion: 'test', happyHomeDir: '/home/owner/.happier' })), metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0 };
-    const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => url.endsWith('/v1/machines/unconfirmed')
-      ? { status: 200, data: { machine: row } } : { status: 200, data: { mode: 'e2ee', updatedAt: 1 } });
+    await mockMachineHome(() => row, machineKey);
     const post = vi.spyOn(axios, 'post').mockImplementation(async (_url: string, input) => {
       const transition = MachineContentKeyTransitionInputV1Schema.parse(input);
       if (observation === 'edited-after-commit') {
@@ -123,8 +227,9 @@ describe('ApiClient Machine content-key preparation', () => {
       }
       throw new Error('Response lost');
     });
-    onTestFinished(() => { get.mockRestore(); post.mockRestore(); });
-    const api = await ApiClient.create({ token: ownerToken, encryption: { type: 'dataKey', machineKey, publicKey } });
+    onTestFinished(() => { post.mockRestore(); });
+    const api = await ApiClient.create({ token: ownerToken, encryption: { type: 'dataKey', machineKey, publicKey,
+      contentRoot: deriveAccountContentRootV2(machineKey) } });
     await expect(api.prepareMachineContentKey(row.id)).rejects.toMatchObject({ code: 'machine_content_key_outcome_unknown' });
     expect(post).toHaveBeenCalledOnce();
   });

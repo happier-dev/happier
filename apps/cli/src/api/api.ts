@@ -3,6 +3,7 @@ import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySe
 import { fetchAccountProfile } from './accountProfile';
 
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
@@ -191,7 +192,7 @@ export {
 import { ConnectedServiceCredentialHealthV1Schema, ConnectedServiceCredentialCompatibleMutationResponseV1Schema, ConnectedServiceCredentialMutationResponseV1Schema, ConnectedServiceCredentialRevisionV1Schema, SealedConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { parseBuiltInLegacyConnectedServiceQuotaSnapshotV1, projectBuiltInLegacyConnectedServiceCredentialRecordV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { StoredJsonContentEnvelopeSchema } from '@happier-dev/protocol/storage/storedJsonContentEnvelope';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, isPlainMachineDataKeyMarker, decodePlainMachineStoredContent, encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, isPlainMachineDataKeyMarker, decodePlainMachineStoredContent, encodePlainMachineStoredContent, resolvePublishedMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, StoredSessionOwnerMetadataEnvelopeV1Schema, StoredSessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionOrganizationPlacementV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { sessionCreationCorrespondenceMatchesV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -211,7 +212,7 @@ import type {
   SessionOwnerMetadataV1,
 } from '@happier-dev/protocol';
 import { resolveSessionCreateEncryptionMode } from '@/api/session/resolveSessionCreateEncryptionMode';
-import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
+import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
@@ -1292,8 +1293,13 @@ export class ApiClient {
     initialMachineRow?: PublishedMachineRow;
     isCurrent?: () => boolean | Promise<boolean>;
   }>): Promise<Machine> {
+    const profileId = configuration.activeServerId;
+    const serverBaseUrl = resolveServerHttpBaseUrl();
     const assertCurrent = async () => {
-      if (await options?.isCurrent?.() === false) throw new MachineContentKeyUnavailableError(machineId);
+      if (await options?.isCurrent?.() === false || (!options?.request
+        && (configuration.activeServerId !== profileId || resolveServerHttpBaseUrl() !== serverBaseUrl))) {
+        throw new MachineContentKeyUnavailableError(machineId);
+      }
     };
     const request = async (method: 'GET' | 'POST', path: string, body?: unknown, signal?: AbortSignal) => {
       await assertCurrent();
@@ -1319,11 +1325,11 @@ export class ApiClient {
       const response = options?.request
         ? await options.request({ method, path, ...(body === undefined ? {} : { body }), ...(signal ? { signal } : {}) })
         : method === 'GET'
-          ? await axios.get<unknown>(`${resolveServerHttpBaseUrl()}${path}`, {
+          ? await axios.get<unknown>(`${serverBaseUrl}${path}`, {
               headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${this.credential.token}` },
               ...(signal ? { signal } : {}),
             })
-          : await axios.post<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
+          : await axios.post<unknown>(`${serverBaseUrl}${path}`, body, {
               headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${this.credential.token}` },
               ...(signal ? { signal } : {}),
             });
@@ -1357,19 +1363,50 @@ export class ApiClient {
     };
     const custodianAccountId = readAccountIdFromToken(this.credential.token);
     if (!custodianAccountId) throw new MachineContentKeyUnavailableError(machineId);
+    const material = resolveCliAccountScopedCryptoMaterial(this.credential);
+    const credential = this.credential.encryption;
+    const canBorrowHistory = !options?.request && accountMode === 'e2ee'
+      && (credential?.type === 'rotatedContent' || (credential?.type === 'legacy' && !!credential.recoveryLocator));
+    const history = createRecoverySelectedResealHistoryReader(async () => {
+      const current = await resolveCliAccountContentStorageContext({
+        credentials: this.credential, serverBaseUrl, signal: options?.signal,
+      });
+      return await current.readPredecessorHistory?.(options?.signal) ?? null;
+    });
+    type Opened = Awaited<ReturnType<ApiClient['decodePublishedMachine']>>
+      | Readonly<{ encryptionMode: 'e2ee'; decodeHistorical: (ciphertext: string) => unknown }>;
     try {
-      const homeId = options?.request ? options.serverIdentityId : await resolveServerProfileHomeIdentityId(configuration.activeServerId);
-      return await prepareMachineContentKeyV1({ machineId,
+      const homeId = options?.request ? options.serverIdentityId : await resolveServerProfileHomeIdentityId(profileId);
+      const prepared = await prepareMachineContentKeyV1<Opened>({ machineId,
         ...(homeId ? { accountRecipient: { homeId, read: async (signal?: AbortSignal) => {
           const response = await request('GET', `/v1/machines/${encodeURIComponent(machineId)}/content-key/transition`, undefined, signal);
           const snapshot = MachineContentKeyTransitionSnapshotV1Schema.safeParse(response.data);
           return response.status === 200 && snapshot.success ? snapshot.data.accountRecipient ?? null : null;
         } } } : {}),
-        custodianAccountId, targetMode: accountMode, material: resolveCliAccountScopedCryptoMaterial(this.credential),
+        custodianAccountId, targetMode: accountMode, material,
         ...(this.credential.encryption?.type === 'dataKey' ? { dataKeyPublicKey: this.credential.encryption.publicKey } : {}),
         randomBytes: getRandomBytes, observe, signal: options?.signal, isCurrent: options?.isCurrent,
-        open: raw => this.decodePublishedMachine(machineId, raw, accountMode),
-        decodeStored: (machine, ciphertext) => createMachineContentCodec(machine).decodeStored(ciphertext),
+        open: async raw => {
+          const mode = raw.access?.resourceMode ?? raw.storageMode ?? accountMode;
+          if (!canBorrowHistory || mode !== 'e2ee' || raw.metadata === null
+            || resolvePublishedMachineDataEncryptionKeyV1({ machine: raw, openedDataEncryptionKey: null,
+              expectedAccountMode: mode, viewerAccountId: custodianAccountId }).status !== 'legacy') {
+            return await this.decodePublishedMachine(machineId, raw, accountMode);
+          }
+          await assertCurrent();
+          const predecessor = await history.read();
+          await assertCurrent();
+          options?.signal?.throwIfAborted();
+          if (!predecessor) throw new MachineContentKeyUnavailableError(machineId);
+          const dataKeyCodec = createMachineContentCodec({ encryptionKey: predecessor.legacyContentKey, encryptionVariant: 'dataKey' });
+          const secretboxCodec = predecessor.legacySecretboxKey && createMachineContentCodec({
+            encryptionKey: predecessor.legacySecretboxKey, encryptionVariant: 'legacy',
+          });
+          return { encryptionMode: 'e2ee', decodeHistorical: ciphertext =>
+            dataKeyCodec.decodeStored(ciphertext) ?? secretboxCodec?.decodeStored(ciphertext) ?? null };
+        },
+        decodeStored: (machine, ciphertext) => 'decodeHistorical' in machine
+          ? machine.decodeHistorical(ciphertext) : createMachineContentCodec(machine).decodeStored(ciphertext),
         encodeStored: (encryptionKey, value) => createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey, encryptionVariant: 'dataKey' }).encodeStored(value),
         transition: async (input, signal) => {
           try {
@@ -1383,6 +1420,8 @@ export class ApiClient {
           }
         },
       });
+      if ('decodeHistorical' in prepared) throw new MachineContentKeyUnavailableError(machineId);
+      return prepared;
     } catch (error) {
       if (error instanceof MachineContentKeyPreparationErrorV1) {
         if (error.code === 'machine_content_key_outcome_unknown') throw new MachineContentKeyOutcomeUnknownError(machineId);
@@ -1392,6 +1431,8 @@ export class ApiClient {
         throw new MachineContentKeyTransitionRefusedError(machineId, error.code);
       }
       throw error;
+    } finally {
+      history.dispose();
     }
   }
 

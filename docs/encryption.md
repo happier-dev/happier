@@ -6692,6 +6692,10 @@ without an installation key requires re-pairing.
   preparation owner observes the authenticated Machine and runs this custodian
   conversion before requesting the strict current-key-holder recipient census,
   so a genuinely envelope-less predecessor Machine can complete its first share.
+  After recovery-key rotation, an owner using current Account custody can open
+  an envelope-less E2EE Machine with the authenticated recovery history for that
+  Home and Account. The conversion releases the borrowed history before returning
+  the independently wrapped Machine key.
   Foreign Manage holders cannot convert custodian content; they use their current
   delivered key tuple. Preparation refetches the
   current worklist after conversion, and checks the exact owner fingerprint, caller
