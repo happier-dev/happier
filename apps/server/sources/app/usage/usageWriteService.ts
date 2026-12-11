@@ -18,6 +18,7 @@ import { db, isPrismaUniqueConstraintError } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storage/prisma";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { storageSql } from "@/storage/storageSql";
 import { AsyncLock } from "@/utils/runtime/lock";
 import { nativeUsageBatchReader } from "./readNativeUsageBatchRows";
 import { usageRetentionBoundaryScope } from "./usageRetentionBoundary";
@@ -245,16 +246,35 @@ async function copyAdmissionGroupAttributionInTx(
     tx: Tx,
     params: Readonly<{ admittedGroupIds: ReadonlySet<string>; usageEventId: string }>,
 ): Promise<void> {
-    // One idempotent write per admitted Group, deliberately. The external-key
-    // writer reaches this function with a `usageEvent.upsert` result, so two
-    // concurrent reports carrying the same idempotency key arrive here with the
-    // SAME `usageEventId`; the composite-key upsert is what makes the second one
-    // a no-op instead of a unique-constraint violation that aborts a usage
-    // transaction. A set-oriented `createMany` would need `skipDuplicates`,
-    // which SQLite does not support, and a caught P2002 cannot be swallowed
-    // inside a PostgreSQL transaction. N is the Groups containing the requester
-    // on that resource.
-    for (const teamGroupId of params.admittedGroupIds) {
+    const groupIds = [...params.admittedGroupIds];
+    if (groupIds.length === 0) return;
+    // Two concurrent reports carrying the same idempotency key can reach this
+    // helper with the SAME `usageEventId`. A portable conflict-ignoring batch
+    // insert (`INSERT ... ON CONFLICT DO NOTHING` on PostgreSQL/SQLite,
+    // `INSERT IGNORE INTO` on MySQL) keeps duplicate settlement atomic in one
+    // statement per chunk instead of 2N serial upserts.
+    const rawTx = tx as Partial<Pick<Tx, "$executeRaw">>;
+    if (typeof rawTx.$executeRaw === "function") {
+        const { sql, identifier, mysql } = storageSql();
+        const table = identifier("UsageEventTeamCredentialGroupAttribution");
+        const usageEventIdCol = identifier("usageEventId");
+        const teamGroupIdCol = identifier("teamGroupId");
+        const insert = sql.raw(mysql ? "INSERT IGNORE INTO" : "INSERT INTO");
+        const onConflict = sql.raw(mysql ? "" : "ON CONFLICT DO NOTHING");
+        for (const chunk of portableQueryChunks({ values: groupIds, bindingsPerValue: 2, fixedBindings: 0 })) {
+            const values = sql.join(
+                chunk.map((teamGroupId) => sql.sql`(${params.usageEventId}, ${teamGroupId})`),
+                ", ",
+            );
+            await rawTx.$executeRaw(sql.sql`
+                ${insert} ${table} (${usageEventIdCol}, ${teamGroupIdCol})
+                VALUES ${values}
+                ${onConflict}
+            `);
+        }
+        return;
+    }
+    for (const teamGroupId of groupIds) {
         await tx.usageEventTeamCredentialGroupAttribution.upsert({
             where: { usageEventId_teamGroupId: { usageEventId: params.usageEventId, teamGroupId } },
             create: { usageEventId: params.usageEventId, teamGroupId },

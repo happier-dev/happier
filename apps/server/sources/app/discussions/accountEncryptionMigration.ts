@@ -18,6 +18,8 @@ import { readOwnedTaskMigrationKeysInTx } from '@/app/todos/accountEncryptionMig
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 import { resolveDiscussionAudiencesInTx } from './access';
 import { readDiscussionRecipientCensusInTx } from './accessService';
 import { markDiscussionAudiencesChangedInTx } from './changes';
@@ -354,31 +356,58 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
     const targetCustodyToConsume: Array<Readonly<{ path: string; reuseKey: string }>> = [];
     const nonTaskEnvelopeDiscussionIds: string[] = [];
     const replacementKeyEnvelopes: Prisma.DiscussionKeyEnvelopeCreateManyInput[] = [];
+    const discussionUpdates: Array<Readonly<{ id: string; dataEncryptionKey: Uint8Array<ArrayBuffer>; titleContent: Prisma.InputJsonValue }>> = [];
+    const messageUpdates: Array<Readonly<{ id: string; content: Prisma.InputJsonValue }>> = [];
+    const reactionUpdates: Array<Readonly<{
+        targetKind: string;
+        targetId: string;
+        actorId: string;
+        expectedEqualityToken: string;
+        replacementEqualityToken: string;
+        replacementPayload: Prisma.InputJsonValue;
+    }>> = [];
+    const attachmentUpdates: Array<Readonly<{
+        blobId: string;
+        messageId: string;
+        sourceStorageKey: string;
+        sourceStoredSizeBytes: bigint;
+        targetStorageKey: string;
+        targetStoredSizeBytes: bigint;
+    }>> = [];
     for (const row of rows) {
         const item = items.get(row.id)!;
-        await tx.discussion.update({ where: { id: row.id }, data: { encryptionMode: input.toMode,
-            dataEncryptionKey: privacyKit.decodeBase64(item.dataEncryptionKey), titleContent: item.titleContent },
-            select: { id: true } });
+        discussionUpdates.push({
+            id: row.id,
+            dataEncryptionKey: privacyKit.decodeBase64(item.dataEncryptionKey),
+            titleContent: item.titleContent as Prisma.InputJsonValue,
+        });
         for (const message of item.messages) {
-            await tx.discussionMessage.update({ where: { id: message.id }, data: { content: message.content },
-                select: { id: true } });
+            messageUpdates.push({ id: message.id, content: message.content as Prisma.InputJsonValue });
             for (const { expected, replacement } of message.reactions ?? []) {
-                const { targetKind, targetId, actorId, equalityToken } = expected;
-                const migrated = await tx.messageReaction.updateMany({ where: { targetKind, targetId, actorId, equalityToken },
-                    data: { equalityToken: replacement.equalityToken, encryptedPayload: replacement.encryptedPayload } });
-                if (migrated.count !== 1) return { status: 'migration_incomplete' };
+                reactionUpdates.push({
+                    targetKind: expected.targetKind,
+                    targetId: expected.targetId,
+                    actorId: expected.actorId,
+                    expectedEqualityToken: expected.equalityToken,
+                    replacementEqualityToken: replacement.equalityToken,
+                    replacementPayload: replacement.encryptedPayload,
+                });
             }
-        }
-        for (const message of item.messages) for (const attachment of message.attachments ?? []) {
-            const prepared = input.preparedAttachments!.get(discussionConversionAttachmentKey(message.id, attachment.blobId))!;
-            const migrated = await tx.discussionAttachment.updateMany({ where: { blobId: attachment.blobId, messageId: message.id,
-                storageKey: prepared.source.storageKey, encryptionMode: input.fromMode, storedSizeBytes: prepared.source.storedSizeBytes },
-                data: { storageKey: prepared.target.row.storageKey, encryptionMode: input.toMode, storedSizeBytes: prepared.target.row.storedSizeBytes } });
-            if (migrated.count !== 1) throw new Error('Discussion attachment migration source changed');
-            targetCustodyToConsume.push({
-                path: prepared.target.row.storageKey,
-                reuseKey: discussionConversionAttachmentCustody(prepared.target.row),
-            });
+            for (const attachment of message.attachments ?? []) {
+                const prepared = input.preparedAttachments!.get(discussionConversionAttachmentKey(message.id, attachment.blobId))!;
+                attachmentUpdates.push({
+                    blobId: attachment.blobId,
+                    messageId: message.id,
+                    sourceStorageKey: prepared.source.storageKey,
+                    sourceStoredSizeBytes: prepared.source.storedSizeBytes,
+                    targetStorageKey: prepared.target.row.storageKey,
+                    targetStoredSizeBytes: prepared.target.row.storedSizeBytes,
+                });
+                targetCustodyToConsume.push({
+                    path: prepared.target.row.storageKey,
+                    reuseKey: discussionConversionAttachmentCustody(prepared.target.row),
+                });
+            }
         }
         if (taskRowIdForDiscussion(row.id) === null) {
             nonTaskEnvelopeDiscussionIds.push(row.id);
@@ -391,12 +420,195 @@ export async function migrateDiscussionAccountEncryptionInTx(tx: Tx, input: Read
             }
         }
     }
+
+    const rawTx = tx as Partial<Pick<Tx, '$executeRaw'>>;
+    const canExecuteRaw = typeof rawTx.$executeRaw === 'function';
+    const provider = canExecuteRaw ? getDbProviderFromEnv(process.env, 'postgres') : 'postgres';
+    const sqlCtx = canExecuteRaw ? storageSql() : null;
+    const jsonExpr = (value: unknown) => {
+        const { sql } = sqlCtx!;
+        const serialized = JSON.stringify(value);
+        if (provider === 'postgres') return sql.sql`CAST(${serialized} AS jsonb)`;
+        if (provider === 'mysql') return sql.sql`CAST(${serialized} AS JSON)`;
+        return sql.sql`${serialized}`;
+    };
+    const now = new Date();
+
+    if (discussionUpdates.length > 1 && canExecuteRaw) {
+        const { sql, identifier } = sqlCtx!;
+        const table = identifier('Discussion');
+        const idCol = identifier('id');
+        const modeCol = identifier('encryptionMode');
+        const dekCol = identifier('dataEncryptionKey');
+        const titleCol = identifier('titleContent');
+        const updatedAtCol = identifier('updatedAt');
+        for (const chunk of portableQueryChunks({ values: discussionUpdates, bindingsPerValue: 5, fixedBindings: 2 })) {
+            const dekCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.id} THEN ${entry.dataEncryptionKey}`), ' ');
+            const titleCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.id} THEN ${jsonExpr(entry.titleContent)}`), ' ');
+            const idList = sql.join(chunk.map((entry) => sql.sql`${entry.id}`));
+            await rawTx.$executeRaw!(sql.sql`
+                UPDATE ${table}
+                SET ${modeCol} = ${input.toMode},
+                    ${dekCol} = CASE ${idCol} ${dekCases} ELSE ${dekCol} END,
+                    ${titleCol} = CASE ${idCol} ${titleCases} ELSE ${titleCol} END,
+                    ${updatedAtCol} = ${now}
+                WHERE ${idCol} IN (${idList})
+            `);
+        }
+    } else {
+        for (const entry of discussionUpdates) {
+            await tx.discussion.update({
+                where: { id: entry.id },
+                data: { encryptionMode: input.toMode, dataEncryptionKey: entry.dataEncryptionKey, titleContent: entry.titleContent },
+                select: { id: true },
+            });
+        }
+    }
+
+    if (messageUpdates.length > 1 && canExecuteRaw) {
+        const { sql, identifier } = sqlCtx!;
+        const table = identifier('DiscussionMessage');
+        const idCol = identifier('id');
+        const contentCol = identifier('content');
+        for (const chunk of portableQueryChunks({ values: messageUpdates, bindingsPerValue: 3, fixedBindings: 0 })) {
+            const contentCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.id} THEN ${jsonExpr(entry.content)}`), ' ');
+            const idList = sql.join(chunk.map((entry) => sql.sql`${entry.id}`));
+            await rawTx.$executeRaw!(sql.sql`
+                UPDATE ${table}
+                SET ${contentCol} = CASE ${idCol} ${contentCases} ELSE ${contentCol} END
+                WHERE ${idCol} IN (${idList})
+            `);
+        }
+    } else {
+        for (const entry of messageUpdates) {
+            await tx.discussionMessage.update({ where: { id: entry.id }, data: { content: entry.content }, select: { id: true } });
+        }
+    }
+
+    if (reactionUpdates.length > 1 && canExecuteRaw) {
+        const { sql, identifier } = sqlCtx!;
+        const table = identifier('MessageReaction');
+        const targetKindCol = identifier('targetKind');
+        const targetIdCol = identifier('targetId');
+        const actorIdCol = identifier('actorId');
+        const tokenCol = identifier('equalityToken');
+        const payloadCol = identifier('encryptedPayload');
+        // 2 CASE cols (5 binds/row each) + 4 WHERE binds/row = 14 binds/row.
+        for (const chunk of portableQueryChunks({ values: reactionUpdates, bindingsPerValue: 14, fixedBindings: 0 })) {
+            const tokenCases = sql.join(
+                chunk.map((entry) => sql.sql`WHEN (${targetKindCol} = ${entry.targetKind} AND ${targetIdCol} = ${entry.targetId} AND ${actorIdCol} = ${entry.actorId} AND ${tokenCol} = ${entry.expectedEqualityToken}) THEN ${entry.replacementEqualityToken}`),
+                ' ',
+            );
+            const payloadCases = sql.join(
+                chunk.map((entry) => sql.sql`WHEN (${targetKindCol} = ${entry.targetKind} AND ${targetIdCol} = ${entry.targetId} AND ${actorIdCol} = ${entry.actorId} AND ${tokenCol} = ${entry.expectedEqualityToken}) THEN ${jsonExpr(entry.replacementPayload)}`),
+                ' ',
+            );
+            const predicates = sql.join(
+                chunk.map((entry) => sql.sql`(${targetKindCol} = ${entry.targetKind} AND ${targetIdCol} = ${entry.targetId} AND ${actorIdCol} = ${entry.actorId} AND ${tokenCol} = ${entry.expectedEqualityToken})`),
+                ' OR ',
+            );
+            const updatedCount = await rawTx.$executeRaw!(sql.sql`
+                UPDATE ${table}
+                SET ${tokenCol} = CASE ${tokenCases} ELSE ${tokenCol} END,
+                    ${payloadCol} = CASE ${payloadCases} ELSE ${payloadCol} END
+                WHERE ${predicates}
+            `);
+            if (Number(updatedCount) !== chunk.length) return { status: 'migration_incomplete' };
+        }
+    } else {
+        for (const entry of reactionUpdates) {
+            const migrated = await tx.messageReaction.updateMany({
+                where: {
+                    targetKind: entry.targetKind,
+                    targetId: entry.targetId,
+                    actorId: entry.actorId,
+                    equalityToken: entry.expectedEqualityToken,
+                },
+                data: {
+                    equalityToken: entry.replacementEqualityToken,
+                    encryptedPayload: entry.replacementPayload,
+                },
+            });
+            if (migrated.count !== 1) return { status: 'migration_incomplete' };
+        }
+    }
+
+    if (attachmentUpdates.length > 1 && canExecuteRaw) {
+        const { sql, identifier } = sqlCtx!;
+        const table = identifier('DiscussionAttachment');
+        const blobIdCol = identifier('blobId');
+        const messageIdCol = identifier('messageId');
+        const storageKeyCol = identifier('storageKey');
+        const modeCol = identifier('encryptionMode');
+        const sizeCol = identifier('storedSizeBytes');
+        // 2 CASE cols (2 binds/row each) + 4 WHERE binds/row = 8 binds/row; 2 fixed binds (toMode, fromMode).
+        for (const chunk of portableQueryChunks({ values: attachmentUpdates, bindingsPerValue: 8, fixedBindings: 2 })) {
+            const keyCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.blobId} THEN ${entry.targetStorageKey}`), ' ');
+            const sizeCases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.blobId} THEN ${entry.targetStoredSizeBytes}`), ' ');
+            const predicates = sql.join(
+                chunk.map((entry) => sql.sql`(${blobIdCol} = ${entry.blobId} AND ${messageIdCol} = ${entry.messageId} AND ${storageKeyCol} = ${entry.sourceStorageKey} AND ${sizeCol} = ${entry.sourceStoredSizeBytes})`),
+                ' OR ',
+            );
+            const updatedCount = await rawTx.$executeRaw!(sql.sql`
+                UPDATE ${table}
+                SET ${storageKeyCol} = CASE ${blobIdCol} ${keyCases} ELSE ${storageKeyCol} END,
+                    ${modeCol} = ${input.toMode},
+                    ${sizeCol} = CASE ${blobIdCol} ${sizeCases} ELSE ${sizeCol} END
+                WHERE ${modeCol} = ${input.fromMode}
+                    AND (${predicates})
+            `);
+            if (Number(updatedCount) !== chunk.length) throw new Error('Discussion attachment migration source changed');
+        }
+    } else {
+        for (const entry of attachmentUpdates) {
+            const migrated = await tx.discussionAttachment.updateMany({
+                where: {
+                    blobId: entry.blobId,
+                    messageId: entry.messageId,
+                    storageKey: entry.sourceStorageKey,
+                    encryptionMode: input.fromMode,
+                    storedSizeBytes: entry.sourceStoredSizeBytes,
+                },
+                data: {
+                    storageKey: entry.targetStorageKey,
+                    encryptionMode: input.toMode,
+                    storedSizeBytes: entry.targetStoredSizeBytes,
+                },
+            });
+            if (migrated.count !== 1) throw new Error('Discussion attachment migration source changed');
+        }
+    }
+
     if (sourceUploadsByPath.size > 0) {
         const missingSourceUploads: Array<Readonly<{ accountId: string; path: string; reuseKey: string }>> = [];
+        const sourceUploadsToUpdate: Array<Readonly<{ path: string; reuseKey: string }>> = [];
         for (const [path, reuseKey] of sourceUploadsByPath) {
             if (!existingUploadReuseKeyByPath.has(path)) {
                 missingSourceUploads.push({ accountId: input.accountId, path, reuseKey });
             } else if (existingUploadReuseKeyByPath.get(path) !== reuseKey) {
+                sourceUploadsToUpdate.push({ path, reuseKey });
+            }
+        }
+        if (sourceUploadsToUpdate.length > 1 && canExecuteRaw) {
+            const { sql, identifier } = sqlCtx!;
+            const table = identifier('UploadedFile');
+            const accountIdCol = identifier('accountId');
+            const pathCol = identifier('path');
+            const reuseKeyCol = identifier('reuseKey');
+            const updatedAtCol = identifier('updatedAt');
+            for (const chunk of portableQueryChunks({ values: sourceUploadsToUpdate, bindingsPerValue: 3, fixedBindings: 2 })) {
+                const cases = sql.join(chunk.map((entry) => sql.sql`WHEN ${entry.path} THEN ${entry.reuseKey}`), ' ');
+                const pathList = sql.join(chunk.map((entry) => sql.sql`${entry.path}`));
+                await rawTx.$executeRaw!(sql.sql`
+                    UPDATE ${table}
+                    SET ${reuseKeyCol} = CASE ${pathCol} ${cases} ELSE ${reuseKeyCol} END,
+                        ${updatedAtCol} = ${now}
+                    WHERE ${accountIdCol} = ${input.accountId}
+                        AND ${pathCol} IN (${pathList})
+                `);
+            }
+        } else {
+            for (const { path, reuseKey } of sourceUploadsToUpdate) {
                 await tx.uploadedFile.update({
                     where: { accountId_path: { accountId: input.accountId, path } },
                     data: { reuseKey },

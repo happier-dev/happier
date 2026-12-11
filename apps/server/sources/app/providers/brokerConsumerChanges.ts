@@ -39,3 +39,18 @@ export async function publishSessionProviderBrokerConsumersChangedInTx(
         custodianAccountIds: knownCustodianAccountIds ?? await readSessionProviderBrokerCustodianAccountIdsInTx(tx, [sessionId]),
     });
 }
+
+
+/** Deduplicated batch companion for multi-session terminal/timeout transitions. */
+export async function publishSessionsProviderBrokerConsumersChangedInTx(
+    tx: Tx,
+    sessionIds: readonly string[],
+    knownCustodiansBySession?: ReadonlyMap<string, readonly string[]>,
+): Promise<void> {
+    if (sessionIds.length === 0) return;
+    const custodianAccountIds = knownCustodiansBySession
+        ? [...new Set(sessionIds.flatMap(sessionId => knownCustodiansBySession.get(sessionId) ?? []))].sort()
+        : await readSessionProviderBrokerCustodianAccountIdsInTx(tx, sessionIds);
+    if (custodianAccountIds.length === 0) return;
+    await publishTeamCredentialBrokerConsumersChangedInTx(tx, { custodianAccountIds });
+}

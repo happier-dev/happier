@@ -53,7 +53,8 @@ import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeat
 import type { InTxOptions, ResolvedTransactionResult, Tx } from "@/storage/inTx";
 import { AsyncLock } from "@/utils/runtime/lock";
 import {
-    publishSessionProviderBrokerConsumersChangedInTx, readSessionProviderBrokerCustodianAccountIdsInTx,
+    publishSessionProviderBrokerConsumersChangedInTx,
+    publishSessionsProviderBrokerConsumersChangedInTx, readSessionProviderBrokerCustodianAccountIdsInTx,
     readSessionProviderBrokerCustodianAccountsBySessionInTx,
 } from '@/app/providers/brokerConsumerChanges';
 import { resolveCurrentSessionRecipientAccountIdsBySessionInTx } from '@/app/session/access/sessionRecipients';
@@ -410,9 +411,11 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                 WHERE ${identifier('id')} IN (${sql.join(ids)})`);
         }
         const brokerCustodians = await readSessionProviderBrokerCustodianAccountsBySessionInTx(tx, expiredIds);
+        await publishSessionsProviderBrokerConsumersChangedInTx(tx, expiredIds, brokerCustodians);
         const recipientsBySession = await resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, {
             sessionIds: expiredIds, sessions: expiredSessions,
         });
+        let sessionsFollowingEnabled: boolean | undefined;
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
         for (const [index, candidate] of params.candidates.entries()) {
             const session = selected.get(index);
@@ -421,7 +424,6 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                 continue;
             }
 
-            await publishSessionProviderBrokerConsumersChangedInTx(tx, candidate.sessionId, brokerCustodians.get(candidate.sessionId) ?? []);
             const recipientAccountIds = recipientsBySession.get(candidate.sessionId) ?? [];
             const recipientCursors = await markSessionProjectionRecipientsChanged({
                 tx, sessionId: candidate.sessionId, publication: session, recipientAccountIds,
@@ -441,7 +443,8 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                         facts: { idleMinutes: Math.max(0, (occurredAt - stalledOccurrence.publisherFence) / 60_000) },
                     },
                 });
-                if (await isServerFeatureEnabledForHome('sessions.following', { tx })) {
+                sessionsFollowingEnabled ??= await isServerFeatureEnabledForHome('sessions.following', { tx });
+                if (sessionsFollowingEnabled) {
                     const personal = { sessionId: candidate.sessionId, event: 'source_unavailable' as const,
                         followEvent: { kind: 'stalled' as const } };
                     const recipients = await listSessionPersonalEventRecipientsInTx(tx, personal);

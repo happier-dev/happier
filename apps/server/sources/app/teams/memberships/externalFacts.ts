@@ -18,6 +18,8 @@ import {
 } from "@/storage/enums.generated";
 import {
     applyTeamGroupContributionInTx,
+    applyTeamGroupContributionsBatchInTx,
+    type TeamGroupContributionBatchItem,
     type TeamGroupContributionOutcome,
 } from "../groups/groupContributions";
 import { publishTeamChangedInTx } from "../teamChanges";
@@ -551,6 +553,245 @@ export async function applyExternalGroupContributionInTx(
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
     }
     return { status: "ok", outcome: applied.outcome };
+}
+
+export type ExternalGroupContributionBatchItem = Readonly<{
+    groupId: string;
+    accountId: string;
+    externalGroupBindingId: string;
+    desired: "present" | "absent";
+}>;
+
+/**
+ * Set-oriented batch companion to `applyExternalGroupContributionInTx`.
+ * Preloads bindings, memberships, archived retention checks, directory member
+ * evidence, and the Team horizon default in O(1) chunked queries, then applies
+ * all valid contributions through `applyTeamGroupContributionsBatchInTx`.
+ */
+export async function applyExternalGroupContributionsBatchInTx(
+    tx: Tx,
+    input: Readonly<{
+        teamId: string;
+        items: readonly ExternalGroupContributionBatchItem[];
+        historyAccess: SessionHistoryAccess;
+        sessionAccessImpacts?: TeamSessionAccessImpacts;
+        publishChange?: boolean;
+    }>,
+): Promise<ExternalGroupContributionResult[]> {
+    if (input.items.length === 0) return [];
+    if (input.items.length === 1) {
+        const only = input.items[0]!;
+        return [await applyExternalGroupContributionInTx(tx, {
+            teamId: input.teamId,
+            groupId: only.groupId,
+            accountId: only.accountId,
+            externalGroupBindingId: only.externalGroupBindingId,
+            desired: only.desired,
+            historyAccess: input.historyAccess,
+            sessionAccessImpacts: input.sessionAccessImpacts,
+            publishChange: input.publishChange,
+        })];
+    }
+
+    const uniqueGroupIds = [...new Set(input.items.map((item) => item.groupId))];
+    const uniqueAccountIds = [...new Set(input.items.map((item) => item.accountId))];
+    const groupChange = {
+        kind: "teamGroupMembership" as const,
+        teamId: input.teamId,
+        teamGroupIds: uniqueGroupIds,
+    };
+    if (!hasAdmittedTeamSessionAccessScopeInTx(tx, input.sessionAccessImpacts, {
+        teamId: input.teamId,
+        accountIds: uniqueAccountIds,
+        change: groupChange,
+    })) {
+        await acquireTeamMutationAccountAdmissionInTx(tx, {
+            teamId: input.teamId,
+            accountIds: uniqueAccountIds,
+            affectedAccountIds: uniqueAccountIds,
+            membershipChange: groupChange,
+        });
+    }
+
+    const uniqueBindingIds = [...new Set(input.items.map((item) => item.externalGroupBindingId))];
+    const bindingById = new Map<string, Readonly<{
+        id: string;
+        teamId: string;
+        teamGroupId: string;
+        directorySourceId: string | null;
+        externalGroupId: string;
+        group: Readonly<{ archivedAt: Date | null }>;
+    }>>();
+    for (const chunk of portableQueryChunks({ values: uniqueBindingIds, bindingsPerValue: 1 })) {
+        const rows = await tx.teamExternalGroupBinding.findMany({
+            where: { id: { in: [...chunk] } },
+            select: {
+                id: true,
+                teamId: true,
+                teamGroupId: true,
+                directorySourceId: true,
+                externalGroupId: true,
+                group: { select: { archivedAt: true } },
+            },
+        });
+        for (const row of rows) bindingById.set(row.id, row);
+    }
+
+    const membershipIdByAccountId = new Map<string, string>();
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.teamMembership.findMany({
+            where: { teamId: input.teamId, accountId: { in: [...chunk] } },
+            select: { id: true, accountId: true },
+        });
+        for (const row of rows) membershipIdByAccountId.set(row.accountId, row.id);
+    }
+
+    // Preload archived retained contributions for archived bindings with desired === "present".
+    const archivedCheckTuples: Array<{
+        teamGroupId: string;
+        teamMembershipId: string;
+        externalGroupBindingId: string;
+    }> = [];
+    const archivedCheckSeen = new Set<string>();
+    // Preload directory member evidence grouped by directorySourceId for directory-owned present items.
+    const dirChecksBySource = new Map<string, { externalGroupIds: Set<string>; accountIds: Set<string> }>();
+
+    for (const item of input.items) {
+        if (item.desired !== "present") continue;
+        const binding = bindingById.get(item.externalGroupBindingId);
+        if (!binding || binding.teamId !== input.teamId || binding.teamGroupId !== item.groupId) continue;
+        const membershipId = membershipIdByAccountId.get(item.accountId);
+        if (!membershipId) continue;
+        if (binding.group.archivedAt !== null) {
+            const key = `${binding.teamGroupId}\u0000${membershipId}\u0000${binding.id}`;
+            if (!archivedCheckSeen.has(key)) {
+                archivedCheckSeen.add(key);
+                archivedCheckTuples.push({
+                    teamGroupId: binding.teamGroupId,
+                    teamMembershipId: membershipId,
+                    externalGroupBindingId: binding.id,
+                });
+            }
+        }
+        if (binding.directorySourceId !== null) {
+            let bucket = dirChecksBySource.get(binding.directorySourceId);
+            if (!bucket) {
+                bucket = { externalGroupIds: new Set(), accountIds: new Set() };
+                dirChecksBySource.set(binding.directorySourceId, bucket);
+            }
+            bucket.externalGroupIds.add(binding.externalGroupId);
+            bucket.accountIds.add(item.accountId);
+        }
+    }
+
+    const retainedArchivedKeys = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: archivedCheckTuples, bindingsPerValue: 3 })) {
+        const rows = await tx.teamGroupMembershipExternalContribution.findMany({
+            where: { OR: [...chunk] },
+            select: { teamGroupId: true, teamMembershipId: true, externalGroupBindingId: true },
+        });
+        for (const row of rows) {
+            retainedArchivedKeys.add(`${row.teamGroupId}\u0000${row.teamMembershipId}\u0000${row.externalGroupBindingId}`);
+        }
+    }
+
+    const projectedMemberKeys = new Set<string>();
+    for (const [directorySourceId, bucket] of dirChecksBySource) {
+        const extGroupIds = [...bucket.externalGroupIds];
+        const accIds = [...bucket.accountIds];
+        for (const extGroupChunk of portableQueryChunks({ values: extGroupIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+            for (const accChunk of portableQueryChunks({ values: accIds, bindingsPerValue: 1, fixedBindings: extGroupChunk.length + 16 })) {
+                const rows = await tx.teamDirectoryGroupMember.findMany({
+                    where: {
+                        directorySourceId,
+                        externalGroupId: { in: [...extGroupChunk] },
+                        identity: {
+                            ...directoryGroupContributorIdentityWhere(),
+                            boundAccountId: { in: [...accChunk] },
+                        },
+                    },
+                    select: {
+                        externalGroupId: true,
+                        identity: { select: { boundAccountId: true } },
+                    },
+                });
+                for (const row of rows) {
+                    if (row.identity.boundAccountId) {
+                        projectedMemberKeys.add(`${directorySourceId}\u0000${row.externalGroupId}\u0000${row.identity.boundAccountId}`);
+                    }
+                }
+            }
+        }
+    }
+
+    const team = await tx.team.findUnique({
+        where: { id: input.teamId },
+        select: { defaultSessionHistoryAccess: true },
+    });
+
+    const results: Array<ExternalGroupContributionResult | undefined> = new Array(input.items.length);
+    const batchItems: TeamGroupContributionBatchItem[] = [];
+    const batchResultIndices: number[] = [];
+
+    for (let i = 0; i < input.items.length; i++) {
+        const item = input.items[i]!;
+        const binding = bindingById.get(item.externalGroupBindingId);
+        if (!binding || binding.teamId !== input.teamId || binding.teamGroupId !== item.groupId) {
+            results[i] = { status: "binding_not_found" };
+            continue;
+        }
+        const membershipId = membershipIdByAccountId.get(item.accountId);
+        if (!membershipId) {
+            results[i] = { status: "not_team_member" };
+            continue;
+        }
+        if (binding.group.archivedAt !== null && item.desired === "present") {
+            const key = `${binding.teamGroupId}\u0000${membershipId}\u0000${binding.id}`;
+            if (!retainedArchivedKeys.has(key)) {
+                results[i] = { status: "group_archived" };
+                continue;
+            }
+        }
+        if (binding.directorySourceId !== null && item.desired === "present") {
+            const dirKey = `${binding.directorySourceId}\u0000${binding.externalGroupId}\u0000${item.accountId}`;
+            if (!projectedMemberKeys.has(dirKey)) {
+                results[i] = { status: "binding_not_found" };
+                continue;
+            }
+        }
+        if (!team) {
+            results[i] = { status: "binding_not_found" };
+            continue;
+        }
+        batchItems.push({
+            teamGroupId: binding.teamGroupId,
+            teamMembershipId: membershipId,
+            accountId: item.accountId,
+            contribution: { kind: "external", externalGroupBindingId: binding.id },
+            desired: item.desired,
+        });
+        batchResultIndices.push(i);
+    }
+
+    let anyChanged = false;
+    if (batchItems.length > 0 && team) {
+        const appliedResults = await applyTeamGroupContributionsBatchInTx(tx, {
+            teamId: input.teamId,
+            items: batchItems,
+            historyAccess: team.defaultSessionHistoryAccess,
+            sessionAccessImpacts: input.sessionAccessImpacts,
+        });
+        for (let k = 0; k < appliedResults.length; k++) {
+            const applied = appliedResults[k]!;
+            if (applied.outcome !== "unchanged") anyChanged = true;
+            results[batchResultIndices[k]!] = { status: "ok", outcome: applied.outcome };
+        }
+    }
+
+    if (anyChanged && input.publishChange !== false) {
+        await publishTeamChangedInTx(tx, { teamId: input.teamId });
+    }
+    return results as ExternalGroupContributionResult[];
 }
 
 export type ExternalManagedGroupResult =

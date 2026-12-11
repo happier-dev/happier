@@ -5,6 +5,7 @@ import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import {
     acquireExternalSourceAccountAdmissionInTx,
     applyExternalGroupContributionInTx,
+    applyExternalGroupContributionsBatchInTx,
     applyExternalManagedGroupInTx,
     applyExternalTeamMembershipInTx,
     directoryGroupContributorIdentityWhere,
@@ -1535,45 +1536,53 @@ async function applyNativeDirectoryFactsInTx(
                 }
                 if (metadata.status === "applied") teamChanged = true;
             }
+            const pendingContributions: Array<{
+                groupId: string;
+                accountId: string;
+                externalGroupBindingId: string;
+                desired: "present" | "absent";
+            }> = [];
             for (const binding of activeBindings) {
                 for (const accountId of pendingAddsByBinding.get(binding.id) ?? []) {
-                    const contribution = await applyExternalGroupContributionInTx(tx, {
-                        teamId: current.teamId,
+                    pendingContributions.push({
                         groupId: binding.teamGroupId,
                         accountId,
                         externalGroupBindingId: binding.id,
                         desired: "present",
-                        historyAccess: current.team.defaultSessionHistoryAccess,
-                        sessionAccessImpacts,
-                        publishChange: false,
                     });
-                    if (contribution.status === "group_archived") continue;
-                    if (contribution.status === "not_team_member") continue;
-                    if (contribution.status !== "ok") {
-                        throw new DirectoryProjectionInvariantError("directory Group contribution lost its binding or Team membership");
-                    }
-                    if (contribution.outcome !== "unchanged") {
-                        teamChanged = true;
-                        changedAccountIds.add(accountId);
-                    }
                 }
                 for (const accountId of pendingRemovesByBinding.get(binding.id) ?? []) {
-                    const contribution = await applyExternalGroupContributionInTx(tx, {
-                        teamId: current.teamId,
+                    pendingContributions.push({
                         groupId: binding.teamGroupId,
                         accountId,
                         externalGroupBindingId: binding.id,
                         desired: "absent",
-                        historyAccess: current.team.defaultSessionHistoryAccess,
-                        sessionAccessImpacts,
-                        publishChange: false,
                     });
-                    if (contribution.status !== "ok") {
+                }
+            }
+            if (pendingContributions.length > 0) {
+                const appliedContributions = await applyExternalGroupContributionsBatchInTx(tx, {
+                    teamId: current.teamId,
+                    items: pendingContributions,
+                    historyAccess: current.team.defaultSessionHistoryAccess,
+                    sessionAccessImpacts,
+                    publishChange: false,
+                });
+                for (let i = 0; i < pendingContributions.length; i++) {
+                    const entry = pendingContributions[i]!;
+                    const contribution = appliedContributions[i]!;
+                    if (entry.desired === "present") {
+                        if (contribution.status === "group_archived") continue;
+                        if (contribution.status === "not_team_member") continue;
+                        if (contribution.status !== "ok") {
+                            throw new DirectoryProjectionInvariantError("directory Group contribution lost its binding or Team membership");
+                        }
+                    } else if (contribution.status !== "ok") {
                         throw new DirectoryProjectionInvariantError("existing directory Group contribution became invalid");
                     }
                     if (contribution.outcome !== "unchanged") {
                         teamChanged = true;
-                        changedAccountIds.add(accountId);
+                        changedAccountIds.add(entry.accountId);
                     }
                 }
             }
@@ -1677,55 +1686,63 @@ async function applyNativeDirectoryFactsInTx(
         }
 
         const memberSets = await loadBindingMemberSetsInTx(activeBindings);
+        const batchContributions: Array<{
+            groupId: string;
+            accountId: string;
+            externalGroupBindingId: string;
+            desired: "present" | "absent";
+        }> = [];
         for (const binding of activeBindings) {
             const { desiredAccountIds, existingAccountIds } = memberSets.get(binding.id)!;
             for (const accountId of desiredAccountIds) {
                 if (existingAccountIds.has(accountId)) continue;
-                const contribution = await applyExternalGroupContributionInTx(tx, {
-                    teamId: current.teamId,
+                batchContributions.push({
                     groupId: binding.teamGroupId,
                     accountId,
                     externalGroupBindingId: binding.id,
                     desired: "present",
-                    historyAccess: current.team.defaultSessionHistoryAccess,
-                    sessionAccessImpacts,
-                    publishChange: false,
                 });
-                // An archived native target retains no dormant new member. Its
-                // projection stays current and a later active reconciliation
-                // may materialize the relationship after explicit restore.
-                if (contribution.status === "group_archived") continue;
-                // A projected person whose Team lifetime nobody has created —
-                // or whose owning source has just offboarded them — contributes
-                // nothing. Group rosters hang on the membership; they never
-                // invent one.
-                if (contribution.status === "not_team_member") continue;
-                if (contribution.status !== "ok") {
-                    throw new DirectoryProjectionInvariantError("directory Group contribution lost its binding or Team membership");
-                }
-                if (contribution.outcome !== "unchanged") {
-                    teamChanged = true;
-                    changedAccountIds.add(accountId);
-                }
             }
             for (const accountId of existingAccountIds) {
                 if (desiredAccountIds.has(accountId)) continue;
-                const contribution = await applyExternalGroupContributionInTx(tx, {
-                    teamId: current.teamId,
+                batchContributions.push({
                     groupId: binding.teamGroupId,
                     accountId,
                     externalGroupBindingId: binding.id,
                     desired: "absent",
-                    historyAccess: current.team.defaultSessionHistoryAccess,
-                    sessionAccessImpacts,
-                    publishChange: false,
                 });
-                if (contribution.status !== "ok") {
+            }
+        }
+        if (batchContributions.length > 0) {
+            const appliedContributions = await applyExternalGroupContributionsBatchInTx(tx, {
+                teamId: current.teamId,
+                items: batchContributions,
+                historyAccess: current.team.defaultSessionHistoryAccess,
+                sessionAccessImpacts,
+                publishChange: false,
+            });
+            for (let i = 0; i < batchContributions.length; i++) {
+                const entry = batchContributions[i]!;
+                const contribution = appliedContributions[i]!;
+                if (entry.desired === "present") {
+                    // An archived native target retains no dormant new member. Its
+                    // projection stays current and a later active reconciliation
+                    // may materialize the relationship after explicit restore.
+                    if (contribution.status === "group_archived") continue;
+                    // A projected person whose Team lifetime nobody has created —
+                    // or whose owning source has just offboarded them — contributes
+                    // nothing. Group rosters hang on the membership; they never
+                    // invent one.
+                    if (contribution.status === "not_team_member") continue;
+                    if (contribution.status !== "ok") {
+                        throw new DirectoryProjectionInvariantError("directory Group contribution lost its binding or Team membership");
+                    }
+                } else if (contribution.status !== "ok") {
                     throw new DirectoryProjectionInvariantError("existing directory Group contribution became invalid");
                 }
                 if (contribution.outcome !== "unchanged") {
                     teamChanged = true;
-                    changedAccountIds.add(accountId);
+                    changedAccountIds.add(entry.accountId);
                 }
             }
         }

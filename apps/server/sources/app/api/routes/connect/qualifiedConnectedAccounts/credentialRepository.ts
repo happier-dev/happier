@@ -2930,6 +2930,197 @@ export type QualifiedConnectedServiceCredentialAccountEncryptionPostState =
  * transition replay. It opens server-sealed storage and preserves typed
  * unavailable states rather than normalizing malformed content.
  */
+function decodeQualifiedCredentialPostStateFromRow(params: Readonly<{
+    accountId: string;
+    accountMode: "plain" | "e2ee";
+    ref: QualifiedConnectedAccountRef;
+    row: NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>> | undefined;
+}>): QualifiedConnectedServiceCredentialAccountEncryptionPostState {
+    const { accountId, accountMode, ref, row } = params;
+    if (!row) return { status: "not_found" };
+    if (row.authenticationModeId === null) {
+        throw new Error(
+            "Qualified Connected Account is missing its establishing authentication mode",
+        );
+    }
+    if ((row.configurationRevision === null)
+        !== (row.configurationContent === null)) {
+        throw new Error(
+            "Qualified Connected Account configuration sidecar is incomplete",
+        );
+    }
+    const projection =
+        resolveQualifiedConnectedAccountStoredMetadata({
+            rowId: row.id,
+            metadata: row.metadata,
+        });
+    const isV4 = projection.format === "v4";
+    const content = decodeQualifiedConnectedServiceCredentialRowContent({
+        accountId,
+        ref,
+        row,
+        isV4,
+    });
+    if (!content) return { status: "unsupported_format" };
+    if (!isEnvelopeModeCompatible(accountMode, content)) {
+        return { status: "storage_mode_mismatch" };
+    }
+    const snapshot = {
+        authenticationModeId: row.authenticationModeId,
+        configurationRevision: row.configurationRevision,
+        content,
+        expiresAt: row.expiresAt?.getTime() ?? null,
+        metadata: projection.presentation,
+        ...(projection.createdSavedSecretResourceIds ? {
+            createdSavedSecretResourceIds: [...projection.createdSavedSecretResourceIds],
+        } : {}),
+        ...(projection.contributionContractVersion !== null ? {
+            exportProjection: {
+                directExportContract: projection.directExportContract,
+                ...(projection.directExportFailure ? { directExportFailure: projection.directExportFailure } : {}),
+                contributionContractVersion: projection.contributionContractVersion,
+            },
+        } : {}),
+        ...(projection.health ? { health: projection.health } : {}),
+    };
+    const revision =
+        projectQualifiedConnectedAccountCredentialRevisionSemantics(
+            projection,
+        );
+    const credential: QualifiedConnectedServiceCredentialLegacySnapshot =
+        revision.revisionSemantics === "revisioned"
+            ? {
+                ...snapshot,
+                revisionSemantics: "revisioned" as const,
+                credentialRevision: revision.credentialRevision,
+            }
+            : {
+                ...snapshot,
+                revisionSemantics: "legacy_unfenced" as const,
+                credentialRevision: null,
+            };
+    if (credential.configurationRevision === null) {
+        return {
+            status: "resolved",
+            credential,
+            configurationContent: null,
+        };
+    }
+    if (row.configurationContent === null) {
+        return { status: "not_found" };
+    }
+    try {
+        const configurationContent =
+            decodeEnvelopeFromStorage({
+                accountId,
+                ref,
+                kind: "configuration",
+                bytes: row.configurationContent,
+            });
+        if (configurationContent.t !== credential.content.t) {
+            return { status: "storage_mode_mismatch" };
+        }
+        return {
+            status: "resolved",
+            credential,
+            configurationContent,
+        };
+    } catch {
+        return { status: "unsupported_format" };
+    }
+}
+
+export async function readQualifiedConnectedServiceCredentialsAccountEncryptionPostStateBatchInTx(
+    tx: Tx,
+    params: Readonly<{
+        accountId: string;
+        refs: readonly QualifiedConnectedAccountRef[];
+    }>,
+): Promise<ReadonlyMap<string, QualifiedConnectedServiceCredentialAccountEncryptionPostState>> {
+    const results = new Map<string, QualifiedConnectedServiceCredentialAccountEncryptionPostState>();
+    if (params.refs.length === 0) return results;
+
+    const parsedEntries = params.refs.map((rawRef) => {
+        const ref = QualifiedConnectedAccountRefSchema.parse(rawRef);
+        const qualifiedIdentityDigest = createQualifiedConnectedAccountIdentityDigest(ref);
+        const qualifiedServiceDigest = createQualifiedConnectedAccountServiceDigest(ref.service);
+        return { ref, qualifiedIdentityDigest, qualifiedServiceDigest };
+    });
+
+    const accountModeResult =
+        await readEffectiveAccountEncryptionMode(tx, params.accountId);
+    if (accountModeResult.status !== "resolved") {
+        for (const entry of parsedEntries) {
+            results.set(entry.qualifiedIdentityDigest, accountModeResult);
+        }
+        return results;
+    }
+
+    const uniqueByDigest = new Map<string, (typeof parsedEntries)[number]>();
+    for (const entry of parsedEntries) {
+        if (!uniqueByDigest.has(entry.qualifiedIdentityDigest)) {
+            uniqueByDigest.set(entry.qualifiedIdentityDigest, entry);
+        }
+    }
+
+    const rowByDigest = new Map<string, NonNullable<Awaited<ReturnType<typeof readCurrentByQualifiedRef>>>>();
+    const digests = [...uniqueByDigest.keys()];
+    for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 1 })) {
+        const rows = await tx.serviceAccountToken.findMany({
+            where: {
+                accountId: params.accountId,
+                qualifiedIdentityDigest: { in: [...chunk] },
+            },
+        });
+        for (const row of rows) {
+            if (row.qualifiedIdentityDigest !== null) {
+                rowByDigest.set(row.qualifiedIdentityDigest, row);
+            }
+        }
+    }
+
+    for (const [digest, entry] of uniqueByDigest) {
+        const current = rowByDigest.get(digest);
+        if (!current) {
+            const candidates = await tx.serviceAccountToken.findMany({
+                where: {
+                    accountId: params.accountId,
+                    servicePluginId: entry.ref.service.pluginId,
+                    serviceLocalId: entry.ref.service.localId,
+                    connectedAccountId: entry.ref.accountId,
+                },
+                select: { id: true },
+                take: 2,
+            });
+            if (candidates.length > 1) {
+                throw new Error("Ambiguous qualified Connected Account identity");
+            }
+            if (candidates[0]) {
+                throw new Error("Qualified Connected Account digest mismatch");
+            }
+        } else if (
+            current.qualifiedServiceDigest !== entry.qualifiedServiceDigest
+            || current.qualifiedIdentityDigest !== entry.qualifiedIdentityDigest
+            || current.servicePluginId !== entry.ref.service.pluginId
+            || current.serviceLocalId !== entry.ref.service.localId
+            || current.connectedAccountId !== entry.ref.accountId
+        ) {
+            throw new Error("Qualified Connected Account digest mismatch");
+        }
+        results.set(
+            digest,
+            decodeQualifiedCredentialPostStateFromRow({
+                accountId: params.accountId,
+                accountMode: accountModeResult.accountMode,
+                ref: entry.ref,
+                row: current,
+            }),
+        );
+    }
+
+    return results;
+}
+
 export async function readQualifiedConnectedServiceCredentialAccountEncryptionPostStateInTx(
     tx: Tx,
     params: Readonly<{
@@ -2940,56 +3131,12 @@ export async function readQualifiedConnectedServiceCredentialAccountEncryptionPo
     QualifiedConnectedServiceCredentialAccountEncryptionPostState
 > {
     const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const credential =
-        await readQualifiedConnectedServiceCredentialInTx(tx, {
-            accountId: params.accountId,
-            ref,
-        });
-    if (credential.status !== "resolved") {
-        return credential;
-    }
-    if (
-        credential.credential.configurationRevision === null
-    ) {
-        return {
-            ...credential,
-            configurationContent: null,
-        };
-    }
-    const row = await readCurrentByQualifiedRef(
-        tx,
-        params.accountId,
-        ref,
-    );
-    if (
-        !row
-        || row.configurationRevision
-            !== credential.credential.configurationRevision
-        || row.configurationContent === null
-    ) {
-        return { status: "not_found" };
-    }
-    try {
-        const configurationContent =
-            decodeEnvelopeFromStorage({
-                accountId: params.accountId,
-                ref,
-                kind: "configuration",
-                bytes: row.configurationContent,
-            });
-        if (
-            configurationContent.t
-            !== credential.credential.content.t
-        ) {
-            return { status: "storage_mode_mismatch" };
-        }
-        return {
-            ...credential,
-            configurationContent,
-        };
-    } catch {
-        return { status: "unsupported_format" };
-    }
+    const digest = createQualifiedConnectedAccountIdentityDigest(ref);
+    const batch = await readQualifiedConnectedServiceCredentialsAccountEncryptionPostStateBatchInTx(tx, {
+        accountId: params.accountId,
+        refs: [ref],
+    });
+    return batch.get(digest) ?? { status: "not_found" };
 }
 
 export async function readQualifiedConnectedServiceCredentialForLegacyProjection(

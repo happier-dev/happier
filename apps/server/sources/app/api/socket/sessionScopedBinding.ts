@@ -10,6 +10,7 @@ import { readSessionMachineBindingAdmissionInTx, readSessionMachineBindingStateI
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { buildMachineAdmissionFactsSelect, projectActiveMachineAdmissionFromFacts } from '@/app/machines/machineAccess';
+import { MACHINE_RESOURCE_FACTS_SELECT } from '@/app/machines/machineAccessFactsSelect';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { warn } from "@/utils/logging/log";
@@ -468,48 +469,142 @@ export async function reconfirmSessionScopedMachineAccess(sockets: Iterable<Pick
         else candidatesByAccount.set(accountId, [entry]);
     }
 
-    for (const [accountId, entries] of candidatesByAccount) {
-        const machineIds = [...new Set(entries.map(entry => entry.binding.machineId))];
-        const sessionIds = [...new Set(entries.map(entry => entry.binding.sessionId))];
-        const factsByPair = new Map<string, NonNullable<CurrentSessionScopedMachineAccessFacts>>();
-        let batchLoaded = true;
-        try {
-            for (const machineChunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 16 })) {
-                for (const sessionChunk of portableQueryChunks({
-                    values: sessionIds,
-                    bindingsPerValue: 1,
-                    fixedBindings: machineChunk.length + 16,
-                })) {
-                    const rows = await db.accessKey.findMany({
-                        where: {
-                            accountId,
-                            machineId: { in: [...machineChunk] },
-                            sessionId: { in: [...sessionChunk] },
-                        },
-                        select: {
-                            machineId: true,
-                            sessionId: true,
-                            machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(accountId)) },
-                            session: { select: { accountId: true, originKind: true, originRunId: true } },
-                        },
+    const tupleKey = (accountId: string, machineId: string, sessionId: string) =>
+        `${accountId}\u0000${machineId}\u0000${sessionId}`;
+    const factsByTuple = new Map<string, NonNullable<CurrentSessionScopedMachineAccessFacts>>();
+    let crossAccountLoaded = false;
+    const failedAccounts = new Set<string>();
+
+    if (candidatesByAccount.size > 1) {
+        const uniqueTuples = new Map<string, Readonly<{ accountId: string; machineId: string; sessionId: string }>>();
+        for (const [accountId, entries] of candidatesByAccount) {
+            for (const entry of entries) {
+                const key = tupleKey(accountId, entry.binding.machineId, entry.binding.sessionId);
+                if (!uniqueTuples.has(key)) {
+                    uniqueTuples.set(key, {
+                        accountId,
+                        machineId: entry.binding.machineId,
+                        sessionId: entry.binding.sessionId,
                     });
-                    for (const row of rows) {
-                        factsByPair.set(`${row.machineId}\u0000${row.sessionId}`, {
+                }
+            }
+        }
+        const foreignByAccount = new Map<string, Array<Readonly<{ machineId: string; sessionId: string }>>>();
+        try {
+            for (const tupleChunk of portableQueryChunks({
+                values: [...uniqueTuples.values()],
+                bindingsPerValue: 3,
+                fixedBindings: 16,
+            })) {
+                const rows = await db.accessKey.findMany({
+                    where: {
+                        OR: tupleChunk.map(({ accountId, machineId, sessionId }) => ({
+                            accountId,
+                            machineId,
+                            sessionId,
+                        })),
+                    },
+                    select: {
+                        accountId: true,
+                        machineId: true,
+                        sessionId: true,
+                        machine: { select: withMachineContentSelect(MACHINE_RESOURCE_FACTS_SELECT) },
+                        session: { select: { accountId: true, originKind: true, originRunId: true } },
+                    },
+                });
+                for (const row of rows) {
+                    if (row.machine.accountId === row.accountId) {
+                        // Own-machine grants are always empty (`machine: { accountId: { not: actorAccountId } }`).
+                        factsByTuple.set(tupleKey(row.accountId, row.machineId, row.sessionId), {
                             session: row.session,
-                            machine: decodeMachineStoredContent(row.machine),
+                            machine: { ...decodeMachineStoredContent(row.machine), grants: [] },
                         });
+                    } else {
+                        let list = foreignByAccount.get(row.accountId);
+                        if (!list) {
+                            list = [];
+                            foreignByAccount.set(row.accountId, list);
+                        }
+                        list.push({ machineId: row.machineId, sessionId: row.sessionId });
                     }
                 }
             }
+            for (const [accountId, pairs] of foreignByAccount) {
+                try {
+                    for (const pairChunk of portableQueryChunks({ values: pairs, bindingsPerValue: 2, fixedBindings: 16 })) {
+                        const rows = await db.accessKey.findMany({
+                            where: {
+                                accountId,
+                                OR: pairChunk.map(({ machineId, sessionId }) => ({ machineId, sessionId })),
+                            },
+                            select: {
+                                machineId: true,
+                                sessionId: true,
+                                machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(accountId)) },
+                                session: { select: { accountId: true, originKind: true, originRunId: true } },
+                            },
+                        });
+                        for (const row of rows) {
+                            factsByTuple.set(tupleKey(accountId, row.machineId, row.sessionId), {
+                                session: row.session,
+                                machine: decodeMachineStoredContent(row.machine),
+                            });
+                        }
+                    }
+                } catch {
+                    failedAccounts.add(accountId);
+                }
+            }
+            crossAccountLoaded = true;
         } catch {
-            batchLoaded = false;
+            crossAccountLoaded = false;
+        }
+    }
+
+    for (const [accountId, entries] of candidatesByAccount) {
+        let batchLoaded = crossAccountLoaded && !failedAccounts.has(accountId);
+        if (!batchLoaded) {
+            const machineIds = [...new Set(entries.map(entry => entry.binding.machineId))];
+            const sessionIds = [...new Set(entries.map(entry => entry.binding.sessionId))];
+            batchLoaded = true;
+            try {
+                for (const machineChunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 16 })) {
+                    for (const sessionChunk of portableQueryChunks({
+                        values: sessionIds,
+                        bindingsPerValue: 1,
+                        fixedBindings: machineChunk.length + 16,
+                    })) {
+                        const rows = await db.accessKey.findMany({
+                            where: {
+                                accountId,
+                                machineId: { in: [...machineChunk] },
+                                sessionId: { in: [...sessionChunk] },
+                            },
+                            select: {
+                                machineId: true,
+                                sessionId: true,
+                                machine: { select: withMachineContentSelect(buildMachineAdmissionFactsSelect(accountId)) },
+                                session: { select: { accountId: true, originKind: true, originRunId: true } },
+                            },
+                        });
+                        for (const row of rows) {
+                            factsByTuple.set(tupleKey(accountId, row.machineId, row.sessionId), {
+                                session: row.session,
+                                machine: decodeMachineStoredContent(row.machine),
+                            });
+                        }
+                    }
+                }
+            } catch {
+                batchLoaded = false;
+            }
         }
 
         for (const { socket, binding } of entries) {
             if (withdrawnSessionScopedMachineAccess.has(socket)) continue;
             try {
                 if (batchLoaded) {
-                    const currentFacts = factsByPair.get(`${binding.machineId}\u0000${binding.sessionId}`) ?? null;
+                    const currentFacts = factsByTuple.get(tupleKey(accountId, binding.machineId, binding.sessionId)) ?? null;
                     if (!await hasCurrentSessionScopedMachineAccessInTx({
                         tx: db,
                         accountId,

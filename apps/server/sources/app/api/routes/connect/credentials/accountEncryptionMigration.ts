@@ -25,9 +25,10 @@ import {
     isQualifiedConnectedAccountConfigurationRevision,
     migrateQualifiedConnectedAccountConfigurationInTx,
     migrateQualifiedConnectedServiceCredentialInTx,
-    readQualifiedConnectedServiceCredentialAccountEncryptionPostStateInTx,
+    readQualifiedConnectedServiceCredentialsAccountEncryptionPostStateBatchInTx,
 } from "../qualifiedConnectedAccounts/credentialRepository";
 import {
+    createQualifiedConnectedAccountIdentityDigest,
     resolveLegacyServiceAccountTokenIdentityFields,
 } from "../qualifiedConnectedAccounts/identity";
 import {
@@ -280,32 +281,42 @@ export async function matchConnectedServicesAccountEncryptionMigrationPostStateI
             items: directive.credentials,
         });
         if (!preparedLegacy) return { status: "mismatch" };
-        for (const prepared of preparedLegacy) {
-            const identity =
-                resolveLegacyServiceAccountTokenIdentityFields({
-                    serviceId: prepared.item.serviceId,
-                    profileId: prepared.item.profileId,
-                    credentialKind:
-                        prepared.item.metadata?.kind
-                        ?? "oauth",
-                });
-            const snapshot =
-                await readQualifiedConnectedServiceCredentialAccountEncryptionPostStateInTx(
-                    params.tx,
-                    {
-                        accountId: params.accountId,
-                        ref: {
-                            service: {
-                                pluginId:
-                                    identity.servicePluginId,
-                                localId:
-                                    identity.serviceLocalId,
-                            },
-                            accountId:
-                                identity.connectedAccountId,
-                        },
-                    },
-                );
+
+        const legacyEntries = preparedLegacy.map((prepared) => {
+            const identity = resolveLegacyServiceAccountTokenIdentityFields({
+                serviceId: prepared.item.serviceId,
+                profileId: prepared.item.profileId,
+                credentialKind: prepared.item.metadata?.kind ?? "oauth",
+            });
+            const ref = {
+                service: {
+                    pluginId: identity.servicePluginId,
+                    localId: identity.serviceLocalId,
+                },
+                accountId: identity.connectedAccountId,
+            };
+            return {
+                prepared,
+                identity,
+                ref,
+                digest: createQualifiedConnectedAccountIdentityDigest(ref),
+            };
+        });
+
+        const allRefs = [
+            ...legacyEntries.map((entry) => entry.ref),
+            ...directive.qualifiedCredentials.map((item) => item.ref),
+        ];
+        const postStateByDigest = await readQualifiedConnectedServiceCredentialsAccountEncryptionPostStateBatchInTx(
+            params.tx,
+            {
+                accountId: params.accountId,
+                refs: allRefs,
+            },
+        );
+
+        for (const { prepared, identity, digest } of legacyEntries) {
+            const snapshot = postStateByDigest.get(digest) ?? { status: "not_found" as const };
             const expectedContent =
                 prepared.item.kind === "plain"
                 && prepared.item.record
@@ -361,14 +372,9 @@ export async function matchConnectedServicesAccountEncryptionMigrationPostStateI
         }
 
         for (const item of directive.qualifiedCredentials) {
-            const snapshot =
-                await readQualifiedConnectedServiceCredentialAccountEncryptionPostStateInTx(
-                    params.tx,
-                    {
-                        accountId: params.accountId,
-                        ref: item.ref,
-                    },
-                );
+            const snapshot = postStateByDigest.get(
+                createQualifiedConnectedAccountIdentityDigest(item.ref),
+            ) ?? { status: "not_found" as const };
             if (
                 snapshot.status !== "resolved"
                 || !isConnectedServiceCredentialRevision(

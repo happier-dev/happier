@@ -41,7 +41,14 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
         serverMonitors: { configured: 0, overLimit: 0 },
     };
     const { sql, identifier: id } = storageSql();
-    const seenAccounts = new Set<string>();
+    type ChangedPlanEntry = {
+        planId: string;
+        changedLimits: string[];
+        alwaysOnCapacityChanged: boolean;
+        affectedTeams: number;
+        affectedAccounts: number;
+    };
+    const changedPlans: ChangedPlanEntry[] = [];
     for (const planId of table.planOrder) {
         const currentPlan = table.plans.get(planId)!;
         const proposedPlan = candidateTable.plans.get(planId)!;
@@ -73,13 +80,27 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 }
             }
         }
-        let count = 0;
+        changedPlans.push({
+            planId,
+            changedLimits,
+            alwaysOnCapacityChanged,
+            affectedTeams,
+            affectedAccounts: 0,
+        });
+    }
+
+    if (changedPlans.length > 0) {
+        const changedPlanById = new Map(changedPlans.map(entry => [entry.planId, entry]));
+        const tierWhereArms = changedPlans.flatMap(({ planId }) => [
+            accountTierWhere(planId, table, input.now),
+            ...(graceChanged ? [accountTierWhere(planId, candidateTable, input.now)] : []),
+        ]);
+        const seenAccounts = new Set<string>();
         let cursor: string | undefined;
         for (;;) {
             const accounts = await tx.account.findMany({ where: {
                 AND: [
-                    { OR: [accountTierWhere(planId, table, input.now),
-                        ...(graceChanged ? [accountTierWhere(planId, candidateTable, input.now)] : [])] },
+                    { OR: tierWhereArms },
                     ...(cursor ? [{ id: { gt: cursor } }] : []),
                 ],
             }, select: { id: true }, orderBy: { id: 'asc' }, take: 200 });
@@ -95,15 +116,18 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                         ${sourceTable.config?.teams ? sql.sql`candidate.${id('planEndsAt')}` : sql.sql`NULL`} AS ${id('teamPlanEndsAt')}
                     FROM ${id('Account')} account ${winningTeamJoinSql(sourceTable, input.now)}
                     WHERE account.${id('id')} IN (${sql.join(accountIds)})`);
-            const [rows, proposedRows, addOns, machines, monitors] = await Promise.all([
-                readRows(table),
-                graceChanged ? readRows(candidateTable) : Promise.resolve(null),
-                alwaysOnCapacityChanged
-                    ? readAccountPlanAddOnsBatchInTx(tx, accountIds, table.config.alwaysOn) : null,
-                alwaysOnCapacityChanged ? countAccountsManagedServersInTx(tx, accountIds) : null,
-                alwaysOnCapacityChanged ? countAccountsServerMonitorsInTx(tx, accountIds) : null,
-            ]);
+            // Queries inside one Prisma tx share one connection; run sequentially (never Promise.all in tx).
+            const rows = await readRows(table);
+            const proposedRows = graceChanged ? await readRows(candidateTable) : null;
             const proposedById = new Map((proposedRows ?? rows).map(row => [row.accountId, row]));
+
+            type AlwaysOnImpactCandidate = Readonly<{
+                accountId: string;
+                current: ReturnType<typeof resolveAccountPlan>;
+                proposed: ReturnType<typeof resolveAccountPlan>;
+            }>;
+            const alwaysOnCandidates: AlwaysOnImpactCandidate[] = [];
+
             for (const row of rows) {
                 const proposedRow = proposedById.get(row.accountId);
                 if (!proposedRow) continue;
@@ -121,27 +145,52 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
                 };
                 const current = resolve(row, table);
                 const proposed = resolve(proposedRow, candidateTable);
-                if (current.plan?.id !== planId && proposed.plan?.id !== planId) continue;
                 if (isDeepStrictEqual(current.limits, proposed.limits)
                     && isDeepStrictEqual(current.graceEndsAt, proposed.graceEndsAt)) continue;
-                count++;
-                const currentStatus = resolveAlwaysOnPlan(table, current.plan, current.graceEndsAt);
-                const nextStatus = resolveAlwaysOnPlan(candidateTable, proposed.plan, proposed.graceEndsAt);
-                const purchased = addOns?.get(row.accountId);
-                const managedCount = machines?.get(row.accountId) ?? 0;
-                const monitorCount = monitors?.get(row.accountId) ?? 0;
-                const managedUnits = purchased?.managedServers?.units ?? 0;
-                const monitorUnits = purchased?.serverMonitors?.units ?? 0;
-                const oldManaged = (current.limits.includedManagedServers ?? 0)
-                    + (currentStatus.status === 'active' ? managedUnits : 0);
-                const newManaged = (proposed.limits.includedManagedServers ?? 0)
-                    + (nextStatus.status === 'active' ? managedUnits : 0);
-                const oldMonitors = (current.limits.includedServerMonitors ?? 0)
-                    + (currentStatus.status === 'active' ? monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE : 0);
-                const newMonitors = (proposed.limits.includedServerMonitors ?? 0)
-                    + (nextStatus.status === 'active' ? monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE : 0);
+
+                const matchingPlans: ChangedPlanEntry[] = [];
+                const currentEntry = current.plan ? changedPlanById.get(current.plan.id) : undefined;
+                const proposedEntry = proposed.plan ? changedPlanById.get(proposed.plan.id) : undefined;
+                if (currentEntry) matchingPlans.push(currentEntry);
+                if (proposedEntry && proposedEntry !== currentEntry) matchingPlans.push(proposedEntry);
+                if (matchingPlans.length === 0) continue;
+
+                for (const entry of matchingPlans) {
+                    entry.affectedAccounts++;
+                }
                 if (!seenAccounts.has(row.accountId)) {
                     seenAccounts.add(row.accountId);
+                    // Preserve exact first-matching-plan semantics for Always-On enrollment accounting.
+                    const firstMatchingPlan = changedPlans.find(
+                        entry => entry.planId === current.plan?.id || entry.planId === proposed.plan?.id,
+                    );
+                    if (firstMatchingPlan?.alwaysOnCapacityChanged) {
+                        alwaysOnCandidates.push({ accountId: row.accountId, current, proposed });
+                    }
+                }
+            }
+
+            if (alwaysOnCandidates.length > 0) {
+                const alwaysOnAccountIds = alwaysOnCandidates.map(entry => entry.accountId);
+                const addOns = await readAccountPlanAddOnsBatchInTx(tx, alwaysOnAccountIds, table.config.alwaysOn);
+                const machines = await countAccountsManagedServersInTx(tx, alwaysOnAccountIds);
+                const monitors = await countAccountsServerMonitorsInTx(tx, alwaysOnAccountIds);
+                for (const { accountId, current, proposed } of alwaysOnCandidates) {
+                    const currentStatus = resolveAlwaysOnPlan(table, current.plan, current.graceEndsAt);
+                    const nextStatus = resolveAlwaysOnPlan(candidateTable, proposed.plan, proposed.graceEndsAt);
+                    const purchased = addOns.get(accountId);
+                    const managedCount = machines.get(accountId) ?? 0;
+                    const monitorCount = monitors.get(accountId) ?? 0;
+                    const managedUnits = purchased?.managedServers?.units ?? 0;
+                    const monitorUnits = purchased?.serverMonitors?.units ?? 0;
+                    const oldManaged = (current.limits.includedManagedServers ?? 0)
+                        + (currentStatus.status === 'active' ? managedUnits : 0);
+                    const newManaged = (proposed.limits.includedManagedServers ?? 0)
+                        + (nextStatus.status === 'active' ? managedUnits : 0);
+                    const oldMonitors = (current.limits.includedServerMonitors ?? 0)
+                        + (currentStatus.status === 'active' ? monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE : 0);
+                    const newMonitors = (proposed.limits.includedServerMonitors ?? 0)
+                        + (nextStatus.status === 'active' ? monitorUnits * SERVER_MONITOR_ADD_ON_PACK_SIZE : 0);
                     alwaysOn.managedServers.enrolled += managedCount;
                     alwaysOn.serverMonitors.configured += monitorCount;
                     alwaysOn.managedServers.overLimit += Math.max(0,
@@ -152,7 +201,14 @@ export async function previewPlanConfigImpactInTx(tx: Tx, input: Readonly<{
             }
         }
         affectedAccounts = seenAccounts.size;
-        plans.push({ planId, changedLimits, affectedAccounts: count, affectedTeams });
+        for (const entry of changedPlans) {
+            plans.push({
+                planId: entry.planId,
+                changedLimits: entry.changedLimits,
+                affectedAccounts: entry.affectedAccounts,
+                affectedTeams: entry.affectedTeams,
+            });
+        }
     }
     return { status: 'ok', affectedAccounts, graceChanged, plans, alwaysOn };
 }
