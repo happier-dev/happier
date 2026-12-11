@@ -951,6 +951,7 @@ describe('Session Board Action contracts', () => {
     for (const [status, body, errorCode] of [
       [401, { message: 'private authentication diagnostics' }, 'not_authenticated'],
       [403, { message: 'private authorization diagnostics' }, 'forbidden'],
+      [403, { error: 'session_forbidden' }, 'session_forbidden'],
       [404, { error: 'Not found', code: 'plugin_session_not_found' }, 'not_found'],
       [503, { error: 'Unavailable', code: 'plugin_session_records_unavailable' }, 'protocol_unavailable'],
       [400, { error: 'Invalid request', code: 'plugin_session_record_invalid_request' }, 'malformed'],

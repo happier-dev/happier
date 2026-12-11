@@ -809,7 +809,11 @@ export function classifySessionBoardMutationTransportResultV1(input: Readonly<{
   if (input.status === 404 && SessionBoardFeatureGateErrorV1Schema.safeParse(input.body).success) {
     return { kind: 'failure', result: projectSessionBoardFeatureGateFailureV1(input.actionId) };
   }
-  const fallback = input.status === 401 ? 'not_authenticated'
+  const bodyError = input.body && typeof input.body === 'object' && 'error' in input.body
+    ? BoardDefiniteFailureCodeV1Schema.safeParse(input.body.error)
+    : undefined;
+  const fallback = bodyError?.success ? bodyError.data
+    : input.status === 401 ? 'not_authenticated'
     : input.status === 403 ? 'forbidden'
     : input.status >= 500 && input.status < 600 ? 'server_error'
     : 'invalid_response';
