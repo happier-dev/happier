@@ -309,6 +309,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
             const turns = turnsCache?.turns ?? [];
             const next = buildTranscriptTurnUnits({
                 previousItems: previousItems.current,
+                captureGroupBodies: true,
                 items: turns.map((turn) => ({ kind: 'turn', id: turn.id, turn })),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
@@ -319,6 +320,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
         }
         const next = groupAdjacentThinkingRows({
             previousItems: previousItems.current,
+            captureGroupBodies: true,
             items: linearCache?.items ?? buildChatListItems({
                 messageIdsOldestFirst,
                 messagesById,
@@ -1123,7 +1125,8 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
     const transcriptListExtraData = React.useMemo(() => ({
         selectionVersion: transcriptMessageSelection.selectionVersion,
         thinkingExpandedByMessageId,
-    }), [thinkingExpandedByMessageId, transcriptMessageSelection.selectionVersion]);
+        activeThinkingMessageId,
+    }), [activeThinkingMessageId, thinkingExpandedByMessageId, transcriptMessageSelection.selectionVersion]);
 
     const edgeSlots = resolveTranscriptListShellEdgeSlots<React.ReactNode>({
         frame: shellFrame,

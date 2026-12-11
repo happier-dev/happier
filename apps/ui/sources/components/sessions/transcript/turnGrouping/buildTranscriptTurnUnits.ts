@@ -208,6 +208,7 @@ export function buildTranscriptTurnUnits(params: Readonly<{
     collapsedPreviewCount: number; // already-resolved K; <= 0 means no preview tail
     rollbackRanges?: readonly SessionRollbackRangeV1[];
     groupThinking?: boolean;
+    captureGroupBodies?: boolean;
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
 }>): TranscriptTurnUnitListItem[] {
     const collapsedPreviewCount = normalizeCollapsedPreviewCount(params.collapsedPreviewCount);
@@ -269,6 +270,7 @@ export function buildTranscriptTurnUnits(params: Readonly<{
     return params.groupThinking === false ? output : groupAdjacentThinkingRows({
         items: output,
         previousItems: params.previousItems,
+        captureGroupBodies: params.captureGroupBodies,
         getMessageById: params.getMessageById,
         rollbackRanges: params.rollbackRanges,
         rollbackActionsByMessageId: params.rollbackActionsByMessageId,

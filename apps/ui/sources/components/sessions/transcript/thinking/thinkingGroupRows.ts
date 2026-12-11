@@ -16,6 +16,7 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
     items: readonly T[];
     previousItems?: readonly { kind: string }[];
     getMessageById: (messageId: string) => Message | null;
+    captureGroupBodies?: boolean;
     rollbackRanges?: readonly SessionRollbackRangeV1[];
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
 }>): T[] {
@@ -38,6 +39,9 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
         }
 
         const historical = isMessageRolledBack({ message: firstMessage, rollbackRanges });
+        const messageBodies = params.captureGroupBodies && firstMessage?.kind === 'agent-text'
+            ? [firstMessage.text]
+            : undefined;
         let end = index + 1;
         while (end < params.items.length) {
             const next = asMessageRow(params.items[end]!);
@@ -46,6 +50,7 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
             const nextMessage = params.getMessageById(next.messageId);
             if (!isThinkingTranscriptMessage(nextMessage ?? undefined) ||
                 historical !== isMessageRolledBack({ message: nextMessage, rollbackRanges })) break;
+            if (nextMessage?.kind === 'agent-text') messageBodies?.push(nextMessage.text);
             end += 1;
         }
         const count = end - index;
@@ -59,14 +64,16 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
         if (previous && previousIds?.length === count
             && previous.createdAt === lead.createdAt && previous.seq === lead.seq
             && previous.originSessionId === lead.originSessionId && previous.isReadOnlyContext === lead.isReadOnlyContext
-            && previousIds.every((id, offset) => id === asMessageRow(params.items[index + offset]!)?.messageId)) {
+            && previousIds.every((id, offset) => id === asMessageRow(params.items[index + offset]!)?.messageId)
+            && (messageBodies?.length === previous.thinkingGroupMessageBodies?.length
+                && (!messageBodies || messageBodies.every((body, offset) => body === previous.thinkingGroupMessageBodies?.[offset])))) {
             output.push(previous);
         } else {
             const messageIds = [lead.messageId];
             for (let offset = index + 1; offset < end; offset += 1) {
                 messageIds.push(asMessageRow(params.items[offset]!)!.messageId);
             }
-            output.push({ ...lead, thinkingGroupMessageIds: messageIds });
+            output.push({ ...lead, thinkingGroupMessageIds: messageIds, thinkingGroupMessageBodies: messageBodies });
         }
         index = end - 1;
     }

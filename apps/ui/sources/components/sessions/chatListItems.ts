@@ -17,6 +17,8 @@ export type ChatListItem =
         id: string;
         messageId: string;
         thinkingGroupMessageIds?: string[];
+        /** Sidechain rows read their content from one list snapshot instead of the session message store. */
+        thinkingGroupMessageBodies?: readonly string[];
         /**
          * When rendering a forked transcript, committed messages can originate from ancestor sessions.
          * These rows should be treated as read-only context in the child session.

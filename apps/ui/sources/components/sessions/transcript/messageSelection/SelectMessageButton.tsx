@@ -39,7 +39,7 @@ export function SelectMessageButton(props: Readonly<{
         ? undefined
         : (isSelectionToggle ? TRANSCRIPT_SELECT_MODE_HIT_SLOP : TRANSCRIPT_SELECT_ACTION_HIT_SLOP);
     const iconName = isSelectionToggle
-        ? (row.isSelected ? 'check-square' : 'square')
+        ? (row.isPartiallySelected ? 'minus-square' : row.isSelected ? 'check-square' : 'square')
         : 'check-circle';
     const iconColor = row.isSelected ? theme.colors.state.active.foreground : theme.colors.text.secondary;
     const accessibilityLabel = isSelectionToggle && props.role && props.previewText != null
@@ -54,7 +54,7 @@ export function SelectMessageButton(props: Readonly<{
             onHoverOut={props.onHoverOut}
             hitSlop={hitSlop}
             accessibilityRole={isSelectionToggle ? 'checkbox' : 'button'}
-            accessibilityState={isSelectionToggle ? { checked: row.isSelected } : undefined}
+            accessibilityState={isSelectionToggle ? { checked: row.isPartiallySelected ? 'mixed' : row.isSelected } : undefined}
             accessibilityLabel={accessibilityLabel}
             style={({ pressed }) => [
                 styles.button,
