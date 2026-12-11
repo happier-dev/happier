@@ -3,21 +3,31 @@
  * The hosted Studio page (`design-studio`) as the native Home and Project tab open it: one route per view, read
  * through the shared route owner, and the design-system views that end in the Soul preview.
  */
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
+import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import type { ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
+import type { ActionExecutionOptions, ActionsService, ProjectsListOutputV1 } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginHostedWebArtifactBinaryOperationV1 } from '@happier-dev/plugin-sdk/ui';
 
+import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
+import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
 import {
   DESIGN_PACKAGE_MIME_V1,
   encodeDesignPackageV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { decodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { DesignLayerEditBatchV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+import * as design from '../manifest.js';
 import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
 import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
@@ -376,6 +386,73 @@ it('saves queued repo edits against the acknowledged predecessor and keeps the d
     { kind: 'workspace_source_control', workspaceId: REPO.workspaceId, machineId: REPO.machineId }, expect.anything(),
   );
   expect(writes).toHaveLength(3);
+});
+
+it('FC1 and FC2: edits a checkout Work opened from its exact manifest and retains the draft on an external file change', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'happier-design-studio-checkout-'));
+  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  const disk = await openLocalWorktreeCheckout({ rootPath: directory, accessPolicy: OS_USER_FILESYSTEM_ACCESS_POLICY });
+  if (!disk) throw new Error('Temporary checkout could not be opened.');
+  const checkout = { ...disk, async readFiles(paths: readonly string[]) {
+    // The test hosts share a process, so project Node Buffers into this realm at the transport boundary.
+    return (await disk.readFiles(paths)).map(bytes => bytes && Uint8Array.from(bytes));
+  } };
+  await copyDesignWorkToRepo(checkout, { ref: REPO, title: 'Checkout Work', work: repoWork('From Git', 58) });
+  const manifestPath = join(directory, REPO.path);
+  const manifestBytes = await readFile(manifestPath);
+  const manifest = decodeDesignRepoManifest(manifestBytes).value;
+  const framePath = join(dirname(manifestPath), manifest.frames[FRAME]!.file);
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: {
+      readDotenv: async () => undefined,
+      listDotenv: async () => undefined,
+      admitCheckout: async ({ machineId, workspaceId }) =>
+        machineId === REPO.machineId && workspaceId === REPO.workspaceId ? checkout : undefined,
+    },
+  } });
+  const accountScope = { serverId: 'home', accountId: 'designer' };
+  const actions = { async execute(id: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+    if (typeof id === 'string') throw new Error(`Unexpected Home Action ${id}`);
+    expect(options?.machineId).toBe(REPO.machineId);
+    return daemon.invokeAction(id.localId, input, { surface: 'plugin', requesterAccount: { accountId: accountScope.accountId } });
+  } } as ActionsService;
+  const storage = { account: { kv: { async get() { return null; } } } } as StorageService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  let pending: Promise<JsonValue | null> | undefined;
+  let observeRead: ((read: { result: Promise<JsonValue | null> }) => void) | undefined;
+  const studio = await mountStudio({ fileViewer: { owner: 'project', checkout: REPO }, workAction: (id, value) => {
+    pending = account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope });
+    if (id === DESIGN_ACTION_IDS.read) observeRead?.({ result: pending });
+    return pending;
+  } });
+
+  expect(studio.executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.read, { ref: REPO, includeAssets: 'scene' }, expect.anything());
+  await expect(pending).resolves.toMatchObject({ title: 'Checkout Work' });
+  expect(studio.root.querySelector('#work')?.getAttribute('data-design-open'), studio.root.querySelector('#status')?.textContent ?? '').toBe('');
+  expect(repoHeadline(studio.root).textContent).toBe('From Git');
+  await setRepoHeadline(studio.root, 'First edit');
+  await act(async () => { await expect(pending, 'First edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  expect(await readFile(framePath, 'utf8')).toContain('First edit');
+  await setRepoHeadline(studio.root, 'Second edit');
+  await act(async () => { await expect(pending, 'Second edit').resolves.toMatchObject({ frameRevision: expect.any(Number) }); });
+  expect(await readFile(framePath, 'utf8')).toContain('Second edit');
+  expect(await readFile(manifestPath)).toEqual(manifestBytes);
+  const external = (await readFile(framePath, 'utf8')).replace('Second edit', 'External edit');
+  await writeFile(framePath, external);
+  await setRepoHeadline(studio.root, 'Unsaved draft');
+  await act(async () => { await expect(pending).rejects.toMatchObject({ code: 'version_mismatch' }); });
+  expect(await readFile(framePath, 'utf8')).toBe(external);
+  expect(repoHeadline(studio.root).textContent).toBe('Unsaved draft');
+  expect(button(studio.root, 'Undo').disabled).toBe(false);
+  const refresh = Promise.withResolvers<{ result: Promise<JsonValue | null> }>();
+  observeRead = refresh.resolve;
+  await act(async () => {
+    button(studio.root, 'Refresh').click();
+    const { result } = await refresh.promise;
+    await expect(result).resolves.toMatchObject({ title: 'Checkout Work' });
+  });
+  expect(repoHeadline(studio.root).textContent).toBe('External edit');
 });
 
 it('edits a clean repo frame and confirms just one affected file in the stripped preview', async () => {
