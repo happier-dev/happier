@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedVoiceMintWake, startSplitRoleWakes } from './automationScheduleWake';
+import { emitAutomationReplyHandoffWake, emitAutomationScheduleWake, emitHostedVoiceMintWake, startSplitRoleWakes,
+    subscribeAutomationReplyHandoffWake, subscribeAutomationScheduleWake } from './automationScheduleWake';
 
 const { getRedisClient } = vi.hoisted(() => ({ getRedisClient: vi.fn() }));
 vi.mock('@/storage/redis/redis', () => ({ getRedisClient }));
@@ -94,4 +95,34 @@ it('recovers a wake rejected during disconnect without carrying it into a stoppe
     redis.emit('ready');
     await Promise.resolve();
     expect(redis.publish).toHaveBeenCalledTimes(2);
+});
+
+it('reconciles all due work after Redis rejects SUBSCRIBE on a connection that stays ready', async () => {
+    vi.useFakeTimers();
+    const connection = Object.assign(new EventEmitter(), {
+        status: 'ready',
+        options: { retryStrategy: (attempt: number) => attempt * 50 },
+        subscribe: vi.fn<(channel: string) => Promise<number>>().mockResolvedValue(1),
+        disconnect: vi.fn(),
+    });
+    connection.subscribe.mockRejectedValueOnce(new Error('Redis temporarily refused SUBSCRIBE'));
+    getRedisClient.mockReturnValue({ duplicate: () => connection });
+    const seen: string[] = [];
+    const unsubscribeSchedule = subscribeAutomationScheduleWake(() => seen.push('schedule'));
+    const unsubscribeReply = subscribeAutomationReplyHandoffWake(() => seen.push('reply'));
+    const split = startSplitRoleWakes('test-deployment', () => seen.push('voice'));
+    stop = split.stop;
+    try {
+        await split.ready;
+        await vi.advanceTimersByTimeAsync(49);
+        expect(seen).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        // A commit can miss the subscription while Redis accepts no SUBSCRIBE.
+        expect(seen).toEqual(['schedule', 'reply', 'voice']);
+        connection.emit('message', 'test-deployment#due-work', 'schedule');
+        expect(seen).toEqual(['schedule', 'reply', 'voice', 'schedule']);
+    } finally {
+        unsubscribeReply();
+        unsubscribeSchedule();
+    }
 });

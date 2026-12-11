@@ -42,6 +42,38 @@ type HostedPresetRedisClient = Pick<ReturnType<typeof getRedisClient>, 'publish'
 let hostedPresetPublisher: HostedPresetRedisClient | undefined;
 let hostedPresetSubscriber: ReturnType<HostedPresetRedisClient['duplicate']> | null = null;
 let hostedPresetSubscribed = false;
+const subscriptionRetries = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelSubscriptionRetry(channel: string): void {
+    clearTimeout(subscriptionRetries.get(channel));
+    subscriptionRetries.delete(channel);
+}
+
+function subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }: {
+    connection: NonNullable<typeof hostedPresetSubscriber>;
+    channel: string;
+    wanted: () => boolean;
+    subscribed: () => void;
+    failed: () => void;
+}, attempt = 1): void {
+    const active = () => connection === hostedPresetSubscriber && wanted();
+    if (!active()) return;
+    cancelSubscriptionRetry(channel);
+    void connection.subscribe(channel).then(() => {
+        if (active() && connection.status === 'ready') subscribed();
+    }, () => {
+        if (!active()) return;
+        if (attempt === 1) failed();
+        // The connection's ready event owns reconnect. Command refusal on a
+        // healthy link uses the same retry strategy to restore the subscription.
+        if (connection.status !== 'ready') return;
+        const delay = connection.options.retryStrategy?.(attempt);
+        if (typeof delay !== 'number') return;
+        const retry = setTimeout(() => subscribeWakeChannel({ connection, channel, wanted, subscribed, failed }, attempt + 1), delay);
+        retry.unref();
+        subscriptionRetries.set(channel, retry);
+    });
+}
 
 function wakeHostedPresetRedisListeners(hint?: HostedPresetWakeHint): void {
     for (const listener of hostedPresetRedisListeners.keys()) listener(hint);
@@ -54,12 +86,15 @@ function setHostedPresetSubscribed(available: boolean): void {
 }
 
 function subscribeHostedPresetChannel(connection: NonNullable<typeof hostedPresetSubscriber>): void {
-    void connection.subscribe(hostedPresetChannel).then(() => {
-        if (connection !== hostedPresetSubscriber || connection.status !== 'ready') return;
-        setHostedPresetSubscribed(true);
-        wakeHostedPresetRedisListeners();
-    }, () => {
-        if (connection === hostedPresetSubscriber) warn({ module: 'hosted-preset-wake' }, 'Could not subscribe for hosted preset wakes');
+    subscribeWakeChannel({
+        connection,
+        channel: hostedPresetChannel,
+        wanted: () => hostedPresetRedisListeners.size > 0,
+        subscribed: () => {
+            setHostedPresetSubscribed(true);
+            wakeHostedPresetRedisListeners();
+        },
+        failed: () => warn({ module: 'hosted-preset-wake' }, 'Could not subscribe for hosted preset wakes'),
     });
 }
 
@@ -92,6 +127,7 @@ export function subscribeHostedPresetWake(listener: HostedPresetWakeListener, op
         hostedPresetListeners.delete(listener);
         hostedPresetRedisListeners.delete(listener);
         if (hostedPresetRedisListeners.size === 0) {
+            cancelSubscriptionRetry(hostedPresetChannel);
             setHostedPresetSubscribed(false);
             if (hostedPresetSubscriber?.status === 'ready' && dueWake?.worker) {
                 void hostedPresetSubscriber.unsubscribe(hostedPresetChannel).catch(() => undefined);
@@ -191,18 +227,23 @@ export function emitHostedVoiceMintWake(): void {
 
 function subscribeDueWakeChannel(connection: NonNullable<typeof hostedPresetSubscriber>): void {
     const current = dueWake;
-    if (!current?.worker) return;
-    void connection.subscribe(current.channel).then(() => {
-        if (connection !== hostedPresetSubscriber || connection.status !== 'ready' || dueWake !== current) return;
-        if (current.worker?.initial(true)) return;
-        // A subscriber that missed hints rejoins the existing durable scans.
-        deliverDueWake('schedule');
-        deliverDueWake('reply');
-        deliverDueWake('voice');
-    }, () => {
-        if (connection !== hostedPresetSubscriber || dueWake !== current) return;
-        current.worker?.initial(false);
-        warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes');
+    const worker = current?.worker;
+    if (!current || !worker) return;
+    subscribeWakeChannel({
+        connection,
+        channel: current.channel,
+        wanted: () => dueWake === current,
+        subscribed: () => {
+            if (worker.initial(true)) return;
+            // A subscriber that missed hints rejoins the existing durable scans.
+            deliverDueWake('schedule');
+            deliverDueWake('reply');
+            deliverDueWake('voice');
+        },
+        failed: () => {
+            worker.initial(false);
+            warn({ module: 'due-work-wake' }, 'Could not subscribe for due-work wakes');
+        },
     });
 }
 
@@ -218,6 +259,7 @@ function ensureWakeSubscriber(redisClient?: HostedPresetRedisClient): NonNullabl
     });
     connection.on('close', () => {
         if (connection !== hostedPresetSubscriber) return;
+        for (const channel of subscriptionRetries.keys()) cancelSubscriptionRetry(channel);
         setHostedPresetSubscribed(false);
         dueWake?.worker?.initial(false);
     });
@@ -295,6 +337,7 @@ export function startSplitRoleWakes(channelPrefix: string, voiceWake?: () => voi
         ready,
         stop() {
             if (dueWake !== current) return;
+            cancelSubscriptionRetry(channel);
             worker?.initial(false);
             publisher?.stop();
             dueWake = undefined;
