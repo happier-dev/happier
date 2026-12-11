@@ -803,6 +803,7 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                 ...(request.managedCreationAdmission ? { managedCreationAdmission: request.managedCreationAdmission } : {}),
                 ...(capturedMachineAdmission?.managedCreationRecovery ? { managedCreationRecovery: true as const } : {}),
                 managedMachineAdmission: capturedMachineAdmission,
+                requestEnvelope: request.envelope,
                 input: projectExternalActionMintInput({
                     actionId: request.actionId, envelope: request.envelope,
                     deploymentMetadataReceiptId, deploymentMetadataEnvironmentId,

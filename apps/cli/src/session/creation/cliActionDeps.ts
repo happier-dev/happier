@@ -670,20 +670,29 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { type: 'error', code: 'target_unavailable', retryable: false };
         }
         const requester = readRequesterAccountActionContext(authorization);
-        if (externalRequest && !requester) {
+        const tokenRuntime = authorization && 'credentialId' in authorization.binding && authorization.requesterHttpProjection
+          ? { accountAuthorization: authorization, serverId: inPlaceWorkspace.serverId,
+            serverHttpBaseUrl: authorization.requesterHttpProjection.serverHttpBaseUrl }
+          : null;
+        if (externalRequest && !requester && !tokenRuntime) {
           return { type: 'error', code: 'target_unavailable', retryable: false };
         }
         const runtime = requester ? {
           credentials: requester.credentials, serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
           sessionCustody: { serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
             accountId: requester.authorization.binding.accountId, isCurrent: () => requester.isCurrent() },
-        } : { credentials: params.credentials, serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: machineReferenceServerUrl };
+        } : tokenRuntime ?? { credentials: params.credentials, serverId: inPlaceWorkspace.serverId, serverHttpBaseUrl: machineReferenceServerUrl };
         const { readAcceptedManagedWorkspaceRef } = await import('@/workspaces/acceptedManagedWorkspace');
-        const accepted = await readAcceptedManagedWorkspaceRef(runtime, inPlaceWorkspace, signal ?? new AbortController().signal)
-          .catch(() => null);
-        if (signal?.aborted) return { type: 'error', code: 'cancelled', retryable: true };
-        if (!accepted) return { type: 'error', code: 'target_unavailable', retryable: false };
-        managedTargetPlacement = { managedId: accepted.ref.managedId, workspaceRoot: accepted.ref.rootPath };
+        try {
+          const accepted = await readAcceptedManagedWorkspaceRef(runtime, inPlaceWorkspace, signal ?? new AbortController().signal);
+          signal?.throwIfAborted();
+          if (!accepted) return { type: 'error', code: 'target_unavailable', retryable: false };
+          managedTargetPlacement = { managedId: accepted.ref.managedId, workspaceRoot: accepted.ref.rootPath };
+        } catch (error) {
+          if (signal?.aborted) return { type: 'error', code: 'cancelled', retryable: true };
+          return { type: 'error', code: 'target_unavailable', retryable: false,
+            failureCause: projectActionFailureCauseV1(error, 'project_rows.read', { allowUnknownErrorCode: true }) };
+        }
       }
       if (managedCreation) {
         // The retained resource is a private preset fact. A public read may

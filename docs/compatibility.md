@@ -257,6 +257,20 @@ wire epoch, gate or compatibility adapter. The scoped-clean `../0.2` frontier
 at `ba3670d22d5bb36b0c92f4bd627ef790f0ce03de` has no corresponding Source-resolution
 producer or reader.
 
+## PAT Session spawn into an accepted Workspace (unreleased 0.3)
+
+A Machine-targeted `session.spawn_new` request made with a personal access
+token (PAT) can bind the selected Workspace row id to the Home-signed execution
+proof. For encrypted requests the V2 envelope carries the opaque id and the
+daemon checks it against the opened placement. The Workspace path and address
+stay sealed. Home admits reads of that exact row under the requester's Account
+with Account-wide PAT target scope.
+
+The envelope and proof stay closed. An older request without the selector can
+still open and cannot spend the selected-row proof. Use matching unpublished
+0.3 SDK, Home and daemon builds for this placement. The inspected `../0.2`
+frontier at `925f6a19372` has no corresponding producer or reader.
+
 ## Committed Session ID on launch failure (unreleased 0.3)
 
 A `session.spawn_new` error can carry `sessionId` when the launch already

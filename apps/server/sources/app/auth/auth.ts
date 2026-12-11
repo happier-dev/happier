@@ -23,7 +23,7 @@ import { projectDeploymentNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
     projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isDeploymentDomainChildActionIdV1, isDeploymentChildRootActionIdV1, isDeploymentBackupActionIdV1 } from '@happier-dev/protocol';
-import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDeploymentBackupReadActionIdV1, isDeploymentApprovalMetadataPreparationActionIdV1, isDeploymentControllerSetActionIdV1,
     DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1,
@@ -33,7 +33,7 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema,
     requiresWorkflowRequesterConfirmationV1,
-    type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
@@ -75,7 +75,7 @@ import type { AccountApiTokenDeploymentInputV1 } from '@happier-dev/protocol/aut
 import { resolveApiTokenDeploymentGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionProjectSessionDefaultsAdmissionV1, projectExternalActionProjectSourceCheckoutIdV1, projectExternalActionGitHubAppCloneSelectionV1, projectExternalActionInPlaceWorkspaceIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority, verifyExternalActionMachineRequestV1, type HandoffFiniteCarrierClaimV1Schema, type OwnedHandoffFiniteCarrierClaimV1Schema } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS as HANDOFF_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveMachineAdmission } from '@/app/machines/machineAccess';
@@ -203,8 +203,8 @@ export type VerifiedApiTokenPrincipal = Readonly<{
 }>;
 
 export type ExternalActionExecutionAuthorizationMintInput =
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation'>
-    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation'>;
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { authentication: unknown }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId'>
+    | Omit<Extract<ExternalActionExecutionAuthorizationBindingV1, { credentialId: string }>, 'custodianAccountId' | 'installationId' | 'managedAccountExecutor' | 'deploymentObservationReceiptId' | 'contributedActionId' | 'restrictedTarget' | 'custodianDisplayName' | 'workflowRequesterConfirmation' | 'inPlaceWorkspaceId'>;
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
@@ -594,6 +594,7 @@ type CreateApiTokenParams = Readonly<{
 export type ApiTokenRevocation = Readonly<{ revoked: boolean; revokedTokenIds: readonly string[] }>;
 export type ApiTokenRevokeAllResult = Readonly<{ revokedCount: number; revokedTokenIds: readonly string[] }>;
 export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
+    requestEnvelope?: ExternalActionRequestEnvelope;
     workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation'];
     /** Home-derived contributed Action identity projected from an `action.invoke` envelope. */
     contributedAction?: PluginContributionIdentityV1;
@@ -1169,6 +1170,11 @@ class AuthModule {
         if (input.projectSourceCheckoutId !== undefined && projectSourceCheckoutId !== input.projectSourceCheckoutId) {
             throw refuse('project_source_checkout');
         }
+        const envelope = context.requestEnvelope;
+        const inPlaceWorkspaceId = 'credentialId' in input && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+            && input.target.kind === 'machine' && envelope
+            ? envelope.v === 1 ? projectExternalActionInPlaceWorkspaceIdV1(input.actionId, envelope.input) : envelope.inPlaceWorkspaceId
+            : undefined;
         const gitHubAppCloneSelection = context.input === undefined || strippedCanonicalSpawnInput
             ? input.gitHubAppCloneSelection
             : projectExternalActionGitHubAppCloneSelectionV1(input.actionId, context.input);
@@ -1208,6 +1214,7 @@ class AuthModule {
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
             ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
             ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+            ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
             ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
             ...(deploymentChildRoot ? { deploymentChildRoot: true } : {}),
             ...(deploymentReviewedChildPlan ? { deploymentReviewedChildPlan } : {}),

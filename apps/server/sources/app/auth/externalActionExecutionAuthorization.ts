@@ -5930,6 +5930,22 @@ export async function verifyExternalActionDomainExecutionRequest(
         // Its composed directory/roster reads keep this purpose; its own GETs use the read-root rule.
         // Native directory/roster routes still own current actor and resource access.
         if (!isDiscussionCandidateReadHttpPurpose(verified, proof, snapshotBatch)) return refuse('discussion_candidate_purpose');
+    } else if ('credentialId' in verified.binding && verified.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+        && verified.effectActionId === verified.binding.actionId && proof.path.startsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/`)) {
+        // Spend the selected requester row before the general Session preparation reads can admit it.
+        const { binding } = verified;
+        const read = ProjectAccountRowReadRequestV1Schema.safeParse(proof.body);
+        if (!binding.inPlaceWorkspaceId || !verified.boundMachineSigned || proof.sessionRouteTarget
+            || proof.method.toUpperCase() !== 'POST' || proof.path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`
+            || !read.success || !sameManagedInput(read.data, {
+                key: { kind: 'workspace-ref', serverId: binding.serverIdentityId, id: binding.inPlaceWorkspaceId },
+            }) || proof.routeInput !== undefined && !sameManagedInput(proof.routeInput, read.data)) {
+            return refuse('verification_purpose');
+        }
+        if (isTargetRestrictedTokenBinding(binding)) {
+            refuseScopedTokenGrant(proof, 'target_not_granted');
+            return null;
+        }
     } else if (isSessionStateFieldActionHttpPurpose(verified, proof) || isSessionStopRetirementHttpPurpose(verified, proof)) {
         // The existing Session routes retain actor access, tuple CAS and publisher policy.
     } else if ((lifecycleObservationHttpPurpose = readInstalledLifecycleObservationHttpPurpose(verified, proof, snapshotBatch)) !== null) {

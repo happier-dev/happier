@@ -49,6 +49,7 @@ import {
   projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1,
   projectExternalActionProjectSessionDefaultsAdmissionV1,
   projectExternalActionProjectSourceCheckoutIdV1,
+  projectExternalActionInPlaceWorkspaceIdV1,
   projectExternalActionGitHubAppCloneSelectionV1,
   projectExternalActionTerminalSessionEnvelopeIdV1,
   projectExternalActionContributedActionV1,
@@ -195,6 +196,8 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
+  const inPlaceWorkspaceId = 'credentialId' in params.binding && payload.target.kind === 'machine'
+    ? projectExternalActionInPlaceWorkspaceIdV1(payload.actionId, payload.input) : undefined;
   const gitHubAppCloneSelection = projectExternalActionGitHubAppCloneSelectionV1(payload.actionId, payload.input);
   const teamCredentialResourceId = projectExternalActionTeamQuotaResourceIdV1(payload.actionId, payload.input);
   const discussionOperands = projectExternalActionDiscussionOperandsV1(payload.actionId, payload.input);
@@ -234,6 +237,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
+    ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
     ...(gitHubAppCloneSelection === undefined ? {} : { gitHubAppCloneSelection }),
     ...(payload.actionId === 'approval.request.decide'
       ? { approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(payload.input) } : {}),
@@ -255,7 +259,8 @@ export function openExternalActionRequestV2(params: Readonly<{
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
       | 'plaintext_binding' | 'contributed_action_admission' | 'external_session_cloud_binding' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
-      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'managed_admission' | 'discussion_admission' | 'session_batch_admission' | 'plaintext_limit';
+      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'in_place_workspace_admission'
+      | 'managed_admission' | 'discussion_admission' | 'session_batch_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
 }>): Readonly<{ input: z.infer<typeof StrictJsonValueSchema>;
@@ -361,6 +366,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     if (!sameStrictJsonValue(sessionDefaults, envelope.projectSessionDefaultsAdmission)) return refused();
     if (projectExternalActionProjectSourceCheckoutIdV1(decoded.data.actionId, decoded.data.input)
       !== envelope.projectSourceCheckoutId) return refused();
+    phase = 'in_place_workspace_admission';
+    if (envelope.inPlaceWorkspaceId !== undefined && (!('credentialId' in params.binding) || decoded.data.target.kind !== 'machine'
+      || projectExternalActionInPlaceWorkspaceIdV1(decoded.data.actionId, decoded.data.input) !== envelope.inPlaceWorkspaceId)) return refused();
     if (!sameStrictJsonValue(projectExternalActionGitHubAppCloneSelectionV1(decoded.data.actionId, decoded.data.input),
       envelope.gitHubAppCloneSelection)) return refused();
     phase = 'plaintext_limit';

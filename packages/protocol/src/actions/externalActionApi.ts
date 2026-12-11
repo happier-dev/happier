@@ -54,7 +54,7 @@ import { ProjectSourceOwnerV1Schema, ProjectSourcesCreateActionInputV1Schema } f
 import { ProjectAccountWorkspaceRefKeyV1Schema } from '../projects/workspaceRefKeyV1.js';
 import { OpenProjectInputV1Schema } from '../projects/openProjectV1.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
-import { readSessionPlacementProjectFilesV1 } from '../sessions/creation/sessionPlacementSelectionV1.js';
+import { readSessionPlacementProjectFilesV1, SessionInPlaceWorkspaceSelectionV1Schema } from '../sessions/creation/sessionPlacementSelectionV1.js';
 import { GitHubAppCloneSelectionV1Schema, type GitHubAppCloneSelectionV1 } from '../identity/githubApps.js';
 import { PROJECT_SOURCE_CREATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
@@ -1105,6 +1105,8 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
   projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+  /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
+  inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
 }));
 export type ExternalActionRequestEnvelopeV2 = z.infer<typeof ExternalActionRequestEnvelopeV2Schema>;
@@ -1389,6 +1391,12 @@ export function projectExternalActionProjectSourceCheckoutEnvelopeIdV1(input: Re
     throw new TypeError('Unexpected Project Source checkout admission');
   }
   return input.envelope.projectSourceCheckoutId;
+}
+
+export function projectExternalActionInPlaceWorkspaceIdV1(actionId: string, input: unknown): string | undefined {
+  if (actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !input || typeof input !== 'object' || !('sessionPlacement' in input)) return undefined;
+  const placement = SessionInPlaceWorkspaceSelectionV1Schema.safeParse(input.sessionPlacement);
+  return placement.success ? placement.data.workspace.workspaceId : undefined;
 }
 
 /** Only the exact App repository chosen in a Project Open or Session birth leaves sealed input. */
@@ -1838,6 +1846,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
+    inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     gitHubAppCloneSelection: z.optional(GitHubAppCloneSelectionV1Schema),
     /** Home admitted this foreign terminal session once; later pages re-present this root. */
     terminalSession: z.optional(z.strictObject({ terminalId: TerminalStreamReadRequestSchema.shape.terminalId })),
@@ -1900,6 +1909,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.projectSourceCheckoutId !== undefined && value.actionId !== PROJECT_SOURCE_CREATE_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSourceCheckoutId'], message: 'Only Source creation can bind a checkout.' });
+  }
+  if (value.inPlaceWorkspaceId !== undefined && (!('credentialId' in value) || value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
+    || value.target.kind !== 'machine' || value.target.machineId !== value.machineId)) {
+    context.addIssue({ code: 'custom', path: ['inPlaceWorkspaceId'], message: 'Only a Machine-targeted API token spawn can bind a Workspace.' });
   }
   if (value.gitHubAppCloneSelection !== undefined && !isProjectWorkspaceSyncOpenActionV1(value.actionId)
     && value.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1) {

@@ -2,10 +2,12 @@ import axios from 'axios';
 import nacl from 'tweetnacl';
 import { EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
+import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { accountSettingsParse, QualifiedConnectedAccountGroupV4Schema, QualifiedConnectedAccountListResponseV4Schema,
   SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -328,6 +330,7 @@ describe('Session spawn defaults at admission', () => {
     { name: 'cross-Account signed spawn uses only acting Account settings and credentials', surface: 'mcp' as const, layer: 'requester', permission: 'read-only', modelId: 'member-model' },
     { name: 'admitted requester retains private For me above public defaults', surface: 'mcp' as const, layer: 'requester-project', permission: 'safe-yolo', modelId: 'personal-project-model' },
     { name: 'in-place signed spawn opens the accepted guest root', surface: 'mcp' as const, layer: 'in-place', permission: 'read-only', modelId: 'member-model' },
+    { name: 'in-place PAT spawn opens the accepted guest root', surface: 'api' as const, layer: 'in-place-pat', permission: 'read-only', modelId: 'member-model' },
     { name: 'in-place signed spawn refuses a changed guest root', surface: 'mcp' as const, layer: 'in-place-changed', permission: 'read-only', modelId: 'member-model' },
     { name: 'unadmitted cross-Account request refuses', surface: 'mcp' as const, layer: 'unadmitted', permission: 'read-only', modelId: 'member-model' },
     { name: 'retired requester snapshot refuses', surface: 'mcp' as const, layer: 'retired', permission: 'read-only', modelId: 'member-model' },
@@ -358,6 +361,8 @@ describe('Session spawn defaults at admission', () => {
   ])('$name', async testCase => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
     const inPlace = testCase.layer.startsWith('in-place');
+    const pat = testCase.layer === 'in-place-pat';
+    let projectReads = 0;
     const isMultiPool = testCase.layer.startsWith('multi-pool');
     const crossAccount = inPlace || isMultiPool || ['requester', 'requester-project', 'unadmitted', 'retired'].includes(testCase.layer);
     const custodianToken = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`;
@@ -445,7 +450,18 @@ describe('Session spawn defaults at admission', () => {
       if (inPlace && String(url).endsWith('/v1/account/project-rows/read')) {
         const key = { kind: 'workspace-ref' as const, serverId: 'home', id: workspace.workspaceId };
         expect(body).toEqual({ key });
-        expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+        projectReads++;
+        if (pat) {
+          expect(config?.headers?.Authorization).toBeUndefined();
+          expect(verifyExternalActionMachineRequestV1({ authorizationToken: 'admitted-root-proof',
+            effectActionId: 'session.spawn_new', target: { kind: 'machine', machineId: 'machine' },
+            installationId: 'installation', requestId: 'defaults-in-place-pat', method: 'POST',
+            path: '/v1/account/project-rows/read', body,
+            publicKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey,
+            signature: String(config?.headers?.[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]) })).toBe(true);
+        } else {
+          expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
+        }
         const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) });
         return { status: 200, data: { status: 'present', row: { key, revision: 1, content: cipher.seal({ key, value: {
           v: 2, kind: 'managed', id: workspace.workspaceId, serverId: workspace.serverId,
@@ -533,7 +549,26 @@ describe('Session spawn defaults at admission', () => {
       machineActionDirectTargetTransport: { machineId: 'machine', invoke: invokeNative },
     } satisfies Parameters<typeof createCliActionDeps>[0];
     let externalAuthorization;
-    if (crossAccount) {
+    if (pat) {
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-root-proof', binding: {
+        accountId: 'requester', custodianAccountId: 'requester', principalId: 'requester',
+        credentialId: '11111111-1111-4111-8111-111111111111', grant: API_TOKEN_FULL_GRANT_V1,
+        accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
+        admittedMachineRole: 'manage', actionId: 'session.spawn_new', requestId: 'defaults-in-place-pat',
+        target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43),
+      } });
+      const projected = await projectExternalActionRequesterHttpAuthorization({
+        authorization, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
+        target: authorization.binding.target, installationId: 'installation',
+        privateKey: nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).secretKey, rootAdmitted: true,
+      });
+      if (!projected) throw new Error('Expected requester HTTP projection');
+      externalAuthorization = { ...projected };
+      Object.defineProperties(externalAuthorization, Object.getOwnPropertyDescriptors(projected));
+      const projection = await prepareApiTokenDeploymentAccountProjection(externalAuthorization);
+      if (!projection) throw new Error('Expected PAT Account projection');
+      onTestFinished(projection.dispose);
+    } else if (crossAccount) {
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-root-proof', binding: {
         accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
         accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installation',
@@ -586,7 +621,7 @@ describe('Session spawn defaults at admission', () => {
       ...(testCase.layer === 'approval-null' ? { approvalProfileId: null } : {}),
       ...(testCase.layer === 'requester-project' ? { projectContext: { projectRef: { serverId: 'home', projectKey: 'personal-project' } } } : {}),
       ...('project' in testCase ? { projectContext: { sourceRef: { serverId: 'home', sourceId: 'selected' } } } : {}),
-      ...(testCase.layer === 'home' ? {} : { primaryTeamId: 'team' }),
+      ...(testCase.layer === 'home' || pat ? {} : { primaryTeamId: 'team' }),
       ...(testCase.layer === 'recovery' ? { permissionMode: 'read-only', modelSelection: model('retained-model'),
         configuration: { providerSessionResume: { kind: 'provider_session.v1', providerSessionId: 'existing-provider-session' },
           mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
@@ -677,13 +712,14 @@ describe('Session spawn defaults at admission', () => {
       expect(preparedDirectories).toEqual([]);
       return;
     }
-    if (testCase.layer === 'in-place') {
+    if (testCase.layer === 'in-place' || pat) {
       expect(launched, JSON.stringify(result)).toHaveLength(1);
       expect(preparedDirectories).toEqual([{ kind: 'managed' }]);
       expect(launched[0]).toMatchObject({
         managedTargetPlacement: { managedId: workspace.managedId, workspaceRoot: workspace.rootPath },
       });
       expect(launched[0]).not.toHaveProperty('projectFiles');
+      expect(projectReads).toBe(1);
       return;
     }
     if (testCase.layer === 'isolated-explicit') {

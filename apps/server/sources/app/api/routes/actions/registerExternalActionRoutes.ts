@@ -1173,6 +1173,7 @@ export function registerExternalActionRoutes(
                         : { ...mintInput, authentication: mintInput.authentication }
                     : mintInput, { ...(workflowAdmission ? { workflowAdmission } : {}),
                     workflowRequesterConfirmation: body.data.workflowRequesterConfirmation,
+                    requestEnvelope: body.data.envelope,
                     ...(continuation?.admission ? { managedCreationAdmission: continuation.admission } : {}),
                     ...('managedCreationRecovery' in admission && admission.managedCreationRecovery === true
                         ? { managedCreationRecovery: true } : {}),

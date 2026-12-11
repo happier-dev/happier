@@ -8603,6 +8603,97 @@ describe("external Action execution authorization", () => {
         } finally { await channel.close(); await app.close(); }
     });
 
+    it.each(['sdk', 'protected-http'] as const)('admits only the PAT spawn root’s selected Workspace row (%s)', async transport => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const homeId = await getOrCreateServerIdentityId();
+        const actionId = 'session.spawn_new';
+        const workspaceId = crypto.randomUUID();
+        const material = { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) };
+        let forwarded: ExternalActionDaemonDispatchRequest['executionAuthorization'];
+        const dispatch = transport === 'protected-http' ? createExternalActionDaemonDispatcher({
+            io: createSocketRoomDiscoveryHarness(async () => []),
+            forwardRpc: async ({ callParams }) => {
+                const request = callParams as ExternalActionDaemonDispatchRequest;
+                forwarded = request.executionAuthorization;
+                if (!forwarded || request.envelope.v !== 2) throw new Error('Expected protected authorized spawn');
+                const { projectExternalActionEncryptionBindingV2 } = await import('@happier-dev/protocol/actions/externalActionEncryption');
+                const execution = { ok: true as const, result: projectSessionSpawnNewActionResultV1(SessionSpawnNewResultV1Schema.parse({
+                    type: 'success', disposition: 'created', sessionId: 'protected-workspace-session',
+                    executionTarget: { serverId: homeId, machineId: fixture.machine.id },
+                    organizationPlacement: { folderId: null, tagIds: [] },
+                    initialInput: { status: 'notRequested' },
+                })) };
+                const prepared = prepareExternalActionResponseV2({ binding: projectExternalActionEncryptionBindingV2(forwarded.binding),
+                    request: request.envelope, executedMachineId: fixture.machine.id, execution, material,
+                    randomBytes: tweetnacl.randomBytes });
+                return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
+            },
+        }) : undefined;
+        if (dispatch) {
+            const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+            const { sealSessionDataKeyBundleV0 } = await import('@happier-dev/protocol');
+            const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey;
+            await db.account.update({ where: { id: fixture.account.id }, data: { encryptionMode: 'e2ee',
+                ...createSignedAccountContentBinding(contentPublicKey) } });
+            const machineKey = createMachineDataEncryptionKeyV1({ material, dataKeyPublicKey: contentPublicKey,
+                randomBytes: tweetnacl.randomBytes });
+            await db.machine.update({ where: { id: fixture.machine.id }, data: {
+                active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+                metadata: encodeBase64(await sealSessionDataKeyBundleV0(decodePlainMachineStoredContent(fixture.machine.metadata), machineKey.encryptionKey)),
+                dataEncryptionKey: new Uint8Array(machineKey.dataEncryptionKey),
+            } });
+        }
+        const { app } = await createApp(fixture.team.id, false, undefined, dispatch);
+        try {
+            const executionTarget = { serverId: homeId, machineId: fixture.machine.id };
+            const input = {
+                executionTarget,
+                directory: { kind: 'path', path: '/workspace' },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+            };
+            const issue = async (input: unknown) => {
+                const requestId = crypto.randomUUID();
+                if (transport === 'sdk') return mint(app, fixture, actionId, { ...fixture.envelope, requestId, input });
+                const target = { kind: 'machine' as const, machineId: fixture.machine.id };
+                const binding = { serverIdentityId: homeId, accountId: fixture.account.id, credentialId: fixture.pat.tokenId,
+                    actionId, requestId, target };
+                const envelope = sealExternalActionRequestV2({ binding, input, material, randomBytes: tweetnacl.randomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                forwarded = undefined;
+                const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, payload: envelope,
+                    headers: { authorization: `Bearer ${fixture.pat.token}` } });
+                expect(response.statusCode, response.body).toBe(200);
+                const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(forwarded);
+                authorizationRequests.set(authorization.token, { target, installationId: fixture.machine.installationId!, requestId });
+                return authorization;
+            };
+            const root = await issue({ ...input,
+                sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', workspaceId,
+                    serverId: homeId, controller: { machineId: fixture.machine.id, installationId: fixture.machine.installationId },
+                    managedId: 'managed-guest', rootPath: '/workspace' } },
+            });
+            const readPath = '/v1/account/project-rows/read';
+            const post = (path: string, body: unknown, authorization = root) => app.inject({
+                method: 'POST', url: path, payload: JSON.stringify(body), headers: { 'content-type': 'application/json',
+                    ...machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                        method: 'POST', path, body, privateKey: fixture.keyPair.secretKey }),
+                },
+            });
+            const key = { kind: 'workspace-ref', serverId: homeId, id: workspaceId };
+            const exact = await post(readPath, { key });
+            expect(exact.statusCode, exact.body).toBe(200);
+            expect(exact.json()).toEqual({ status: 'absent' });
+            expect((await post(readPath, { key: { ...key, id: crypto.randomUUID() } })).statusCode).toBe(401);
+            expect((await post(readPath, { key: { ...key, serverId: 'another-home' } })).statusCode).toBe(401);
+            expect((await post(readPath, { key, includeAuthoringSession: true })).statusCode).toBe(401);
+            expect((await post('/v1/account/project-rows/list', { kinds: ['workspace-ref'], serverId: homeId })).statusCode).toBe(401);
+            const ordinary = await issue(input);
+            expect((await post(readPath, { key }, ordinary)).statusCode).toBe(401);
+        } finally { await app.close(); }
+    });
+
     it('keeps the accepted-workspace row read refused for a target-restricted PR-open root', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const homeId = await getOrCreateServerIdentityId();

@@ -47,6 +47,26 @@ const binding = {
 const randomBytes = (length: number) => new Uint8Array(length).fill(2);
 
 describe('whole external Action encryption', () => {
+  it('authenticates the PAT spawn Workspace selector while keeping its address sealed', () => {
+    const options = { binding: { ...binding, actionId: 'session.spawn_new' }, material, randomBytes,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 };
+    const input = {
+      executionTarget: { serverId: binding.serverIdentityId, machineId: binding.target.machineId },
+      directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'in_place', workspace: { v: 2, kind: 'managed', workspaceId: 'workspace-row',
+        managedId: 'private-managed-resource', serverId: binding.serverIdentityId,
+        controller: { machineId: binding.target.machineId, installationId: 'private-installation' },
+        rootPath: '/private-workspace-root' } },
+    };
+    const request = sealExternalActionRequestV2({ ...options, input, writePolicy: predecessorPolicy });
+    expect(request).toHaveProperty('inPlaceWorkspaceId', 'workspace-row');
+    expect(JSON.stringify(request)).not.toContain('/private-workspace-root');
+    expect(openExternalActionRequestV2({ ...options, envelope: request })).toEqual({ input });
+    expect(openExternalActionRequestV2({ ...options, envelope: { ...request, inPlaceWorkspaceId: 'different-row' } })).toBeNull();
+    const { inPlaceWorkspaceId: _workspaceId, ...legacyRequest } = { ...request, inPlaceWorkspaceId: 'workspace-row' };
+    expect(openExternalActionRequestV2({ ...options, envelope: legacyRequest })).toEqual({ input });
+  });
+
   it('binds signed cloud Browse admission to the encrypted source while keeping the account reference private', async () => {
     const { EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1: actionId } = await import('./actionIds.js');
     const options = { binding: { ...binding, actionId }, material, randomBytes,
