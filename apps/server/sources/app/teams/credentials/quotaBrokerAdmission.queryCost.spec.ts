@@ -5,8 +5,10 @@ import {
     mutateQualifiedConnectedServiceCredential, readQualifiedConnectedAccountSourceIdentityInTx,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import {
-    createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountServiceDigest,
+    createQualifiedConnectedAccountGroupDigest, createQualifiedConnectedAccountIdentityDigest, createQualifiedConnectedAccountServiceDigest,
 } from '@/app/api/routes/connect/qualifiedConnectedAccounts/identity';
+import { writeQualifiedProviderAccountUsageRecord } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
+import { createProviderAccountUsageRecordKey, createUsageSnapshot } from '@/app/api/routes/connect/providerAccountUsageTestkit';
 import { verifyProviderBrokerQuotaRouteGrantSignatureV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -24,6 +26,7 @@ describe('quotaBrokerAdmission query cost', () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: 'quota-broker-query-cost-',
             initAuth: false,
+            initEncrypt: true,
             env: { HAPPIER_SQL_TELEMETRY: '1' },
         });
     }, 180_000);
@@ -32,7 +35,7 @@ describe('quotaBrokerAdmission query cost', () => {
         if (harness) await harness.close();
     });
 
-    it('reads TeamCredentialResource once per source during quota broker admission and still fails closed when disabled', async () => {
+    it('looks up a direct share once and still fails closed when disabled', async () => {
         const custodian = await db.account.create({
             data: { publicKey: 'pk-custodian-quota-cost-1', encryptionMode: 'plain' },
         });
@@ -81,11 +84,11 @@ describe('quotaBrokerAdmission query cost', () => {
                 request: {
                     v: 4,
                     resourceId: resource.id,
-                    consumer: { kind: 'account' },
+                    consumer: { kind: 'quota_read' },
                 },
                 readCurrentPresence: async () => ({
-                    initiatorPresence: null,
-                    brokerPresence: new Map(),
+                    initiatorPresence: { state: 'unavailable' },
+                    brokerPresence: { state: 'unavailable' },
                 }),
                 nowMs: Date.now(),
                 grantId: 'grant-cost-1',
@@ -95,9 +98,7 @@ describe('quotaBrokerAdmission query cost', () => {
             stopObserving();
         }
 
-        const resourceReads = requests.filter(
-            (r) => r.model === 'TeamCredentialResource' && r.action === 'findUnique',
-        );
+        const resourceReads = requests.filter(r => r.model === 'TeamCredentialResource');
         expect(resourceReads).toHaveLength(1);
 
         // Real-change control: disabling the resource must fail closed with 'disabled'.
@@ -110,17 +111,84 @@ describe('quotaBrokerAdmission query cost', () => {
             request: {
                 v: 4,
                 resourceId: resource.id,
-                consumer: { kind: 'account' },
+                consumer: { kind: 'quota_read' },
             },
             readCurrentPresence: async () => ({
-                initiatorPresence: null,
-                brokerPresence: new Map(),
+                initiatorPresence: { state: 'unavailable' },
+                brokerPresence: { state: 'unavailable' },
             }),
             nowMs: Date.now(),
             grantId: 'grant-cost-2',
             signal: new AbortController().signal,
         });
         expect(disabledResult).toEqual({ ok: false, reasonCode: 'disabled' });
+    });
+
+    it('reads quota observations for an eight-member local pool in one statement under its custodian', async () => {
+        const custodian = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const team = await db.team.create({ data: { name: 'Local Quota Cost Team', memberships: { create: [
+            { accountId: custodian.id, role: 'owner' }, { accountId: recipient.id, role: 'member' },
+        ] } } });
+        const service = { pluginId: 'example.connected-accounts', localId: 'quota-cost-local' };
+        const groupId = 'local-quota-cost-group';
+        const digests = { qualifiedServiceDigest: createQualifiedConnectedAccountServiceDigest(service),
+            qualifiedGroupDigest: createQualifiedConnectedAccountGroupDigest({ service, groupId }) };
+        const group = await db.connectedServiceAuthGroup.create({ data: {
+            accountId: custodian.id, ...digests, servicePluginId: service.pluginId, serviceLocalId: service.localId,
+            groupId, policyJson: '{}',
+        } });
+        const nowMs = Date.now();
+        for (let member = 1; member <= 8; member++) {
+            const ref = { service, accountId: `local-quota-cost-${member}` };
+            const providerSubject = `provider-subject-${member}`;
+            const credential = await mutateQualifiedConnectedServiceCredential({
+                accountId: custodian.id, ref, expectedCredentialRevision: null, authenticationModeId: 'api-key',
+                content: { t: 'plain', v: { token: 'fixture' } },
+                metadata: { scopes: [], providerIdentity: { accountId: providerSubject } },
+            });
+            if (credential.status !== 'written') throw new Error('Expected the pool member credential');
+            const identity = await inReadSnapshot(tx =>
+                readQualifiedConnectedAccountSourceIdentityInTx(tx, { accountId: custodian.id, ref }));
+            if (!identity) throw new Error('Expected a current pool member');
+            await db.connectedServiceAuthGroupMember.create({ data: {
+                accountId: custodian.id, ...digests, groupDbId: group.id,
+                credentialId: identity.incarnation, qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(ref), priority: member,
+            } });
+            const recordKey = createProviderAccountUsageRecordKey({ accountSubjectId: providerSubject });
+            const observed = createUsageSnapshot({ fetchedAt: nowMs, recordKey });
+            const remaining = member * 10;
+            const snapshot = { ...observed, meters: observed.meters.map(meter => ({ ...meter,
+                remaining, remainingPct: remaining, used: 100 - remaining, usedPct: 100 - remaining, utilizationPct: 100 - remaining,
+            })) };
+            expect(await writeQualifiedProviderAccountUsageRecord({
+                accountId: custodian.id, source: { ref, bindingKind: 'account' },
+                expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: null,
+                recordId: snapshot.recordId, recordKey, status: 'ok', fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs,
+                payloadMode: 'plain_json_v1', snapshot,
+            })).toMatchObject({ sourceOutcome: { status: 'linked' } });
+        }
+        const root = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: custodian.id, displayName: groupId, enabled: true, quotaVisible: true,
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
+            sourceBindingJson: JSON.stringify({
+                v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId }, poolIncarnation: group.id,
+            }),
+        } });
+        const open = (actorAccountId: string) => openTeamCredentialQuotaBroker({
+            actorAccountId, request: { v: 4, resourceId: root.id, consumer: { kind: 'quota_read' } },
+            readCurrentPresence: async () => { throw new Error('Plain quota needs no broker'); },
+            nowMs, grantId: 'quota-local-pool-cost', signal: new AbortController().signal,
+        });
+        const many = await captureSqlTelemetry(() => open(recipient.id));
+        expect(many.result).toMatchObject({ ok: true, routes: [], plainWindows: [{ meterId: 'weekly', remainingPct: 45, observations: 1 }] });
+        await expect(open(outsider.id)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        await db.connectedServiceAuthGroupMember.updateMany({ where: { groupDbId: group.id, priority: { gt: 1 } }, data: { enabled: false } });
+        const single = await captureSqlTelemetry(() => open(recipient.id));
+        expect(single.result).toMatchObject({ ok: true, routes: [], plainWindows: [{ meterId: 'weekly', remainingPct: 10, observations: 1 }] });
+        expect(single.summary?.sqlCount).toBeGreaterThan(0);
+        expect(many.summary?.sqlCount).toEqual(single.summary?.sqlCount);
     });
 
     it('reads each distinct broker Machine Pool once for demand and once for placement', async () => {
@@ -146,7 +214,7 @@ describe('quotaBrokerAdmission query cost', () => {
                 providerBrokerIngress: { protocolVersions: [1, 4] },
             },
             operationProtocolCapabilitiesRevision: 1,
-            installationPublicKey: brokerKey.publicKey,
+            installationPublicKey: Uint8Array.from(brokerKey.publicKey),
         } });
         const createPlacement = (id: string) => db.machinePool.create({ data: {
             id, accountId: custodian.id, name: storedPlainPrivateLabel(id),
@@ -193,6 +261,17 @@ describe('quotaBrokerAdmission query cost', () => {
                 v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId }, poolIncarnation: group.id,
             }),
         } });
+        const otherTeam = await db.team.create({ data: { name: 'Quota Cost Private Team', memberships: {
+            create: { accountId: custodian.id, role: 'owner' },
+        } } });
+        const privateShare = await db.teamCredentialResource.create({ data: {
+            teamId: otherTeam.id, custodianAccountId: custodian.id, enabled: true, quotaVisible: true,
+            disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', allMembersDeliveryMode: 'brokered',
+            displayName: 'Another Team quota', brokerPoolId: otherPlacement.id, sourceBindingJson: JSON.stringify(sources[0]!.binding),
+        } });
+        await db.connectedServiceAuthGroupMember.create({ data: {
+            accountId: custodian.id, ...digests, groupDbId: group.id, teamCredentialResourceId: privateShare.id, priority: sources.length,
+        } });
 
         const nowMs = Date.now();
         const homeKey = tweetnacl.sign.keyPair();
@@ -201,8 +280,10 @@ describe('quotaBrokerAdmission query cost', () => {
         const open = async (resourceId: string) => {
             let presenceRead = false;
             const poolReads = { demand: 0, placement: 0 };
+            let resourceReads = 0;
             const stopObserving = observeSqliteRequests({ before(request) {
                 if (request.model === 'MachinePool') poolReads[presenceRead ? 'placement' : 'demand']++;
+                if (request.model === 'TeamCredentialResource') resourceReads++;
             } });
             try {
                 const { result, summary } = await captureSqlTelemetry(() => openTeamCredentialQuotaBroker({
@@ -225,7 +306,7 @@ describe('quotaBrokerAdmission query cost', () => {
                 expect(authority.payload).toMatchObject({
                     grantId, resourceId, target: { custodianAccountId: custodian.id, machineId: broker.id },
                 });
-                return { authority, poolReads, sqlCount: summary!.sqlCount };
+                return { authority, poolReads, resourceReads, sqlCount: summary!.sqlCount };
             } finally {
                 stopObserving();
             }
@@ -241,7 +322,7 @@ describe('quotaBrokerAdmission query cost', () => {
             }),
         });
         // The second call re-checks only the Team quota decision (SEC72): entitlement and the
-        // witnessed revisions. It reads each witnessed resource once and no source currentness.
+        // witnessed revisions, with no source-currentness reads.
         const admissionRequests: Array<{ model?: string; action: string }> = [];
         const stopAdmissionObserving = observeSqliteRequests({ before(request) {
             admissionRequests.push({ model: request.model, action: request.action });
@@ -253,8 +334,6 @@ describe('quotaBrokerAdmission query cost', () => {
             stopAdmissionObserving();
         }
         if (!admission.ok) throw new Error(admission.reasonCode);
-        expect(admissionRequests.filter(request => request.model === 'TeamCredentialResource'))
-            .toEqual(Array.from({ length: sources.length + 1 }, () => ({ model: 'TeamCredentialResource', action: 'findUnique' })));
         expect(admissionRequests.filter(request => request.model?.startsWith('ConnectedService'))).toEqual([]);
         const sealed = openBoxBundleWithSecretKey({
             bundle: Buffer.from(admission.sealedSources, 'base64'),
@@ -279,5 +358,8 @@ describe('quotaBrokerAdmission query cost', () => {
         await expect(admit(reopened.authority)).resolves.toMatchObject({ ok: true });
         await db.teamMembership.delete({ where: { id: membership.id } });
         await expect(admit(reopened.authority)).resolves.toEqual({ ok: false, reasonCode: 'access_removed' });
+        expect({ direct: single.resourceReads, pool: shared.resourceReads,
+            witnessed: admissionRequests.filter(request => request.model === 'TeamCredentialResource').length,
+        }).toEqual({ direct: 1, pool: 2, witnessed: 1 });
     });
 });

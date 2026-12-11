@@ -8,6 +8,7 @@ import {
 import { intersectComparableQuotaFreshness, mergeComparableQuotaWindows, projectComparableQuotaContribution } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
 import { selectConnectedServiceQuotaMetersForLimitSelection } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import type { ConnectedServiceQuotaLimitSelectionV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type {
     ProviderAccountUsageSessionTeamQuotaQueryV1, ProviderAccountUsageSessionTeamQuotaSelectionV1,
 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -19,11 +20,12 @@ import {
 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
-import { readQualifiedConnectedAccountUsageRecordWithSource } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
+import { readQualifiedConnectedAccountUsageRecordsWithSources } from '@/app/api/routes/connect/qualifiedConnectedAccounts/usageRepository';
 import { signProviderBrokerQuotaRouteGrantV4 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { classifyMachineDaemonPresence } from '@/app/machines/machineDaemonPresence';
 import { admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 import {
     groupTeamCredentialBrokerPlacementResources, readTeamCredentialBrokerPresenceDemand,
@@ -32,30 +34,38 @@ import {
 import { resolveTeamCredentialBrokerMachinePresentInTx } from './brokerMachineEligibility';
 import type { TeamCredentialProviderBrokerOpenInput } from './providerBrokerAdmission';
 import {
-    resolveTeamCredentialEntitlementForResourceInTx,
+    resolveTeamCredentialEntitlementsForResourcesInTx,
     TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+    type TeamCredentialEntitlementDecision,
 } from './resourceAccess';
-import { resolveTeamCredentialResourceSourceInTx } from './resourceSourceResolver';
+import { resolveTeamCredentialResourceSourcesInTx } from './resourceSourceResolver';
 import { readOwnedAcceptedSessionTeamCredentialProviderModelBindingInTx } from './sessionBinding';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
 type Failure = Extract<ProviderBrokerQuotaOpenResponseV4, { ok: false }>;
 type Source = Exclude<TeamCredentialSourceBindingV1, { kind: 'provider_connection' }>;
 
-/** The Team quota decision for one share: the actor's entitlement and the share's visible source binding. */
-async function readEntitledQuotaResourceInTx(tx: Tx, input: Readonly<{ actorAccountId: string; resourceId: string }>) {
-    const resource = await tx.teamCredentialResource.findUnique({
-        where: { id: input.resourceId },
-        select: {
-            ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
-            brokerMachineId: true, brokerPoolId: true,
-            quotaVisible: true, sourceBindingJson: true, custodianAccount: { select: { encryptionMode: true } },
-        },
-    });
-    if (!resource) return { ok: false, reasonCode: 'access_removed' } as const;
-    const entitlement = await resolveTeamCredentialEntitlementForResourceInTx(tx, {
-        resource, accountId: input.actorAccountId,
-    });
+const QUOTA_RESOURCE_SELECT = {
+    ...TEAM_CREDENTIAL_ENTITLEMENT_RESOURCE_SELECT,
+    brokerMachineId: true, brokerPoolId: true,
+    quotaVisible: true, sourceBindingJson: true, custodianAccount: { select: { encryptionMode: true } },
+} as const;
+
+/** Load the addressed shares and decide the recipient's current entitlement to each. */
+async function readEntitledQuotaResourcesInTx(tx: Tx, actorAccountId: string, resourceIds: readonly string[]) {
+    const resources = (await Promise.all(portableQueryChunks({ values: resourceIds, bindingsPerValue: 1 }).map(ids =>
+        tx.teamCredentialResource.findMany({ where: { id: { in: [...ids] } }, select: QUOTA_RESOURCE_SELECT }),
+    ))).flat();
+    const decisions = await resolveTeamCredentialEntitlementsForResourcesInTx(tx,
+        resources.map(resource => ({ resource, accountId: actorAccountId })));
+    const byId = new Map(resources.map((resource, index) => [resource.id, projectEntitledQuotaResource(resource, decisions[index]!)]));
+    return resourceIds.map(resourceId => byId.get(resourceId) ?? { ok: false, reasonCode: 'access_removed' } as const);
+}
+
+function projectEntitledQuotaResource<T extends Readonly<{ quotaVisible: boolean; sourceBindingJson: string }>>(
+    resource: T,
+    entitlement: TeamCredentialEntitlementDecision,
+) {
     if (!entitlement.ok) {
         const reasonCode = entitlement.reason === 'access_removed' || entitlement.reason === 'disabled'
             || entitlement.reason === 'team_seat_required'
@@ -70,17 +80,21 @@ async function readEntitledQuotaResourceInTx(tx: Tx, input: Readonly<{ actorAcco
     return { ok: true, resource, source: source.data } as const;
 }
 
-async function readQuotaSourceInTx(tx: Tx, input: Readonly<{ actorAccountId: string; resourceId: string }>) {
-    const entitled = await readEntitledQuotaResourceInTx(tx, input);
-    if (!entitled.ok) return entitled;
-    const currentness = await resolveTeamCredentialResourceSourceInTx(tx, {
-        custodianAccountId: entitled.resource.custodianAccountId, source: entitled.source,
+async function readQuotaSourcesInTx(tx: Tx, actorAccountId: string, resourceIds: readonly string[]) {
+    const entitled = await readEntitledQuotaResourcesInTx(tx, actorAccountId, resourceIds);
+    const currentness = await resolveTeamCredentialResourceSourcesInTx(tx, entitled.flatMap(result => result.ok
+        ? [{ custodianAccountId: result.resource.custodianAccountId, source: result.source }]
+        : []));
+    let currentIndex = 0;
+    return entitled.map(result => {
+        if (!result.ok) return result;
+        const source = currentness[currentIndex++];
+        if (source?.status !== 'current') return { ok: false, reasonCode: 'quota_unavailable' } as const;
+        return { ...result, current: source.requestPolicyCurrentness } as const;
     });
-    if (currentness.status !== 'current') return { ok: false, reasonCode: 'quota_unavailable' } as const;
-    return { ...entitled, current: currentness.requestPolicyCurrentness } as const;
 }
 
-type AdmittedSource = Extract<Awaited<ReturnType<typeof readQuotaSourceInTx>>, { ok: true }>;
+type AdmittedSource = Extract<Awaited<ReturnType<typeof readQuotaSourcesInTx>>[number], { ok: true }>;
 
 function readQuotaPoolLayout(root: AdmittedSource) {
     if (root.current.kind !== 'connected_pool') return { upstreamIds: [], rootHasLocalMembers: true };
@@ -124,14 +138,14 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
     // This second call applies only the current Team quota decision (SEC72): the
     // actor's entitlement and the witnessed revisions of every share.
     const admission = await inReadSnapshot(async tx => {
-        const root = await readEntitledQuotaResourceInTx(tx, { actorAccountId, resourceId: grant.resourceId });
+        const resourceIds = [...new Set([grant.resourceId, ...witness.sources.map(source => source.resourceId)])];
+        const entitled = await readEntitledQuotaResourcesInTx(tx, actorAccountId, resourceIds);
+        const root = entitled[0]!;
         if (!root.ok) return root;
-        const extraIds = [...new Set(witness.sources.map(s => s.resourceId).filter(id => id !== grant.resourceId))];
-        const extraById = new Map(await Promise.all(extraIds.map(async resourceId =>
-            [resourceId, await readEntitledQuotaResourceInTx(tx, { actorAccountId, resourceId })] as const)));
+        const byId = new Map(resourceIds.map((resourceId, index) => [resourceId, entitled[index]!]));
         const sources: Source[] = [];
         for (const { resourceId, revision } of witness.sources) {
-            const source = resourceId === grant.resourceId ? root : extraById.get(resourceId)!;
+            const source = byId.get(resourceId)!;
             if (!source.ok) return source;
             if (source.resource.revision !== revision || source.resource.custodianAccountId !== grant.target.custodianAccountId
                 || source.resource.custodianAccount.encryptionMode !== 'e2ee') {
@@ -150,25 +164,38 @@ export async function admitTeamCredentialQuotaRead(input: Readonly<{
     })).toString('base64') };
 }
 
-async function readPlainContribution(
+async function readPlainContributions(
     tx: Tx,
-    admitted: AdmittedSource,
+    admitted: readonly AdmittedSource[],
     nowMs: number,
     quotaLimitSelection?: ConnectedServiceQuotaLimitSelectionV1,
 ) {
-    const { resource, source, current } = admitted;
-    const refs = source.kind === 'connected_account'
-        ? [source.target.account]
-        : current.kind === 'connected_pool'
-            ? current.snapshot.members.flatMap(member => member.enabled && 'account' in member ? [member.account] : [])
-            : [];
-    const snapshots = await Promise.all(refs.map(async ref => {
-        const stored = await readQualifiedConnectedAccountUsageRecordWithSource({ accountId: resource.custodianAccountId, ref }, tx);
-        if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
-        const snapshot = stored.record.snapshot;
-        return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection) }];
-    }));
-    return projectComparableQuotaContribution(snapshots.flat(), nowMs);
+    const refsByCustodian = new Map<string, QualifiedConnectedAccountRef[]>();
+    const ranges = admitted.map(({ resource: { custodianAccountId }, source, current }) => {
+        const refs = source.kind === 'connected_account'
+            ? [source.target.account]
+            : current.kind === 'connected_pool'
+                ? current.snapshot.members.flatMap(member => member.enabled && 'account' in member ? [member.account] : [])
+                : [];
+        const group = refsByCustodian.get(custodianAccountId) ?? [];
+        const start = group.length;
+        for (const ref of refs) group.push(ref);
+        refsByCustodian.set(custodianAccountId, group);
+        return { custodianAccountId, start, end: group.length };
+    });
+    const byCustodian = new Map(await Promise.all(Array.from(refsByCustodian, async ([accountId, refs]) =>
+        [accountId, await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId, refs }, tx)] as const,
+    )));
+    return ranges.map(({ custodianAccountId, start, end }) => {
+        const snapshots = byCustodian.get(custodianAccountId)!.slice(start, end).flatMap(result => {
+            if (result.status === 'rejected') throw result.reason;
+            const stored = result.value;
+            if (stored.status !== 'resolved' || stored.record.payloadMode !== 'plain_json_v1' || !stored.record.snapshot) return [];
+            const snapshot = stored.record.snapshot;
+            return [{ snapshot, meters: selectConnectedServiceQuotaMetersForLimitSelection(snapshot.meters, quotaLimitSelection) }];
+        });
+        return projectComparableQuotaContribution(snapshots, nowMs);
+    });
 }
 
 type TeamCredentialQuotaBrokerContext = Readonly<{
@@ -214,12 +241,11 @@ export async function openTeamCredentialQuotaBroker(
         } else {
             request = input.request;
         }
-        const root = await readQuotaSourceInTx(tx, { actorAccountId: input.actorAccountId, resourceId: request.resourceId });
+        const root = (await readQuotaSourcesInTx(tx, input.actorAccountId, [request.resourceId]))[0]!;
         if (!root.ok) return root satisfies Failure;
+        // The root's admitted pool layout determines which upstream shares to load.
         const { upstreamIds, rootHasLocalMembers } = readQuotaPoolLayout(root);
-        const upstream = await Promise.all(upstreamIds.map(resourceId => readQuotaSourceInTx(tx, {
-            actorAccountId: input.actorAccountId, resourceId,
-        })));
+        const upstream = await readQuotaSourcesInTx(tx, input.actorAccountId, upstreamIds);
         // A pool share never delegates the pool owner's upstream permission.
         // Individually inaccessible members contribute nothing.
         const sources = [...(rootHasLocalMembers ? [root] : []), ...upstream.flatMap(source =>
@@ -250,8 +276,7 @@ export async function openTeamCredentialQuotaBroker(
         const quotaLimitSelection = root.current.kind === 'connected_pool' ? root.current.snapshot.quotaLimitSelection : undefined;
         // Plain usage and share currentness belong to one read snapshot. The
         // Home never touches quota records owned by an E2EE custodian here.
-        const plainContributions = await Promise.all(plain.map(source =>
-            readPlainContribution(tx, source, input.nowMs, quotaLimitSelection)));
+        const plainContributions = await readPlainContributions(tx, plain, input.nowMs, quotaLimitSelection);
         const plainWindows = mergeComparableQuotaWindows(plainContributions.flatMap(contribution => contribution.windows))
             .map(({ key: _key, estimated: _estimated, observations, ...window }) => ({
                 ...window, observations: initiator ? observations : 1,

@@ -1759,29 +1759,17 @@ export async function readQualifiedConnectedAccountUsageRecordWithSource(
         accountId: string;
         ref: QualifiedConnectedAccountRef;
     }>,
-    storage?: QualifiedUsageStorage,
-): Promise<Readonly<{
+): Promise<QualifiedConnectedAccountUsageRecordWithSource> {
+    const [result] = await readQualifiedConnectedAccountUsageRecordsWithSources({ accountId: params.accountId, refs: [params.ref] });
+    if (result!.status === 'rejected') throw result!.reason;
+    return result!.value;
+}
+
+type QualifiedConnectedAccountUsageRecordWithSource = Readonly<{
     status: "resolved";
     sourceResolution: QualifiedConnectedServiceUsageSourceResolutionV4;
     record: StoredProviderAccountUsageRecord;
-}> | Readonly<{ status: "not_found" }> | Readonly<{ status: "no_usage_observed" }> | QualifiedConnectedAccountUsageOwnershipRefusal | Readonly<{ status: "storage_mode_mismatch" }>> {
-    const read = async (tx: QualifiedUsageStorage) => {
-        const source = await readFirstQualifiedSourceForRef(params, tx);
-        if (!source) return { status: "not_found" as const };
-        if ("status" in source) return source;
-        const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, {
-            accountId: params.accountId,
-            ...source,
-        });
-        if (admitted.status !== "resolved") return admitted;
-        return {
-            status: "resolved" as const,
-            sourceResolution: source,
-            record: admitted.record,
-        };
-    };
-    return await (storage ? read(storage) : inReadSnapshot(read));
-}
+}> | Readonly<{ status: "not_found" }> | Readonly<{ status: "no_usage_observed" }> | QualifiedConnectedAccountUsageOwnershipRefusal | Readonly<{ status: "storage_mode_mismatch" }>;
 
 /**
  * Reads the released V2 quota projection through the canonical PAU admission
@@ -1833,12 +1821,27 @@ export async function readQualifiedConnectedAccountQuota(
     return result!.value;
 }
 
-/** Resolve the requested credentials together; admission and projection stay shared with single reads. */
 export async function readQualifiedConnectedAccountQuotasBatch(params: Readonly<{
     accountId: string; refs: readonly QualifiedConnectedAccountRef[];
 }>) {
+    const results = await readQualifiedConnectedAccountUsageRecordsWithSources(params);
+    return results.map((result, index) => {
+        if (result.status === 'rejected') return result;
+        try {
+            return { status: 'fulfilled' as const, value: projectQualifiedConnectedAccountQuota(params.refs[index]!, result.value) };
+        } catch (reason) {
+            return { status: 'rejected' as const, reason };
+        }
+    });
+}
+
+/** Admit each requested credential and its quota record together in the caller's read snapshot. */
+export async function readQualifiedConnectedAccountUsageRecordsWithSources(
+    params: Readonly<{ accountId: string; refs: readonly QualifiedConnectedAccountRef[] }>,
+    storage?: Pick<Tx, '$queryRaw'>,
+): Promise<PromiseSettledResult<QualifiedConnectedAccountUsageRecordWithSource>[]> {
     if (!params.refs.length) return [];
-    return await inReadSnapshot(async tx => {
+    const read = async (tx: Pick<Tx, '$queryRaw'>): Promise<PromiseSettledResult<QualifiedConnectedAccountUsageRecordWithSource>[]> => {
         const rows = await readQualifiedConnectedAccountQuotaBatchRows(tx, params);
         const byDigest = new Map<string, typeof rows>();
         for (const row of rows) {
@@ -1880,10 +1883,13 @@ export async function readQualifiedConnectedAccountQuotasBatch(params: Readonly<
                     const source = mapQualifiedSourceRow(sourceRow);
                     const admitted = admitQualifiedProviderAccountUsageRows([row], { accountId: params.accountId, source });
                     if (admitted.status !== 'resolved') return { status: 'fulfilled' as const, value: admitted };
-                    const resolved = { status: 'resolved' as const,
-                        sourceResolution: { source, recordId: admitted.record.recordId, providerAccountId: sourceRow.providerAccountUsageRecord.accountSubjectId,
-                            fetchedAt: admitted.record.fetchedAt, staleAfterMs: admitted.record.staleAfterMs }, record: admitted.record };
-                    return { status: 'fulfilled' as const, value: projectQualifiedConnectedAccountQuota(ref, resolved) };
+                    return { status: 'fulfilled', value: {
+                        status: 'resolved',
+                        sourceResolution: { source, recordId: admitted.record.recordId,
+                            providerAccountId: sourceRow.providerAccountUsageRecord.accountSubjectId,
+                            fetchedAt: admitted.record.fetchedAt, staleAfterMs: admitted.record.staleAfterMs },
+                        record: admitted.record,
+                    } };
                 }
                 return { status: 'fulfilled' as const, value: { status: ownershipUnproven || first.refusalId
                     ? 'ownership_unproven' as const : 'no_usage_observed' as const } };
@@ -1894,12 +1900,13 @@ export async function readQualifiedConnectedAccountQuotasBatch(params: Readonly<
                 return { status: 'rejected' as const, reason: error };
             }
         });
-    });
+    };
+    return await (storage ? read(storage) : inReadSnapshot(read));
 }
 
 function projectQualifiedConnectedAccountQuota(
     ref: QualifiedConnectedAccountRef,
-    resolved: Awaited<ReturnType<typeof readQualifiedConnectedAccountUsageRecordWithSource>>,
+    resolved: QualifiedConnectedAccountUsageRecordWithSource,
 ) {
     if (resolved.status !== "resolved") return resolved;
     const { record, sourceResolution } = resolved;

@@ -1,5 +1,6 @@
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime } from '@/storage/prisma';
 import { buildProviderAccountUsageRecordRawSelectColumns, usageJsonTextSql } from '../providerAccountUsage/recordStorage';
 import { usageSqlName as sqlName } from '../providerAccountUsage/storageSql';
@@ -54,7 +55,15 @@ export async function readQualifiedConnectedAccountQuotaBatchRows(tx: Pick<Tx, '
     accountId: string; refs: readonly QualifiedConnectedAccountRef[];
 }>) {
     const digests = [...new Set(params.refs.map(createQualifiedConnectedAccountIdentityDigest))];
-    return await tx.$queryRaw<Array<RawAdmittedUsageRow & { refusalId: string | null }>>(prismaRuntime.sql`SELECT
+    const rows: Array<RawAdmittedUsageRow & { refusalId: string | null }> = [];
+    for (const chunk of portableQueryChunks({ values: digests, bindingsPerValue: 1, fixedBindings: 1 })) {
+        for (const row of await readQuotaRowsForDigests(tx, params.accountId, chunk)) rows.push(row);
+    }
+    return rows;
+}
+
+function readQuotaRowsForDigests(tx: Pick<Tx, '$queryRaw'>, accountId: string, digests: readonly string[]) {
+    return tx.$queryRaw<Array<RawAdmittedUsageRow & { refusalId: string | null }>>(prismaRuntime.sql`SELECT
         a.${sqlName('publicKey')} AS ${sqlName('accountPublicKey')},
         a.${sqlName('encryptionMode')} AS ${sqlName('accountEncryptionMode')},
         a.${sqlName('contentPublicKey')} AS ${sqlName('accountContentPublicKey')},
@@ -97,6 +106,6 @@ export async function readQualifiedConnectedAccountQuotaBatchRows(tx: Pick<Tx, '
         LEFT JOIN ${sqlName('QualifiedConnectedAccountUsageRefusal')} f ON f.${sqlName('accountId')} = a.${sqlName('id')}
             AND f.${sqlName('qualifiedIdentityDigest')} = c.${sqlName('qualified_identity_digest')}
             AND f.${sqlName('credentialId')} = c.${sqlName('id')}
-        WHERE a.${sqlName('id')} = ${params.accountId}
+        WHERE a.${sqlName('id')} = ${accountId}
         ORDER BY s.${sqlName('bindingKind')} ASC, s.${sqlName('updatedAt')} DESC, s.${sqlName('id')} ASC`);
 }
