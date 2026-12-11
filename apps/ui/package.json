@@ -226,7 +226,7 @@
     "katex": "^0.16.22",
     "kokoro-js": "^1.2.1",
     "libsodium-wrappers": "0.8.2",
-    "livekit-client": "2.16.1",
+    "livekit-client": "2.26.3",
     "mermaid": "^11.12.1",
     "monaco-editor": "^0.55.1",
     "patch-package": "^8.0.0",
