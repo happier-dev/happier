@@ -225,7 +225,7 @@ function BotSessionPicker({ close, maxHeight, chooseSession }: Pick<BotsPopoverC
   const readPage = React.useMemo(() => createOpenSessionPageReader(serverId, { query }), [serverId, query]);
   return <PagedSessionSelectionList readPage={readPage} title={t('sideChat.openBot')}
     testID="side-chat-bot-picker" searchPlaceholder={t('sideChat.searchBots')} emptyStateLabel={t('sideChat.noBots')}
-    rowPresentation="inline" liveRowDetails maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={close} />;
+    rowPresentation="inline" liveRowDetails layout="popover" maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={close} />;
 }
 
 export function BotsPopoverContent(props: BotsPopoverContentProps) {

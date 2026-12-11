@@ -122,6 +122,7 @@ function ChooserList(props: Readonly<{
             searchPlaceholder={t('screenCapture.chooser.search')}
             emptyStateLabel={t('screenCapture.chooser.empty')}
             testID="session-chooser"
+            layout="popover"
             maxHeight={props.maxHeight}
             selectedOptionId={props.selected ? sessionAddressKey(props.selected) : undefined}
             inputValue={query}

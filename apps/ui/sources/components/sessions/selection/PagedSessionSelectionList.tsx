@@ -6,7 +6,7 @@ import { SessionSelectionList } from './SessionSelectionList';
 import type { SessionSelectionPageReader } from './readSessionSelectionPage';
 
 type ListProps = Pick<React.ComponentProps<typeof SessionSelectionList>,
-    'title' | 'testID' | 'searchPlaceholder' | 'emptyStateLabel' | 'maxHeight' | 'onSelectSession' | 'onRequestClose'>;
+    'title' | 'testID' | 'searchPlaceholder' | 'emptyStateLabel' | 'maxHeight' | 'layout' | 'onSelectSession' | 'onRequestClose'>;
 type Page = Awaited<ReturnType<SessionSelectionPageReader>>;
 
 /** The picker keeps only the pages the person asked to see. SelectionList owns text narrowing and scroll demand. */

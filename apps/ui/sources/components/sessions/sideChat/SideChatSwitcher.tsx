@@ -104,7 +104,7 @@ function ExistingSessionPicker({ serverId, maxHeight, onSelect, onClose }: Reado
     return <PagedSessionSelectionList readPage={readPage} title={t('sideChat.openExistingSession')}
         testID="side-chat-session-picker" searchPlaceholder={t('sideChat.searchSessions')}
         emptyStateLabel={t('sideChat.noSessions')} rowPresentation="inline" liveRowDetails
-        maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={onClose} />;
+        layout="popover" maxHeight={maxHeight} onSelectSession={onSelect} onRequestClose={onClose} />;
 }
 
 /** The shell and each chat header anchor the same menu and nested pickers. */

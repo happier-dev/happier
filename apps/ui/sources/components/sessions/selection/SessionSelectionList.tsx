@@ -9,6 +9,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SelectionList, type SelectionListKeyboardHint, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep, type SelectionListPagination } from '@/components/ui/selectionList';
 import { SELECTION_LIST_SKELETON_ROW_SHAPE } from '@/components/ui/selectionList/_constants';
+import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList/resolvePopoverSelectionListHeightBehavior';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
@@ -91,7 +92,7 @@ export type SessionSelectionListProps = (
     emptyStateLabel: string;
     testID: string;
     maxHeight?: number;
-    layout?: 'fixed' | 'fill' | 'content';
+    layout?: 'fixed' | 'fill' | 'content' | 'popover';
     leadingOptions?: readonly SelectionListOption[];
     selectedOptionId?: string;
     /** `inline`: one line carries status and place, for a popover too narrow for a meta column (lab `sc`). */
@@ -183,6 +184,9 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
     const selection = React.useMemo(() => multipleSelectedIds
         ? { kind: 'multiple' as const, selectedIds: multipleSelectedIds } : undefined, [multipleSelectedIds]);
     const { error, loading, note, queryStatus } = props;
+    const heightBehavior = props.layout === 'popover'
+        ? resolvePopoverSelectionListHeightBehavior('stabilizedContentHeight')
+        : props.layout === 'content' ? 'content' : 'fixedToMaxHeight';
     return (
         <>
             {queryStatus?.onRetry ? <Item testID={queryStatus.testID} title={queryStatus.label} titleLines={0}
@@ -220,7 +224,7 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 }} onRequestClose={props.onRequestClose} autoFocusInputOnWeb keyboardHintsEnabled
                 maxHeight={props.maxHeight}
                 fillAvailableSpace={props.layout === 'fill'}
-                heightBehavior={props.layout === 'content' ? 'content' : 'fixedToMaxHeight'}
+                heightBehavior={heightBehavior}
                 showsVerticalScrollIndicator />
             {error ? <View style={styles.inset}>
                 <SurfaceStateCard testID={error.testID} kind="error" size="line" title={error.label} accessibilitySemantics="alert" />
