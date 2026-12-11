@@ -231,6 +231,7 @@ export const en = {
         or: 'or',
         notTaken: 'Not taken',
         allLanesFinish: ({ count }: { count: number }) => `All ${count} lanes finish`,
+        afterTheRun: 'After the run',
         itemSelector: { label: 'Item shown', previous: 'Previous item', next: 'Next item' },
         itemFilter: { label: 'Show', all: 'All items', needsYou: 'Needs you', running: 'Running', failed: 'Failed' },
     },

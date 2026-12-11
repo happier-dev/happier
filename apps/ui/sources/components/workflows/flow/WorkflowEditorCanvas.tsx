@@ -268,6 +268,20 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const renderFact = React.useCallback(
     (node: WorkflowFlowNode) => {
+      // A step's own error branch says how it ends (lab `.wc-grp.err .then`): the run stops, or goes on.
+      if (node.kind === 'stepFailure' && node.nodeId === `${node.blockId}#onFailure`) {
+        const owner = blocksById.get(node.blockId);
+        const then = owner !== undefined && 'onFailure' in owner ? owner.onFailure?.then : undefined;
+        return then === undefined ? null : (
+          <StatusPill
+            testID={`${testIDPrefix}-node-${node.nodeId}-then`}
+            variant={then === 'stop' ? 'danger' : 'neutral'}
+            hideDot
+            size="compact"
+            label={then === 'stop' ? t('workflows.sentence.thenStopRun') : t('workflows.sentence.thenContinue')}
+          />
+        );
+      }
       const block = ownBlock(node);
       const attempts =
         block !== null && 'retry' in block
@@ -285,7 +299,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         />
       );
     },
-    [ownBlock, testIDPrefix],
+    [blocksById, ownBlock, testIDPrefix],
   );
   const bindLeading = React.useCallback(
     (node: WorkflowFlowNode, leading: React.ReactNode) => {
@@ -300,19 +314,22 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const canvasHeader = React.useMemo(
     () => (
-      <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="md" style={styles.startsCard}>
-        <View style={styles.startsHead}>
-          <Icon
-            name="play-circle"
-            size={ICON_SIZE.xs}
-            color={theme.colors.text.secondary}
-          />
-          <Text accessibilityRole="header" style={styles.startsTitle}>
-            {t('workflows.canvas.startsWhen')}
-          </Text>
-        </View>
-        {props.triggers}
-      </SurfaceCard>
+      // The card's frame takes its width from what holds it, so the width is held here.
+      <View style={styles.startsCard}>
+        <SurfaceCard testID={`${testIDPrefix}-starts-when`} padding="md">
+          <View style={styles.startsHead}>
+            <Icon
+              name="play-circle"
+              size={ICON_SIZE.xs}
+              color={theme.colors.text.secondary}
+            />
+            <Text accessibilityRole="header" style={styles.startsTitle}>
+              {t('workflows.canvas.startsWhen')}
+            </Text>
+          </View>
+          {props.triggers}
+        </SurfaceCard>
+      </View>
     ),
     [props.triggers, testIDPrefix, theme.colors.text.secondary],
   );
@@ -841,16 +858,16 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 42,
     textAlign: 'center',
   },
-  // One centred column of clean step cards (lab `canvas-authoring`): wide enough that two branches still sit side by
-  // side at a readable card width, narrow enough that a single step reads as a card rather than a full-width row.
+  // The whole canvas: the map stands its steps on one centred spine at the lab's card width, so lanes and a
+  // step's own error branch have the room beside it (lab `canvas-authoring`).
   frame: {
     overflow: 'hidden',
     width: '100%',
-    maxWidth: 520,
   },
-  // The Starts card heads the same column, so the spine leaves from under it straight into the first step.
+  // The Starts card heads the spine at its own width (lab `.wc-start`), so the spine leaves from under its middle.
   startsCard: {
     width: '100%',
+    maxWidth: 360,
   },
   gripCarried: { opacity: HAPPIER_CARRIED_SOURCE_OPACITY },
   dropOver: {

@@ -22748,6 +22748,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         or: 'ou',
         notTaken: 'Não seguido',
         allLanesFinish: ({ count }: { count: number }) => `As ${count} faixas terminam`,
+        afterTheRun: 'Depois da execução',
         itemSelector: { label: 'Item mostrado', previous: 'Item anterior', next: 'Próximo item' },
         itemFilter: { label: 'Mostrar', all: 'Todos os itens', needsYou: 'Precisa de você', running: 'Em andamento', failed: 'Com falha' },
     },

@@ -22264,6 +22264,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         or: 'oder',
         notTaken: 'Nicht genommen',
         allLanesFinish: ({ count }: { count: number }) => `Alle ${count} Spuren fertig`,
+        afterTheRun: 'Nach dem Lauf',
         itemSelector: { label: 'Angezeigtes Element', previous: 'Vorheriges Element', next: 'Nächstes Element' },
         itemFilter: { label: 'Anzeigen', all: 'Alle Elemente', needsYou: 'Braucht dich', running: 'Läuft', failed: 'Fehlgeschlagen' },
     },

@@ -22698,6 +22698,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         or: 'または',
         notTaken: '通らなかった',
         allLanesFinish: ({ count }: { count: number }) => `${count} 本のレーンがすべて完了`,
+        afterTheRun: '実行の後',
         itemSelector: { label: '表示中の項目', previous: '前の項目', next: '次の項目' },
         itemFilter: { label: '表示', all: 'すべての項目', needsYou: '対応が必要', running: '実行中', failed: '失敗' },
     },

@@ -22638,6 +22638,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         or: '或',
         notTaken: '未执行',
         allLanesFinish: ({ count }: { count: number }) => `${count} 条通道全部完成`,
+        afterTheRun: '运行之后',
         itemSelector: { label: '当前项目', previous: '上一项', next: '下一项' },
         itemFilter: { label: '显示', all: '全部项目', needsYou: '需要你处理', running: '运行中', failed: '失败' },
     },

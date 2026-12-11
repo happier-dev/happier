@@ -22790,6 +22790,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         or: 'lub',
         notTaken: 'Nie wybrano',
         allLanesFinish: ({ count }: { count: number }) => `Wszystkie ${count} tory kończą`,
+        afterTheRun: 'Po uruchomieniu',
         itemSelector: { label: 'Wyświetlany element', previous: 'Poprzedni element', next: 'Następny element' },
         itemFilter: { label: 'Pokaż', all: 'Wszystkie elementy', needsYou: 'Czeka na Ciebie', running: 'W toku', failed: 'Nieudane' },
     },

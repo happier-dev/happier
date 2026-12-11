@@ -22842,6 +22842,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         or: 'ou',
         notTaken: 'Non emprunté',
         allLanesFinish: ({ count }: { count: number }) => `Les ${count} voies terminent`,
+        afterTheRun: 'Après l’exécution',
         itemSelector: { label: 'Élément affiché', previous: 'Élément précédent', next: 'Élément suivant' },
         itemFilter: { label: 'Afficher', all: 'Tous les éléments', needsYou: 'Attend ton retour', running: 'En cours', failed: 'En échec' },
     },

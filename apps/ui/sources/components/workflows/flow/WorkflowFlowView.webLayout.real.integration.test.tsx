@@ -12,8 +12,9 @@ import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/bui
 import { createDeepWorkflowDefinition } from '../../../../../../packages/protocol/src/workflows/workflowDefinition.testkit';
 import { HAPPIER_WORK_MAP_LANE_MIN_WIDTH } from '@happier-dev/plugin-ui/presentation';
 import { installWebLayoutBridge, measureWebLayout, resolveChromiumExecutable } from '@/dev/testkit/render/measureWebLayout';
-import { WorkflowFlowView } from './WorkflowFlowView';
+import { WorkflowFlowView, type WorkflowFlowCanvasEdit } from './WorkflowFlowView';
 import { projectWorkflowFlow } from './workflowFlowProjection';
+import { resolveWorkflowCanvasNodeList } from './workflowCanvasSlots';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
 vi.mock('react-native-unistyles', async () => {
@@ -277,6 +278,92 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             // Beside the mark: the name starts right of the ordinal and mark, on the card's first line.
             expect(text!.left - card.left, JSON.stringify({ text, card })).toBeGreaterThan(40);
             expect(text!.top - card.top, JSON.stringify({ text, card })).toBeLessThan(24);
+        }
+    });
+
+    it('draws the editable Canvas on one centred spine: lab-width cards, lanes side by side, a step\'s error branch beside it (lab canvas-authoring)', async () => {
+        const step = (id: string, name: string, extra: Partial<Extract<WorkflowBlock, { kind: 'step' }>> = {}): WorkflowBlock => ({ kind: 'step', id, name,
+            document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' }, ...extra });
+        const notify = (id: string, name: string): WorkflowBlock => ({ kind: 'action', id, name, actionId: 'notifications.notify_me',
+            input: { title: { kind: 'literal', value: name }, message: { kind: 'literal', value: name } } });
+        const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+            step('fetch', 'Fetch release board', { onFailure: { then: 'stop', steps: [notify('notify', 'Notify me')] } }),
+            step('extract', 'Extract cards'),
+            { kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [
+                { id: 'notes', name: 'Release notes', blocks: [step('draft', 'Draft release notes')] },
+                { id: 'ci', name: 'CI', blocks: [step('check', 'Check CI on main', {
+                    onFailure: { then: 'continue', steps: [notify('tell', 'Tell #release CI is unknown')] } })] },
+            ] },
+            { kind: 'if', id: 'risk', name: 'Any high-risk cards?', when: { kind: 'exists', value: { kind: 'literal', value: true } },
+                then: [step('ask', 'Ask before posting')], otherwise: [step('post', 'Post the digest')] },
+        ] };
+        const projection = projectWorkflowFlow(definition, {}, {}, { editableLists: true });
+        const canvasEdit: WorkflowFlowCanvasEdit = {
+            holdsList: node => resolveWorkflowCanvasNodeList(projection, node) !== null,
+            renderSlot: slot => <View testID={`slot-${slot.parentNodeId ?? 'root'}-${slot.index}`} style={{ width: 24, height: 24 }} />,
+            renderLabel: () => undefined,
+            onNodeKeyDown: () => false,
+            header: <View testID="starts" style={{ width: '100%', maxWidth: 360, height: 120 }} />,
+            footer: <View testID="reports" style={{ width: 380, height: 44 }} />,
+        };
+        // The desktop Canvas at 1440: the window less the app rail and the canvas's own gutters.
+        const mapWidth = 1320;
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        root = createRoot(host);
+        await act(async () => root!.render(<View testID="canvas" style={{ width: mapWidth }}>
+            <WorkflowFlowView projection={projection} selectedNodeId={null} testIDPrefix="flow"
+                onSelectNode={() => {}} onEditStep={() => {}} canvasEdit={canvasEdit} />
+        </View>));
+        const layout = await measureWebLayout(host, { viewport: { width: 1440, height: 2000 },
+            texts: projection.nodes.map(node => node.label), settle: replay => act(replay) });
+        const canvas = layout.rect('canvas');
+        const spine = canvas.left + mapWidth / 2;
+        const centre = (rect: { left: number; right: number }) => (rect.left + rect.right) / 2;
+        // Starts when heads the spine at its own width; it no longer stretches across the column.
+        expect(layout.rect('starts').width).toBe(360);
+        expect(centre(layout.rect('starts'))).toBeCloseTo(spine, 0);
+        // A step is a lab-width card centred on the one spine.
+        for (const nodeId of ['fetch', 'extract']) {
+            const card = layout.rect(`flow-node-${nodeId}`);
+            expect(card.width, nodeId).toBeCloseTo(264, 0);
+            expect(centre(card), nodeId).toBeCloseTo(spine, 0);
+        }
+        // Side by side lanes stand as columns under the bus at 1440.
+        const draft = layout.rect('flow-node-draft');
+        const check = layout.rect('flow-node-check');
+        expect(draft.width).toBeCloseTo(264, 0);
+        expect(check.left - draft.right, JSON.stringify({ draft, check })).toBeGreaterThanOrEqual(24);
+        expect(Math.abs(check.top - draft.top)).toBeLessThanOrEqual(1);
+        // A step's own error branch is drawn to the right of its step, level with it, not under it.
+        for (const [owner, handler] of [['fetch', 'notify'], ['check', 'tell']] as const) {
+            const card = layout.rect(`flow-node-${owner}`);
+            const branch = layout.rect(`flow-item-${owner}#onFailure`);
+            expect(branch.left - card.right, owner).toBeGreaterThanOrEqual(24);
+            expect(branch.top, owner).toBeLessThan(card.bottom);
+            expect(layout.rect(`flow-node-${handler}`).left, handler).toBeGreaterThan(card.right);
+            // Its heading leads straight into its first step: the only place to add is after it.
+            expect(host.querySelector(`[data-testid="slot-${owner}#onFailure-0"]`), owner).toBeNull();
+            expect(host.querySelector(`[data-testid="slot-${owner}#onFailure-1"]`), owner).not.toBeNull();
+        }
+        // What runs after the run (when it fails, always at the end) sits side by side under the Reports.
+        const reports = layout.rect('reports');
+        const runFailure = layout.rect('flow-item-#onRunFailure');
+        const always = layout.rect('flow-item-#alwaysAtEnd');
+        expect(runFailure.top).toBeGreaterThan(reports.bottom);
+        expect(Math.abs(always.top - runFailure.top)).toBeLessThanOrEqual(1);
+        expect(always.left - runFailure.right, JSON.stringify({ runFailure, always })).toBeGreaterThanOrEqual(24);
+        expect((runFailure.left + always.right) / 2).toBeCloseTo(spine, 0);
+        // A condition splits into Yes and Otherwise, side by side.
+        const yes = layout.rect('flow-node-ask');
+        const otherwise = layout.rect('flow-node-post');
+        expect(otherwise.left - yes.right).toBeGreaterThanOrEqual(24);
+        expect(centre(layout.rect('flow-node-risk'))).toBeCloseTo(spine, 0);
+        // Nothing leaves the canvas.
+        for (const node of projection.nodes) {
+            const row = layout.rect(`flow-node-${node.nodeId}`);
+            expect(row.left, node.nodeId).toBeGreaterThanOrEqual(canvas.left);
+            expect(row.right, node.nodeId).toBeLessThanOrEqual(canvas.right);
         }
     });
 

@@ -22801,6 +22801,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         or: 'или',
         notTaken: 'Не выбрано',
         allLanesFinish: ({ count }: { count: number }) => `Все ${count} дорожки завершены`,
+        afterTheRun: 'После запуска',
         itemSelector: { label: 'Показанный элемент', previous: 'Предыдущий элемент', next: 'Следующий элемент' },
         itemFilter: { label: 'Показать', all: 'Все элементы', needsYou: 'Нужны вы', running: 'Выполняется', failed: 'С ошибкой' },
     },

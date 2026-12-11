@@ -22658,6 +22658,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         or: '或',
         notTaken: '未執行',
         allLanesFinish: ({ count }: { count: number }) => `${count} 條通道全部完成`,
+        afterTheRun: '執行之後',
         itemSelector: { label: '目前項目', previous: '上一項', next: '下一項' },
         itemFilter: { label: '顯示', all: '所有項目', needsYou: '需要你處理', running: '執行中', failed: '失敗' },
     },

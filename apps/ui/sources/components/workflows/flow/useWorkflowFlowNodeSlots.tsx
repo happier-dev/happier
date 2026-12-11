@@ -149,6 +149,7 @@ const FLOW_KIND_GLYPH: Readonly<Partial<Record<WorkflowFlowNode['kind'], IconNam
 const MAP_LABELS = {
     or: () => t('workflows.map.or'),
     allLanesFinish: (count: number) => t('workflows.map.allLanesFinish', { count }),
+    afterTheRun: () => t('workflows.map.afterTheRun'),
 };
 
 /** A lane group states only how it ended; while it runs its lanes say what is happening. */

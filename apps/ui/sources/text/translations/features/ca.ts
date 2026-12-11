@@ -22780,6 +22780,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         or: 'o',
         notTaken: 'No s\'ha seguit',
         allLanesFinish: ({ count }: { count: number }) => `Acaben els ${count} carrils`,
+        afterTheRun: 'Després de l’execució',
         itemSelector: { label: 'Element mostrat', previous: 'Element anterior', next: 'Element següent' },
         itemFilter: { label: 'Mostra', all: 'Tots els elements', needsYou: 'Et necessita', running: 'En execució', failed: 'Han fallat' },
     },

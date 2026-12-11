@@ -17,7 +17,7 @@ import {
 import { readPublicViewerTheme } from '../../artifacts/publicViewerTheme';
 
 type BrowserMapNode = HappierWorkMapNodeDeclaration & Readonly<{ kind: string }>;
-const MAP_LABELS = { or: () => 'or', allLanesFinish: (count: number) => `All ${count} lanes finish` };
+const MAP_LABELS = { or: () => 'or', allLanesFinish: (count: number) => `All ${count} lanes finish`, afterTheRun: () => 'After the run' };
 
 function presentNode(node: HappierWorkMapPlaced<BrowserMapNode>) {
     return resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);

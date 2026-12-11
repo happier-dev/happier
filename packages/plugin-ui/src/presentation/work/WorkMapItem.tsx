@@ -69,11 +69,15 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   detail: ReactNode;
   children: ReactNode;
   joinCaption?: ReactNode;
+  /** The renderer's own frame ground and padding (the editable spine), in place of the default frame. */
+  frameStyle?: ViewStyle | readonly (ViewStyle | null)[];
+  /** The renderer's colour for the name in place of its appearance's ink (a failure path's rose heading). */
+  labelColor?: string;
 }>;
 
 /** The shared row boundary consumes retained producer slots with default prop identity semantics. */
 function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapItemProps<TNode>,
-  'children' | 'joinCaption' | 'detail' | 'framePadding' | 'scale' | 'rootSequencePosition'>): ReactElement {
+  'children' | 'joinCaption' | 'detail' | 'framePadding' | 'scale' | 'rootSequencePosition' | 'frameStyle'>): ReactElement {
   const { node, presentation, readOnly, disabled, theme, Text, styles, testIDPrefix,
     compact, inLane, compressed, copyRoom, leading, subtitle } = props;
   const selected = useMapNodeSelected(props.selection, node.nodeId);
@@ -162,7 +166,7 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
           // what it tests, wraps instead of being cut. Words keep whole because the copy keeps its floor
           // (`copyMinWidth`); only a token wider than the whole row breaks inside itself (web's default
           // `overflow-wrap: break-word`), rather than being clipped (QA-LAYOUT V1).
-          style={{ color: appearance === 'lane' ? theme.colors.secondaryText : theme.colors.text, overflow: 'hidden' }}
+          style={{ color: props.labelColor ?? (appearance === 'lane' ? theme.colors.secondaryText : theme.colors.text), overflow: 'hidden' }}
         >
           {node.label}
           {node.labelDetail === undefined ? null : (
@@ -185,14 +189,16 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
 const WorkMapItemRow = memo(WorkMapItemView) as typeof WorkMapItemView;
 
 function WorkMapItemLayout<TNode extends HappierWorkMapNode>(props: WorkMapItemProps<TNode>): ReactElement {
-  const { children, joinCaption, detail, framePadding, scale, rootSequencePosition, ...rowProps } = props;
+  const { children, joinCaption, detail, framePadding, scale, rootSequencePosition, frameStyle, ...rowProps } = props;
   const { node, presentation, styles, testIDPrefix } = props;
   const appearance = presentation.appearance ?? 'card';
   const item = (
     <View
       testID={`${testIDPrefix}-item-${node.nodeId}`}
       role="listitem"
-      style={[styles.item, appearance === 'frame' ? [styles.frame, scale === 1 ? null : { paddingHorizontal: framePadding }] : null]}
+      style={[styles.item, appearance === 'frame'
+        ? frameStyle ?? [styles.frame, scale === 1 ? null : { paddingHorizontal: framePadding }]
+        : null]}
     >
       <WorkMapItemRow {...rowProps} />
       {detail}
