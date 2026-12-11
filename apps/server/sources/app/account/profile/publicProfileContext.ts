@@ -55,13 +55,17 @@ export async function readPublicProfileContextInTx(tx: Tx, accountId: string, en
     const identifier = (name: string) => raw(`${quote}${name}${quote}`);
     const showSupporter = isServerFeatureEnabledForRequest('supporter', env);
     // A nested Prisma relation would issue an additional query on SQLite. Read the
-    // existing Account and its optional, uniquely keyed SupporterRecord together.
+    // existing Account and its optional, uniquely keyed ring grants together.
     const [account] = await tx.$queryRaw<Array<{ username: string | null; name: string | null; avatar: unknown; createdAt: ProfileTimestamp;
-        number: number | null; revokedAt: ProfileTimestamp | null; grantedAt: ProfileTimestamp | null; recurringSince: ProfileTimestamp | null }>>(sql`
+        number: number | null; revokedAt: ProfileTimestamp | null; grantedAt: ProfileTimestamp | null; recurringSince: ProfileTimestamp | null;
+        contributorNumber: number | null }>>(sql`
         SELECT a.username, a.name, a.avatar, a.${identifier('createdAt')},
-            s.number, s.${identifier('revokedAt')}, s.${identifier('grantedAt')}, s.${identifier('recurringSince')}
+            s.number, s.${identifier('revokedAt')}, s.${identifier('grantedAt')}, s.${identifier('recurringSince')},
+            c.number AS ${identifier('contributorNumber')}
         FROM ${identifier('Account')} a
         LEFT JOIN ${identifier('SupporterRecord')} s ON s.${identifier('accountId')} = a.id
+            AND a.${identifier('supporterRing')} = TRUE AND ${showSupporter} = TRUE
+        LEFT JOIN ${identifier('ContributorRecord')} c ON c.${identifier('accountId')} = a.id
             AND a.${identifier('supporterRing')} = TRUE AND ${showSupporter} = TRUE
         WHERE a.id = ${accountId}
     `);
@@ -75,7 +79,7 @@ export async function readPublicProfileContextInTx(tx: Tx, accountId: string, en
             sinceMonthMs: Date.UTC(recurringSince.getUTCFullYear(), recurringSince.getUTCMonth(), 1),
             months: countSupporterMonths(recurringSince.getTime(), Date.now()),
         } } : {}),
-    } : undefined;
+    } : account.contributorNumber === null ? undefined : { contributor: true as const };
     const publicBaseUrl = resolveConfiguredPublicServerUrl(env);
     const displayName = resolvePublicProfileServiceName(env);
     const report = readPublicProfileReportUrl(env, account.username ?? undefined);

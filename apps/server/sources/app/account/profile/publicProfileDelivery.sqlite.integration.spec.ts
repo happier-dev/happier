@@ -26,6 +26,35 @@ describe('anonymous public-profile delivery', () => {
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => { vi.restoreAllMocks(); harness.restoreEnv(); await db.account.deleteMany(); });
 
+    it('lets a verified contributor show and hide their public ring without a paid grant', async () => {
+        const account = await db.account.create({ data: { publicKey: 'public-profile-contributor-owner', username: 'contributor_owner' } });
+        const candidate = PublicProfilePublishBodyV1Schema.parse({ policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1, metadata: {}, projectSelections: [],
+            query: normalizeUsageQuery({ population: 'public_eligible_personal', period: { startMs: 1000, endMs: 2000 }, timeZoneOffsetMinutes: 0 }),
+            snapshot: { v: 1, computedAtMs: 2000, period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+                coverage: { status: 'unknown', method: 'unknown' }, fieldCoverage: {}, facts: {} },
+            appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, layout: { v: 1, items: [] } });
+        await withAuthenticatedTestApp(app => {
+            registerAccountPublicProfileRoutes(app);
+            registerPublicProfileReadRoutes(app);
+            registerSupporterRoutes(app, { billingConfigured: false });
+        }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const ring = (visible: boolean) => app.inject({ method: 'PUT', url: '/v1/account/supporter/ring', headers, payload: { visible } });
+            expect((await ring(true)).statusCode).toBe(409);
+            await db.contributorRecord.create({ data: { accountId: account.id, number: 125 } });
+            expect((await app.inject({ method: 'POST', url: '/v1/account/public-profile/publish', headers, payload: candidate }))
+                .json().kind).toBe('updated');
+            expect((await ring(true)).json()).toEqual({ visible: true });
+            const read = () => app.inject('/v1/public/profiles/contributor_owner');
+            expect((await read()).json().view.identity.supporter).toEqual({ contributor: true });
+            const page = await app.inject('/@contributor_owner');
+            expect(page.body).toContain('public-profile-supporter-ring');
+            expect(page.body).toContain('Contributor');
+            expect((await ring(false)).json()).toEqual({ visible: false });
+            expect((await read()).json().view.identity).not.toHaveProperty('supporter');
+        });
+    });
+
     it('renders current supporter consent and withdraws the badge and tenure without republishing', async () => {
         const account = await db.account.create({ data: { publicKey: 'public-profile-supporter-owner', username: 'supporter_owner', supporterRing: true } });
         const grant = await db.supporterRecord.create({ data: { accountId: account.id, code: 'profile-supporter-code', number: 123,

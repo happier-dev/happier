@@ -107,6 +107,7 @@ export const PublicProfileIdentityV1Schema = lazyZodSchema(() => z.strictObject(
   avatar: z.optional(z.strictObject({ kind: z.literal('planet'), reason: z.literal('account_image_unavailable') })),
   /** Public tenure coarsens the dates to the year and the recurring start month. */
   supporter: z.optional(z.strictObject({
+    contributor: z.optional(z.literal(true)),
     sinceYear: z.optional(count),
     recurring: z.optional(z.strictObject({ sinceMonthMs: count, months: count })),
   })),

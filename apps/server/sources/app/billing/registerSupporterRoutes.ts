@@ -76,7 +76,7 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
     });
 
     // `supporter.ring.set`: the person's own consent to show the ring to others. Only their own
-    // session writes true (a purchase never does), with a Supporter grant.
+    // session writes true (a purchase never does), with a Supporter grant or verified Contributor record.
     gated.put("/v1/account/supporter/ring", {
         preHandler: app.authenticate,
         schema: {
@@ -94,7 +94,12 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
                 const record = await tx.supporterRecord.findUnique({
                     where: { accountId: request.userId }, select: { number: true, revokedAt: true },
                 });
-                if (!isActiveSupporterRecord(record)) return "not_a_supporter" as const;
+                if (!isActiveSupporterRecord(record)) {
+                    const contributor = await tx.contributorRecord.findUnique({
+                        where: { accountId: request.userId }, select: { number: true },
+                    });
+                    if (!contributor) return "not_a_supporter" as const;
+                }
             }
             await writeAccountPlanStateInTx(tx, request.userId, { supporterRing: visible });
             if (!env) return { visible };

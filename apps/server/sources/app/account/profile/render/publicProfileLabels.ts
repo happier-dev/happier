@@ -15,6 +15,7 @@ const metricLabels: Record<PublicProfileAssetMetric, string> = {
 };
 
 function publicProfileSupporterLabels(supporter: NonNullable<PublicProfileViewV1['identity']['supporter']>) {
+    if (supporter.contributor) return { label: 'Contributor' };
     const label = PUBLIC_PROFILE_FIELD_COPY_EN.supporter;
     const { recurring, sinceYear } = supporter;
     const copy = PUBLIC_PROFILE_PAGE_COPY_EN;

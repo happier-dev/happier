@@ -29,7 +29,8 @@ export function publicProfilePageLabels(context: PublicProfileContextV1, snapsho
   return {
     identityLine: [context.identity.name && context.handle ? `@${context.handle}` : null, context.service?.displayName ?? null,
       since ? t('publicIdentity.page.since', { date: since }) : null].filter(Boolean).join(' · '),
-    ...(supporter ? { supporter: { label: t('publicIdentity.publicData.fields.supporter'), ...(tenure ? { tenure } : {}) } } : {}),
+    ...(supporter ? { supporter: { label: t(supporter.contributor
+      ? 'planSurface.contributorRingTitle' : 'publicIdentity.publicData.fields.supporter'), ...(tenure ? { tenure } : {}) } } : {}),
     periodTitle: formatUsageCalendarPeriod({ relative: chosenPeriod }),
     periodDetail: snapshot && period ? t('publicIdentity.page.periodDetail', { range: formatUsageCalendarPeriod(period),
       synced: formatRelativeTime(snapshot.computedAtMs) }) : pendingLine ?? '',
