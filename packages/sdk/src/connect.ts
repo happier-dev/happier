@@ -1119,7 +1119,8 @@ function createClient(
               ));
             }
             const apiTokenContentAccess = doesActionSpecConsumeRequesterAccountContent(actionSpec, requestInput, target.data)
-              ? encryption.apiTokenContentAccess() : null;
+              ? encryption.apiTokenContentAccess(usingAccountMaterial && writePolicy !== 'invocation' && writePolicy.writeRule === 'current')
+              : null;
             protectedInvocation = { material, binding, request: sealExternalActionRequestV2({
               projectMachineRuntimeDemand: (reqActionId, reqInput, reqTarget) => (
                 reqActionId === actionId

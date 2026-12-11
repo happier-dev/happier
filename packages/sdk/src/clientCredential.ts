@@ -137,11 +137,10 @@ export function createClientCredential(token: string) {
   return {
     bearer,
     encryption: { pins, getMaterial, getMachineMaterial, invalidateMachineMaterial, releaseMachineMaterial, rotatedContentKeyFingerprint,
-      /** Same-token content access stays inside the encrypted request, never an Authorization value.
-       * A restricted credential has none to delegate (null); the receiving owner answers with its typed requirement. */
-      apiTokenContentAccess: () => {
+      /** The v2 wrapping secret is eligible only inside a request sealed under this Account's current root. */
+      apiTokenContentAccess: (usesCurrentAccountFrame: boolean) => {
         if (disposed) throw new HappierClientClosedError();
-        if (accountXWingPublicKey) return null;
+        if (accountXWingPublicKey && !usesCurrentAccountFrame) return null;
         return { contentPublicKey: pins.contentPublicKey, wrappingSecret: encodeBase64(wrappingSecret, 'base64url') };
       },
     },

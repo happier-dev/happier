@@ -319,6 +319,51 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       expect(JSON.stringify(server.captured)).not.toContain(encodeBase64(wrappingSecret, 'base64url'));
     } finally { await client.close(); await server.close(); }
   });
+  it.each(['own', 'foreign'] as const)('confines v2 token delegation to Account custody (%s Machine)', async custody => {
+    const contentRoot = new Uint8Array(32).fill(28);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+    recipient.secretKey.fill(0);
+    const secret = encodeBase64(wrappingSecret, 'base64url');
+    const credential = formatAccountApiTokenCredentialV1({ bearer, accountXWingPublicKey, wrappingSecret: secret,
+      serverIdentityId: pins.serverIdentityId, accountId: pins.accountId, contentPublicKey: pins.contentPublicKey });
+    const access = await wrapApiTokenEncryptionAccessV2({ context: { ...pins, accountXWingPublicKey }, wrappingSecret,
+      contentPrivateKey: material.machineKey, contentRoot, randomBytes: length => new Uint8Array(length).fill(4) });
+    const machineMaterial = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
+    const requestMaterial = custody === 'own' ? { type: 'contentRoot' as const, contentRoot } : machineMaterial;
+    const machine = { id: 'machine-1', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+      installationId: 'installation-1', dataEncryptionKey: custody === 'own' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+        purpose: 'machine', suite: 'legacy', dataKey: machineMaterial.machineKey,
+        recipientPublicKey: decodeBase64(pins.contentPublicKey), randomBytes: length => new Uint8Array(length).fill(6),
+      })), access: { custodian: { accountId: custody === 'own' ? pins.accountId : 'foreign-account', displayName: custody },
+        role: 'use', resourceMode: 'e2ee', accessState: 'ready' } };
+    let delegated: unknown;
+    const server = await serve({ machines: [machine], requestMaterial,
+      bootstrap: response => server.send(response, { ...accessResponse, encryptionAccess: access }),
+      currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2, accountScopedWriteV2At: 1,
+        signingKeyFingerprint: null, contentKeyFingerprint: null, pqEnrollmentAvailable: true }),
+      invoke: ({ binding, request }, response) => {
+        const opened = openExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+          envelope: request, binding, material: requestMaterial });
+        expect(opened).not.toBeNull();
+        delegated = opened?.apiTokenContentAccess;
+        server.send(response, prepareExternalActionResponseV2({ binding, request, material: requestMaterial,
+          executedMachineId: 'machine-1', randomBytes: length => new Uint8Array(length).fill(4),
+          execution: { ok: false, errorCode: 'approval_required', error: 'approval_required' },
+        }).response);
+      },
+    });
+    const client = connect({ endpoint: server.endpoint, token: credential });
+    try {
+      await expect(client.machine('machine-1').actions.deployments.deploy({ serverId: pins.serverIdentityId,
+        environmentId: 'environment', targetLinkId: 'runtime', requestKey: 'deploy' })).rejects.toMatchObject({ code: 'approval_required' });
+      expect(server.failures).toEqual([]);
+      expect(delegated).toEqual(custody === 'own' ? {
+        contentPublicKey: pins.contentPublicKey, wrappingSecret: secret,
+      } : undefined);
+      expect(JSON.stringify(server.captured)).not.toContain(secret);
+    } finally { await client.close(); await server.close(); }
+  });
   it.each([
     { source: { kind: 'cursorCloud', accountId: 'private-cloud-account' }, projectsContent: true },
     { source: { kind: 'cursorHome' }, projectsContent: false },

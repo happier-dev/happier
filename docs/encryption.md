@@ -4946,7 +4946,11 @@ terminal custody continues to permit exact historical opens.
 
 A full PAT credential supplies its own wrapped Account encryption access in the
 existing protected V2 request only when the operation consumes requester Account
-content. Each reading Action declares the host-private
+content. For v2 token access, the SDK includes the wrapping secret only in a
+current Account frame sealed with the token Account's root. Opening that frame
+requires the receiving Machine to already hold that root. Requests protected
+by independent Machine or Runner keys carry no v2 token content delegation.
+Limited grants retain predecessor v1 access. Each reading Action declares the host-private
 `requesterAccountContentDemandForInput(input, ctx)` on its spec. The protocol's
 public-schema-checked predicate derives demand only from that declaration,
 including input and target conditions; omission delegates no content access.

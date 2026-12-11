@@ -31,7 +31,7 @@ const encryptionAccess = wrapApiTokenEncryptionAccessV1({
 });
 
 describe('SDK API-token credential lifetime', () => {
-  it('uses the pinned recipient for local reissue custody and keeps its wrapping secret out of the legacy delegate', async () => {
+  it('uses the pinned recipient for local reissue custody and excludes legacy and independently keyed requests', async () => {
     const contentRoot = new Uint8Array(32).fill(28);
     const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
     const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
@@ -57,9 +57,7 @@ describe('SDK API-token credential lifetime', () => {
     const material = await credential.encryption!.getMaterial(() => fetch(access));
     expect(material.machineKey).toEqual(contentPrivateKey);
     expect(material.contentRoot).toEqual(contentRoot);
-    // A restricted credential has no same-token access to delegate; the receiving
-    // owner answers with its typed requirement instead of a client-side failure.
-    expect(credential.encryption!.apiTokenContentAccess()).toBeNull();
+    expect(credential.encryption!.apiTokenContentAccess(false)).toBeNull();
     credential.dispose();
     expect(material.machineKey).toEqual(new Uint8Array(32));
     expect(material.contentRoot).toEqual(new Uint8Array(32));
