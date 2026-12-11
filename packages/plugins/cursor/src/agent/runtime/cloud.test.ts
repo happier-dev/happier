@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionOpenRequest, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
 import { cloudProviderConformance } from '../../../../../plugin-sdk/src/testing/cloudProviderConformance.js';
@@ -14,7 +14,10 @@ const frame = (type: string, data: unknown, id?: string) =>
   (id ? 'id: ' + id + '\r\n' : '') + 'event: ' + type + '\r\n' + 'data: ' + JSON.stringify(data) + '\r\n\r\n';
 
 describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
-  async function openFixture(outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain') {
+  async function openFixture(
+    outcome: 'success' | 'stalled' | 'ambiguous' | 'invalid-run' | 'cancel' | 'cancel-raced' | 'cancel-uncertain',
+    { modelId, modelCatalogStatus = 200 }: { modelId?: string; modelCatalogStatus?: number } = {},
+  ) {
     const calls: [method: string, path: string, bodyOrCursor: unknown][] = [];
     const submissions: string[] = [];
     const cursors: (string | null)[] = [];
@@ -35,6 +38,10 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
           method: request.method, headerNames: ['authorization'],
         });
         expect(request.redirect).toBe('error');
+        if (path === '/v1/models') {
+          return { status: modelCatalogStatus, finalUrl: request.url, headers: {},
+            body: json({ items: [{ id: 'composer-2', displayName: 'Composer 2' }, { id: 'another-hosted-model', displayName: 'Another hosted model' }] }) };
+        }
         if (request.method === 'POST' && path === cancelPath) {
           if (outcome === 'cancel-uncertain') throw new Error('Cancel acknowledgement was lost');
           const refused = outcome === 'cancel-raced';
@@ -88,7 +95,13 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal });
     const descriptor = runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'saved-one' } });
     expect(descriptor).toMatchObject({ v: 1, agentId: 'cursor', agent: { source: 'cloud' } });
-    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor! }, {
+    const configuration = modelId === undefined ? undefined : {
+      model: { value: modelId, updatedAtMs: 1, selectionSource: 'explicit' },
+      mode: { value: null, updatedAtMs: 1 },
+      permissionIntent: { value: null, updatedAtMs: 1 },
+      options: {},
+    } satisfies AgentSessionOpenRequest['configuration'];
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session', cwd: '/fixture', runtimeDescriptorV1: descriptor!, configuration }, {
       signal, services: { http },
     } as AgentSessionRuntimeContext);
     const events: AgentSessionRuntimeEvent[] = [];
@@ -114,6 +127,53 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     try {
       expect(session.readCloudTranscript).toBeTypeOf('function');
     } finally { await session.dispose(); }
+  });
+
+  it('uses the selected hosted model in both vendor submissions after one catalog read', async () => {
+    const { session, calls, send } = await openFixture('success', { modelId: 'composer-2' });
+    try {
+      await expect(send('first', 'Start here')).resolves.toMatchObject({ status: 'admitted' });
+      await expect(send('second', 'Continue here')).resolves.toMatchObject({ status: 'admitted' });
+      expect(calls.filter(([method]) => method === 'POST')).toEqual([
+        ['POST', '/v1/agents', { prompt: { text: 'Start here' }, env: { type: 'cloud', name: 'Named environment' }, model: { id: 'composer-2' } }],
+        ['POST', '/v1/agents/' + agentId + '/runs', { prompt: { text: 'Continue here' }, model: { id: 'composer-2' } }],
+      ]);
+      expect(calls.filter(([, path]) => path === '/v1/models')).toEqual([['GET', '/v1/models', undefined]]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it.each([
+    { modelCatalogStatus: 200, code: 'cursor_cloud_model_unavailable' },
+    { modelCatalogStatus: 403, code: 'provider_endpoint_auth_required' },
+  ])('refuses a hosted model whose catalog denies selection ($modelCatalogStatus)', async ({ modelCatalogStatus, code }) => {
+    const { session, calls, send } = await openFixture('success', { modelId: 'native-only', modelCatalogStatus });
+    try {
+      await expect(send('first', 'Start here')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code } });
+      expect(calls).toEqual([['GET', '/v1/models', undefined]]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  it('updates the next Cloud run model and preserves the admitted choice on refusal', async () => {
+    const { session, calls, send } = await openFixture('success', { modelId: 'composer-2' });
+    const model = (value: string, updatedAtMs: number) => ({
+      model: { value, updatedAtMs, selectionSource: 'explicit' as const },
+      mode: { value: null, updatedAtMs: 1 }, permissionIntent: { value: null, updatedAtMs: 1 }, options: {},
+    });
+    try {
+      await expect(send('first', 'Start here')).resolves.toMatchObject({ status: 'admitted' });
+      await expect(session.updateConfiguration?.(model('another-hosted-model', 2))).resolves.toMatchObject({ status: 'applied', changed: ['model'] });
+      await expect(session.updateConfiguration?.(model('native-only', 3))).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'cursor_cloud_model_unavailable' } });
+      await expect(send('second', 'Continue here')).resolves.toMatchObject({ status: 'admitted' });
+      expect(calls.filter(([method]) => method === 'POST').map(([, , body]) => body)).toMatchObject([
+        { model: { id: 'composer-2' } }, { model: { id: 'another-hosted-model' } },
+      ]);
+    } finally {
+      await session.dispose();
+    }
   });
 
   it('resumes a run with its opaque cursor and continues on the same Agent without submitting twice', async () => {

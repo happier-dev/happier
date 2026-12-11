@@ -85,6 +85,15 @@ describe('native Action configuration discovery', () => {
     }
   });
 
+  it('refuses Cloud model inventory without a Machine instead of presenting local models', async () => {
+    const inventory = createCliActionInventoryDeps({ token: 'fixture-token', sessionId: '', mode: 'plain', ctx: null });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...inventory });
+    const result = await executor.execute('agents.models.list', {
+      agentId: 'cursor', probe: { runtimeDescriptorV1: { v: 1, agentId: 'happier.agent.cursor/cursor', agent: { source: 'cloud' } } },
+    }, { surface: 'cli', authority: 'present_user' });
+    expect(result).toMatchObject({ ok: false, errorCode: 'machine_not_selected' });
+  });
+
   it.each([
     ['filesystem_identity_custody_unavailable', false],
     ['agent_isolation_unavailable', false],

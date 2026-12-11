@@ -1,5 +1,6 @@
 import { sessionProcessEnvironment, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
+import { resolveModelProbeRuntimeTarget, type CloudModelProbeRuntimeTarget } from './resolveModelProbeRuntimeTarget';
 import { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 import type { CreateAgentInvocationServices } from '@/plugins/runtime/invocation/services/types';
@@ -82,6 +83,10 @@ export type CliProbeDependencies = Readonly<{
 }>;
 
 export type CliProbeRequestContext = Readonly<{
+    cloudModelAdmission?: Readonly<{
+        target: CloudModelProbeRuntimeTarget;
+        requester: import('@/daemon/sessionEncryption/requesterAccountActionContext').RequesterAccountActionContext;
+    }>;
     machineAdmission?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1['machineAdmission'];
     signal?: AbortSignal;
     deadlineSignal?: AbortSignal;
@@ -260,6 +265,20 @@ export async function invokeCliPreflightMethod(
 ): Promise<CapabilitiesInvokeResponse> {
     const processEnv = sessionProcessEnvironment();
     const { cwd, timeoutMs } = resolveCliProbeInvokeParams(params);
+    const modelTarget = method === 'probeModels'
+        ? requestContext.cloudModelAdmission?.target ?? resolveModelProbeRuntimeTarget(agentId, params)
+        : null;
+    if (modelTarget?.kind === 'invalid') return { ok: false, error: { code: 'invalid_params', message: modelTarget.message } };
+    if (modelTarget?.kind === 'cloud') {
+        const { probeCloudAgentModels } = await import('./probeCloudAgentModels');
+        try {
+            return { ok: true, result: await probeCloudAgentModels({ agentId, modelTarget, cwd, dependencies, context: requestContext }) };
+        } catch (error) {
+            if (!(error instanceof PluginError)) throw error;
+            return { ok: false, error: { code: error.code, message: error.code, retryable: error.data.retryable,
+                failureCause: projectSessionRuntimeFailureCause(error, 'client_start', 'capabilities.preflight.cloud_models') ?? undefined } };
+        }
+    }
     const registrySnapshot = dependencies.agentRegistrySnapshot ?? readCurrentContributionRegistry();
     const probeDeadlineAtMs = requestContext.deadlineAtMs ?? Date.now() + timeoutMs;
     const configOverrides = params?.configOptionOverrides === undefined ? null

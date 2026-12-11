@@ -2,8 +2,11 @@ import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSession
 
 import { buildCursorAcpArgs } from '../acp/connection.js';
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
+import { CURSOR_CLOUD_SESSION_PURPOSE } from '../cloudIdentity.js';
 import { parseCursorCliModelsOutput } from '../cli/models.js';
 import { selectCursorAcpAuthentication } from '../connectedAccount.js';
+import { createCursorCloudHttp } from '../runtime/cloudHttp.js';
+import { readCursorCloudModels } from '../runtime/cloudModels.js';
 import { buildCursorEndpointArgs, resolveCursorRuntimeSettingsFromValues } from '../settings.js';
 
 export type CursorPreflightModel = Readonly<{
@@ -34,6 +37,12 @@ const prepareCatalogs: NonNullable<AgentPreflightSessionControlsCommandV1['prepa
   return { args: buildCursorAcpArgs(null, settings.apiEndpoint), ...(settings.binaryPath ? { preferredPath: settings.binaryPath } : {}) };
 };
 export const CURSOR_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
+  cloudModels: Object.freeze({
+    purpose: CURSOR_CLOUD_SESSION_PURPOSE,
+    async read({ http, signal }: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['cloudModels']>['read']>[0]) {
+      return [...(await readCursorCloudModels(createCursorCloudHttp(http), signal)).values()];
+    },
+  }),
   catalogs: Object.freeze({
     kind: 'acp' as const,
     ...selectedTools,

@@ -30,6 +30,27 @@ import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/c
 afterAll(async () => { await pluginReloadController.shutdown(); });
 
 describe('native Agent preflight home directory intent', () => {
+    it('never returns native models for a Cursor Cloud descriptor without an admitted Cloud catalog', async () => {
+        const projected = projectAgentPreflightSessionControlsCatalogEntry({
+            agentId: 'cursor', systemTools: [],
+            preflightSessionControls: { probeModels: async () => ({ source: 'dynamic', availableModels: [
+                { id: 'native-only-fixture', name: 'Native fixture' },
+            ] }) },
+            retirementSignal: new AbortController().signal, isCurrent: () => true,
+        });
+        const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+        if (!adapter) throw new Error('Missing real model preflight adapter');
+        const result = await invokeCliPreflightMethod('cursor', 'probeModels', {
+            bypassCache: true,
+            runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', savedEnvironmentId: 'fixture-environment' } },
+        }, {
+            agentCatalogEntry: preflightCatalogEntryFixture('cursor', adapter),
+            accountContext: { credentials: null, accountSettings: null },
+        }, {});
+        expect(result).toMatchObject({ ok: false, error: { code: 'cloud_model_catalog_unavailable' } });
+        expect(JSON.stringify(result)).not.toContain('native-only-fixture');
+    });
+
     it('returns a typed sign-in refusal from the Codex app-server model probe', async () => {
         const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-codex-model-auth-')));
         try {

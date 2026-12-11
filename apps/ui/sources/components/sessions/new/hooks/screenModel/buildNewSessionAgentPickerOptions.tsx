@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 
 import { useUnistyles } from 'react-native-unistyles';
@@ -51,6 +52,7 @@ type BuildNewSessionAgentPickerOptionsParams = Readonly<{
     projectionCurrent: boolean;
     selectedPath: string | null;
     selectedBackendTargetKey: string;
+    selectedRuntimeDescriptor?: RuntimeDescriptorV1 | null;
     selectedModelId: string;
     selectedModelSelection?: NewSessionEngineOptionDetailProps['selectedModelSelection'];
     selectedConfigOverrides?: Readonly<Record<string, string>>;
@@ -284,6 +286,7 @@ export function buildNewSessionAgentPickerOptions(
                 ...(params.providerProjection ? { providerProjection: params.providerProjection } : {}),
                 teamModels: params.teamModels,
                 nativeSourceLabel: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedNativeSourceLabel : null,
+                runtimeDescriptorV1: entry.backendTargetKey === params.selectedBackendTargetKey ? params.selectedRuntimeDescriptor : null,
                 ...(entry.backendTargetKey === params.selectedBackendTargetKey && 'selectedConnectedServices' in params
                     ? { connectedServices: params.selectedConnectedServices } : {}),
                 experimentalConfirmation: params.experimentalConfirmation,

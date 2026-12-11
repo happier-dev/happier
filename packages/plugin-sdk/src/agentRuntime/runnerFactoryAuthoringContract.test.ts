@@ -176,6 +176,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
       | 'resolveMaxInputUnicodeCharacters'
       | 'resolveProbeVariant'
       | 'observesConfiguredDefaultModel'
+      | 'cloudModels'
       | 'models'
       | 'catalogs'
       | 'prepareLaunchEnvironment'

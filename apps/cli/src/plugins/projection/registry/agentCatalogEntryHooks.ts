@@ -1042,6 +1042,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
     | 'resolveModelsProbeVariant'
     | 'resolveSessionControlsProbeVariant'
     | 'getPreflightSessionControlsProbeAdapter'
+    | 'cloudModels'
     | 'resolveRuntimeMaxInputUnicodeCharacters'
 > {
     const contribution = params.preflightSessionControls;
@@ -1495,6 +1496,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
         : Promise.resolve(null);
     return Object.freeze({
         ...(params.resolvePluginSettings ? { resolveProbePluginSettings: params.resolvePluginSettings } : {}),
+        ...(contribution.cloudModels ? { cloudModels: contribution.cloudModels } : {}),
         ...projectAgentRuntimeInputCapacityCatalogEntry({ preflightSessionControls: contribution, isCurrent: params.isCurrent }),
         ...(contribution.resolveNativePluginSkillRoots ? { resolveNativePluginSkillRoots: async (
             input: Parameters<NonNullable<AgentPreflightSessionControlsContributionV1['resolveNativePluginSkillRoots']>>[0],

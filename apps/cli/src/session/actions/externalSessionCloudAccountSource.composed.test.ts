@@ -5,9 +5,10 @@ import fastify from 'fastify';
 import * as undici from 'undici';
 import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
-import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema, QualifiedConnectedAccountRefSchema,
   sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { SessionLookupByTagsRequestV2Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
@@ -23,7 +24,7 @@ vi.mock('undici', async original => {
   return { ...runtime, fetch: vi.fn(runtime.fetch) };
 });
 
-it('uses only the admitted requester Connected Account through the daemon External Session Browse Action', async () => {
+it('uses only the admitted requester Connected Account to browse Cursor Cloud sessions and list hosted models', async () => {
   const { admitRequesterAccountActionContext } = await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
   const { registerMachineExternalSessionsRpcHandlers } = await import('@/api/machine/rpcHandlers.externalSessions');
   const { createAuthoredAdmittedPluginRuntimeFixture } = await import('@/plugins/testkit/admittedRuntime');
@@ -44,6 +45,9 @@ it('uses only the admitted requester Connected Account through the daemon Extern
     await import('../../../../../packages/plugins/cursor/src/agent/runtime/engine');
   const { CURSOR_CLOUD_HISTORY_PURPOSE_ID, CURSOR_CLOUD_ORIGIN, CURSOR_CLOUD_SOURCE_KIND } =
     await import('../../../../../packages/plugins/cursor/src/agent/connectedAccount');
+  const { CURSOR_CLOUD_SESSION_PURPOSE } = await import('../../../../../packages/plugins/cursor/src/agent/cloudIdentity');
+  const { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema } =
+    await import('@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1');
   const home = await mkdtemp(join(tmpdir(), 'external-sessions-cloud-requester-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
   const serverHttpBaseUrl = 'http://external-sessions-cloud-home.test';
@@ -66,8 +70,10 @@ it('uses only the admitted requester Connected Account through the daemon Extern
   const installation = tweetnacl.sign.keyPair();
   const patVerifications: string[] = [];
   const app = fastify();
+  const modelsActionId = 'agents.models.list';
   const accountsService = { pluginId: cursorManifest.id, localId: 'cursor-account' };
   const account = { service: accountsService, accountId: 'controlled-requester-cursor-key' };
+  const savedDefaultAccount = { service: accountsService, accountId: 'different-requester-default-cursor-key' };
   const foreignAccountId = 'controlled-custodian-cursor-key';
   const syntheticCredential = 'synthetic-requester-cursor-key';
   const ownedSessionId = 'controlled-requester-cursor-session';
@@ -116,6 +122,7 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       homeReads.push(`${request.method} ${request.url.split('?')[0]} ${reply.statusCode}`);
     });
     const features = registerAccountHomeHttp(app, { accountId, serverId,
+      settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { [modelsActionId]: ['mcp'] } } },
       qualifiedCredential: { read: () => snapshot, write: next => { snapshot = next; } } });
     const qualifiedFeatures = { ...features, features: { ...features.features, connectedServices: { enabled: true } },
       capabilities: { ...features.capabilities, connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
@@ -126,6 +133,16 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       return qualifiedFeatures;
     });
     app.get('/v2/changes', async () => ({ changes: [], nextCursor: 0 }));
+    app.get(`${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      return ConnectedAccountCatalogRowReadResponseV1Schema.parse({
+        status: 'present', revision: 1, content: { t: 'plain', v: {
+          key: 'purposes', value: { v: 1, bindings: [
+            { purpose: CURSOR_CLOUD_SESSION_PURPOSE, target: { kind: 'account', account: savedDefaultAccount } },
+          ] },
+        } },
+      });
+    });
     for (const id of [EXTERNAL_SESSION_CANDIDATES_LIST_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1]) {
       const verifyPatRootPath = bindExternalActionExecutionAuthorizationVerifyHttpPathV1(id);
       app.post(verifyPatRootPath, async (request, reply) => {
@@ -144,12 +161,19 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       });
     }
     app.get('/v4/connect/qualified/accounts', async () => ({ service: accountsService,
-      accounts: [QualifiedConnectedAccountProfileV4Schema.parse({ ...revisions, ref: account, status: 'connected',
-        configurationReady: true, kind: 'token', expiresAt: null, displayName: 'Requester key', scopes: [] })] }));
+      accounts: [account, savedDefaultAccount].map(ref => QualifiedConnectedAccountProfileV4Schema.parse({
+        ...revisions, ref, status: 'connected', configurationReady: true, kind: 'token', expiresAt: null,
+        displayName: 'Requester key', scopes: [],
+      })) }));
     app.get('/v4/connect/qualified/credential', async (request, reply) => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       materialReads++;
-      if (!requesterCredentialAvailable) return reply.code(404).send({ error: 'connect_credential_not_found' });
+      const selected = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema,
+        (request.query as { ref?: unknown }).ref);
+      if (!requesterCredentialAvailable || selected.accountId !== account.accountId) {
+        return reply.code(404).send({ error: 'connect_credential_not_found' });
+      }
+      expect(selected.service).toEqual(accountsService);
       return snapshot;
     });
     app.post('/v2/sessions/lookup-by-tags', async request => {
@@ -178,7 +202,8 @@ it('uses only the admitted requester Connected Account through the daemon Extern
     app.get('/v2/sessions/:sessionId', async request => {
       expect(request.headers.authorization).toBe(`Bearer ${token}`);
       if ((request.params as { sessionId: string }).sessionId === requesterSessionId) {
-        return { session: createSessionRecordFixture({ id: requesterSessionId, encryptionMode: 'plain', share: null }) };
+        return { session: createSessionRecordFixture({ id: requesterSessionId, encryptionMode: 'plain',
+          metadata: JSON.stringify({ machineId, permissionMode: 'default' }), share: null }) };
       }
       expect(request.params).toEqual({ sessionId: linkedSessionId });
       return { session: linkedRow };
@@ -211,6 +236,10 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       expect(url.origin).toBe(CURSOR_CLOUD_ORIGIN);
       expect(http.headers.get('authorization')).toBe('Basic ' + Buffer.from(syntheticCredential + ':').toString('base64'));
       providerPaths.push(url.pathname);
+      if (url.pathname === '/v1/models') {
+        expect(http.method).toBe('GET');
+        return Response.json({ items: [{ id: 'hosted-fixture-model', displayName: 'Hosted fixture model' }] });
+      }
       if (url.pathname === '/v1/agents') return Response.json({ items: [candidate] });
       if (url.pathname === `/v1/agents/${ownedSessionId}`) return Response.json(candidate);
       expect(url.pathname).toBe(`/v0/agents/${ownedSessionId}/conversation`);
@@ -453,16 +482,61 @@ it('uses only the admitted requester Connected Account through the daemon Extern
     const { createDaemonSessionAccountActionExecutor } = await import('@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor');
     const { createCliActionExecutor } = await import('@/session/actions/createCliActionExecutor');
     const restricted = createCliActionExecutor({ token: '', sessionId: requesterSessionId, mode: 'plain', ctx: null });
+    const { createCliActionExecutorFromCredentials } = await import('./createCliActionExecutorFromCredentials');
+    const inventory = createCliActionExecutorFromCredentials({ credentials: installedCredentials,
+      serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl, machineId });
+    const requestModels = (profileId: string, descriptorAgentId = 'happier.agent.cursor/cursor') => ({
+      machineId, agentId: 'cursor', backendTargetKey: 'agent:happier.agent.cursor/cursor',
+      probe: { runtimeDescriptorV1: { v: 1, agentId: descriptorAgentId, agent: { source: 'cloud' } },
+        connectedServices: { v: 2, bindingsByServiceId: { [`${accountsService.pluginId}/${accountsService.localId}`]: {
+          source: 'connected', selection: 'profile', profileId,
+        } } },
+      },
+    });
+    const dispatchInventory = async (value: unknown, context: Parameters<typeof execute>[2], executor = inventory) => {
+      try { return await executor.execute(modelsActionId, value, context); }
+      catch (error) { const result = parseActionExecuteFailure(error); if (result) return result; throw error; }
+    };
+    const modelReceipt = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'hosted-models-person', binding: {
+      accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId,
+      admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+      actionId: modelsActionId, requestId: 'hosted-models-person', requestEnvelopeDigest: 'a'.repeat(43), target: machineTarget,
+    } });
+    const admittedModels = await admitRequesterAccountActionContext({ authorization: modelReceipt, credentials, serverId,
+      serverIdentityId: serverId, serverHttpBaseUrl, isCurrent: async () => true });
+    if (!admittedModels) throw new Error('Requester model discovery fixture could not open Account custody');
+    const hostedModels = { ok: true, result: { source: 'dynamic', probeObservation: { runtimeDescriptorV1Accepted: true },
+      items: expect.arrayContaining([expect.objectContaining({ id: 'hosted-fixture-model', searchRank: 0 })]) } };
+    const beforePersonModels = { materialReads, requests: providerPaths.length };
+    try {
+      const readModels = (request: ReturnType<typeof requestModels>) => dispatchInventory(request, { surface: 'ui', authority: 'present_user',
+        externalActionTarget: machineTarget, externalActionExecutionAuthorization: admittedModels.authorization });
+      const observed = await readModels(requestModels(account.accountId));
+      expect(observed, JSON.stringify({ code: observed.ok ? null : observed.errorCode, homeReads: homeReads.slice(-10) })).toMatchObject(hostedModels);
+      await expect(readModels(requestModels(foreignAccountId))).resolves.toMatchObject({
+        ok: false, errorCode: 'plugin_host_access_resource_not_selected',
+      });
+      await expect(readModels(requestModels(account.accountId, 'happier.agent.codex/codex'))).resolves.toMatchObject({
+        ok: false, errorCode: 'invalid_params',
+      });
+    } finally { await admittedModels.dispose(); }
+    expect(materialReads - beforePersonModels.materialReads).toBe(1);
+    expect(providerPaths.slice(beforePersonModels.requests)).toEqual(['/v1/models']);
+    expect(installedMaterialReads).toBe(0);
     let admittedMcp: Awaited<ReturnType<typeof admitRequesterAccountActionContext>>;
+    // The calling Session already holds its own Account policy. The installed
+    // plugin runtime still has the distinct custodian credential owner above.
+    const { createActionSettingsProvider } = await import('@/settings/actionsSettingsProvider');
+    const { resolveAccountSettingsScopeKeyForToken } = await import('@/settings/accountSettings/accountSettingsScopeKey');
     const executeFromSession = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl,
-      token, machineId,
+      token, machineId, credentials, readAccountEncryptionMode: async () => 'plain',
       // Supply the exact admitted Home root at the authorization transport port.
       prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin }) => {
         expect(sessionActionOrigin).toMatchObject({ caller: { sessionId: requesterSessionId }, sourceTurnId: 'host-turn' });
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: operation.requestId, binding: {
           accountId, custodianAccountId, serverIdentityId: serverId, machineId, installationId,
           admittedMachineRole: 'use', authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
-          actionId, requestId: operation.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: machineTarget,
+          actionId: operation.actionId, requestId: operation.requestId, requestEnvelopeDigest: 'a'.repeat(43), target: machineTarget,
           sessionActionOrigin, sessionActionSource: { machineId, installationId },
         } });
         admittedMcp = await admitRequesterAccountActionContext({ authorization, credentials, serverId,
@@ -471,12 +545,24 @@ it('uses only the admitted requester Connected Account through the daemon Extern
         return { authorization: admittedMcp.authorization, target: machineTarget };
       },
       createExecutor: () => ({ ...restricted, execute: async (id, value, context) => {
+        if (id === modelsActionId) {
+          expect(admittedMcp?.accountSettingsContext.settings.actionsSettingsV1.approvalWaivedSurfaces?.[modelsActionId])
+            .toEqual(['mcp']);
+          const actionsSettingsProvider = createActionSettingsProvider({
+            scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+            getAccountSettings: () => admittedMcp?.accountSettingsContext.settings ?? null,
+            allowEnvironmentOverride: false,
+          });
+          const requesterInventory = createCliActionExecutorFromCredentials({ credentials, actionsSettingsProvider,
+            serverId, serverIdentityId: serverId, serverApiUrl: serverHttpBaseUrl, machineId });
+          return await dispatchInventory(value, context, requesterInventory);
+        }
         try { return await hostAction({ actionId: id as typeof actionId, input: value, context: context ?? { surface: 'mcp' } }); }
         catch (error) { const result = parseActionExecuteFailure(error); if (result) return result; throw error; }
       } }),
     });
     const daemon = await createSessionDaemonAuthorityFixture({ sessionId: requesterSessionId, execute: async operation => {
-      expect(operation).toMatchObject({ actionId, surface: 'mcp', witness: { turnId: 'host-turn', workDepth: 0 } });
+      expect(operation).toMatchObject({ surface: 'mcp', witness: { turnId: 'host-turn', workDepth: 0 } });
       try { return await executeFromSession(operation, { sessionId: requesterSessionId, isCurrent: async () => true }); }
       finally { await admittedMcp?.dispose(); }
     } });
@@ -497,8 +583,20 @@ it('uses only the admitted requester Connected Account through the daemon Extern
       expect(JSON.stringify(foreign)).not.toContain(ownedSessionId);
       expect(JSON.stringify(foreign)).not.toContain(foreignAccountId);
       expect(daemon.actionRequestCount).toBe(2);
-      expect(materialReads).toBe(8);
-      expect(providerPaths).toHaveLength(7);
+      expect(materialReads).toBe(9);
+      expect(providerPaths).toHaveLength(8);
+      const observedFromSession = await mcp.execute(modelsActionId, requestModels(account.accountId),
+        { surface: 'mcp', actionRequestId: 'internal-cursor-mcp-models' });
+      expect(observedFromSession, JSON.stringify({ code: observedFromSession.ok ? null : observedFromSession.errorCode,
+        requests: daemon.actionRequestCount, homeReads: homeReads.slice(-10) })).toMatchObject(hostedModels);
+      await expect(mcp.execute(modelsActionId, requestModels(foreignAccountId),
+        { surface: 'mcp', actionRequestId: 'internal-cursor-mcp-models-foreign' })).resolves.toMatchObject({
+        ok: false, errorCode: 'plugin_host_access_resource_not_selected',
+      });
+      expect(daemon.actionRequestCount).toBe(4);
+      expect(materialReads).toBe(10);
+      expect(providerPaths).toHaveLength(9);
+      expect(providerPaths.at(-1)).toBe('/v1/models');
       expect(installedMaterialReads).toBe(0);
     } finally { await daemon.close(); }
   } finally {

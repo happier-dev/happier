@@ -163,6 +163,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
         () => params.probeContext?.capabilityParams ?? null,
         [probeContextKey],
     );
+    const usesHostedCatalog = probeContextCapabilityParams?.runtimeDescriptorV1?.agent.source === 'cloud';
     const modelSuccessCacheMaxAgeMs = params.probeContext?.modelSuccessCacheMaxAgeMs ?? undefined;
 
     const preflightModelsKey = React.useMemo(() => {
@@ -332,13 +333,13 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
             }
             return getModelOptionsForAgentTypeOrPreflight({
                 agentType,
-                connectedAccountSelected,
+                connectedAccountSelected: connectedAccountSelected || usesHostedCatalog,
                 preflight: currentModels,
                 preflightTargetKey: currentModelsTargetKey,
                 currentTargetKey: backendTargetKey,
             });
         },
-        [agentType, backendTargetKey, connectedAccountSelected, currentModels, currentModelsTargetKey],
+        [agentType, backendTargetKey, connectedAccountSelected, currentModels, currentModelsTargetKey, usesHostedCatalog],
     );
 
     const namesPending = dynamicProbeEnabled && !currentModels && !(hasCurrentIdentity && modelDiscoveryFailed);
@@ -369,7 +370,7 @@ export function useNewSessionPreflightModelsState(params: Readonly<{
     }, [agentType, namesPending, retainedModelName, hasCurrentIdentity, probePhase, modelDiscoveryFailed, refreshedAt, spawnFailure, failure, dynamicProbeEnabled, preflightModelsKey, enabled, onRefresh, teamCatalogSelected]);
     const unavailableConfiguredDefaultModel = params.includeConfiguredDefaultModel && !modelDiscoveryFailed
         && configuredModel?.key === preflightModelsKey && configuredModel.observedAt === refreshedAt ? configuredModel.model : null;
-    return { usesNativeCatalog: !teamCatalogSelected, connectedAccountSelected, preflightModels: currentModels,
+    return { usesNativeCatalog: !teamCatalogSelected && !usesHostedCatalog, connectedAccountSelected, preflightModels: currentModels,
         preflightModelsTargetKey: currentModels ? currentModelsTargetKey : null,
         unavailableConfiguredDefaultModel, modelOptions, probe };
 

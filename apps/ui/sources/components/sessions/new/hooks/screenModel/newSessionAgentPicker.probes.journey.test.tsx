@@ -10,6 +10,8 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness, cr
     installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { parseToken } from '@/utils/auth/parseToken';
 
 // Socket/HTTP and native platform leaves only. Picker, inventory Actions, native
 // preflight readers and Provider projection owners run without internal mocks.
@@ -43,7 +45,7 @@ function detail(entry: ResolvedBackendCatalogEntry, providerProjection?: ReturnT
         selectBackendTarget: ignore, selectEngineSelection: ignore });
     return interaction.renderDetailContent?.({ onRequestClose: ignore });
 }
-function ControlsDetail() {
+function ControlsDetail({ hosted = false }: { hosted?: boolean }) {
     const params = { selectedBackendEntry: carrier, selectedBackendTargetKey: carrier.backendTargetKey,
         modelMode: 'default' as const, modelSelectionIsExplicit: true, acpSessionModeId: null,
         sessionConfigOptionOverrides: null, setBackendTarget: ignore, setModelMode: ignore,
@@ -53,7 +55,8 @@ function ControlsDetail() {
         useProfiles: false, projectionCurrent: true, selectedProfileId: null, profileMap: new Map(),
         resolvedBackendEntries: [carrier], getCompatibleProfileBackendEntries: () => [],
         isBackendEntrySelectable: () => true, selectedMachineId: machineId,
-        capabilityServerId: serverId, selectedPath: '/repo', selectedConnectedServices: null });
+        capabilityServerId: serverId, selectedPath: '/repo', selectedConnectedServices: null,
+        ...(hosted ? { selectedRuntimeDescriptor: { v: 1, agentId: carrier.agentId, agent: { source: 'cloud' } } } : {}) });
     const option = controls.agentPickerOptions?.find(candidate => candidate.id === carrier.backendTargetKey);
     if (!option?.renderDetailContent) throw new Error('Carrier Agent detail missing');
     return option.renderDetailContent({ onRequestClose: ignore });
@@ -83,11 +86,18 @@ beforeEach(async () => {
                 availableModels: [{ id: 'native-review', name: 'Native probe model' }] });
         return { ok: true, result };
     });
-    serverId = (await account.restore({ waivedActions: ['providers.models.refresh', 'agents.models.list', 'agents.config_options.list'] })).serverId;
 });
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 
+async function restoreAccount(hosted = false) {
+    serverId = (await account.restore({
+        ...(hosted ? { currentAccount: true, serverIdentityId: 'srv_model_picker_fixture', machines: [] } : {}),
+        waivedActions: ['providers.models.refresh', 'agents.models.list', 'agents.config_options.list'],
+    })).serverId;
+}
+
 it('probes an installed Agent under its operational identity and renders the native result', async () => {
+    await restoreAccount();
     const screen = await renderScreen(<>{detail(installed)}</>);
     await waitForHomeGovernance(() => {
         expect(nativeRequests(), screen.getTextContent()).toEqual(expect.arrayContaining([
@@ -99,6 +109,7 @@ it('probes an installed Agent under its operational identity and renders the nat
 });
 
 it('probes the plugin Agent rather than its backend carrier through mounted picker controls', async () => {
+    await restoreAccount();
     const screen = await renderScreen(<ControlsDetail />);
     await waitForHomeGovernance(() => {
         expect(nativeRequests(), screen.getTextContent()).toEqual(expect.arrayContaining([
@@ -112,7 +123,39 @@ it('probes the plugin Agent rather than its backend carrier through mounted pick
     }));
 });
 
+it('does not present native choices when opening the selected API-native Cloud Agent', async () => {
+    await restoreAccount(true);
+    let receivedModels = 0;
+    await answerExternalActionAccountForHome(account.home, serverId, {
+        actionId: 'agents.models.list', machineId, tokenEpoch: 0, requesterInvocation: 'required',
+        custodian: { accountId: 'installed-custodian', displayName: 'Shared Machine' }, sharedMachineRole: 'use',
+        execute(input, context) {
+            receivedModels++;
+            expect(parseToken(context.requesterAccountContext.token)).toBe('account-a');
+            expect(input).toMatchObject({ probe: { runtimeDescriptorV1: {
+                agentId: carrier.agentId, agent: { source: 'cloud' },
+            } } });
+            const availableModels = [{ id: 'hosted-fixture', name: 'Hosted fixture model', searchRank: 0 }];
+            return { items: [{ id: 'hosted-fixture', label: 'Hosted fixture model', searchRank: 0 }], source: 'dynamic',
+                probeObservation: AgentModelsProbeObservationSchema.parse({ agentId: carrier.agentId, source: 'dynamic',
+                    availableModels, supportsFreeform: false, runtimeDescriptorV1Accepted: true }) };
+        },
+    });
+    const screen = await renderScreen(<ControlsDetail hosted />);
+    await waitForHomeGovernance(() => {
+        const path = '/v1/actions/agents.models.list';
+        expect(screen.getTextContent(), JSON.stringify({ receivedModels, modelRequests: account.home.requestsFor(path).length,
+            mintRequests: account.home.requestsFor(`${path}/execution-authorization`).length,
+            machineReads: account.home.requestsFor('/v1/machines/read-batch').length })).toContain('Hosted fixture model');
+    });
+    expect(screen.getTextContent()).not.toContain('Native probe model');
+    expect(screen.getTextContent()).not.toContain('Native probe effort');
+    expect(nativeRequests()).toEqual([]);
+    expect(receivedModels).toBe(1);
+});
+
 it('opening detail reuses the screen projection without repeating its Provider request; Account sources are one separate read', async () => {
+    await restoreAccount();
     rpc.setResponse(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
         createProviderModelProjectionFixture({ agentTargetKey: installed.backendTargetKey, groups: [] }));
     const screen = await renderScreen(<ProjectionDetail open={false} />);

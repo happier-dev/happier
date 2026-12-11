@@ -437,6 +437,7 @@ export type AgentCatalogEntry = Readonly<{
    * Keep provider-specific implementations in the backend folder and expose them via this catalog hook.
    */
   getPreflightSessionControlsProbeAdapter?: () => Promise<PreflightSessionControlsProbeAdapter | null>;
+  cloudModels?: import('@happier-dev/plugin-sdk/agents/runtime').AgentPreflightSessionControlsContributionV1['cloudModels'];
   /** Agent runtime limit, independent of offered-model capabilities. */
   resolveRuntimeMaxInputUnicodeCharacters?: (params: Readonly<{
     runtimeDescriptorV1?: RuntimeDescriptorV1;

@@ -4717,7 +4717,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const result = await executeMachineOwnedAction({ actionId: 'machines.agents.install.cancel', context, input: { machineId, jobId } });
       return readActionFailureEnvelope(result) ?? DaemonAgentInstallCancelResponseSchema.parse(result);
     },
-    agentsModelsList: async (args) => {
+    agentsModelsList: async (args, context) => {
       if (args.purpose === 'llm_task_runner') {
         // A background task's runner is the Machine's answer (its ready Agents); this host only forwards the read.
         if (!accountContext || !args.machineId || !args.task) return { items: [], source: 'unavailable' };
@@ -4731,6 +4731,15 @@ function deferActionPort<T>(create: () => T): () => T {
         const { readScmDiffSummaryModelCatalogForMachine } = await import('./scmDiffSummarySettingsCatalog');
         const catalog = await readScmDiffSummaryModelCatalogForMachine(accountContext, args.machineId, args.signal);
         return catalog ? { items: [], scmDiffSummaryCatalog: catalog } : { items: [], source: 'unavailable' };
+      }
+      if (args.probe?.runtimeDescriptorV1?.agent.source === 'cloud') {
+        if (!accountContext || !context || !args.machineId) {
+          return { ok: false, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
+        }
+        const { serverId: _serverId, signal, ...input } = args;
+        return await createUiAccountAction({ account: accountContext })({ actionId: 'agents.models.list', input,
+          context: { ...context, serverId: accountContext.serverId, runtimeAccountId: accountContext.accountId,
+            externalActionTarget: { kind: 'machine', machineId: args.machineId } }, signal });
       }
       if (args.probe) {
         const target = await resolveNativeInventoryProbeTarget(args);

@@ -23,6 +23,7 @@ import { readSessionModelCatalogV1 } from '@happier-dev/protocol/sessions/metada
 import type { resolveAccountSettingsHttpBaseUrl } from '@/settings/accountSettings/resolveAccountSettingsHttpBaseUrl';
 import { readSettings, type StoredCredentials } from '@/persistence';
 import type { ProbedAgentModelsResult } from '@/capabilities/probes/agentModelsProbe';
+import { resolveModelProbeRuntimeTarget } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
 import type { ProbedAgentModesResult } from '@/capabilities/probes/agentModesProbe';
 import type { ProbedAgentConfigOptionsResult } from '@/capabilities/probes/agentConfigOptionsProbe';
 import type { resolveAvailableAccountSettings } from '@/settings/accountSettings/resolveAvailableAccountSettings';
@@ -199,12 +200,15 @@ async function probeActionModelsBestEffort(params: Readonly<{
   credentials: StoredCredentials | null;
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   savedSecretOperationContext?: SavedSecretOperationContextV1;
-}>): Promise<ProbedAgentModelsResult | null> {
+}>): Promise<ProbedAgentModelsResult | ActionExecuteFailure | null> {
   const probeAgentId = await resolveProbeAgentId({
     agentId: params.agentId,
     backendTarget: params.backendTarget,
   });
   if (!probeAgentId) return null;
+  const modelTarget = resolveModelProbeRuntimeTarget(probeAgentId, params.args.probe);
+  if (modelTarget.kind === 'invalid') return { ok: false, errorCode: 'invalid_params', error: modelTarget.message };
+  if (modelTarget.kind === 'cloud') return { ok: false, errorCode: 'machine_not_selected', error: 'Select a Machine for the Cloud model catalog.' };
   if (!machineTargetCanUseLocalProbe({
     requestedMachineId: (params.args as { machineId?: unknown }).machineId,
     rawSession: params.rawSession,

@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { ConnectedServiceBindingsV2} from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 
 import {
     resolveNewSessionCapabilityProbeContext,
@@ -33,6 +34,7 @@ type AcpConfigOptionsProbeState = ReturnType<typeof useNewSessionPreflightConfig
 export function useNewSessionScreenPreflightState(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     modelId?: string | null;
+    runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
     runtimeCarrierAgentId?: string | null;
     selectedProfileId?: string | null;
     pluginSettings?: AgentPluginSettingsSnapshot | null;
@@ -101,20 +103,22 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         if (!probesEnabled) return null;
         return resolveNewSessionModelCapabilityProbeContext({
             backendTarget: params.backendTarget,
-            modelId: params.modelId,
+            modelId: params.runtimeDescriptorV1 ? undefined : params.modelId,
             settings,
             selectedProfileId: params.selectedProfileId,
             runtimeCarrierAgentId: params.runtimeCarrierAgentId,
             machineId: params.selectedMachineId,
             pluginSettings: effectivePluginSettings,
+            runtimeDescriptorV1: params.runtimeDescriptorV1,
             connectedServices: params.connectedServicesBindingsPayload,
             connectedServicesCacheIdentity: params.connectedServicesModelProbeCacheIdentity,
         });
-    }, [effectivePluginSettings, params.backendTarget, params.connectedServicesBindingsPayload, params.connectedServicesModelProbeCacheIdentity, params.modelId, params.runtimeCarrierAgentId, params.selectedMachineId, params.selectedProfileId, probesEnabled]), runtimeSettingsKeys);
+    }, [effectivePluginSettings, params.backendTarget, params.connectedServicesBindingsPayload, params.connectedServicesModelProbeCacheIdentity, params.modelId, params.runtimeCarrierAgentId, params.runtimeDescriptorV1, params.selectedMachineId, params.selectedProfileId, probesEnabled]), runtimeSettingsKeys);
 
     const modelProbeContext = React.useMemo(
-        () => withNewSessionConfigOptionOverrides(modelCapabilityProbeContext, params.configOptionOverrides),
-        [modelCapabilityProbeContext, params.configOptionOverrides],
+        () => params.runtimeDescriptorV1 ? modelCapabilityProbeContext
+            : withNewSessionConfigOptionOverrides(modelCapabilityProbeContext, params.configOptionOverrides),
+        [modelCapabilityProbeContext, params.configOptionOverrides, params.runtimeDescriptorV1],
     );
     const sharedCapabilityProbeContext = React.useMemo(
         () => withNewSessionConfigOptionOverrides(capabilityProbeContext, params.configOptionOverrides),
@@ -130,7 +134,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
         selectedMachineId: params.selectedMachineId,
         capabilityServerId: params.capabilityServerId,
         cwd: params.cwd,
-        includeConfiguredDefaultModel: params.includeConfiguredDefaultModel,
+        includeConfiguredDefaultModel: !params.runtimeDescriptorV1 && params.includeConfiguredDefaultModel,
         probeContext: modelProbeContext,
         selectedTeamCredentialModel: params.selectedTeamCredentialModel,
         enabled: machineProbesEnabled,
@@ -143,7 +147,7 @@ export function useNewSessionScreenPreflightState(params: Readonly<{
             capabilityServerId: params.capabilityServerId,
             cwd: params.cwd,
             probeContext: sharedCapabilityProbeContext,
-            enabled: machineProbesEnabled,
+            enabled: machineProbesEnabled && !params.runtimeDescriptorV1,
         });
     const { configOptions: acpConfigOptions, unavailable: acpConfigOptionsUnavailable, modelConfigOptionId: acpModelConfigOptionId, probe: acpConfigOptionsProbe } = useNewSessionPreflightConfigOptionsState({
         backendTarget: operationalBackendTarget,

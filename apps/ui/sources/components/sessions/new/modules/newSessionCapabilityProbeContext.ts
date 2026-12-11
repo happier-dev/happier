@@ -18,6 +18,7 @@ export type NewSessionCapabilityProbeContext = Readonly<{
     cacheKeySuffixParts?: readonly string[] | null;
     capabilityParams?: Readonly<Record<string, unknown> & {
         modelId?: string;
+        runtimeDescriptorV1?: RuntimeDescriptorV1;
         connectedServices?: ConnectedServiceBindingsV2;
         configOptionOverrides?: Readonly<Record<string, string>>;
     }> | null;
@@ -204,6 +205,10 @@ export function resolveNewSessionModelCapabilityProbeContext(params: Readonly<{
     connectedServicesCacheIdentity?: string | null;
 }>): NewSessionCapabilityProbeContext | null {
     const bindings = ConnectedServiceBindingsV2IngressSchema.safeParse(params.connectedServices);
+    if (params.runtimeDescriptorV1?.agent.source === 'cloud') {
+        return resolveNewSessionCapabilityProbeContext({ ...params, modelId: null,
+            connectedServices: bindings.success ? bindings.data : null });
+    }
     if (bindings.success && Object.values(bindings.data.bindingsByServiceId).some((selection) => selection.source === 'team_resource')) {
         // Preserve exact Team identity so the model-source owner can use the
         // Team catalog without probing or reusing a Native observation.

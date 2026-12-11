@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
@@ -58,6 +59,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     getBackendEntryPlacementAvailability?: ReturnType<typeof useNewSessionAvailabilityState>['getBackendEntryPlacementAvailability'];
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     selectedBackendTargetKey: string;
+    selectedRuntimeDescriptor?: RuntimeDescriptorV1 | null;
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     modelMode: ModelMode;
     modelSelection?: Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0]['modelSelection'];
@@ -248,6 +250,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         projectionCurrent: params.projectionCurrent,
         selectedPath: params.selectedPath,
         selectedBackendTargetKey,
+        selectedRuntimeDescriptor: params.selectedRuntimeDescriptor,
         selectedModelId: String(params.modelMode),
         selectedModelSelection: params.modelSelection ?? null,
         refreshProbe: params.refreshProbe,
@@ -305,6 +308,7 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.teamModels,
         params.selectedNativeSourceLabel,
         params.selectedConnectedServices,
+        params.selectedRuntimeDescriptor,
         params.refreshProbe,
         params.resolvedBackendEntries,
         params.machineAllowedAgentIds,

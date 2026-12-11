@@ -22,7 +22,7 @@ beforeEach(async () => {
         return request.method === 'probeModels'
         ? bindings.success && bindings.data.bindingsByServiceId['happier.agent.codex/openai-codex']?.source === 'team_resource'
             ? { ok: false, error: { code: 'connected-service-preflight-failed', message: 'Team probes need Session authority' } }
-            : { ok: true, result: { availableModels: [{ id: 'native-model', name: 'Native model' }], supportsFreeform: false } }
+            : { ok: true, result: { source: 'dynamic', availableModels: [{ id: 'native-model', name: 'Native model' }], supportsFreeform: false } }
         : { ok: true, result: {} };
     });
 });
@@ -30,6 +30,23 @@ afterEach(standardCleanup);
 afterAll(() => preflight.dispose());
 
 describe('new Session model source authority', () => {
+    it('never shows native model choices while a selected Cloud catalog is unavailable', async () => {
+        const cloud = { v: 1, agentId: 'happier.agent.codex/codex', agent: { source: 'cloud' } } as const;
+        const hook = await renderHook(({ hosted }: { hosted: boolean }) => useNewSessionScreenPreflightState({
+            backendTarget: { kind: 'backend', backendId: 'codex' }, runtimeCarrierAgentId: 'codex',
+            selectedMachineId: 'machine-1', capabilityServerId: preflight.serverId, cwd: '/repo',
+            runtimeDescriptorV1: hosted ? cloud : null,
+        }), { initialProps: { hosted: false } });
+        try {
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(hook.getCurrent().modelOptions.map(option => option.value)).toContain('native-model');
+            });
+            await hook.rerender({ hosted: true });
+            expect(hook.getCurrent().modelOptions.map(option => option.value)).not.toContain('native-model');
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['brokered', 'direct', 'provider-model'] as const)(
         'uses the Team catalog for %s and resumes native/Account probing when the source changes', async (source) => {
             const agentTargetKey = 'agent:happier.agent.codex/codex';

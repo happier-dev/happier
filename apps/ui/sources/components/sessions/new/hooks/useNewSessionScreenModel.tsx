@@ -1665,6 +1665,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : undefined, [hydratedTempAuthoringDraft?.providerEnvironment, hydratedTempAuthoringDraft?.providerSessionResume, hydratedTempBackendTarget, selectedBackendTargetKey]);
     const cloudSelected = Boolean(cloudOffered && (agentOptionState?.cloudSelected === true
         || (agentOptionState?.cloudSelected === undefined && hydratedCloudSelection !== undefined)));
+    const cloudModelDescriptor = React.useMemo(() => cloudSelected && cloudUi?.readiness.kind === 'credential' && canonicalAgentTarget
+        ? { v: 1 as const, agentId: buildQualifiedPluginContributionKey(canonicalAgentTarget.identity), agent: { source: 'cloud' as const } }
+        : null, [canonicalAgentTarget, cloudSelected, cloudUi?.readiness.kind]);
     const automationAvailability = resolveAutomationAuthoringAvailability({
         automationsEnabled: automationsSupport?.enabled === true,
         cloudSelected,
@@ -2295,6 +2298,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     } = useNewSessionScreenPreflightState({
         backendTarget,
         modelId: modelMode,
+        runtimeDescriptorV1: cloudModelDescriptor,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         selectedProfileId,
         pluginSettings: effectiveAgentPluginSettings,
@@ -3341,7 +3345,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         providerProjection: providerModelProjection,
         selectedNativeSourceLabel: connectedServicesNativeSourceLabel,
         teamModels,
-        selectedConnectedServices: modelCatalogConnectedServices,
+        selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
+        selectedRuntimeDescriptor: cloudModelDescriptor,
         experimentalConfirmation: confirmExperimentalProviderModel,
     });
 

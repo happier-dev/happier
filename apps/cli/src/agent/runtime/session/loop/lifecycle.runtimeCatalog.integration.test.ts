@@ -39,7 +39,8 @@ import type { RuntimeTurnMessageHandler } from '@/agent/runtime/turns/runtimeTur
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
-import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionInteractionOperations, createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { readAgentSessionCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
@@ -2795,6 +2796,12 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     if (!cursor.sessions || !descriptor) throw new Error('Cursor Cloud placement was not admitted');
     const provider = await cursor.sessions.open({ kind: 'create', sessionId: session.sessionId,
       cwd: base.runtimeDirectory, runtimeDescriptorV1: descriptor }, contextFixture.context);
+    if (acknowledgement === 'observerRetirement') {
+      const capabilities = readAgentSessionCapabilities(agent);
+      if (!capabilities) throw new Error('Missing declared Cursor Session capabilities');
+      createNativeAgentSessionInteractionOperations({ session: provider, sessionId: session.sessionId,
+        cwd: base.runtimeDirectory, context: contextFixture.context, capabilities });
+    }
     if (!provider.cancel) throw new Error('Cursor Cloud did not open a cancellable runtime');
     const runtime = createNativeAgentSessionOperations(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: contextFixture.context, cwd: base.runtimeDirectory, connectedAccounts: [],

@@ -5,11 +5,11 @@ import type {
   AttachSessionMetadata,
   RuntimeDescriptorV1,
 } from './projections.js';
-import type { ManagedExecutableRef } from '@happier-dev/protocol';
+import type { ManagedExecutableRef, QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { AgentCloudPayerScopeV1, AgentCloudSupportV1 } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { AgentModelsProbeObservation } from '@happier-dev/protocol/capabilities';
 import type { JsonValue } from '../identity.js';
-import type { PluginJsonRpcClient } from '../services/io.js';
+import type { HttpService, PluginJsonRpcClient } from '../services/io.js';
 import type { ManagedServiceHandle, ManagedServiceSpec } from '../managed-services/contract.js';
 import type { AgentConnectedAccountContinuityV1 } from './connectedAccountContinuity.js';
 import type { ConnectedAccountsService } from '../services/connectedAccounts.js';
@@ -720,6 +720,11 @@ export type AgentPreflightSessionControlsModelsV1 = Readonly<{
  * enforcement, dispatch, and result projection.
  */
 export type AgentPreflightSessionControlsContributionV1 = Readonly<{
+  /** Credential-only Cloud inventory. The host resolves the runtime identity and opens the requester's declared HTTP purpose. */
+  cloudModels?: Readonly<{
+    purpose: QualifiedConnectedAccountPurposeV1;
+    read(input: Readonly<{ http: Pick<HttpService, 'request'>; signal: AbortSignal }>): Promise<AgentModelsProbeObservation['availableModels']>;
+  }>;
   /** Runtime turn-input limit in Unicode scalar values, independent of model
    * catalog evidence. Null means this runtime has no known limit.
    */

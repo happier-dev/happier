@@ -534,8 +534,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 readonly NotificationCategoryDeclaration[];
             managedProviderRuntime?:
                 ManagedProviderRuntimeOperationBinding;
-            exactPurposeBindingSubjectId?: string;
-            connectedAccountsOwner?: StablePluginConnectedAccountsOwner;
             resolveExecutable?: ResolvePluginExecutable;
             prepareAgentNativeLaunch?: import('./exec').HostAgentNativeLaunchPreparation;
             agentLaunchKind?: PluginOperationServicesInput['agentLaunchKind'];
@@ -625,28 +623,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                     },
                 })
                 : notificationsOwner;
-        const admittedConnectedAccountsHost = overrides?.connectedAccountsOwner
-            ? createConnectedAccountsHost(overrides.connectedAccountsOwner) : connectedAccountsHost;
-        const operationConnectedAccountsHost =
-            admittedConnectedAccountsHost && (overrides?.exactPurposeBindingSubjectId || overrides?.connectedAccountsOwner)
-                ? Object.freeze({
-                    bind(
-                        seed: PluginInvocationServicesSeed,
-                        scopes: Parameters<
-                            typeof admittedConnectedAccountsHost.bind
-                        >[1],
-                    ) {
-                        if (overrides?.connectedAccountsOwner) {
-                            seed.signal.addEventListener('abort', () => admittedConnectedAccountsHost.retire(), { once: true });
-                        }
-                        return admittedConnectedAccountsHost.bind(seed, scopes, {
-                            exactPurposeBindingSubjectId:
-                                overrides.exactPurposeBindingSubjectId,
-                        });
-                    },
-                    retire: admittedConnectedAccountsHost.retire,
-                })
-                : admittedConnectedAccountsHost;
         return createPluginInvocationServicesFactory({
             loggerSink,
             resolveLogger: resolveInvocationLogger,
@@ -713,8 +689,8 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
             ...(operationResources
                 ? { resources: operationResources }
                 : {}),
-            ...(operationConnectedAccountsHost
-                ? { connectedAccounts: operationConnectedAccountsHost }
+            ...(connectedAccountsHost
+                ? { connectedAccounts: connectedAccountsHost }
                 : {}),
             ...(operationSettingsHost
                 ? { settings: operationSettingsHost }
@@ -814,8 +790,12 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 : { executionRealm: operation.executionRealm }),
         });
         const baseBinding = policy.serviceBinding;
-        const binding = operation.selectedHttpPurposeOwner
-            ? Object.freeze({ ...baseBinding, selectedHttpPurposeOwner: operation.selectedHttpPurposeOwner })
+        const binding = operation.selectedHttpPurposeOwner || operation.exactPurposeBindingSubjectId || operation.connectedAccountsOwner
+            ? Object.freeze({ ...baseBinding,
+                ...(operation.selectedHttpPurposeOwner ? { selectedHttpPurposeOwner: operation.selectedHttpPurposeOwner } : {}),
+                ...(operation.exactPurposeBindingSubjectId ? { exactPurposeBindingSubjectId: operation.exactPurposeBindingSubjectId } : {}),
+                ...(operation.connectedAccountsOwner ? { connectedAccountsOwner: operation.connectedAccountsOwner } : {}),
+            })
             : baseBinding;
         retainResourceGeneration(
             'resources' in operation
@@ -845,7 +825,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                 operation.systemTools,
                 {
                     ...(invocationEphemeralStorage ? { invocationEphemeralStorage } : {}),
-                    ...(operation.connectedAccountsOwner ? { connectedAccountsOwner: operation.connectedAccountsOwner } : {}),
                     ...(operation.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: operation.prepareAgentNativeLaunch } : {}),
                     ...(operation.agentLaunchKind ? { agentLaunchKind: operation.agentLaunchKind } : {}),
                     ...(operation.executionKind ? { executionKind: operation.executionKind } : {}),
@@ -876,12 +855,6 @@ export function createProductionPluginInvocationServiceOwners(params?: Readonly<
                         : {}),
                     ...(operation.managedProviderRuntime
                         ? { managedProviderRuntime: operation.managedProviderRuntime }
-                        : {}),
-                    ...(operation.exactPurposeBindingSubjectId
-                        ? {
-                            exactPurposeBindingSubjectId:
-                                operation.exactPurposeBindingSubjectId,
-                        }
                         : {}),
                     ...(operation.resolveExecutable
                         ? {

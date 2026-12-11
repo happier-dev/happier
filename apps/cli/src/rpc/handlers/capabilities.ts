@@ -127,7 +127,7 @@ function resolvePublicCliCapabilityTitle(agentId: string): string {
     return `${titleCase(agentId)} CLI`;
 }
 
-async function invokeCliProbeOrInstallMethod(
+export async function invokeCliProbeOrInstallMethod(
     agentId: AgentCatalogEntry['id'],
     method: string,
     params?: Record<string, unknown>,

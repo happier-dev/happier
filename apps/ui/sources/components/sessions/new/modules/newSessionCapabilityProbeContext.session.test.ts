@@ -49,4 +49,17 @@ describe('existing session model probe context', () => {
         });
         expect(second?.cacheKeySuffixParts).not.toEqual(first?.cacheKeySuffixParts);
     });
+    it('uses the exact Cloud launch binding and keeps the observation when selecting a model', () => {
+        const runtimeDescriptorV1 = { v: 1 as const, agentId: 'cursor', agent: { source: 'cloud' } };
+        const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+            'happier.agent.cursor/cursor-account': { source: 'native' },
+        } });
+        const params = {
+            backendTarget: { kind: 'backend' as const, backendId: 'cursor' }, runtimeCarrierAgentId: 'cursor',
+            settings: settingsDefaults, runtimeDescriptorV1, connectedServices,
+        };
+        const catalog = resolveNewSessionModelCapabilityProbeContext(params);
+        expect(catalog?.capabilityParams).toEqual({ runtimeDescriptorV1, connectedServices });
+        expect(resolveNewSessionModelCapabilityProbeContext({ ...params, modelId: 'hosted-model' })).toBe(catalog);
+    });
 });

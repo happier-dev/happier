@@ -8,6 +8,8 @@ import type { z } from 'zod/mini';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import type { createCliActionInventoryDeps } from './createCliActionInventoryDeps';
 import { projectObservedNativeModelCatalog } from '@/providers/modelManagement/nativeModelObservation';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { resolveModelProbeRuntimeTarget } from '@/capabilities/probes/resolveModelProbeRuntimeTarget';
 
 const inventoryActionByProbe = {
   probeModels: 'agents.models.list',
@@ -16,7 +18,7 @@ const inventoryActionByProbe = {
 } as const satisfies Record<string, ActionId>;
 
 /** The selected Machine owns native inventory. */
-export function createMachineInventoryProbe(params: Pick<Parameters<typeof createCliActionInventoryDeps>[0], 'callMachineAction' | 'serverId'>) {
+export function createMachineInventoryProbe(params: Pick<Parameters<typeof createCliActionInventoryDeps>[0], 'callMachineAction' | 'serverId' | 'localMachineId'>) {
   return async <T extends { agentId?: string; source?: 'static' | 'dynamic' | 'unavailable'; runtimeDescriptorV1Accepted?: boolean }>(input: Readonly<{
     args: Parameters<NonNullable<ActionExecutorDeps['agentsModelsList']>>[0];
     context?: ActionExecutorContext;
@@ -25,8 +27,15 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
     method: keyof typeof inventoryActionByProbe;
     schema: z.ZodMiniType<T>;
   }>): Promise<T | ActionExecuteFailure | null> => {
-    if (!params.callMachineAction || !input.args.machineId) return null;
+    if (!input.args.machineId) return null;
     const { transportTimeoutMs, ...probe } = input.args.probe ?? {};
+    const modelTarget = input.method === 'probeModels' ? resolveModelProbeRuntimeTarget(input.agentId, probe) : null;
+    if (modelTarget?.kind === 'invalid') {
+      return { ok: false, errorCode: 'invalid_params', error: modelTarget.message };
+    }
+    const cloud = modelTarget?.kind === 'cloud' ? modelTarget : null;
+    const callMachineAction = params.callMachineAction;
+    if (!cloud && !callMachineAction) return null;
     const signal = input.args.signal ?? input.context?.signal;
     const failed = (error: unknown): ActionExecuteFailure => {
       const failure = readCapabilityInvokeFailure(error);
@@ -38,15 +47,27 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
         } }) };
     };
     try {
+      const request = {
+        ...probe,
+        ...(input.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(input.backendTarget) } : {}),
+      };
+      const readHosted = async (target: NonNullable<typeof cloud>) => {
+        const requester = readRequesterAccountActionContext(input.context?.externalActionExecutionAuthorization);
+        if (!requester || params.localMachineId !== input.args.machineId || requester.authorization.binding.machineId !== input.args.machineId) {
+          return { ok: false as const, error: { code: 'requester_account_context_unavailable', message: 'Requester Connected Account custody is unavailable.' } };
+        }
+        const { invokeCliProbeOrInstallMethod } = await import('@/rpc/handlers/capabilities');
+        return invokeCliProbeOrInstallMethod(input.agentId, input.method, request, {}, { signal, cloudModelAdmission: { target, requester } });
+      };
       // Selected Accounts use the same catalog owner as the shared picker.
       // Native preparation may require a model before it can create config;
       // the source observation already owns membership independently of that config.
-      if (input.method === 'probeModels' && probe.connectedServices && !probe.runtimeDescriptorV1) {
+      if (callMachineAction && input.method === 'probeModels' && probe.connectedServices && !probe.runtimeDescriptorV1) {
         try {
           const agentTargetKey = input.args.backendTargetKey || buildBackendTargetKeyV2({
             kind: 'backend', backendId: input.agentId, sourceKind: 'built_in',
           });
-          const projected = DaemonProviderModelProjectionResponseV1Schema.safeParse(await params.callMachineAction({
+          const projected = DaemonProviderModelProjectionResponseV1Schema.safeParse(await callMachineAction({
             machineId: input.args.machineId, serverId: input.args.serverId ?? input.context?.serverId ?? params.serverId,
             method: RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
             request: { machineId: input.args.machineId, agentTargetKey, connectedServices: probe.connectedServices,
@@ -65,12 +86,9 @@ export function createMachineInventoryProbe(params: Pick<Parameters<typeof creat
           // Keep the native observer's typed refusal when no source catalog is available.
         }
       }
-      const response = await params.callMachineAction({ machineId: input.args.machineId,
+      const response = cloud ? await readHosted(cloud) : await callMachineAction?.({ machineId: input.args.machineId,
         serverId: input.args.serverId ?? input.context?.serverId ?? params.serverId, method: RPC_METHODS.CAPABILITIES_INVOKE,
-        request: { id: `cli.${input.agentId}`, method: input.method, params: {
-          ...probe,
-          ...(input.backendTarget ? { backendTarget: convertBackendTargetRefV2ToV1(input.backendTarget) } : {}),
-        } }, context: input.context,
+        request: { id: `cli.${input.agentId}`, method: input.method, params: request }, context: input.context,
         effectActionId: inventoryActionByProbe[input.method],
         ...(signal ? { signal } : {}),
         ...(transportTimeoutMs === undefined ? {} : { timeoutMs: transportTimeoutMs }),

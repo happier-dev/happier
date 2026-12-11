@@ -1888,7 +1888,7 @@ export default {
         ],
         [
           'Can I start a session in Cursor Cloud?',
-          'In 0.3 development builds, select Cursor and a paired Machine, then choose In Cursor Cloud. With a Cursor API key and a saved environment, send your first message and continue the same Cursor Agent from the session.',
+          'In 0.3 development builds, select Cursor and a paired Machine, then choose In Cursor Cloud. With a Cursor API key and a saved environment, you can pick an available Cloud model, send your first message, and continue the same Cursor Agent from the session.',
         ],
         [
           'Can another agent take over the same session?',

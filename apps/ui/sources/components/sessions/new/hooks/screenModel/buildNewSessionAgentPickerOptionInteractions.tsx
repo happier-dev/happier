@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import type { ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
@@ -33,6 +34,7 @@ type BuildNewSessionAgentPickerOptionInteractionsParams = Readonly<{
     teamModels?: NewSessionEngineOptionDetailProps['teamModels'];
     nativeSourceLabel?: NewSessionEngineOptionDetailProps['nativeSourceLabel'];
     connectedServices?: ConnectedServiceBindingsV2 | null;
+    runtimeDescriptorV1?: RuntimeDescriptorV1 | null;
     experimentalConfirmation?: SessionModelPickerExperimentalConfirmationController;
     onRememberAgentPickerView?: (view: NewSessionAgentPickerViewV1) => void;
     getEngineSelectionForTargetKey: (targetKey: string) => SessionAgentPickerSelection;
@@ -69,7 +71,7 @@ export function buildNewSessionAgentPickerOptionInteractions(
         });
         params.selectBackendTarget(params.entry);
     };
-    if (params.preferredPlacement === 'cloud') return { onSelectImmediate };
+    if (params.preferredPlacement === 'cloud' && !params.runtimeDescriptorV1) return { onSelectImmediate };
     return {
         closeOnSelectImmediate: false,
         deferRenderDetailContent: true,
@@ -92,6 +94,7 @@ export function buildNewSessionAgentPickerOptionInteractions(
                 // — models, session modes, ACP configuration options — keys on
                 // the Agent that actually owns the backend at runtime.
                 runtimeCarrierAgentId: params.entry.agentId,
+                runtimeDescriptorV1: params.runtimeDescriptorV1,
                 selectedMachineId: params.selectedMachineId,
                 capabilityServerId: params.capabilityServerId,
                 cwd: params.selectedPath,
