@@ -141,7 +141,8 @@ async function renderAccount(serverId: string, accountId = 'ada', observeHomes =
     }
     const screen = await renderScreen(content);
     await waitForHomeGovernance(() => {
-        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-account-machines');
+        const rendered = collectRenderedTestIds(screen.tree.toJSON());
+        expect(rendered.includes('home-account-machines'), rendered.join(' ')).toBe(true);
     });
     return screen;
 }
@@ -548,14 +549,15 @@ describe('HomeAdministrationAccountScreen', () => {
         expect(modalState.alerts).toHaveLength(0);
     });
 
-    it('offers Re-enable only for the reversible hold, never for a retired account', async () => {
+    it('offers Re-enable for the reversible hold', async () => {
         const held = await addAdministeredHome({
             detail: homeAccountDetailFixture('ada', { status: 'suspended', mutationCapabilities: disabledAccountRow().mutationCapabilities }),
         });
         const screen = await renderAccount(held);
         expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-account-enable');
+    });
 
-        await harness.reset();
+    it('never offers Re-enable for a retired account, only deletion', async () => {
         const retired = await addAdministeredHome({
             detail: homeAccountDetailFixture('ada', {
                 status: 'disabled',
@@ -584,9 +586,10 @@ describe('HomeAdministrationAccountScreen', () => {
         const screen = await renderAccount(home);
         await screen.pressByTestIdAsync('home-account-delete');
 
+        // The page read, the confirmation's own read naming the person, and one refresh after the change.
         await waitForHomeGovernance(() => {
             expect(modalState.alerts).toHaveLength(1);
-            expect(harness.requestsFor(GET_PATH)).toHaveLength(2);
+            expect(harness.requestsFor(GET_PATH)).toHaveLength(3);
         });
         expect(routerBack).not.toHaveBeenCalled();
     });
@@ -615,7 +618,8 @@ describe('HomeAdministrationAccountScreen', () => {
         });
         expect((await import('@/auth/context/currentAuth')).getCurrentAuth()?.isAuthenticated).toBe(false);
         expect(harness.requestsFor(DELETE_PATH)[0]?.input).toEqual({ accountId: 'account-admin' });
-        expect(harness.requestsFor(GET_PATH)).toHaveLength(1);
+        // The page read and the confirmation's read naming the person; nothing reads after sign-out.
+        expect(harness.requestsFor(GET_PATH)).toHaveLength(2);
     });
 
     it('leaves the person page once a deletion actually completed', async () => {

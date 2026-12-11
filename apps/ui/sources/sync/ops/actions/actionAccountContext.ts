@@ -151,6 +151,15 @@ async function captureActionAccountPorts(serverIdRaw: string, signal: AbortSigna
     return captured;
 }
 
+/** A signal that follows `source` until `release()`, then stays unaborted (`mergeAbortSignals` may return `source` itself). */
+function followUntilIssued(source: AbortSignal): Readonly<{ signal: AbortSignal; release: () => void }> {
+    const followed = new AbortController();
+    if (source.aborted) followed.abort(source.reason);
+    const follow = () => followed.abort(source.reason);
+    source.addEventListener('abort', follow, { once: true });
+    return { signal: followed.signal, release: () => source.removeEventListener('abort', follow) };
+}
+
 async function createLazyActionAccountContext(serverIdRaw: string, signal: AbortSignal | undefined,
     requestAuthorization: ActionAccountRequestAuthorization | undefined, kind: 'full' | 'transport') {
     const embed = isEmbedWindowContext() ? (await import('@/sync/sync')).sync.getEmbedSessionRequestContext() : null;
@@ -453,9 +462,13 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             // Account retirement withdraws future requests and active reads;
             // an admitted mutation retains its acknowledgement and caller cancellation.
             const cancellation = mergeAbortSignals([!mutation || consumeReceipt ? controller.signal : undefined, signal, init?.signal ?? undefined]);
+            // A Home Action write keeps its issued answer through an Account departure: a self-deletion's
+            // answer arrives after the Home signed that Account out. Its reads are recovery reads, not mutations.
+            const issuedAnswer = effectReceipt && options?.retainCapturedCredential === true && cancellation.signal
+                ? followUntilIssued(cancellation.signal) : null;
             try {
                 throwIfAborted(cancellation.signal);
-                const requestInit = await prepareRequest(path, { ...init, signal: cancellation.signal });
+                const requestInit = await prepareRequest(path, { ...init, signal: issuedAnswer?.signal ?? cancellation.signal });
                 // The retained index owns credentials for this Account, but routing belongs to
                 // the saved Home profile at the time of each request.
                 const requestProfile = kind === 'transport' ? getServerProfileById(serverId) : capturedProfile;
@@ -483,15 +496,17 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                         credentials: capturedCredentials,
                         accountEncryptionObservation: currentObservation,
                         recoverStoredCredentials: !options?.retainCapturedCredential,
-                        signal: effectReceipt ? controller.signal : cancellation.signal,
+                        signal: issuedAnswer?.signal ?? (effectReceipt ? controller.signal : cancellation.signal),
                         isCurrent: isTransportCurrent,
                         ...(transport.homeCarrier ? { homeCarrier: transport.homeCarrier } : {}),
                     });
                     adoptRequestObservation(endpointRequest, currentObservation);
                     if (effectReceipt && consumeReceipt) {
                         return await endpointRequest(path, requestInit, { ...options, onIssued: () => {
-                            // Only the Account signal stays attached while the issued receipt is read.
+                            // Only the Account signal stays attached while the issued receipt is read,
+                            // and none for a Home Action's answer.
                             throwIfAborted(cancellation.signal);
+                            issuedAnswer?.release();
                             cancellation.dispose();
                             options?.onIssued?.();
                         } }, consumeReceipt);
@@ -506,6 +521,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     finally { if (!mutation) assertCurrent(); }
                 }
             } finally {
+                issuedAnswer?.release();
                 cancellation.dispose();
             }
         }
