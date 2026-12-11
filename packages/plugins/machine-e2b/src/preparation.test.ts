@@ -3,6 +3,7 @@ import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-de
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -98,7 +99,8 @@ describe('E2B native preparation through admitted public Actions', () => {
         { path: '/v3/templates', method: 'POST', body: { name } },
         { path: '/v2/templates/template-one/builds/build-one', method: 'POST', body: {
           fromTemplate: 'base', steps: [
-            { type: 'COPY', args: ['.', expect.any(String), 'root', ''], filesHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
+            { type: 'COPY', args: ['.', expect.any(String), 'root', ''],
+              filesHash: createHash('sha256').update(v.uploads[0]!.bytes).digest('hex') },
             { type: 'RUN', args: ["sh -e '/tmp/happier-preparation-operation-one/prepare.sh'", 'root'] },
           ],
         } },
@@ -110,7 +112,8 @@ describe('E2B native preparation through admitted public Actions', () => {
       const dir = mkdtempSync(join(tmpdir(), 'e2b-preparation-'));
       try {
         const archive = join(dir, 'context.tar'); writeFileSync(archive, v.uploads[0]!.bytes);
-        expect(spawnSync('tar', ['-xf', archive, '-C', dir]).status).toBe(0);
+        // The vendor COPY extractor explicitly requests gzip.
+        expect(spawnSync('tar', ['-xzf', archive, '-C', dir]).status).toBe(0);
         expect(readFileSync(join(dir, 'payload/payload/cli'))).toEqual(Buffer.from([0, 1, 2, 255]));
         expect(readFileSync(join(dir, 'install.sh'), 'utf8')).toBe(input.input.cli.installScript);
       } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -172,7 +175,7 @@ describe('E2B native preparation through admitted public Actions', () => {
       const archive = join(dir, 'context.tar');
       const stage = mkdtempSync(join(dir, 'stage-'));
       writeFileSync(archive, v.uploads[0]!.bytes);
-      expect(spawnSync('tar', ['-xf', archive, '-C', stage]).status).toBe(0);
+      expect(spawnSync('tar', ['-xzf', archive, '-C', stage]).status).toBe(0);
       expect(readFileSync(join(stage, 'setup.sh'), 'utf8')).toBe(setupScript);
       const prepare = join(stage, 'prepare.sh');
       writeFileSync(prepare, readFileSync(prepare, 'utf8').replaceAll('/tmp/happier-preparation-operation-one', stage));

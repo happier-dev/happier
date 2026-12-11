@@ -4,10 +4,10 @@ import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 const encoder = new TextEncoder();
 const padded = (length: number) => Math.ceil(length / 512) * 512;
 
-/** E2B's COPY upload is a tar archive, keyed by a lowercase SHA-256 digest.
- * Use the SDK's portable digest so Account runtimes share the same bytes.
+/** The E2B COPY extractor invokes tar -xz. Key the gzip bytes so a cached
+ * uncompressed context cannot satisfy this upload.
  * GNU long-name records preserve valid supplier paths beyond USTAR's name field. */
-export function createE2bBuildContext(files: readonly Readonly<{ path: string; contentsBase64: string }>[]) {
+export async function createE2bBuildContext(files: readonly Readonly<{ path: string; contentsBase64: string }>[]) {
   const records: { path: string; contents: Uint8Array; type: string }[] = [];
   for (const file of files) {
     if (encoder.encode(file.path).length > 100) {
@@ -28,5 +28,7 @@ export function createE2bBuildContext(files: readonly Readonly<{ path: string; c
     bytes.set(record.contents, offset + 512);
     offset += 512 + padded(record.contents.length);
   }
-  return { bytes, hash: computeSha256HexDigest(bytes) };
+  const gzip = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+  const compressed = new Uint8Array(await new Response(gzip).arrayBuffer());
+  return { bytes: compressed, hash: computeSha256HexDigest(compressed) };
 }

@@ -161,7 +161,7 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
       // Keep every script out of argv, including the install and setup shells.
       const scripts = [scriptFile('prepare.sh', prepareScript), scriptFile('install.sh', definition.cli.installScript)];
       if (setupScript !== undefined) scripts.push(scriptFile('setup.sh', setupScript));
-      const context = createE2bBuildContext([...scripts, ...definition.cli.files.map(file => ({ ...file, path: 'payload/' + file.path }))]);
+      const context = await createE2bBuildContext([...scripts, ...definition.cli.files.map(file => ({ ...file, path: 'payload/' + file.path }))]);
       const upload = uploadSchema.safeParse(await json(await http('/templates/' + encodeURIComponent(operation.templateId!) + '/files/' + context.hash)));
       if (!upload.success) throw new PreparationError('e2b_template_invalid_response');
       if (!upload.data.present) {
