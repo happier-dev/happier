@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
@@ -325,7 +327,7 @@ export async function applyHomeBillingBulk(input: Readonly<{
     env: NodeJS.ProcessEnv;
     now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{ batchId: string; affectedCount: number }>>> {
-    const selection = { filter: input.filter, note: input.note };
+    const selection = { filter: input.filter, ...(input.note === undefined ? {} : { note: input.note }) };
     const admitted = await inTx(async (tx) => {
         const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
         if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
@@ -337,7 +339,7 @@ export async function applyHomeBillingBulk(input: Readonly<{
         const existing = await tx.usageGrantBatch.findUnique({ where: { id: input.batchId } });
         if (existing && (existing.issuedByAccountId !== input.actorAccountId
             || existing.meter !== input.meter || existing.amount !== input.amount
-            || JSON.stringify(existing.selection) !== JSON.stringify(selection))) {
+            || !isDeepStrictEqual(existing.selection, selection))) {
             return { status: "rejected", code: "home_billing_batch_conflict" } as const;
         }
         const batch = existing ?? await tx.usageGrantBatch.create({ data: {

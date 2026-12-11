@@ -4,6 +4,7 @@ import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
+import { HomeBillingBulkApplyResultV1Schema } from "@happier-dev/protocol/home/governance";
 
 import { auth } from "@/app/auth/auth";
 import { writeProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
@@ -12,16 +13,16 @@ import { formatUtcUsagePeriod } from "@/app/plans/hostedUsageBucket";
 import { applyUsageGrantsInTx, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE } from "@/app/plans/usageGrants";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
 
-let harness: LightSqliteHarness;
+let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
 
 beforeAll(async () => {
-    harness = await createLightSqliteHarness({ tempDirPrefix: "happier-home-billing-mutations-",
-        initAuth: true, initEncrypt: true, initFiles: true });
-});
+    harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "happier-home-billing-mutations-",
+        initAuth: true, initEncrypt: true });
+}, 120_000);
 afterAll(async () => { if (harness) await harness.close(); });
 
 describe("Home billing mutations", () => {
@@ -54,11 +55,15 @@ describe("Home billing mutations", () => {
                 accountId: member.id, env: process.env,
             }));
             const batchId = "billing-bulk-voice-account-owner";
-            const response = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
+            const apply = () => app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
                 headers: { authorization: `Bearer ${token}` },
                 payload: { batchId, filter: {}, grant: { meter: "voice_seconds", amount: 90 } },
             });
-            expect(response.statusCode).toBe(200);
+            const response = await apply();
+            expect(response.statusCode, response.body).toBe(200);
+            const replay = await apply();
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(response.json());
             expect(await db.usageGrant.count({ where: { batchId, ownerKind: "account",
                 ownerId: member.id, meter: "voice_seconds" } })).toBe(1);
             expect(await db.usageGrant.count({ where: { batchId, ownerKind: "team", ownerId: team.id } })).toBe(0);
@@ -662,12 +667,16 @@ describe("Home billing mutations", () => {
             });
             expect(hiddenMeter.json()).toEqual({ error: "home_governance_forbidden" });
             const applied = await post("apply");
-            expect(applied.json()).toMatchObject({ affectedCount: 5 });
+            expect(applied.statusCode, applied.body).toBe(200);
+            const result = HomeBillingBulkApplyResultV1Schema.parse(applied.json());
+            expect(result).toEqual({ batchId: applyPayload.batchId, affectedCount: 5 });
             const replay = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
                 headers: { authorization: `Bearer ${token}` },
                 payload: applyPayload,
             });
-            expect(replay.json()).toMatchObject({ batchId: applied.json().batchId, affectedCount: 5 });
+            expect(replay.statusCode, replay.body).toBe(200);
+            expect(replay.json()).toEqual(result);
+            expect(await db.usageGrant.count({ where: { batchId: applyPayload.batchId } })).toBe(5);
             const conflicting = await app.inject({ method: "POST", url: "/v1/home/billing/bulk/apply",
                 headers: { authorization: `Bearer ${token}` },
                 payload: { ...applyPayload, grant: { ...applyPayload.grant, amount: 25_001 } },
@@ -696,7 +705,8 @@ describe("Home billing mutations", () => {
             await db.usageGrantBatch.create({ data: {
                 id: crossPayload.batchId, meter: payload.grant.meter, amount: payload.grant.amount,
                 status: "running", cursor: firstOwners.at(-1), issuedByAccountId: owner.id,
-                selection: { filter: crossPayload.filter, note: crossPayload.note },
+                // JSON stores may return fields in a different order than the request.
+                selection: { note: crossPayload.note, filter: crossPayload.filter },
             } });
             await inTx((tx) => applyUsageGrantsInTx(tx, {
                 owners: firstOwners.map((ownerId) => ({ ownerKind: "account" as const, ownerId })),
@@ -708,7 +718,7 @@ describe("Home billing mutations", () => {
                 headers: { authorization: `Bearer ${token}` },
                 payload: crossPayload,
             });
-            expect(cross.statusCode).toBe(200);
+            expect(cross.statusCode, cross.body).toBe(200);
             expect(cross.json().affectedCount).toBe(77);
             expect(await db.usageGrant.count({ where: { batchId: cross.json().batchId, ownerKind: "team", ownerId: team.id } })).toBe(0);
             expect(await db.homeAdministrationEvent.count({ where: { action: "billing.bulk.apply" } })).toBe(initialAuditCount + 2);
