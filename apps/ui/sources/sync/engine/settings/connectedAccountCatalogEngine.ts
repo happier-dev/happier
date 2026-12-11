@@ -15,6 +15,8 @@ const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalo
 const publicationGuards = new Map<string, () => void>();
 /** Targets whose last completed read left source or history cleanup pending. */
 const sourceCleanupPending = new Set<string>();
+/** Source-bearing pre-admission reads in flight: target key to the Machine whose authority they carry. */
+const pendingSourceReads = new Map<string, string>();
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
     load: async ({ key, scope, catalogKey, sourceMachineId }, context) => {
@@ -60,8 +62,13 @@ export function observeConnectedAccountCatalog(scope: ServerAccountScope, key: C
     const incumbent = getConnectedAccountCatalogSnapshot(scope, key);
     // A selected Machine supplies source-only Agent authority. Reuse the same
     // flight, but do not let a generic pre-admission read consume that update.
-    if (target.sourceMachineId && incumbent?.status !== 'ready') {
-        void loader.invalidate(target).catch(() => {});
+    // A second surface observing for the same Machine joins that read instead of queueing a reread after it.
+    if (target.sourceMachineId && incumbent?.status !== 'ready' && pendingSourceReads.get(target.key) !== target.sourceMachineId) {
+        const { key, sourceMachineId } = target;
+        pendingSourceReads.set(key, sourceMachineId);
+        void loader.invalidate(target).catch(() => {}).finally(() => {
+            if (pendingSourceReads.get(key) === sourceMachineId) pendingSourceReads.delete(key);
+        });
     }
     return loader.observe(target);
 }
@@ -81,7 +88,7 @@ export function invalidateConnectedAccountCatalogAfterAcknowledgedMutation(scope
         if (publicationGuards.get(target.key) === assertCapturedAccountCurrent) publicationGuards.delete(target.key);
     });
 }
-export function resetConnectedAccountCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); sourceCleanupPending.clear(); }
+export function resetConnectedAccountCatalogEngineForTests(): void { loader.resetForTests(); publicationGuards.clear(); sourceCleanupPending.clear(); pendingSourceReads.clear(); }
 function numericRevision(revision: number | 'absent' | undefined): number | undefined {
     return typeof revision === 'number' ? revision : undefined;
 }
