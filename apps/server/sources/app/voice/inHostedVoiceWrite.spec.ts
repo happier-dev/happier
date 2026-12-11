@@ -107,3 +107,25 @@ it("admits another Account's capped mint while a lease write holds the first Acc
     await expect(sameAccount).resolves.toBe("same mint");
     expect(transaction).toHaveBeenCalledTimes(2);
 });
+
+it("admits a waiting capped mint on its Account turn ahead of later lease writes", async () => {
+    applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+    const accountId = "account-a";
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
+    const first = inHostedVoiceWrite(async () => {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+    }, { accountId, leaseId: "first-lease" });
+    await firstStarted.promise;
+
+    const order: string[] = [];
+    const mint = inHostedVoiceWrite(async () => { order.push("mint"); }, { accountId, globalMintCap: true });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const queuedLeases = ["lease-1", "lease-2", "lease-3", "lease-4"].map(leaseId =>
+        inHostedVoiceWrite(async () => { order.push(leaseId); }, { accountId, leaseId }));
+
+    releaseFirst.resolve();
+    await Promise.all([first, mint, ...queuedLeases]);
+    expect(order).toEqual(["mint", "lease-1", "lease-2", "lease-3", "lease-4"]);
+});

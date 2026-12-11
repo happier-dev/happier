@@ -38,13 +38,16 @@ export async function inHostedVoiceWrite<T>(
     try {
         if (!globalMintCap) return await accountLock.inLock(transact);
 
+        const mint = async () => ({ result: await transact() });
         while (true) {
-            const admitted = await cappedMints.inLock(() => accountLock.tryInLock(async () => ({ result: await transact() })));
-            if (admitted) return admitted.result;
+            // Wait for either permit without holding the other. Start only when the second
+            // permit is immediately available.
+            const globalTurn = await cappedMints.inLock(() => accountLock.tryInLock(mint));
+            if (globalTurn) return globalTurn.result;
 
-            // Wait in the Account queue with the global permit released. The queue turn only
-            // signals progress. The transaction starts once both permits are available together.
-            await accountLock.inLock(() => {});
+            // Use this Account turn before it passes to later lease writes.
+            const accountTurn = await accountLock.inLock(() => cappedMints.tryInLock(mint));
+            if (accountTurn) return accountTurn.result;
         }
     } finally {
         if (--active.pending === 0) accountWrites.delete(accountId);
