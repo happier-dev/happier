@@ -103,6 +103,10 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     const first = await connectBrowser();
     expect((await first.post({ kind: 'hello', attachedTabs: [{ ...tab, ...firstView }] })).status).toBe(200);
     expect(broker.ownsView(firstView)).toBe(true);
+    expect(broker.listViews(firstView.browserSessionId, scope)).toMatchObject([{
+      ...firstView, events: [{ kind: 'viewOpened', target: { kind: 'streamedBrowser', daemonView: firstView } }],
+    }]);
+    expect(broker.listViews(firstView.browserSessionId, scope)[0].events[0]).not.toHaveProperty('currentUrl');
     const firstHandle = adapter.contextCapture.resolvePageHandle(firstView)!;
     const pending = navigate(firstView);
     const firstFrame = await first.reader.read();
@@ -112,8 +116,11 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     expect(broker.ownsView(firstView)).toBe(false);
     await expect(pending).resolves.toMatchObject({ status: 'failed', error: { code: 'adapter_unavailable' } });
     expect((await first.reader.read()).done).toBe(true);
-    expect((await second.post({ kind: 'hello', attachedTabs: [{ ...tab, ...secondView }] })).status).toBe(200);
+    expect((await second.post({ kind: 'hello', attachedTabs: [{ ...tab, ...secondView, url: 'https://example.test/' }] })).status).toBe(200);
     expect(broker.ownsView(secondView)).toBe(true);
+    expect(broker.listViews(secondView.browserSessionId, scope)).toMatchObject([{
+      ...secondView, events: [{ kind: 'viewOpened', target: { kind: 'externalUrl' }, currentUrl: 'https://example.test/' }],
+    }]);
     await expect(navigate(firstView)).resolves.toMatchObject({ status: 'failed', error: { code: 'view_not_found' } });
     await expect(adapter.contextCapture.transport.dispatchPageCommand({
       ...scope, ...firstHandle, method: 'Page.reload',

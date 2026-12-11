@@ -6,6 +6,7 @@ import type {
   BrowserViewTargetV1,
 } from '@happier-dev/protocol';
 import { BrowserViewOpenedEventV1Schema } from '@happier-dev/protocol/browser/events/v1';
+import { BrowserHttpUrlV1Schema } from '@happier-dev/protocol/browser/url';
 import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import {
   DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
@@ -186,15 +187,13 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         return { browserSessionId: bound.browserSessionId, viewId: bound.viewId };
       }
     }
-    const url = tabInput.url && tabInput.url.trim().length > 0 ? tabInput.url : 'about:blank';
+    const url = BrowserHttpUrlV1Schema.safeParse(tabInput.url);
     bindView({
       browserSessionId: tabInput.browserSessionId,
       viewId,
-      target: {
-        kind: 'externalUrl',
-        targetId: `ext:${tabInput.targetId}`,
-        url,
-      },
+      target: url.success
+        ? { kind: 'externalUrl', targetId: `ext:${tabInput.targetId}`, url: url.data }
+        : { kind: 'streamedBrowser', targetId: viewId, streamId: key, daemonView: identity },
       platform: tabInput.platform ?? 'desktop',
       handle: {
         targetId: tabInput.targetId,
