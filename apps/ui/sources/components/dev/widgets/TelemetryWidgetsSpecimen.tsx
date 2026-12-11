@@ -178,7 +178,7 @@ type Card = Readonly<{
   title: string;
   mark: IconName;
   size: WidgetSizeV1;
-  launchInput: Record<string, unknown>;
+  launchInput: JsonValue;
 }>;
 
 const CARDS: readonly Card[] = [

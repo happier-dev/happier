@@ -586,7 +586,7 @@ it('leaves the section switch clickable while the folded search is collapsed', a
     function CollapsedSearchCollection() {
         const model = useHappierCollection({ items, keyOf, openKey: null, onOpenChange: noop });
         return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" title="Tasks"
-            presentation="list" detail="none" testID="collapsed-search"
+            presentation="list" detail="none" minListWidth={300} minDetailWidth={300} preferredListRatio={0.5} testID="collapsed-search"
             search={{ label: 'Search Tasks', value: '', onValueChange: noop, testID: 'collapsed-search-field' }}
             header={slots => <CollectionToolbar slots={slots} testID="collapsed-search-toolbar"
                 sectionSwitch={<Select label="Page" presentation="segmented" onChange={noop} value="Tasks"

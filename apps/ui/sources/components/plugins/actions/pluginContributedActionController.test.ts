@@ -1959,7 +1959,7 @@ describe('plugin contributed Action controller', () => {
         const initial = snapshot([action({
             id: CLIENT_REGISTERED_LOCAL_ID, occurrenceId: 'client-registered-occurrence', scopes: ['global'], placementBindings: ['commandPalette', 'secondary'],
             inputSchema: declaration.inputSchema as PluginJsonSchemaV2,
-            inputHints: normalizePluginActionInputHintsV2(declaration.inputHints as PluginActionInputHintsV2 | undefined, declaration.inputSchema) ?? null,
+            inputHints: normalizePluginActionInputHintsV2(declaration.inputHints as PluginActionInputHintsV2 | undefined, declaration.inputSchema as PluginJsonSchemaV2 | undefined) ?? null,
         })], { pluginId: CLIENT_REGISTERED_PLUGIN_ID });
         const current: PluginContributedActionCurrentSnapshot = {
             ...initial, pluginUiProjection: fixture.projection, resolveContributedAction: () => fixture.action,
