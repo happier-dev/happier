@@ -106,13 +106,6 @@ export class AsyncLock {
             const nextWaiter = queue[this.queueHead];
             queue[this.queueHead] = undefined;
             this.queueHead += 1;
-            if (this.queueHead >= queue.length) {
-                queue.length = 0;
-                this.queueHead = 0;
-            } else if (this.queueHead > 64 && this.queueHead * 2 >= queue.length) {
-                this.promiseResolverQueue = queue.slice(this.queueHead);
-                this.queueHead = 0;
-            }
             if (nextWaiter !== undefined) {
                 if (nextWaiter.timeout !== null) clearTimeout(nextWaiter.timeout);
                 if (nextWaiter.deadlineAtMs !== undefined && nextWaiter.deadlineAtMs <= Date.now()) {
@@ -121,8 +114,16 @@ export class AsyncLock {
                 }
                 this.permits -= 1;
                 nextWaiter.resolve();
-                return;
+                break;
             }
+        }
+        // Keep the queue and cursor paired while the scan skips expired slots.
+        if (this.queueHead >= queue.length) {
+            queue.length = 0;
+            this.queueHead = 0;
+        } else if (this.queueHead > 64 && this.queueHead * 2 >= queue.length) {
+            this.promiseResolverQueue = queue.slice(this.queueHead);
+            this.queueHead = 0;
         }
     }
 }

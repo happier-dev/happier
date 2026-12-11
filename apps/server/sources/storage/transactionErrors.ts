@@ -1,4 +1,4 @@
-import { isPrismaErrorCode } from "@/storage/prismaErrors";
+import { isPrismaErrorCode, readPrismaDriverErrorCause } from "@/storage/prismaErrors";
 
 /** Recovery exhausted after the transaction owner established rollback. */
 export class TransactionConflictExhaustedError extends Error {
@@ -67,7 +67,8 @@ export function readDatabaseErrorCode(error: unknown): 'database_transaction_con
     }
     // Availability is not proof of rollback: connection loss must never opt
     // an unknown transaction outcome into the confirmed-no-effect replay path.
-    if (['P1001', 'P1002', 'P1017', 'P2024'].some(code => isPrismaErrorCode(error, code)) || isTransactionAcquisitionUnavailableError(error)) {
+    if (['P1001', 'P1002', 'P1017', 'P2024'].some(code => isPrismaErrorCode(error, code))
+        || isTransactionAcquisitionUnavailableError(error) || readPrismaDriverErrorCause(error)?.kind === "ConnectionClosed") {
         return 'database_connection_unavailable';
     }
     return null;

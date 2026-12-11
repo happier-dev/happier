@@ -467,6 +467,8 @@ async function runTransaction<T>(
         const attemptStartedAtMs = Date.now();
         if (isSqlTelemetryEnabled()) recordSqlTransaction();
         if (trace) trace.nativeCallbackStartedAtMs = attemptStartedAtMs;
+        const connectionLost = postgresFrame?.connectionLost;
+        connectionLost?.throwIfAborted();
         signal?.throwIfAborted();
         if (deadlineAtMs !== undefined && attemptStartedAtMs >= deadlineAtMs) {
             throw new TransactionDeadlineExceededError(null, options?.transactionClass);
@@ -477,6 +479,7 @@ async function runTransaction<T>(
 
         const expiresAtMs = Math.min(attemptStartedAtMs + timeoutMs, deadlineAtMs ?? Infinity);
         const assertActive = () => {
+            connectionLost?.throwIfAborted();
             signal?.throwIfAborted();
             if (Date.now() >= expiresAtMs) throw new TransactionAttemptDeadlineExceededError();
         };
@@ -549,13 +552,16 @@ async function runTransaction<T>(
         let stopWaiting = () => {};
         const stopped = new Promise<never>((_resolve, reject) => {
             const abort = () => reject(signal?.reason);
+            const disconnect = () => reject(connectionLost?.reason);
             const timeout = setTimeout(() => reject(new TransactionAttemptDeadlineExceededError()),
                 Math.max(0, expiresAtMs - Date.now()));
             timeout.unref();
             signal?.addEventListener("abort", abort, { once: true });
+            connectionLost?.addEventListener("abort", disconnect, { once: true });
             stopWaiting = () => {
                 clearTimeout(timeout);
                 signal?.removeEventListener("abort", abort);
+                connectionLost?.removeEventListener("abort", disconnect);
             };
         });
         try {

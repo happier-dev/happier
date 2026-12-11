@@ -5,12 +5,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { db, initDbPostgres } from "@/storage/db";
 import { afterTx, inTx } from "@/storage/inTx";
 import { createDbMaintenanceClient, getDbProviderFromEnv, type PrismaClientType } from "@/storage/prisma";
+import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 
 describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("native transaction acquisition expiry", () => {
     let observer: PrismaClientType;
     const originalUrl = process.env.DATABASE_URL;
     const originalRetries = process.env.HAPPIER_DB_TX_MAX_RETRIES;
     const sockets = new Set<Socket>();
+    let disconnectAfterResponse = false;
     let delayResponse: (() => Promise<void>) | undefined;
     // Delay the actual database response, not Prisma/inTx logic. This models a
     // proxy-queued BEGIN after Prisma has acquired its own pool connection.
@@ -20,6 +22,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("n
         sockets.add(downstream); sockets.add(upstream);
         downstream.pipe(upstream);
         upstream.on("data", async data => {
+            if (disconnectAfterResponse) {
+                disconnectAfterResponse = false;
+                downstream.end();
+                return;
+            }
             const hold = delayResponse;
             if (hold) {
                 delayResponse = undefined;
@@ -93,5 +100,43 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("n
             expect(await observer.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).toEqual({ seq: 0 });
             await expect(inTx(async tx => tx.$queryRaw`SELECT 2::int AS value`)).resolves.toEqual([{ value: 2 }]);
         } finally { await observer.account.delete({ where: { id: account.id } }); }
+    });
+
+    it("reports a dropped BEGIN as unavailable and serves the next transaction", async () => {
+        await expect(inTx(tx => tx.$queryRaw`SELECT 1::int AS value`)).resolves.toEqual([{ value: 1 }]);
+        disconnectAfterResponse = true;
+        const [result] = await Promise.allSettled([inTx(() => {
+            throw new Error("Transaction callback entered after a dropped BEGIN");
+        })]);
+        await expect(inTx(tx => tx.$queryRaw`SELECT 2::int AS value`)).resolves.toEqual([{ value: 2 }]);
+        expect(result.status === "rejected" && readDatabaseErrorCode(result.reason)).toBe("database_connection_unavailable");
+    });
+
+    it("reclaims a disconnected transaction's only pool slot before the callback returns", async () => {
+        let reportBackend!: (pid: number) => void;
+        const backendEntered = new Promise<number>(resolve => { reportBackend = resolve; });
+        let resume!: () => void;
+        const callbackHeld = new Promise<void>(resolve => { resume = resolve; });
+        const transaction = inTx(async tx => {
+            const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+            reportBackend(pid);
+            await callbackHeld;
+            await tx.$queryRaw`SELECT 1`;
+        });
+        const outcome = Promise.allSettled([transaction]);
+        try {
+            const pid = await Promise.race([backendEntered, transaction.then(() => {
+                throw new Error("Transaction exited before reaching the disconnect rendezvous");
+            })]);
+            expect(await observer.$queryRaw`SELECT pg_terminate_backend(${pid}, 5000) AS terminated`)
+                .toEqual([{ terminated: true }]);
+            await expect(inTx(tx => tx.$queryRaw`SELECT 2::int AS value`, { maxWaitMs: 1_000 }))
+                .resolves.toEqual([{ value: 2 }]);
+            const [result] = await outcome;
+            expect(result.status === "rejected" && readDatabaseErrorCode(result.reason)).toBe("database_connection_unavailable");
+        } finally {
+            resume();
+            await outcome;
+        }
     });
 });

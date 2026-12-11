@@ -16,6 +16,7 @@ import type { DatabasePoolStats } from "@/app/monitoring/metrics/databaseDriverM
 
 import { isSqlTelemetryEnabled, recordSqlPhysicalStatement } from "@/utils/sqlTelemetry";
 
+import { retireDisconnectedPostgresCheckout } from "./postgresCheckout";
 import { parseSqliteDatabaseUrl, SqliteDriverAdapterFactory } from "./sqliteDriverAdapter";
 
 /**
@@ -128,6 +129,7 @@ export interface PostgresTransactionFrame {
     claimed: boolean;
     appliedReadOnly: boolean;
     appliedStatementTimeoutMs?: number;
+    connectionLost?: AbortSignal;
 }
 
 const postgresTransactionFrameStorage = new AsyncLocalStorage<PostgresTransactionFrame>();
@@ -209,6 +211,11 @@ type PendingPostgresBegin = {
     applied: boolean;
     client: ManagedPostgresClientInstance | null;
 };
+
+type PostgresTransactionCheckout = Readonly<{
+    begin: PendingPostgresBegin | null;
+    connectionLost: AbortController;
+}>;
 
 interface ManagedPostgresClientInstance extends pg.PoolClient {
     __happierPendingBegin: PendingPostgresBegin | null;
@@ -583,8 +590,7 @@ function createPostgresAdapter(
             ...(schema ? { options: `-c search_path=${quotePostgresIdentifier(schema)}` } : {}),
             Client: createManagedPostgresClient(pg.Client, pg.Query, onDriverStatement, sqlTelemetry, pg.types as unknown as PgTypesLike),
         });
-        const pendingBeginStorage = new AsyncLocalStorage<PendingPostgresBegin>();
-        let activePendingBegins = 0;
+        const transactionCheckoutStorage = new AsyncLocalStorage<PostgresTransactionCheckout>();
         const rawConnect = pool.connect.bind(pool);
         const traceCheckout = postgresTrace?.checkout;
         type ConnectCallback = Parameters<pg.Pool["connect"]>[0];
@@ -592,14 +598,17 @@ function createPostgresAdapter(
         function connectManaged(callback: ConnectCallback): void;
         function connectManaged(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
             if (callback) return rawConnect(callback);
-            const pendingBegin = activePendingBegins > 0 ? pendingBeginStorage.getStore() : undefined;
             // PrismaPg starts transactions through the promise overload.
+            const checkout = transactionCheckoutStorage.getStore();
             const connectPromise = traceCheckout ? traceCheckout(() => rawConnect()) : rawConnect();
-            if (!pendingBegin) return connectPromise;
+            if (!checkout) return connectPromise;
             return connectPromise.then(conn => {
-                const managed = conn as ManagedPostgresClientInstance;
-                managed.__happierPendingBegin = pendingBegin;
-                pendingBegin.client = managed;
+                retireDisconnectedPostgresCheckout(conn, checkout.connectionLost);
+                if (checkout.begin) {
+                    const managed = conn as ManagedPostgresClientInstance;
+                    managed.__happierPendingBegin = checkout.begin;
+                    checkout.begin.client = managed;
+                }
                 return conn;
             });
         }
@@ -625,22 +634,25 @@ function createPostgresAdapter(
                             ? normalizeValidPostgresStatementTimeoutMs(frame.statementTimeoutMs)
                             : undefined;
                         const beginSql = formatPostgresBeginStatement(isolationLevel, readOnly, requestedTimeoutMs);
-                        if (!beginSql) {
-                            return adapter.startTransaction(isolationLevel);
-                        }
-                        const pendingBegin: PendingPostgresBegin = { sql: beginSql, applied: false, client: null };
+                        const pendingBegin: PendingPostgresBegin | null = beginSql ? { sql: beginSql, applied: false, client: null } : null;
+                        const checkout: PostgresTransactionCheckout = { begin: pendingBegin, connectionLost: new AbortController() };
+                        if (claimFrame) frame.connectionLost = checkout.connectionLost.signal;
                         let tx: Transaction;
-                        activePendingBegins += 1;
                         try {
-                            tx = await pendingBeginStorage.run(pendingBegin, () => adapter.startTransaction(undefined));
+                            tx = await transactionCheckoutStorage.run(checkout, () =>
+                                adapter.startTransaction(pendingBegin ? undefined : isolationLevel));
+                        } catch (error) {
+                            checkout.connectionLost.signal.throwIfAborted();
+                            throw error;
                         } finally {
-                            activePendingBegins -= 1;
-                            const managed = pendingBegin.client;
-                            if (managed !== null && managed.__happierPendingBegin === pendingBegin) {
+                            const managed = pendingBegin?.client;
+                            if (managed && managed.__happierPendingBegin === pendingBegin) {
                                 managed.__happierPendingBegin = null;
                             }
-                            pendingBegin.client = null;
+                            if (pendingBegin) pendingBegin.client = null;
                         }
+                        checkout.connectionLost.signal.throwIfAborted();
+                        if (!pendingBegin) return tx;
                         if (!pendingBegin.applied) {
                             // Fail closed if @prisma/adapter-pg ever changes its internal BEGIN SQL.
                             const modeSql = formatPostgresBeginStatement(isolationLevel, readOnly);

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 
 import { AsyncLock } from "./lock";
@@ -55,5 +56,32 @@ describe("AsyncLock bounded admission", () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it("hands off the permit past an expired waiter at the queue compaction boundary", () => {
+        // Isolate the regression so a synchronous loop cannot wedge the test worker.
+        const output = execFileSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "--eval", `
+            import assert from "node:assert/strict";
+            import { mock } from "node:test";
+            const { AsyncLock } = await import(process.argv[1]);
+            mock.timers.enable({ apis: ["Date", "setTimeout"] });
+            const lock = new AsyncLock();
+            const holder = Promise.withResolvers();
+            const first = lock.inLock(() => holder.promise);
+            const queued = Array.from({ length: 64 }, (_, index) => lock.inLock(() => index));
+            const expired = lock.inLock(() => assert.fail("Expired waiter entered"), { deadlineAtMs: Date.now() + 1 });
+            const rejected = assert.rejects(expired, { name: "LockAdmissionDeadlineExceededError" });
+            const tail = lock.inLock(() => "tail");
+            mock.timers.tick(1);
+            await rejected;
+            console.log("expired waiter rejected");
+            holder.resolve();
+            assert.deepEqual(await Promise.all(queued), Array.from({ length: 64 }, (_, index) => index));
+            assert.equal(await tail, "tail");
+            await first;
+            assert.equal(await lock.inLock(() => "next"), "next");
+            console.log("queue drained");
+        `, new URL("./lock.ts", import.meta.url).href], { encoding: "utf8", timeout: 5_000 });
+        expect(output).toContain("queue drained");
     });
 });
