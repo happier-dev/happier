@@ -6,6 +6,7 @@ import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import { t } from '@/text';
 
 import { buildPlanLadder } from '../planSurfaceCopy';
 import { PlanUpgradeSheet } from './PlanUpgradeSheet';
@@ -56,6 +57,22 @@ describe('PlanUpgradeSheet', () => {
         await screen.pressByTestIdAsync('plan-upgrade-confirm');
         expect(onConfirm).toHaveBeenCalledTimes(1);
         expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('says Beta full where the primary stood for a full plan and never opens its checkout', async () => {
+        const columns = ladder(null);
+        const current = columns.find((column) => column.current)!;
+        const target = { ...columns.find((column) => column.id === 'pro')!, full: true };
+        const onConfirm = vi.fn(async (): Promise<CheckoutOpenResult> => 'opened');
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => (
+                <PlanUpgradeSheet setChrome={setChrome} onClose={vi.fn()} current={current} target={target} billedBy={null} onConfirm={onConfirm} />
+            )}</ModalChromeHost>,
+        );
+        expect(screen.findAllByTestId('plan-upgrade-confirm')).toHaveLength(0);
+        expect(screen.findHostByTestId('plan-upgrade-full')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('planSurface.planFull'));
+        expect(onConfirm).not.toHaveBeenCalled();
     });
 
     it('states what a switch replaces instead of an amount it cannot know, and keeps the sheet open with the reason when checkout fails', async () => {

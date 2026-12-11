@@ -167,13 +167,18 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
             onPress={onClose}
             testID="plan-upgrade-not-now"
           />
-          <RoundButton
-            size="small"
-            testID="plan-upgrade-confirm"
-            title={price ? t('planSurface.upgradeCta', { price }) : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) })}
-            loading={busy}
-            onPress={() => void confirm()}
-          />
+          {target.full ? (
+            // A full plan takes no new subscriptions: it says so where its purchase would be, as the ladder does.
+            <Text variant="meta" emphasis="semiBold" testID="plan-upgrade-full">{t('planSurface.planFull')}</Text>
+          ) : (
+            <RoundButton
+              size="small"
+              testID="plan-upgrade-confirm"
+              title={price ? t('planSurface.upgradeCta', { price }) : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) })}
+              loading={busy}
+              onPress={() => void confirm()}
+            />
+          )}
         </ModalCardFooterActions>
       ),
     });
@@ -185,6 +190,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     price,
     purchaseNote,
     setChrome,
+    target.full,
     target.name,
   ]);
 
