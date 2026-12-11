@@ -780,6 +780,148 @@ describe('public roots through real reviewed-child packet producers', () => {
         } finally { await f.close(); }
     });
 
+    it('admits a rollout-recovery member child artifact read and stage transition while rejecting altered-claim and cross-person requests', async () => {
+        const holder = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const outsider = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const outsiderToken = await auth.createToken(outsider.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const f = await deploymentFixture({ machineCustodianAccountId: holder.id });
+        try {
+            const root = await f.root('deployments.deploy', f.deployInput);
+            const receiptData = { environmentId: f.environment.id, targetLinkId: f.link.id,
+                operation: 'deploy', requestedByAccountId: f.account.id };
+            const retainedArtifact = await f.artifact('deployment-receipt.v1');
+            const retained = await db.deployment.create({ data: { ...receiptData, state: 'succeeded',
+                requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                ...retainedArtifact } });
+            await db.deploymentTargetLink.update({ where: { id: f.link.id }, data: { activeDeploymentId: retained.id } });
+            const failed = await db.deployment.create({ data: { ...receiptData, state: 'failed',
+                predecessorDeploymentId: retained.id, requestKey: crypto.randomUUID(), actionOperationId: crypto.randomUUID(),
+                acceptedRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+                acceptedControllerMachineId: f.machine.id, acceptedControllerInstallationId: f.machine.installationId!,
+                ...await f.artifact('deployment-receipt.v1') } });
+            const unrelatedArtifact = await f.artifact('other');
+            const publication = createDeploymentRolloutRecoveryPublicationV1(root.binding, f.environment.id);
+            if (!publication) throw new Error('Public mint must bind the deployment candidate');
+            const action = 'deployments.rollback';
+            const role = DEPLOYMENT_ROLLOUT_RECOVERY_CHILD_ROLE_V1;
+            const input = { serverId: f.serverId, environmentId: f.environment.id, deploymentId: retained.id,
+                requestKey: `${role}:${failed.id}` };
+            const prepared = { ...f.deployInput, ...input, ...await f.artifact('deployment-receipt.v1',
+                createDeploymentReceiptDetailV1().content, { kind: 'deployment-receipt.v1' }, publication.contentArtifactId) };
+            const rollbackBody = { ...prepared, actionOperationId: crypto.randomUUID() };
+            const rollbackPath = `/v1/deployments/environments/${f.environment.id}/rollback`;
+
+            const child = createHostReviewedChildPortV1({ actionId: 'deployments.deploy', input: f.deployInput,
+                context: f.context(root), reviewAdmitted: true, plan: { children: [{ action, role }] },
+                policies: [{ action, role, surface: 'cli' }],
+                execute: async (_input, context) => {
+                    const authCtx = context.externalActionExecutionAuthorization!;
+                    const rollbackHeaders = await f.headers(authCtx, {
+                        effectActionId: action, method: 'POST', path: rollbackPath, body: rollbackBody });
+                    const rollbackCreate = await f.resourceApp.inject({
+                        method: 'POST', url: rollbackPath, payload: rollbackBody, headers: rollbackHeaders });
+                    expect(rollbackCreate.statusCode, rollbackCreate.body).toBe(200);
+                    const receipt = await db.deployment.findUniqueOrThrow({ where: {
+                        environmentId_requestKey: { environmentId: f.environment.id, requestKey: input.requestKey },
+                    } });
+                    const job = DeploymentChildRpcV1Schema.parse({ v: 1, kind: 'member', actionId: action,
+                        input: prepared, machineId: f.machine.id, installationId: f.machine.installationId!,
+                        deploymentId: receipt.id, selectedDeploymentId: receipt.id, actionOperationId: rollbackBody.actionOperationId,
+                        phase: 'activate' });
+                    const method = `${job.machineId}:${RPC_METHODS.DAEMON_DEPLOYMENT_CHILD}`;
+                    const requestId = crypto.randomUUID();
+                    const externalActionExecution = createExternalActionSourceMachineRpcExecution({ context,
+                        authorization: root, target: root.binding.target, sourceMachineId: f.machine.id,
+                        sourceInstallationId: job.installationId, effectActionId: action, method, requestId,
+                        params: job, deploymentChildRouting: projectDeploymentChildRoutingV1(job),
+                        privateKey: f.keyPair.secretKey });
+                    if (!externalActionExecution) throw new Error('Expected the reviewed recovery packet');
+                    const source = { method, requestId, params: job,
+                        originalActionEnvelope: { v: 1 as const, requestId: root.binding.requestId,
+                            target: root.binding.target, input: f.deployInput },
+                        externalActionExecution };
+
+                    const memberHeaders = (httpMethod: 'GET' | 'POST', path: string, body?: unknown) =>
+                        createExternalActionAuthorizedRequestHeaders({ authorization: root, effectActionId: action,
+                            target: root.binding.target, installationId: job.installationId, method: httpMethod, path,
+                            ...(body !== undefined ? { body } : {}),
+                            deploymentChildExecution: source, privateKey: f.keyPair.secretKey });
+
+                    // 1. Positive: admitted rollback member child reads its own receipt artifact and predecessor receipt artifact.
+                    const receiptArtifactPath = `/v1/artifacts/${publication.contentArtifactId}`;
+                    const receiptArtifactRead = await f.resourceApp.inject({
+                        method: 'GET', url: receiptArtifactPath, headers: memberHeaders('GET', receiptArtifactPath) });
+                    expect(receiptArtifactRead.statusCode, receiptArtifactRead.body).toBe(200);
+                    const predecessorArtifactPath = `/v1/artifacts/${retainedArtifact.contentArtifactId}`;
+                    const predecessorArtifactRead = await f.resourceApp.inject({
+                        method: 'GET', url: predecessorArtifactPath, headers: memberHeaders('GET', predecessorArtifactPath) });
+                    expect(predecessorArtifactRead.statusCode, predecessorArtifactRead.body).toBe(200);
+
+                    // 2. Positive: admitted rollback member child publishes an in-scope stage transition.
+                    const transitionPath = `/v1/deployments/environments/${f.environment.id}/deployments/${receipt.id}/transitions`;
+                    const stagePayload = {
+                        serverId: f.serverId, environmentId: f.environment.id, deploymentId: receipt.id,
+                        expectedRevision: receipt.revision, actionOperationId: rollbackBody.actionOperationId,
+                        machineId: f.machine.id, installationId: f.machine.installationId!,
+                        kind: 'stage' as const, state: 'running' as const,
+                        contentArtifactId: publication.contentArtifactId,
+                        contentHeaderVersion: 1, contentBodyVersion: 1,
+                    };
+                    const stageProof = signMachineInstallationProof({
+                        payload: {
+                            version: 1, accountId: f.account.id, machineId: stagePayload.machineId, installationId: stagePayload.installationId,
+                            deploymentTransition: {
+                                serverId: stagePayload.serverId, environmentId: stagePayload.environmentId,
+                                deploymentId: stagePayload.deploymentId, actionOperationId: stagePayload.actionOperationId,
+                                expectedRevision: stagePayload.expectedRevision,
+                                requestBodyDigest: computeDeploymentTransitionRequestDigestV1(stagePayload),
+                            },
+                        },
+                        privateKey: Buffer.from(f.keyPair.secretKey).toString('base64url'),
+                    });
+                    const transitionBody = DeploymentTransitionInputV1Schema.parse({ ...stagePayload, proof: stageProof });
+                    const transitionResult = await f.resourceApp.inject({
+                        method: 'POST', url: transitionPath, payload: transitionBody,
+                        headers: memberHeaders('POST', transitionPath, transitionBody) });
+                    expect(transitionResult.statusCode, transitionResult.body).toBe(200);
+
+                    // 3. Altered-claim rejection: unrelated artifact read and non-prepare candidate artifact mutation both fail closed (401).
+                    const unrelatedPath = `/v1/artifacts/${unrelatedArtifact.contentArtifactId}`;
+                    const unrelatedRead = await f.resourceApp.inject({
+                        method: 'GET', url: unrelatedPath, headers: memberHeaders('GET', unrelatedPath) });
+                    expect(unrelatedRead.statusCode, unrelatedRead.body).toBe(401);
+                    const memberArtifactPayload = {
+                        id: crypto.randomUUID(),
+                        kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+                        header: encodePlainArtifactStoredContent(createDeploymentReceiptArtifactHeaderV1('Forged', createDeploymentReceiptDetailV1().content)),
+                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(createDeploymentReceiptDetailV1().content) }),
+                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    };
+                    const memberArtifactPost = await f.resourceApp.inject({
+                        method: 'POST', url: '/v1/artifacts', payload: memberArtifactPayload,
+                        headers: memberHeaders('POST', '/v1/artifacts', memberArtifactPayload) });
+                    expect(memberArtifactPost.statusCode, memberArtifactPost.body).toBe(401);
+                    expect(memberArtifactPost.json()).toMatchObject({ authorizationRefusal: 'deployment_publication_child_kind' });
+
+                    // 4. Cross-person rejection: outsider bearer replaying the member child headers is refused (403 credential_scope_denied).
+                    const outsiderArtifactRead = await f.resourceApp.inject({
+                        method: 'GET', url: receiptArtifactPath,
+                        headers: { ...memberHeaders('GET', receiptArtifactPath), authorization: `Bearer ${outsiderToken}` } });
+                    expect(outsiderArtifactRead.statusCode, outsiderArtifactRead.body).toBe(403);
+                    expect(outsiderArtifactRead.json()).toMatchObject({ error: 'credential_scope_denied' });
+                    const outsiderTransition = await f.resourceApp.inject({
+                        method: 'POST', url: transitionPath, payload: transitionBody,
+                        headers: { ...memberHeaders('POST', transitionPath, transitionBody), authorization: `Bearer ${outsiderToken}` } });
+                    expect(outsiderTransition.statusCode, outsiderTransition.body).toBe(403);
+                    expect(outsiderTransition.json()).toMatchObject({ error: 'credential_scope_denied' });
+
+                    return { ok: true, result: rollbackCreate.json() };
+                } });
+            expect(await child.invoke({ action, role, input })).toMatchObject({ ok: true });
+        } finally { await f.close(); }
+    });
+
     it('forwards a real accepted member packet through RPC and Environment HTTP and constrains fresh observers', async () => {
         const f = await deploymentFixture();
         try {

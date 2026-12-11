@@ -5663,7 +5663,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         && (proof.path === '/v1/artifacts'
             || /^\/v1\/artifacts\/[^/?#]+(?:\/access\/(?:grants|recipients|key-envelopes))?$/u.test(proof.path)
                 && (proof.method.toUpperCase() !== 'GET' || proof.path.includes('/access/')
-                    || verified.signedChildPurpose.rolloutRecoveryScope !== undefined));
+                    || !verified.deploymentChildRouting && verified.signedChildPurpose.rolloutRecoveryScope !== undefined));
     // An admitted receipt retains the candidate ID as its stages advance.
     // Its child reads use the receipt's custody.
     const reviewedCandidateArtifact = verified.acceptedDeploymentReceipt || verified.deploymentChildAdmission?.acceptedReceipt ? undefined
