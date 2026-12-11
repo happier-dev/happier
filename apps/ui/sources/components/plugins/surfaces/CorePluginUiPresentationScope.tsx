@@ -7,7 +7,7 @@ import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment'
 import { usePluginSurfaceEnvironment } from './pluginSurfaceContext';
 import { resolvePluginUiFrameworkTranslations } from './pluginUiFrameworkTranslations';
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
-import { usePluginUiHostPalette } from './pluginUiThemeProjection';
+import { readPluginUiHostTypography, usePluginUiHostPalette } from './pluginUiThemeProjection';
 import { usePluginUiMediaStage } from './usePluginUiMediaStage';
 import { renderCoreDestinationRow } from '@/components/appShell/workspace/usePluginDestinationRowRenderer';
 
@@ -29,16 +29,18 @@ export function CorePluginUiPresentationScope(props: Readonly<{
   const { renderPageScroller, renderCollectionRowPresentation } = props;
   const mediaStage = usePluginUiMediaStage();
   const palette = usePluginUiHostPalette(theme);
+  const typography = readPluginUiHostTypography(theme);
   const presentationHost = React.useMemo((): PluginUiPresentationHost => ({
     ...createPluginUiPrivatePresentationHost(undefined, {
       direction: surface.direction,
+      typography,
       palette,
       mediaStage,
       renderDestinationRow: renderCoreDestinationRow,
     }),
     ...(renderPageScroller === undefined ? {} : { renderPageScroller }),
     ...(renderCollectionRowPresentation === undefined ? {} : { renderCollectionRowPresentation }),
-  }) as unknown as PluginUiPresentationHost, [mediaStage, palette, renderCollectionRowPresentation, renderPageScroller, surface.direction]);
+  }) as unknown as PluginUiPresentationHost, [mediaStage, palette, renderCollectionRowPresentation, renderPageScroller, surface.direction, typography]);
   return <PluginUiHostPresentationScope environment={environment} presentationHost={presentationHost} inherit={props.inherit}>
     {props.children}
   </PluginUiHostPresentationScope>;

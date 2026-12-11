@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Theme } from '@/theme';
 import { createMachineFixture, createThemeFixture, renderScreen } from '@/dev/testkit';
+import { BUNDLED_FONTS } from '@/constants/bundledFonts';
 
 const runtime = vi.hoisted(() => ({ theme: null as Theme | null, fontScale: 1 }));
 vi.mock('react-native-unistyles', async () => {
@@ -66,6 +67,13 @@ describe('Core presentation producer stability', () => {
         await screen.update(<MachineParent />);
         expect(theme.colors.text).toBe('#123456');
         expect(host.palette).not.toBe(oldPalette);
+        expect(localization).toBe(firstLocalization);
+        runtime.theme = { ...runtime.theme, typography: { ...runtime.theme.typography,
+            fontFamily: BUNDLED_FONTS.plexMono.faces.regular.family,
+        } };
+        await screen.update(<MachineParent />);
+        expect(host.typography?.body.fontFamily).toContain(BUNDLED_FONTS.plexMono.faces.regular.family);
+        expect(host.typography?.weights?.semiBold.fontFamily).toContain(BUNDLED_FONTS.plexMono.faces.semiBold.family);
         expect(localization).toBe(firstLocalization);
         await screen.update(<MachineParent backed />);
         expect(theme.colors.secondaryText).not.toBe(runtime.theme.colors.text.secondary);
