@@ -9,7 +9,7 @@ import { prepareRequesterOperationMaterial } from '@/daemon/connectedServices/pu
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -1876,16 +1876,17 @@ describe('admitted requester Action projection', () => {
     } finally { release(); await admitted.dispose(); }
   });
 
-  it('opens current boxed requester Settings only with independently authenticated same-Account custody', async () => {
+  it('opens a boxed signed Session spawn only with independently authenticated same-Account custody', async () => {
     const seed = new Uint8Array(32).fill(91);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(seed);
     const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const contentRoot = new Uint8Array(32).fill(92);
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(93));
     const purpose = { kind: 'external_action' as const };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const material = { type: 'contentRoot' as const, contentRoot };
     const encryptedSettings = sealAccountScopedBlobCiphertext({
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }), kind: 'account_settings',
-      material: { type: 'contentRoot', contentRoot }, payload: { workDepthLimit: 3 }, randomBytes: nacl.randomBytes,
+      writePolicy, kind: 'account_settings', material, payload: { workDepthLimit: 3 }, randomBytes: nacl.randomBytes,
     });
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
@@ -1899,19 +1900,24 @@ describe('admitted requester Action projection', () => {
     });
     vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const encryption = { type: 'dataKey' as const, machineKey, publicKey };
+    const binding = { accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+      actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId: 'request', serverIdentityId: 'srv_stable-home',
+      target: { kind: 'machine' as const, machineId: 'machine' } };
+    const spawn = { executionTarget: { serverId: binding.serverIdentityId, machineId: binding.target.machineId },
+      directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } };
+    const envelope = sealExternalActionRequestV2({ writePolicy, material, binding, input: spawn,
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes: nacl.randomBytes });
     const prepare = (custodianAccountId: string, authenticatedOwnAccountId: string) => {
       const signedRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'boxed-account-root', binding: {
-        accountId: 'bob', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 1 },
-        accountEncryptionMode: 'e2ee', serverIdentityId: 'stable-home', machineId: 'machine', installationId: 'installation',
-        actionId: 'projects.context.update', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
-        target: { kind: 'machine', machineId: 'machine' },
+        ...binding, custodianAccountId, accountEncryptionMode: 'e2ee', machineId: 'machine', installationId: 'installation',
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
       } });
       const sealed = sealExternalActionRequesterAccountContextV1({ authorization: signedRoot, purpose,
         credentials: encodeRequesterCredentials({ token: 'requester-bob', encryption }),
         installationPublicKey: installation.publicKey, randomBytes: nacl.randomBytes });
       return requesterAccountOwner.prepareRequesterAccountActionContext({
         authorization: sealed, purpose, machineId: 'machine', installationId: 'installation',
-        installationPrivateKey: installation.secretKey, serverId: 'home-profile', serverIdentityId: 'stable-home',
+        installationPrivateKey: installation.secretKey, serverId: 'home-profile', serverIdentityId: binding.serverIdentityId,
         serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => true,
         ownCredentials: { token: 'installed-terminal', encryption: { ...encryption, contentRoot } },
         resolveAuthenticatedOwnAccountId: async () => authenticatedOwnAccountId,
@@ -1925,6 +1931,9 @@ describe('admitted requester Action projection', () => {
       const admitted = requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization);
       expect(admitted?.credentials.token).toBe('requester-bob');
       expect(admitted?.accountSettingsContext.settings.workDepthLimit).toBe(3);
+      const receivingEncryption = await prepared?.resolveEncryption?.();
+      expect(receivingEncryption && openExternalActionRequestV2({ envelope, binding, material: receivingEncryption.material,
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })).toMatchObject({ input: spawn });
     } finally { await prepared?.dispose(); }
   });
 
