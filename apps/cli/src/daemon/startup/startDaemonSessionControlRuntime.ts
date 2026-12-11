@@ -1304,7 +1304,7 @@ export async function startDaemonSessionControlRuntime(
     releaseSessionOwnedNativeBindings?: Parameters<typeof createOnChildExited>[0]['releaseSessionOwnedNativeBindings'];
     prepareNativeTeamCredentialBinding?: Parameters<typeof executeSpawnSessionRequest>[0]['prepareNativeTeamCredentialBinding'];
     getConnectedServiceRefreshCoordinator: () => ConnectedServiceRefreshCoordinator | null;
-    getConnectedServiceQuotasCoordinator: (purpose?: 'manual_recovery_credit') => ConnectedServiceQuotasCoordinator | null;
+    getConnectedServiceQuotasCoordinator: (purpose?: 'manual_recovery_credit' | 'hydrate_accepted_quota') => ConnectedServiceQuotasCoordinator | null;
     resolveQualifiedConnectedAccountV4Support?: () => QualifiedConnectedAccountV4Support;
     resolveQualifiedConnectedAccountRequestAuthTransport?: (
       service: QualifiedConnectedAccountServiceRef,
@@ -2538,7 +2538,7 @@ export async function startDaemonSessionControlRuntime(
     hydrateQuotaSnapshotsForGroup: async (
       input: Parameters<ConnectedServiceQuotasCoordinator['hydrateQualifiedGroupQuotaSnapshots']>[0],
     ) => {
-      await params.getConnectedServiceQuotasCoordinator()?.hydrateQualifiedGroupQuotaSnapshots(input);
+      await params.getConnectedServiceQuotasCoordinator('hydrate_accepted_quota')?.hydrateQualifiedGroupQuotaSnapshots(input);
     },
     probeQuotaSnapshotsForGroup: async (
       input: Readonly<{

@@ -2998,8 +2998,9 @@ export async function startDaemon(
       ...(openProviderBrokerForAccount ? { openAccountConnectionProviderBrokerAccess: openProviderBrokerForAccount } : {}),
       connectedServicesMaterializationBaseDir,
       getConnectedServiceRefreshCoordinator: () => connectedServiceRefreshCoordinator,
+      // Passive reads of admitted quota and explicit recovery use the Account-bound runtime before automation starts.
       getConnectedServiceQuotasCoordinator: (purpose) =>
-        purpose === 'manual_recovery_credit' ? connectedServiceQuotaRuntime : readConnectedServiceQuotasCoordinator(),
+        purpose === undefined ? readConnectedServiceQuotasCoordinator() : connectedServiceQuotaRuntime,
       resolveQualifiedConnectedAccountV4Support: () =>
         resolveQualifiedConnectedAccountAtomicV4Negotiation(
           serverFeaturesSnapshotStore.getSnapshot(),
