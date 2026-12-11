@@ -4,7 +4,7 @@ import { ACTION_IDS } from './actionIds.js';
 
 const ACTION_ID_SET = new Set<string>(ACTION_IDS);
 const LOCAL_DEF_REF_RE = /^#\/(?:definitions|\$defs)\//;
-const SECTIONED_SCHEMA_GUIDANCE = 'Read the full Action schema and its named sections with action_spec_get (getActionSpec in Voice).';
+const SECTIONED_SCHEMA_GUIDANCE = 'Full schema and sections: action_spec_get (Voice: getActionSpec).';
 const ADVERTISEMENT_MAP_KEYWORDS = ['properties', 'patternProperties', 'dependentSchemas'] as const;
 const ADVERTISEMENT_ARRAY_KEYWORDS = ['anyOf', 'oneOf', 'allOf', 'prefixItems'] as const;
 const ADVERTISEMENT_SINGLE_KEYWORDS = [

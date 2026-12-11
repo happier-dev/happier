@@ -351,7 +351,10 @@ describe('listBuiltInHappierTools', () => {
       'change_title',
       'acme_review_start',
     ]));
-    expect(names).toContain('session_list');
+    for (const hidden of ['approval_request_list', 'approval_request_decide', 'session_list', 'session_activity_get']) {
+      expect.soft(names).not.toContain(hidden);
+    }
+    expect(names).toEqual(expect.arrayContaining(['session_message_send', 'session_tasks_set']));
     expect(names).not.toContain('execution_run_list');
     expect(names).not.toContain('action_options_resolve');
     expect(names).not.toContain('review_start');

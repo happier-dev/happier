@@ -71,7 +71,7 @@ function createApprovalRequestActionSpecs(): readonly [
 ] {
   return Object.freeze([
   {
-    id: 'approval.request.list', toolExposure: { agent: 'direct', mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
+    id: 'approval.request.list', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'required'},
     prompting: { voiceHotPath: true },
     title: 'List approval requests',
     description: 'List approval queue entries from targeted approval artifact headers, with the Automation and Discussion each request belongs to.',
@@ -171,7 +171,7 @@ function createApprovalRequestActionSpecs(): readonly [
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'approval.request.decide', toolExposure: { agent: 'direct', mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'none'},
+    id: 'approval.request.decide', toolExposure: { mcp: 'direct' }, executionPlacement: 'account', approvalPolicy: { control: true }, approval: {result: 'none'},
     prompting: { voiceHotPath: true },
     projectObservationOutput: (value) => {
       if (!value || typeof value !== 'object' || Array.isArray(value)) return value;

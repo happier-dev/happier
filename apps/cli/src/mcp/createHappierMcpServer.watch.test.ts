@@ -30,8 +30,12 @@ it('the real Session MCP factory advertises subscriptions and refuses unsupporte
   try {
     expect(client.getServerCapabilities()?.resources?.subscribe).toBe(true);
     expect(toolNames).toContain('watch');
-    expect((await client.request({ method: 'tools/list' }, ListToolsResultSchema)).tools.map(tool => tool.name).sort())
-      .toEqual([...toolNames].sort());
+    const { tools } = await client.request({ method: 'tools/list' }, ListToolsResultSchema);
+    expect(tools.map(tool => tool.name).sort()).toEqual([...toolNames].sort());
+    const watch = tools.find(tool => tool.name === 'watch');
+    expect(watch).toBeDefined();
+    console.log(JSON.stringify({ surface: 'session-mcp', tool: 'watch', bytes: Buffer.byteLength(JSON.stringify(watch)),
+      tools: tools.length, totalBytes: Buffer.byteLength(JSON.stringify(tools)) }));
     const result = await client.callTool({ name: 'watch', arguments: {
       target: { kind: 'execution_run', serverId: 'home', sessionId: 'session', machineId: 'machine', runId: 'run' },
       condition: { kind: 'idle' },

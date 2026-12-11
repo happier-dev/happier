@@ -248,7 +248,7 @@ function createSessionMessageActionSpecs(): readonly [
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Send a message to a session',
     sideEffectClass: 'external',
-    description: 'Send information or ask an Agent Session for one answer. In Voice, omit sessionId for a follow-up to the bound coding Session. For a Voice preference use the settings Actions directly. reply none creates no answer obligation; wait observes the exact answer, failure or typed Pending Send tool outcome inline; return retains a later answer to the admitted source Session. Read status and outcome to report the result. Acceptance alone means input was queued or sent. A timeout stops observation without cancelling accepted work. Session selectors grant no access.',
+    description: 'Send or ask a Session. Voice can omit sessionId for a follow-up and use settings Actions for preferences. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',
     safety: 'safe',
     placements: ['voice_panel'],
     prompting: { voiceHotPath: true },

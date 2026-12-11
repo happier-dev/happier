@@ -161,7 +161,7 @@ describe('Happier MCP → Codex composed wiring', () => {
     }
   }, 60_000);
 
-  it.each(['default', 'discoverable_only'] as const)('exposes the real Action catalog through Codex with %s exposure', async (exposure) => {
+  it.each(['default', 'direct'] as const)('exposes the real Action catalog through Codex with %s exposure', async (exposure) => {
     process.env.HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT = '1';
     const sessionId = 'sess_mcp_codex_composed_1';
     const witness = {
@@ -222,7 +222,7 @@ describe('Happier MCP → Codex composed wiring', () => {
         'action_spec_get',
         'action_execute',
       ]));
-      expect(names.includes('session_list')).toBe(exposure === 'default');
+      expect(names.includes('session_list')).toBe(exposure === 'direct');
       expect(names).not.toContain('session_status_get');
       const refused = CallToolResultSchema.parse(await client.callTool({
         name: 'action_spec_get', arguments: { id: 'session.list' },

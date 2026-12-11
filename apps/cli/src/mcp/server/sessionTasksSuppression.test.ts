@@ -115,10 +115,11 @@ describe('session_tasks_set advertisement suppression for native-todo agents', (
       pluginToolCatalog: [],
     });
 
-    expect(claudeNative.map((tool) => tool.name)).not.toContain('session_tasks_set');
-    expect(claudeNative.map((tool) => tool.name)).toContain('session_message_send');
-    expect(claudeNative).toHaveLength(10);
-    expect(grokNative.map((tool) => tool.name)).toContain('session_tasks_set');
-    expect(grokNative).toHaveLength(11);
+    const claudeNames = claudeNative.map((tool) => tool.name);
+    const grokNames = grokNative.map((tool) => tool.name);
+    expect(claudeNames).toContain('session_message_send');
+    expect(claudeNames).not.toContain('session_tasks_set');
+    expect(grokNames).toContain('session_tasks_set');
+    expect(claudeNames).toEqual(grokNames.filter(name => name !== 'session_tasks_set'));
   });
 });
