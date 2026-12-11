@@ -50,12 +50,13 @@ describe('Avatar Agent mark', () => {
         expect(screen.findAllByType('Image' as any)).toEqual([]);
     });
 
-    // QA-SHELL-1114 R2-1: Muse is bundled but carries no mark of its own. Its badge was drawn anyway, an empty
-    // opaque disc the size of the avatar, so every Muse Session header showed a blank circle.
-    it('draws no badge for a bundled Agent that carries no mark of its own', async () => {
+    // QA-SHELL-1114 R2-1: a badge drawn for an Agent with no mark was an empty opaque disc the size of the
+    // avatar. Muse now publishes its own generated mark, so the badge is that mark and never an empty disc.
+    it('draws a bundled Agent badge only from the Agent’s own mark', async () => {
         const screen = await renderScreen(<Avatar id="session-1" flavor="muse" size={32} />);
 
-        expect(screen.findAllByType(AgentIcon)).toEqual([]);
+        expect(screen.findAllByType(AgentIcon)).toHaveLength(1);
+        expect(screen.findAllByType('SvgXml' as any)).toHaveLength(1);
     });
 
     it('still shows the unread badge for an Agent with no mark', async () => {

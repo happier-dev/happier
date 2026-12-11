@@ -101,10 +101,12 @@ it('detail-navigation.T4 floating/native top mode share one More and Customize w
     expect(floating!.shown).toEqual([]);
     expect(floating!.behindMore.map(item => item.id)).toEqual(['variables']);
     expect(native!.behindMore.map(item => item.id)).toEqual(['variables']);
+    expect(screen.findAllByType(DropdownMenu)).toHaveLength(2);
+    // A closed More lists nothing; the one Customize shows once the menu is opened.
+    await act(async () => { floating!.openMore(); native!.openMore(); });
     const menus = screen.findAllByType(DropdownMenu);
     expect(menus).toHaveLength(2);
     for (const menu of menus) expect(menu.props.items.filter((item: { id: string }) => item.id === 'customize')).toHaveLength(1);
-    await act(async () => { floating!.openMore(); native!.openMore(); });
     expect(select).not.toHaveBeenCalled();
     await screen.unmount();
 });

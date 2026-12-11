@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 const SOURCES_DIR = join(__dirname, '..', '..', '..');
 const ICON_NAMES = new Set(
-    [...readFileSync(join(__dirname, 'iconRegistry.generated.ts'), 'utf8').matchAll(/^\s+'([a-z0-9-]+)':/gm)]
+    [...readFileSync(join(__dirname, 'iconRegistry.generated.ts'), 'utf8').matchAll(/^\s+(?:get )?'([a-z0-9-]+)'(?=[:(])/gm)]
         .map((match) => match[1]),
 );
 

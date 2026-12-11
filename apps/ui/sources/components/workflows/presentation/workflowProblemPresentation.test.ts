@@ -249,7 +249,8 @@ describe('workflowProblemPresentation', () => {
             const presentation = resolveWorkflowProblemPresentation(actionError(code));
 
             expect(presentation.code).toBe(code);
-            expect(presentation.message).toMatch(/^(workflows|errors|session|settingsActions)\./);
+            // A closed code may present through another owner's localized copy (a plugin's own text namespace).
+            expect(presentation.message).toMatch(/^(workflows|errors|session|settingsActions|plugins)\./);
             // The text boundary returns keys; reused localized keys may contain
             // their cause identifier, but a raw code is never the presentation.
             expect(presentation.message).not.toBe(code);

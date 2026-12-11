@@ -66,6 +66,7 @@ describe('AppPaneScopeHost (overlay widths)', () => {
                     main={<div />}
                     rightPaneBuiltinAdapter={rightPaneBuiltinAdapter}
                     detailsPaneBuiltinAdapter={detailsPaneBuiltinAdapter}
+                    destinationDetails={{ pane: <div />, onClose: () => {}, overPage: true }}
                 />);
 
         expect(lastProps).not.toBeNull();

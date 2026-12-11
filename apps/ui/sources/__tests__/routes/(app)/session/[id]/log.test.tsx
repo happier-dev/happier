@@ -124,11 +124,16 @@ function setRouteSession(logPath: string | null, machineId: string | null) {
     });
 }
 
-function setCanonicalMachineTarget(machineId: string | null) {
+function setCanonicalMachineTarget(machineId: string | null, replaces?: string) {
     machineTargetStorage.setState({
         machines: machineId
             ? {
                   [machineId]: createMachineFixture({ id: machineId, active: true }),
+                  // An explicit Machine identity reaches its replacement only through the canonical chain.
+                  ...(replaces ? { [replaces]: createMachineFixture({
+                      id: replaces, active: false, replacedByMachineId: machineId, replacedAt: 2,
+                      replacementReason: 'manual_repair', replacementSource: 'manual',
+                  }) } : {}),
               }
             : {},
     });
@@ -210,7 +215,7 @@ describe('Session log screen', () => {
 
     it('fetches session log tail from the resolved live machine target instead of stale metadata', async () => {
         setRouteSession('/tmp/.happier/logs/session.log', 'old-machine');
-        setCanonicalMachineTarget('replacement-machine');
+        setCanonicalMachineTarget('replacement-machine', 'old-machine');
         const { default: SessionLogScreen } = await import('@/app/(app)/session/[id]/log');
 
         await renderScreen(React.createElement(SessionLogScreen));

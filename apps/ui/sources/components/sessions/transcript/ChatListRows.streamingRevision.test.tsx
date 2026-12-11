@@ -1,7 +1,7 @@
 /**
- * Streaming subscription contract: streaming deltas replace the message object,
- * mutate the containing maps in place, and bump `messageRevisionsById`. `useMessage`
- * must deliver the replacement to subscribed rows without any parent re-render.
+ * Streaming subscription contract: a streaming delta commits a new structurally shared
+ * `messagesById` snapshot and bumps `messageRevisionsById`. `useMessage` must deliver the
+ * replacement to subscribed rows without any parent re-render.
  */
 import React from 'react';
 import { act } from 'react-test-renderer';
@@ -65,10 +65,16 @@ describe('useMessage subscription probe', () => {
 
         await act(async () => {
             const next = { ...first, text: 'two' };
-            entry.messagesById.p1 = next;
-            entry.messagesMap.p1 = next;
-            entry.messageRevisionsById.p1 = 2;
-            store.setState((state: Record<string, unknown>) => ({ ...state }));
+            const committed = {
+                ...entry,
+                messagesById: { p1: next },
+                messagesMap: { p1: next },
+                messageRevisionsById: { p1: 2 },
+            };
+            store.setState((state: Record<string, unknown>) => ({
+                ...state,
+                sessionMessages: { ...(state.sessionMessages as Record<string, unknown>), sProbe: committed },
+            }));
         });
         await flushHookEffects({ cycles: 2, turns: 2 });
         expect(screen.findByTestId('probe')?.props.children).toBe('two');

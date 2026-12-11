@@ -39,7 +39,10 @@ it('runs a create choice in an empty project picker without writing it into the 
         resolveChoiceAction={() => ({ label: 'Create Railway project', run: create })}
         onPatch={patch} />);
     await openChoices(screen, 'Railway project');
-    const entry = choiceRow(screen, 'Create Railway project');
+    // It makes a choice rather than being one: it is no row of the choices but the step after them.
+    expect(choiceRow(screen, 'Create Railway project')).toBeUndefined();
+    const entry = screen.findAllByType('Pressable').find(node => (node.props.role ?? node.props.accessibilityRole) === 'button'
+        && node.props.accessibilityLabel === 'Create Railway project');
     expect(entry).toBeDefined();
     await pressTestInstanceAsync(entry);
     expect(create).toHaveBeenCalledOnce();
@@ -194,7 +197,8 @@ describe('ActionInputFields', () => {
         const connect = screen.findAllByType('Pressable').find(node => node.props.accessibilityLabel === 'Connect Provider');
         expect(connect).toBeDefined();
         await pressTestInstanceAsync(connect);
-        expect(openSurface.mock.calls).toEqual([[{ destination }, undefined]]);
+        // Outside a pane region the opener carries no region to return to.
+        expect(openSurface.mock.calls).toEqual([[{ destination }, undefined, null]]);
         expect(onPatch).not.toHaveBeenCalled();
     });
 

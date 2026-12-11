@@ -114,11 +114,11 @@ describe('TerminalScreen unauthenticated redirect', () => {
         const screen = await renderTerminalRoute(Screen, null);
         await act(async () => {});
 
-        expect(modalAlertAsyncMock).toHaveBeenCalledWith(
-            'connect.updateRequiredTitle',
-            'connect.legacyPairingUpdateRequiredBody',
-            expect.any(Array),
-        );
+        // The update prompt is the page's own link-problem surface, not a dialog over the route.
+        const rendered = JSON.stringify(screen.tree.toJSON());
+        expect(rendered).toContain('connect.updateRequiredTitle');
+        expect(rendered).toContain('connect.legacyPairingUpdateRequiredBody');
+        expect(modalAlertAsyncMock).not.toHaveBeenCalled();
         await activateServer('https://example.test');
         const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
         expect(getPendingTerminalConnect()).toBeNull();

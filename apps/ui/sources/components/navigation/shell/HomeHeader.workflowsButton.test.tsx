@@ -13,6 +13,7 @@ import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
+const routerNavigateSpy = vi.hoisted(() => vi.fn());
 
 vi.mock('react-native', async () =>
     (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -24,7 +25,7 @@ vi.mock('@/text', async () =>
     }));
 vi.mock('expo-router', async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        router: { push: routerPushSpy }, segments: [],
+        router: { push: routerPushSpy, navigate: routerNavigateSpy }, segments: [],
     }).module);
 
 vi.mock('@expo/vector-icons', () => ({
@@ -51,6 +52,7 @@ describe('HomeHeader Workflows button', () => {
     const initialState = storage.getState();
     beforeEach(async () => {
         routerPushSpy.mockReset();
+        routerNavigateSpy.mockReset();
         await upsertAndActivateServer({ serverUrl: 'https://header-workflows.example.test', name: 'Header Home' });
         storage.setState({ settings: { ...initialState.settings, experiments: true,
             featureToggles: { ...initialState.settings.featureToggles, automations: true } } });
@@ -73,7 +75,8 @@ describe('HomeHeader Workflows button', () => {
             await pressTestInstanceAsync(button);
         });
 
-        expect(routerPushSpy).toHaveBeenCalledWith('/workflows');
+        // An explicit section opens through the shell's section navigation, not a pushed page.
+        expect(routerNavigateSpy).toHaveBeenCalledWith('/workflows');
     });
 
     it('reaches a finger without growing the button, and never back into the logo it abuts', async () => {
