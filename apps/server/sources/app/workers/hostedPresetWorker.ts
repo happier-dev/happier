@@ -84,6 +84,21 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
 
 const hostedLifecyclePageSize = 32;
 const DEFAULT_HOSTED_SANDBOX_MAX_LEASE_SECONDS = 3600;
+const DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES = new Set<ManagedMachineError['code']>([
+    'invalid_request',
+    'permission_denied',
+    'team_seat_required',
+    'account_mode_mismatch',
+    'acquisition_disabled',
+    'preset_not_found',
+    'preset_archived',
+    HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET,
+    'automation_rearm_required',
+    'automation_resource_consent_required',
+    'credential_unavailable',
+    'terms_acceptance_required',
+    'no_trusted_machine_online',
+]);
 
 function isHostedSandboxLeaseUsable(
     lease: Readonly<{ status: string; expiresAt: Date }>,
@@ -1859,8 +1874,7 @@ export function startHostedPresetWorker(options: Readonly<{
                 : error instanceof SandboxCreditError ? error.code
                 : error instanceof ManagedMachineNativeRefusal
                     || (error instanceof ManagedMachineError
-                        && (error.code === 'preset_not_found' || error.code === HOSTED_LAUNCH_REQUIRES_PLAIN_PRESET
-                            || error.code === 'automation_rearm_required' || error.code === 'automation_resource_consent_required')) ? error.code : undefined;
+                        && DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES.has(error.code)) ? error.code : undefined;
             if (errorCode) {
                 try {
                     const failed = await inTx(tx => failAutomationRunWithoutContentInTx({

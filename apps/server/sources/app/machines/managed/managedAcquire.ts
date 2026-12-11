@@ -13,7 +13,7 @@ import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachi
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
 import { db, isPrismaUniqueConstraintError } from "@/storage/db";
-import { resolveMachineRetentionNativeIntentV1, resolveMachineRetentionPolicyV1 } from "@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1";
+import { isMachineRetainedWakeEligibleV1, resolveMachineRetentionNativeIntentV1, resolveMachineRetentionPolicyV1 } from "@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1";
 import type { RetentionCapabilitiesV1 } from "@happier-dev/protocol/machines/managed/providerFactsV1";
 import { isMachineProvisionerWorkspaceAttachmentV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readInputPath } from '@happier-dev/protocol/inputs';
@@ -309,12 +309,17 @@ Promise<ManagedAcquireAdmissionResult> {
                 const quietStop = params.hostedPreset && configuredRetention?.kind !== 'deadline'
                     ? selected.preset.stopWhenQuiet : undefined;
                 // The hosted sweep consumes the retention admitted on the Machine.
-                const retention = quietStop === undefined ? configuredRetention : quietStop
-                    ? { kind: 'unused' as const, afterMs: configuredRetention?.kind === 'unused'
-                        ? configuredRetention.afterMs : DEFAULT_HOSTED_QUIET_STOP_MS, effect: 'stop' as const }
-                    : { kind: 'until-delete' as const };
+                const retention = quietStop === undefined
+                    ? (configuredRetention ?? (params.hostedPreset
+                        ? { kind: 'unused' as const, afterMs: DEFAULT_HOSTED_QUIET_STOP_MS, effect: 'stop' as const }
+                        : undefined))
+                    : quietStop
+                        ? { kind: 'unused' as const, afterMs: configuredRetention?.kind === 'unused'
+                            ? configuredRetention.afterMs : DEFAULT_HOSTED_QUIET_STOP_MS, effect: 'stop' as const }
+                        : { kind: 'until-delete' as const };
                 const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
-                    ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage);
+                    ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage)
+                    ?? (params.hostedPreset && retention !== undefined ? isMachineRetainedWakeEligibleV1(retention) : undefined);
                 if (retention === undefined || wakeOnAcceptedMessage === undefined) {
                     throw new ManagedMachineError(selected.delegated ? 'permission_denied' : 'invalid_request');
                 }

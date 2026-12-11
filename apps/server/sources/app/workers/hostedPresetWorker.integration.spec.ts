@@ -1218,3 +1218,105 @@ it('reaps a confirmed-absent may-exist orphan without acquiring again or looping
         expect(reconcileReads).toBe(1);
     } finally { await worker.stop(); }
 });
+
+it('settles deterministic ManagedMachineError invalid_request refusals once without a recovery hot-loop', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const presetId = randomUUID();
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                wakeOnAcceptedMessage: false, content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox',
+                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                        schemaVersion: 1, name: 'Hosted Sandbox', choices: {} } } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Deterministic Refusal',
+        enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
+    const dueAt = new Date();
+    const run = await db.automationRun.create({ data: {
+        accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+        admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
+        causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
+    } });
+    let provisionCalls = 0;
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({
+        serverRole: 'worker',
+        redisEnabled: false,
+        fallbackPollMs: 20,
+        onError,
+        provisionSandbox: async () => {
+            provisionCalls++;
+            throw new ManagedMachineError('invalid_request');
+        },
+    });
+    try {
+        await worker.settled();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        await worker.settled();
+        expect(provisionCalls).toBe(1);
+        expect(onError).toHaveBeenCalledTimes(1);
+        expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid_request' }));
+        const settledRun = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } });
+        expect(settledRun).toMatchObject({
+            state: 'failed',
+            errorCode: 'invalid_request',
+            revision: 1,
+            assignments: [],
+        });
+        expect(settledRun.finishedAt).not.toBeNull();
+    } finally { await worker.stop(); }
+});
+
+it('admits and binds a hosted preset saved without wakeOnAcceptedMessage', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const presetId = randomUUID();
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    try {
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox No Wake Flag',
+                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                        schemaVersion: 1, name: 'Hosted Sandbox No Wake Flag', choices: {} } } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+    } finally { await app.close(); }
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Hosted Run No Wake Flag',
+        enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
+    const dueAt = new Date();
+    const run = await db.automationRun.create({ data: {
+        accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+        admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
+        causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
+    } });
+    const onError = vi.fn();
+    const worker = startHostedPresetWorker({
+        redisEnabled: false,
+        onError,
+        provisionSandbox: async ({ job }) => ({
+            nativeResource: { vmId: job.requestId },
+            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+        }),
+    });
+    try {
+        await worker.settled();
+        await markEnrolledMachinesReady();
+        await worker.settled();
+        expect(onError).not.toHaveBeenCalled();
+        const boundRun = await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, include: { assignments: true } });
+        expect(boundRun.assignments).toHaveLength(1);
+        const managed = await db.managedMachine.findUniqueOrThrow({ where: { homeId_admittedActionRequestId: { homeId, admittedActionRequestId: run.id } } });
+        expect(managed.retention).toEqual({ kind: 'unused', afterMs: 60_000, effect: 'delete' });
+        expect(managed.wakeOnAcceptedMessage).toBe(false);
+    } finally { await worker.stop(); }
+});

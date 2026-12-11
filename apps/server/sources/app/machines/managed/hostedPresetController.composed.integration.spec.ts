@@ -481,4 +481,63 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(remainingJobs).toEqual([]);
     });
 
+    it.each([
+        [
+            'retention delete without wakeOnAcceptedMessage',
+            { retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' } as const },
+            { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+            false,
+        ],
+        [
+            'omitted retention and wakeOnAcceptedMessage',
+            {},
+            { kind: 'unused', afterMs: 300_000, effect: 'stop' },
+            true,
+        ],
+    ] as const)('admits hosted preset with %s using canonical defaults', async (_label, policyFields, expectedRetention, expectedWake) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        const app = createAuthenticatedTestApp();
+        machinesRoutes(app);
+        await app.ready();
+        try {
+            const saved = await app.inject({
+                method: 'POST',
+                url: '/v1/machines/presets/create',
+                headers: { 'x-test-user-id': account.id },
+                payload: {
+                    homeId,
+                    id: presetId,
+                    owner: { kind: 'account', accountId: account.id },
+                    contentEncryptionMode: 'plain',
+                    ...policyFields,
+                    content: {
+                        t: 'plain',
+                        v: {
+                            v: 1,
+                            name: 'Hosted Default Policy Preset',
+                            launch: {
+                                provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                                schemaVersion: 1,
+                                name: 'Hosted Sandbox',
+                                choices: {},
+                            },
+                        },
+                    },
+                    recipients: [],
+                },
+            });
+            expect(saved.statusCode, saved.body).toBe(200);
+        } finally {
+            await app.close();
+        }
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
+        }));
+        const admitted = await admitHostedPresetSandbox({ job });
+        const row = await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } });
+        expect(row.retention).toEqual(expectedRetention);
+        expect(row.wakeOnAcceptedMessage).toBe(expectedWake);
+    });
+
 });
