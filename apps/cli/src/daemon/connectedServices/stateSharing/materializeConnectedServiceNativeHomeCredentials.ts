@@ -83,21 +83,6 @@ export async function readConnectedServiceNativeHomeCredentialFiles(input: Reado
  * Publishes producer-returned opaque credential bytes at their declared native-home paths.
  * The caller owns the already-private, lifecycle-scoped root and its exact cleanup.
  */
-async function settleAllOrThrowFirst<T>(promises: ReadonlyArray<Promise<T>>): Promise<T[]> {
-  const settled = await Promise.allSettled(promises);
-  const values: T[] = [];
-  let firstRejection: { reason: unknown } | undefined;
-  for (const result of settled) {
-    if (result.status === 'rejected') {
-      if (!firstRejection) firstRejection = { reason: result.reason };
-    } else if (!firstRejection) {
-      values.push(result.value);
-    }
-  }
-  if (firstRejection) throw firstRejection.reason;
-  return values;
-}
-
 export async function materializeConnectedServiceNativeHomeCredentials(input: Readonly<{
   targetRoot: string;
   declaredSecretEntries: readonly string[];
@@ -126,26 +111,48 @@ export async function materializeConnectedServiceNativeHomeCredentials(input: Re
     }
     validatedEntries.push({ fileId, contents, path });
   }
-  const ensuredParentDirs = new Map<string, Promise<void>>();
-  const ensureParentDirOnce = (parentDir: string): Promise<void> => {
-    let pending = ensuredParentDirs.get(parentDir);
-    if (!pending) {
-      pending = ensureProtectedLocalStateFileParentDirectory(parentDir);
-      ensuredParentDirs.set(parentDir, pending);
+  const unchangedEntries: Array<Readonly<{ index: number; path: string }>> = [];
+  const needsWrite = new Array<boolean>(validatedEntries.length).fill(false);
+  for (let index = 0; index < validatedEntries.length; index += 1) {
+    const entry = validatedEntries[index]!;
+    const existing = existingFiles[entry.fileId];
+    if (existing && Buffer.from(existing).equals(entry.contents)) {
+      unchangedEntries.push({ index, path: entry.path });
+    } else {
+      needsWrite[index] = true;
     }
-    return pending;
-  };
-  await settleAllOrThrowFirst(validatedEntries.map(async ({ fileId, contents, path }) => {
-    const existing = existingFiles[fileId];
-    if (existing && Buffer.from(existing).equals(contents)) {
+  }
+  if (unchangedEntries.length > 0) {
+    const ensuredParentDirs = new Map<string, Promise<void>>();
+    const ensureParentDirOnce = (parentDir: string): Promise<void> => {
+      let pending = ensuredParentDirs.get(parentDir);
+      if (!pending) {
+        pending = ensureProtectedLocalStateFileParentDirectory(parentDir);
+        ensuredParentDirs.set(parentDir, pending);
+      }
+      return pending;
+    };
+    const verifiedResults = await Promise.all(unchangedEntries.map(async ({ path }) => {
       try {
         await ensureParentDirOnce(dirname(path));
         await verifyProtectedLocalStatePath(path, 'file');
-        return;
+        return true;
       } catch {
         // The existing writer repairs missing/private-mode drift and rejects unsafe identities.
+        return false;
+      }
+    }));
+    for (let i = 0; i < unchangedEntries.length; i += 1) {
+      if (!verifiedResults[i]) {
+        needsWrite[unchangedEntries[i]!.index] = true;
       }
     }
-    await writeProtectedLocalStateFileAtomic(path, contents, { authority: 'owned' });
-  }));
+  }
+  // Atomic writes execute sequentially to avoid ext4 directory/fsync lock contention
+  // while preserving deterministic validated input order.
+  for (let index = 0; index < validatedEntries.length; index += 1) {
+    if (!needsWrite[index]) continue;
+    const entry = validatedEntries[index]!;
+    await writeProtectedLocalStateFileAtomic(entry.path, entry.contents, { authority: 'owned' });
+  }
 }
