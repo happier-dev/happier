@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { GithubPullRequestLifecycleV1Schema } from '../githubAutomationEvents.js';
 import {
   GithubWebhookPayloadError,
   normalizeGithubPullRequestLifecycle,
@@ -441,6 +442,56 @@ describe('GitHub webhook normalization', () => {
       providerDeliveryId: 'delivery-default',
       receivedAtMs: defaultReceivedAtMs,
     })).toThrow(GithubWebhookPayloadError);
+  });
+
+  it('enforces GitHub decimal id and 40-hex headSha at the scm-github producer boundary while preserving mergeCommitSha', () => {
+    const validLifecycle = {
+      id: '455',
+      number: 33,
+      action: 'merged' as const,
+      headSha: 'a'.repeat(40),
+      headRef: 'preview',
+      baseRef: 'main',
+      baseRepository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' },
+      headRepository: null,
+      author: { id: '99', login: 'octocat', kind: 'human' as const },
+      authorAssociation: 'unknown' as const,
+    };
+    expect(GithubPullRequestLifecycleV1Schema.parse(validLifecycle)).toEqual(validLifecycle);
+    expect(() => GithubPullRequestLifecycleV1Schema.parse({ ...validLifecycle, id: 'gitlab:12345' })).toThrow();
+    expect(() => GithubPullRequestLifecycleV1Schema.parse({ ...validLifecycle, headSha: 'b'.repeat(64) })).toThrow();
+    expect(() => GithubPullRequestLifecycleV1Schema.parse({ ...validLifecycle, headSha: null })).toThrow();
+    expect(() => GithubPullRequestLifecycleV1Schema.parse({ ...validLifecycle, headRef: null })).toThrow();
+
+    const merged = normalizeGithubWebhookDelivery({
+      eventType: 'pull_request',
+      providerDeliveryId: 'delivery-pr-merged-boundary',
+      receivedAtMs: defaultReceivedAtMs,
+      rawBody: new TextEncoder().encode(JSON.stringify({
+        action: 'closed',
+        repository: { id: 77, full_name: 'acme/widgets' },
+        pull_request: {
+          ...pullRequestSourceFacts,
+          id: 456,
+          number: 34,
+          merged: true,
+          merged_at: '2026-08-10T12:05:06Z',
+          merge_commit_sha: 'c'.repeat(40),
+        },
+      })),
+    });
+    expect(merged.automationEvents).toContainEqual(expect.objectContaining({
+      eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-merged-v1' },
+      payload: expect.objectContaining({
+        pullRequest: expect.objectContaining({ id: '456', number: 34, mergeCommitSha: 'c'.repeat(40) }),
+      }),
+    }));
+    expect(merged.automationEvents).toContainEqual(expect.objectContaining({
+      eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' },
+      payload: expect.objectContaining({
+        pullRequest: expect.objectContaining({ id: '456', number: 34, action: 'merged', headSha: 'a'.repeat(40) }),
+      }),
+    }));
   });
 
 });

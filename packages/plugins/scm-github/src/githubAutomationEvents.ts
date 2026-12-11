@@ -38,10 +38,50 @@ export type GithubAutomationEventRepositoryV1 = Readonly<{
   nameWithOwner: string;
 }>;
 
+const GITHUB_DECIMAL_ID_PATTERN = /^[1-9][0-9]*$/;
+const GITHUB_COMMIT_SHA_PATTERN = /^[a-fA-F0-9]{40}$/;
+
+type ScmHostingPullRequestLifecycleV1 = ReturnType<typeof ScmHostingPullRequestLifecycleV1ProtocolSchema.parse>;
+export type GithubPullRequestLifecycleV1 = ScmHostingPullRequestLifecycleV1 & Readonly<{
+  headSha: string;
+  headRef: string;
+}>;
+
+const basePullRequestLifecycleJsonSchema = ScmHostingPullRequestLifecycleV1ProtocolSchema.jsonSchema as Readonly<{
+  properties?: Readonly<Record<string, PluginJsonSchema>>;
+  required?: readonly string[];
+  [key: string]: unknown;
+}>;
+
+const GITHUB_PULL_REQUEST_LIFECYCLE_JSON_SCHEMA: PluginJsonSchema = {
+  ...basePullRequestLifecycleJsonSchema,
+  properties: {
+    ...basePullRequestLifecycleJsonSchema.properties,
+    id: { type: 'string', pattern: '^[1-9][0-9]*$' },
+    headSha: { type: 'string', pattern: '^[a-fA-F0-9]{40}$' },
+    headRef: { type: 'string', minLength: 1 },
+  },
+  required: Array.from(new Set([...(basePullRequestLifecycleJsonSchema.required ?? []), 'headSha', 'headRef'])),
+};
+
 /** Provider facts only: admission and fork policy belong to the consuming Workflow. */
 export const GithubPullRequestLifecycleActionV1Schema = ScmHostingPullRequestLifecycleActionV1ProtocolSchema;
-export const GithubPullRequestLifecycleV1Schema = ScmHostingPullRequestLifecycleV1ProtocolSchema;
-export type GithubPullRequestLifecycleV1 = ReturnType<typeof GithubPullRequestLifecycleV1Schema.parse>;
+export const GithubPullRequestLifecycleV1Schema = Object.freeze({
+  jsonSchema: GITHUB_PULL_REQUEST_LIFECYCLE_JSON_SCHEMA,
+  parse(value: unknown): GithubPullRequestLifecycleV1 {
+    const parsed = ScmHostingPullRequestLifecycleV1ProtocolSchema.parse(value);
+    if (!GITHUB_DECIMAL_ID_PATTERN.test(parsed.id)) {
+      throw new TypeError('GitHub pull request lifecycle id must be a positive decimal integer');
+    }
+    if (typeof parsed.headSha !== 'string' || !GITHUB_COMMIT_SHA_PATTERN.test(parsed.headSha)) {
+      throw new TypeError('GitHub pull request lifecycle headSha must be a 40-hex commit SHA');
+    }
+    if (typeof parsed.headRef !== 'string' || parsed.headRef.length === 0) {
+      throw new TypeError('GitHub pull request lifecycle headRef must be a non-empty string');
+    }
+    return { ...parsed, headSha: parsed.headSha, headRef: parsed.headRef };
+  },
+});
 
 type GithubTitledEventItem = Readonly<{ id: string; number: number; title: string }> & GithubWorkItemEventMetadata;
 type GithubMergedPullRequestEventItem = Readonly<{ id: string; number: number; mergeCommitSha: string }> & GithubWorkItemEventMetadata;

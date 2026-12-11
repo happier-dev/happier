@@ -68,7 +68,8 @@ export async function readForkPreviewSourceEnrollmentForHost(
     const { provenance } = request;
     const { enrollment, current } = await readCurrentPullRequest(request);
     if (!current || current.action === 'closed' || current.action === 'merged') return refuse('approval_stale');
-    if (current.id !== provenance.pullRequestId
+    if (!current.headSha
+        || current.id !== provenance.pullRequestId
         || current.number !== provenance.pullRequestNumber
         || !sameScmHostingRepositoryIdentity(current.baseRepository, provenance.repository)
         || !sameScmHostingRepositoryIdentity(current.headRepository, provenance.headRepository)

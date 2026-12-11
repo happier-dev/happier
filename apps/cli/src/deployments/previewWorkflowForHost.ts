@@ -97,15 +97,18 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     }
     if (!samePreviewPullRequest(current, event)) return { kind: 'refused', reason: 'target_mismatch' };
     const effectiveEvent = { ...current, action: event.action };
+    const headSha = effectiveEvent.headSha;
+    const headRef = effectiveEvent.headRef;
+    if (!headSha || !headRef) return { kind: 'refused', reason: 'deployment_content_unavailable' };
     const admitted = await admit(effectiveEvent);
     if (admitted.kind !== 'admitted') return admitted;
     const { fork, provenance } = admitted;
     if (effectiveEvent.action === 'synchronize' && input.readServingHead
-        && !deploymentPreviewHeadNeedsRedeployV1(await input.readServingHead(), effectiveEvent.headSha)) {
+        && !deploymentPreviewHeadNeedsRedeployV1(await input.readServingHead(), headSha)) {
         return { kind: 'skipped', reason: 'already_deployed' };
     }
     const requestKey = `preview-${createHash('sha256').update(JSON.stringify([
-        input.templateRef.serverId, template.environment.id, effectiveEvent.id, effectiveEvent.headSha, input.occurrenceKey,
+        input.templateRef.serverId, template.environment.id, effectiveEvent.id, headSha, input.occurrenceKey,
     ])).digest('hex')}`;
     const finish = async (blocks: WorkflowBlock[], environmentId: WorkflowActionFieldBindingV1,
         domainRevision?: number): Promise<PreviewWorkflowForHostResult> => {
@@ -121,7 +124,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
     const deployInput = fields({
         serverId: input.templateRef.serverId,
         requestKey: `${requestKey}-deploy`,
-        sha: effectiveEvent.headSha,
+        sha: headSha,
         whenBusy: 'supersede',
     });
     const existing = fork ? null : await input.readExistingPreview?.({ templateRef: input.templateRef, event: effectiveEvent });
@@ -139,7 +142,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             deployerMode: template.environment.deployerMode,
             ...(template.environment.deployerPrincipals ? { deployerPrincipals: template.environment.deployerPrincipals } : {}),
             preview: { templateEnvironmentId: template.environment.id, expectedTemplateRevision: template.environment.revision,
-                runtimeTargetLinkId: policy.runtimeTargetLinkId, pullRequestId: effectiveEvent.id, headSha: effectiveEvent.headSha,
+                runtimeTargetLinkId: policy.runtimeTargetLinkId, pullRequestId: effectiveEvent.id, headSha,
                 provenance, ...(fork ? { sourceEnrollment } : {}),
                 ...(effectiveEvent.title ? { pullRequestTitle: effectiveEvent.title } : {}) },
         });
@@ -174,7 +177,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
         input: { ...createInput, ...fields({ requestKey: `${requestKey}-data`, name: `pr-${effectiveEvent.number}-data`, purpose: 'standard' }),
             previewCompanionOfEnvironmentId: result(createId, 'environmentId') } });
     const preview: JsonValue = { name: `pr-${effectiveEvent.number}`, repository: effectiveEvent.baseRepository, pullRequestId: effectiveEvent.id,
-        headRef: effectiveEvent.headRef, headSha: effectiveEvent.headSha,
+        headRef, headSha,
         correlation: { repository: effectiveEvent.baseRepository, pullRequestId: effectiveEvent.id } };
     const managed = [...policy.data.entries()].flatMap(([index, selection]) =>
         selection.kind === 'managed' ? [{ index, selection }] : []);
@@ -269,7 +272,7 @@ export async function resolvePreviewWorkflowForHost(input: PreviewWorkflowForHos
             blocks.push({ id,
                 kind: 'action', actionId: DEPLOYMENT_DEPLOY_ACTION_ID_V1, input: {
                     ...fields({ serverId: input.templateRef.serverId,
-                        ...(placement === 'repository' ? { sha: effectiveEvent.headSha } : {}) }),
+                        ...(placement === 'repository' ? { sha: headSha } : {}) }),
                     requestKey: literal(`${requestKey}-provision-${placement}`),
                     environmentId: result(destinationCreateId, 'environmentId'), targetLinkId: result(destinationCreateId, 'runtimeTargetLinkId'),
                     services: { kind: 'list', items: selected.map((_, index) => result(destinationCreateId, 'previewNativeData', index, 'service')) },

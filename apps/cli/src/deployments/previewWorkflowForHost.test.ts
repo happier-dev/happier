@@ -300,7 +300,7 @@ describe('saved deployment preview Workflow composition', () => {
             previewPullRequestId: event.id, previewTargetLinkId: current.detail.content.previewTemplate!.runtimeTargetLinkId });
         const updated = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
             readCurrentPullRequest: async () => ({ ...event, action: 'synchronize', headSha: latestSha }),
-            readServingHead: async () => event.headSha,
+            readServingHead: async () => event.headSha ?? null,
             readExistingPreview: async () => ({ environment: child }) });
         expect(updated.kind).toBe('available');
         if (updated.kind !== 'available') throw new Error(updated.reason);
@@ -351,7 +351,7 @@ describe('saved deployment preview Workflow composition', () => {
     it('skips a synchronize delivery for the head its preview is already serving', async () => {
         const current = fixture(neon);
         expect(await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action: 'synchronize' },
-            readServingHead: async () => event.headSha })).toEqual({ kind: 'skipped', reason: 'already_deployed' });
+            readServingHead: async () => event.headSha ?? null })).toEqual({ kind: 'skipped', reason: 'already_deployed' });
     });
 
     it('creates a fresh request identity when a deleted PR child reopens at the same head', async () => {
@@ -504,6 +504,46 @@ describe('saved deployment preview Workflow composition', () => {
         const cleanup = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ id: 'cleanup', kind: 'action', actionId: 'deployments.environments.delete', input: {} }] });
         const result = await resolvePreviewWorkflowForHost({ ...current.input, event: { ...event, action }, readCloseDefinition: async () => cleanup });
         expect(result).toEqual({ kind: 'available', definition: cleanup });
+        expect(current.reads()).toBe(0);
+    });
+
+    it.each([
+        ['opened', { headSha: null }],
+        ['reopened', { headSha: undefined }],
+        ['synchronize', { headRef: null }],
+        ['opened', { headRef: undefined }],
+        ['synchronize', { headRepository: null }],
+    ] as const)('fails active %s preview admission closed with zero mutations when head metadata is missing (%j)', async (action, override) => {
+        const current = fixture(neon);
+        current.input.readTargetLink = async () => { throw new Error('Data must not be read when head is missing'); };
+        const candidate = { ...event, action, ...override } as PreviewLifecycleEventForHost;
+        const result = await resolvePreviewWorkflowForHost({
+            ...current.input,
+            event: candidate,
+            readCurrentPullRequest: async () => candidate,
+            readExistingPreview: async () => { throw new Error('Existing preview must not be read when head is missing'); },
+            readServingHead: async () => { throw new Error('Serving head must not be read when head is missing'); },
+        });
+        expect(result).toEqual({ kind: 'refused', reason: 'deployment_content_unavailable' });
+    });
+
+    it.each(['closed', 'merged'] as const)('settles %s preview teardown with an opaque PR id and absent or null head metadata', async action => {
+        const current = fixture(neon);
+        const cleanup = WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ id: 'cleanup', kind: 'action', actionId: 'deployments.environments.delete', input: {} }] });
+        const headlessNull = { ...event, id: 'gitlab:12345', action, headSha: null, headRef: null, headRepository: null } as PreviewLifecycleEventForHost;
+        const headlessOmitted = {
+            id: 'pr-uuid-abc', number: event.number, action, baseRef: event.baseRef,
+            baseRepository: event.baseRepository, headRepository: null, author: event.author, authorAssociation: event.authorAssociation,
+        } as PreviewLifecycleEventForHost;
+        for (const terminalEvent of [headlessNull, headlessOmitted]) {
+            const result = await resolvePreviewWorkflowForHost({
+                ...current.input,
+                event: terminalEvent,
+                readCurrentPullRequest: async () => terminalEvent,
+                readCloseDefinition: async () => cleanup,
+            });
+            expect(result).toEqual({ kind: 'available', definition: cleanup });
+        }
         expect(current.reads()).toBe(0);
     });
 });

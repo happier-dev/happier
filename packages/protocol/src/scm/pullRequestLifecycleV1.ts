@@ -13,12 +13,14 @@ export const ScmHostingPullRequestAuthorAssociationV1Schema = lazyZodSchema(() =
 export type ScmHostingPullRequestAuthorAssociationV1 = z.infer<typeof ScmHostingPullRequestAuthorAssociationV1Schema>;
 /** Authoritative per-occurrence Forge facts; preview admission and fork policy stay with consumers. */
 export const ScmHostingPullRequestLifecycleV1Schema = lazyZodSchema(() => z.strictObject({
-    id: z.string().check(z.regex(/^[1-9][0-9]*$/)),
+    id: z.string().check(z.minLength(1)),
     number: z.number().check(z.int(), z.minimum(1)),
     action: ScmHostingPullRequestLifecycleActionV1Schema,
     title: z.optional(z.string().check(z.minLength(1))),
-    headSha: z.string().check(z.regex(/^[a-fA-F0-9]{40}$/)),
-    headRef: z.string().check(z.minLength(1)), baseRef: z.string().check(z.minLength(1)),
+    /** Omitted or null when a Forge terminal fact or deleted head lacks commit/ref metadata. */
+    headSha: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    headRef: z.optional(z.nullable(z.string().check(z.minLength(1)))),
+    baseRef: z.string().check(z.minLength(1)),
     /** Omitted when the Forge did not supply draft status. */
     draft: z.optional(z.boolean()),
     /** Provider label names and assignee logins, when supplied on the occurrence. */
