@@ -13,7 +13,7 @@ import { readCredentialRedactionValues } from '@/plugins/runtime/invocation/serv
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { createAttachmentRuntimeCarrierForHost, type HostDeploymentRuntimeProjectionV1,
     type HostRuntimeDockerTuple, type HostRuntimeProjectedDockerInput } from './deploymentRuntimeCarrier';
-export type { HostDeploymentRuntimeProjectionV1, HostRuntimeDockerTuple, HostRuntimeProjectedDockerInput } from './deploymentRuntimeCarrier';
+export type { HostDeploymentRuntimeProjectionV1, HostRuntimeDockerTuple, HostRuntimePgBouncerAuthSlot, HostRuntimeProjectedDockerInput } from './deploymentRuntimeCarrier';
 
 export type DeploymentExecEnvironmentMaterialForHost = Readonly<{
     env: Readonly<Record<string, string>>;

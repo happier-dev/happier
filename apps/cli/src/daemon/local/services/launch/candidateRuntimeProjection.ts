@@ -4,7 +4,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { DeploymentMissingRequiredSecretsV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentSourceMaterializationV1 } from '@happier-dev/plugin-sdk';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
-import type { HostDeploymentRuntimeProjectionV1 } from '@/deployments/secrets/deploymentExecEnvPort';
+import type { HostDeploymentRuntimeProjectionV1, HostRuntimePgBouncerAuthSlot } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareNativeComposeNormalizationProfileForHost } from './nativeComposeEngine';
 import { createProtectedLocalStateFileExclusive } from '@/utils/fs/protectedLocalState';
 import { TELEMETRY_COLLECTOR_ENDPOINT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
@@ -201,6 +201,12 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
             }
             input.onTelemetryProjection?.(telemetryFacts);
             const slots: { kind: 'secrets' | 'configs'; key: string; name: string }[] = [];
+            const pgBouncerAuthSlots: HostRuntimePgBouncerAuthSlot[] = [];
+            const parseExactVariableReference = (value: unknown): string | null => {
+                if (typeof value !== 'string') return null;
+                const match = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/u.exec(value);
+                return match ? match[1]! : null;
+            };
             for (const kind of ['secrets', 'configs'] as const) {
                 const declared = new Set(Object.values(model.services).flatMap(service => record(service) && Array.isArray(service[kind])
                     ? service[kind].flatMap(value => typeof value === 'string' ? [value]
@@ -210,6 +216,14 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 model[kind] = selected;
                 for (const [key, resource] of Object.entries(selected)) {
                     if (!record(resource)) return unavailable(kind);
+                    if (kind === 'secrets' && resource['x-happier-pgbouncer-auth'] !== undefined) {
+                        const auth = resource['x-happier-pgbouncer-auth'];
+                        const usernameVariable = record(auth) ? parseExactVariableReference(auth.username) : null;
+                        const passwordVariable = record(auth) ? parseExactVariableReference(auth.password) : null;
+                        if (!usernameVariable || !passwordVariable) return unavailable('pgbouncer_auth_file');
+                        pgBouncerAuthSlots.push({ key, usernameVariable, passwordVariable });
+                        continue;
+                    }
                     if (typeof resource.environment !== 'string') continue;
                     slots.push({ kind, key, name: resource.environment });
                 }
@@ -222,17 +236,34 @@ export function createNativeRuntimeProjectionForHost(input: Readonly<{
                 'config', '--variables', '--format', 'json', ...services], stdin: unresolved,
                 env: { ...runtime.host.env, COMPOSE_DISABLE_ENV_FILE: '1' } }));
             if (!record(variables)) return unavailable('native_variables');
-            const referenced = new Set([...Object.keys(variables), ...bareNames, ...slots.map(slot => slot.name)]);
+            const referenced = new Set([
+                ...Object.keys(variables),
+                ...bareNames,
+                ...slots.map(slot => slot.name),
+                ...pgBouncerAuthSlots.flatMap(slot => [slot.usernameVariable, slot.passwordVariable]),
+            ]);
             const selectedNames = runtime.environmentNames.filter(name => referenced.has(name)
                 && (!runtime.telemetryEnvironmentNames.includes(name) || selectedTelemetryNames.has(name)));
-            const files = await runtime.files(selectedNames);
+            const files = await runtime.files(selectedNames, pgBouncerAuthSlots.length ? { pgBouncerAuthSlots } : undefined);
+            if (pgBouncerAuthSlots.length) {
+                const secrets = record(model.secrets) ? model.secrets : undefined;
+                for (const slot of pgBouncerAuthSlots) {
+                    const allocatedName = files.pgBouncerAuthEnvironmentNames?.[slot.key];
+                    const resource = secrets?.[slot.key];
+                    if (!allocatedName || !record(resource)) return unavailable('pgbouncer_auth_file');
+                    delete resource['x-happier-pgbouncer-auth'];
+                    resource.environment = allocatedName;
+                    slots.push({ kind: 'secrets', key: slot.key, name: allocatedName });
+                }
+            }
             // The wrapper contains paths only; the phase file contains unresolved
             // source projection, never a resolved secret-bearing model.
             await createProtectedLocalStateFileExclusive(files.projectionFile, JSON.stringify(model));
             await createProtectedLocalStateFileExclusive(files.includeFile, JSON.stringify({ include: [{ path: files.projectionFile,
                 project_directory: input.source.rootPath, env_file: files.interpolationFile }] }));
             const profile = await prepareNativeComposeNormalizationProfileForHost({ command: runtime.host.command,
-                prefix: runtime.host.prefix, cwd: runtime.host.cwd, env: runtime.host.env, applicationEnvironmentNames: selectedNames });
+                prefix: runtime.host.prefix, cwd: runtime.host.cwd, env: runtime.host.env,
+                applicationEnvironmentNames: [...selectedNames, ...Object.values(files.pgBouncerAuthEnvironmentNames ?? {})] });
             const normalizationArguments = [input.composeArguments[0]!, ...profile.addedComposeArguments,
                 ...input.composeArguments.slice(1)];
             const normalization = { nativePrefix: profile.prefix, prefixArguments: profile.addedArguments,

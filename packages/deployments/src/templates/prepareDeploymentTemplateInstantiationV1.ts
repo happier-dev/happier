@@ -124,16 +124,43 @@ function prepareCompanions(input: DeploymentTemplateInstantiationPreparationInpu
     const services = { ...record(input.source.services) };
     let exports = input.template.exports;
     const chosenServices: string[] = [];
+    const removedServices: Record<string, unknown>[] = [];
     for (const companion of declared) {
         if (!selected.has(companion.id)) {
-            for (const service of companion.services) delete services[service];
+            for (const service of companion.services) {
+                if (Object.hasOwn(services, service) && services[service] && typeof services[service] === 'object' && !Array.isArray(services[service])) {
+                    removedServices.push(services[service] as Record<string, unknown>);
+                }
+                delete services[service];
+            }
             continue;
         }
         chosenServices.push(...companion.services);
         if (companion.exports) exports = { ...exports, ...companion.exports };
     }
+    const source: Record<string, unknown> = { ...input.source, services };
+    if (removedServices.length) {
+        const referencedBy = (list: readonly unknown[], kind: 'secrets' | 'configs') => new Set(list.flatMap(entry => {
+            if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return [];
+            const items = (entry as Record<string, unknown>)[kind];
+            if (!Array.isArray(items)) return [];
+            return items.flatMap(item => typeof item === 'string' ? [item]
+                : item && typeof item === 'object' && !Array.isArray(item) && typeof (item as Record<string, unknown>).source === 'string'
+                    ? [(item as Record<string, unknown>).source as string] : []);
+        }));
+        for (const kind of ['secrets', 'configs'] as const) {
+            const resources = source[kind];
+            if (!resources || typeof resources !== 'object' || Array.isArray(resources)) continue;
+            const removedRefs = referencedBy(removedServices, kind);
+            const retainedRefs = referencedBy(Object.values(services), kind);
+            const filtered = Object.fromEntries(Object.entries(resources as Record<string, unknown>)
+                .filter(([name]) => !removedRefs.has(name) || retainedRefs.has(name)));
+            if (Object.keys(filtered).length) source[kind] = filtered;
+            else delete source[kind];
+        }
+    }
     const { companions: _declared, ...template } = input.template;
-    return { ...input, source: { ...input.source, services }, template: { ...template,
+    return { ...input, source, template: { ...template,
         compose: { ...template.compose, services: template.compose.services.length
             ? [...template.compose.services, ...chosenServices] : template.compose.services },
         ...(exports ? { exports } : {}) } };

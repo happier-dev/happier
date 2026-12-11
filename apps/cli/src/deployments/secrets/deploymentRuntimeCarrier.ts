@@ -30,11 +30,17 @@ export type HostRuntimeProjectedDockerInput = Readonly<{
     env: Readonly<Record<string, string>>;
     stdin?: Uint8Array;
 }>;
+export type HostRuntimePgBouncerAuthSlot = Readonly<{
+    key: string;
+    usernameVariable: string;
+    passwordVariable: string;
+}>;
 export type HostRuntimeCarrierFiles = Readonly<{
     interpolationFile: string;
     emptyEnvironmentFile: string;
     includeFile: string;
     projectionFile: string;
+    pgBouncerAuthEnvironmentNames?: Readonly<Record<string, string>>;
 }>;
 export type HostDeploymentRuntimeProjectionV1 = Readonly<{
     source: DeploymentSourceMaterializationV1;
@@ -43,7 +49,9 @@ export type HostDeploymentRuntimeProjectionV1 = Readonly<{
         /** Native declared-use inventory intersected with admitted bound names;
          * unbound/default semantics remain native. Never all phase rows by default.
          */
-        files(selectedNames: readonly string[]): Promise<HostRuntimeCarrierFiles>;
+        files(selectedNames: readonly string[], options?: Readonly<{
+            pgBouncerAuthSlots?: readonly HostRuntimePgBouncerAuthSlot[];
+        }>): Promise<HostRuntimeCarrierFiles>;
         /** Same native --env-file control for the value-free model inventory,
          * before binding selection. No application values enter this file. */
         emptyEnvironmentFile(): Promise<string>;
@@ -70,6 +78,20 @@ export type HostDeploymentRuntimeProjectionV1 = Readonly<{
         }>>;
     }>): Promise<HostRuntimeProjectedDockerInput>;
 }>;
+
+/** Native PgBouncer userlist.txt quoting: each field is double-quoted with
+ * embedded double quotes doubled (`""`). Refuses empty usernames or control
+ * characters (NUL/CR/LF) that cannot be represented in a single entry.
+ */
+export function formatPgBouncerAuthFileEntry(username: string, password: string): string {
+    if (!username || /[\0\r\n]/u.test(username) || /[\0\r\n]/u.test(password)) {
+        throw new PluginError({ code: 'service_admission_unavailable',
+            message: 'The PgBouncer auth file credential contains unsupported control characters',
+            details: { reason: 'native_runtime_form_unsupported', form: 'pgbouncer_auth_file' } });
+    }
+    const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
+    return `${quote(username)} ${quote(password)}\n`;
+}
 
 /** Encoding only, never parsing/interpreting a source expression. Pinned native
  * compose-go2.9.0 dotenv/parser.go142-192/203-230 owns all decoding/expansion.
@@ -148,28 +170,62 @@ export function createAttachmentRuntimeCarrierForHost(input: Readonly<{
         }
         return emptyEnvironmentFile;
     };
-    const allocateFiles = (selectedNames: readonly string[]): Promise<HostRuntimeCarrierFiles> => {
+    const allocateFiles = (selectedNames: readonly string[], options?: Readonly<{
+        pgBouncerAuthSlots?: readonly HostRuntimePgBouncerAuthSlot[];
+    }>): Promise<HostRuntimeCarrierFiles> => {
         if (disposed) return unavailable();
         const names = [...new Set(selectedNames)].sort();
+        const authSlots = options?.pgBouncerAuthSlots ?? [];
         if (names.some(name => !Object.hasOwn(input.environment, name) && !input.telemetryEnvironmentNames?.includes(name))) return unavailable();
         if (files) {
-            if (names.length !== declaredNames?.length || names.some((name, index) => name !== declaredNames![index])) return unavailable();
+            if (names.length !== declaredNames?.length || names.some((name, index) => name !== declaredNames![index]) || authSlots.length > 0) return unavailable();
             return files;
         }
         declaredNames = Object.freeze(names);
         files = (async () => {
             await input.resolveSelectedEnvironment?.(names);
             if (names.some(name => !Object.hasOwn(input.environment, name))) return unavailable();
+            const interpolationEnvironment: Record<string, string> = Object.assign(Object.create(null), input.environment);
+            const interpolationNames = [...names];
+            const pgBouncerAuthEnvironmentNames: Record<string, string> = {};
+            if (authSlots.length) {
+                const occupied = new Set(Object.keys(input.environment).map(name => name.toUpperCase()));
+                const redactValues: string[] = [];
+                for (const slot of authSlots) {
+                    const missing: string[] = [];
+                    if (!Object.hasOwn(input.environment, slot.usernameVariable)) missing.push(slot.usernameVariable);
+                    if (!Object.hasOwn(input.environment, slot.passwordVariable)) missing.push(slot.passwordVariable);
+                    if (missing.length) {
+                        throw new PluginError({ code: 'secret_missing', message: 'Required Environment secrets are unavailable',
+                            details: { deployable: false, missingRequiredSecretNames: missing } });
+                    }
+                    const entry = formatPgBouncerAuthFileEntry(input.environment[slot.usernameVariable]!, input.environment[slot.passwordVariable]!);
+                    const escapedPassword = input.environment[slot.passwordVariable]!.replaceAll('"', '""');
+                    redactValues.push(entry, entry.replaceAll('$', () => '$$'));
+                    if (escapedPassword) redactValues.push(escapedPassword, escapedPassword.replaceAll('$', () => '$$'));
+                    let syntheticName = 'HAPPIER_PGBOUNCER_AUTH_FILE';
+                    let ordinal = 1;
+                    while (occupied.has(syntheticName.toUpperCase())) syntheticName = `HAPPIER_PGBOUNCER_AUTH_FILE_${++ordinal}`;
+                    occupied.add(syntheticName.toUpperCase());
+                    pgBouncerAuthEnvironmentNames[slot.key] = syntheticName;
+                    interpolationEnvironment[syntheticName] = entry;
+                    interpolationNames.push(syntheticName);
+                }
+                input.redaction.add(redactValues);
+            }
             const owned = await ensureDirectory();
             const interpolationFile = join(owned, 'interpolation.env');
             const emptyEnvironmentFile = await allocateEmptyEnvironmentFile();
             const includeFile = join(owned, 'include.json');
             const projectionFile = join(owned, 'phase.json');
-            const encoded = encodeNativeInterpolationInputs(input.environment, names);
+            const encoded = encodeNativeInterpolationInputs(interpolationEnvironment, interpolationNames);
             try { await createProtectedLocalStateFileExclusive(interpolationFile, encoded); }
             finally { encoded.fill(0); }
             if (disposed) return unavailable();
-            return Object.freeze({ interpolationFile, emptyEnvironmentFile, includeFile, projectionFile });
+            return Object.freeze({
+                interpolationFile, emptyEnvironmentFile, includeFile, projectionFile,
+                ...(authSlots.length ? { pgBouncerAuthEnvironmentNames: Object.freeze(pgBouncerAuthEnvironmentNames) } : {}),
+            });
         })();
         pendingFiles.push(files);
         return files;

@@ -496,23 +496,46 @@ function preparePostgres(app: DeploymentTemplateV1, options: Readonly<{ companio
 }
 
 describe('PostgreSQL PgBouncer companion (P45-R37)', () => {
-    it('adds nothing unless selected: the app keeps its direct connection and no pooler service exists', async () => {
+    it('adds nothing unless selected: the app keeps its direct connection and no pooler service or auth secret exists', async () => {
         const prepared = preparePostgres(await packagedPostgres());
         const document = JSON.parse(prepared.document);
         expect(document.services.pgbouncer).toBeUndefined();
+        expect(document.secrets).toBeUndefined();
         expect(prepared.services).not.toContain('pgbouncer');
         expect(document.services.app.environment.DATABASE_URL).toBe('postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}');
     });
 
-    it('selected, pools the app through a pinned transaction/SCRAM companion built from the same credential bindings', async () => {
+    it('selected, pools the app through a pinned transaction/SCRAM companion with a P42-materialized protected auth_file from the same credential bindings', async () => {
         const app = await packagedPostgres();
         const prepared = preparePostgres(app, { companions: ['pgbouncer'] });
         const document = JSON.parse(prepared.document);
         const pooler = document.services.pgbouncer;
-        // The image writes its own auth_file at start from ordinary env; no Happier file producer or custody path.
         expect(pooler.image).toMatch(/^edoburu\/pgbouncer:v1\.\d+\.\d+-p\d+$/u);
-        expect(pooler.environment).toEqual(expect.objectContaining({ AUTH_TYPE: 'scram-sha-256', POOL_MODE: 'transaction',
-            MAX_PREPARED_STATEMENTS: '200', DATABASE_URL: 'postgres://${DB_USER}:${DB_PASSWORD}@database:5432/${DB_NAME}' }));
+        expect(pooler.environment).toEqual({
+            DB_HOST: '${DB_HOST}',
+            DB_PORT: '${DB_PORT}',
+            DB_NAME: '${DB_NAME}',
+            DB_USER: '${DB_USER}',
+            AUTH_TYPE: 'scram-sha-256',
+            AUTH_FILE: '/etc/pgbouncer/userlist.txt',
+            POOL_MODE: 'transaction',
+            MAX_PREPARED_STATEMENTS: '200',
+        });
+        expect(pooler.environment.DATABASE_URL).toBeUndefined();
+        expect(pooler.environment.DB_PASSWORD).toBeUndefined();
+        expect(pooler.secrets).toEqual([{
+            source: 'pgbouncer_auth_file',
+            target: '/etc/pgbouncer/userlist.txt',
+            uid: '70',
+            gid: '70',
+            mode: 0o600,
+        }]);
+        expect(document.secrets).toEqual({
+            pgbouncer_auth_file: {
+                environment: 'HAPPIER_PGBOUNCER_AUTH_FILE',
+                'x-happier-pgbouncer-auth': { username: '${DB_USER}', password: '${DB_PASSWORD}' },
+            },
+        });
         expect(pooler.depends_on).toEqual({ database: { condition: 'service_healthy' } });
         expect(pooler.ports).toBeUndefined();
         expect(prepared.services).toEqual(expect.arrayContaining(['database', 'pgbouncer']));
@@ -530,7 +553,7 @@ describe('PostgreSQL PgBouncer companion (P45-R37)', () => {
             template: { ...prepared.template, definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` } } }).success).toBe(true);
     });
 
-    it('a second Add renames the companion with its database and keeps each pooler on its own Postgres', async () => {
+    it('a second Add renames the companion and its auth_file secret with its database and keeps each pooler on its own Postgres', async () => {
         const app = await packagedPostgres();
         const first = preparePostgres(app, { companions: ['pgbouncer'] });
         const existing = current();
@@ -538,7 +561,24 @@ describe('PostgreSQL PgBouncer companion (P45-R37)', () => {
             services: first.services } }, source: JSON.parse(first.document) };
         const prepared = preparePostgres(app, { companions: ['pgbouncer'], existing: occupied as ReturnType<typeof current>, connect: false });
         const second = JSON.parse(prepared.document);
-        expect(second.services['pgbouncer-2'].environment.DATABASE_URL).toBe('postgres://${DB_USER_2}:${DB_PASSWORD_2}@database-2:5432/${DB_NAME_2}');
+        expect(second.services['pgbouncer-2'].environment).toEqual(expect.objectContaining({
+            DB_HOST: '${DB_HOST_2}',
+            DB_PORT: '${DB_PORT_2}',
+            DB_NAME: '${DB_NAME_2}',
+            DB_USER: '${DB_USER_2}',
+            AUTH_FILE: '/etc/pgbouncer/userlist.txt',
+        }));
+        expect(second.services['pgbouncer-2'].secrets).toEqual([{
+            source: 'pgbouncer_auth_file-2',
+            target: '/etc/pgbouncer/userlist.txt',
+            uid: '70',
+            gid: '70',
+            mode: 0o600,
+        }]);
+        expect(second.secrets['pgbouncer_auth_file-2']).toEqual({
+            environment: 'HAPPIER_PGBOUNCER_AUTH_FILE',
+            'x-happier-pgbouncer-auth': { username: '${DB_USER_2}', password: '${DB_PASSWORD_2}' },
+        });
         expect(second.services['pgbouncer-2'].depends_on).toEqual({ 'database-2': { condition: 'service_healthy' } });
         // The endpoint binding must address the new database, just like its paired exports.
         expect(prepared.bindings).toContainEqual({ purpose: 'variable', name: 'DB_HOST_2', phase: 'runtime',
