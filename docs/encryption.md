@@ -881,6 +881,10 @@ current Account content root and seals the owner envelope for `workflow-run`.
 Home rechecks the envelope suite and signed binding fingerprint under the Account
 write fence. The owner opens that envelope with its Account content root. Stored
 classical owner envelopes still open with the retained classical read material.
+When an installed Automation cannot seal a new Run key to the Account's current
+recipient, the exact claim settles the unstarted Run as failed. The Run owner
+reads `recipient_key_unavailable` and the next step to restore Account encryption
+on the executing Machine, then start a new Run. The failed Run is terminal.
 
 With the protected writer profile active, the Run’s authorized Team census
 carries each Account’s signed current recipient. The writer verifies it against

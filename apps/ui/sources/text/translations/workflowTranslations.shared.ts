@@ -1165,6 +1165,7 @@ export const en = {
         needsRepair: 'This workflow has settings that need repairing before it can run.',
         targetUnavailable: 'The machine or agent this workflow needs is not available right now.',
         requesterCustodyUnavailable: 'Re-save the schedule, or start again, on this Machine.',
+        recipientKeyUnavailable: 'Restore Account encryption on the Machine that runs this Automation, then start a new Run.',
         notFoundTitle: 'Run not found',
         notFound: 'This run no longer exists.',
         accessDenied: 'You don’t have access to this.',

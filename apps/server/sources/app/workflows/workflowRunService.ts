@@ -105,7 +105,7 @@ const MAX_DATABASE_BIGINT = 9_223_372_036_854_775_807n;
 const WORKFLOW_PAGE_DATABASE_BATCH_ROWS = 128;
 
 export class WorkflowRunServiceError extends Error {
-    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required",
+    constructor(readonly code: "invalid_input" | "target_unavailable" | "run_not_found" | "run_access_denied" | "visible_team_not_granted" | "data_key_not_required" | "currentness_conflict" | "ineligible_state" | "custody_pending" | "content_unavailable" | "requester_custody_unavailable" | "recipient_key_unavailable" | "waiting_for_keys" | "approval_stale" | "workflow_requester_confirmation_required",
         readonly preExecutionFailure?: AutomationRunPreExecutionFailureV1) {
         super(code);
         this.name = "WorkflowRunServiceError";
@@ -1515,7 +1515,9 @@ function refuseExactPreExecutionFailure(
     accountId: string,
 ) {
     if (accountId !== keyCensus.ownerAccountId || row.state !== 'failed'
-        || row.workflowAcceptedSnapshotEnvelope !== null || row.automationId === null || row.errorCode !== 'target_unavailable') return;
+        || row.workflowAcceptedSnapshotEnvelope !== null || row.automationId === null) return;
+    if (row.errorCode === 'recipient_key_unavailable') throw new WorkflowRunServiceError(row.errorCode);
+    if (row.errorCode !== 'target_unavailable') return;
     const envelope = parseAutomationRunFailureDetailStoredEnvelopeV1(row.errorMessage);
     const validEnvelope = envelope !== null && validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1({
         mode: keyCensus.encryptionMode, envelope,

@@ -379,6 +379,55 @@ describe("workflowRunService (integration)", () => {
         return machine.installationId;
     }
 
+    it('reports an installed Automation recipient refusal on signed get and never reclaims the Run', async () => {
+        const seeded = await seed();
+        const keyPair = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        await db.account.update({ where: { id: seeded.accountId }, data: {
+            publicKey: Buffer.from(keyPair.publicKey).toString('hex'), encryptionMode: 'e2ee', contentPublicKey,
+            contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: keyPair.secretKey, contentPublicKey }),
+        } });
+        const installationId = await readMachineInstallationId(seeded.machineId);
+        await db.machine.update({ where: { id: seeded.machineId }, data: {
+            installationPublicKey: new Uint8Array(keyPair.publicKey), active: true,
+        } });
+        const automation = await db.automation.create({ data: { accountId: seeded.accountId,
+            name: 'Installed Automation', targetType: null, templateCiphertext: '{}' } });
+        const runId = randomUUID();
+        await db.automationRun.create({ data: { id: runId, accountId: seeded.accountId, automationId: automation.id,
+            originKind: 'automation', causeKind: 'manual', causeOccurredAt: new Date(), state: 'claimed', attempt: 2,
+            scheduledAt: new Date(), dueAt: new Date(), claimedByMachineId: seeded.machineId,
+            leaseExpiresAt: new Date(Date.now() + 30_000), workflowCustodyState: 'pending',
+            assignments: { create: { machineId: seeded.machineId, admittedMachineInstallationId: installationId, priority: 0 } } } });
+        const { app, headers } = await createReviewStorageApp(seeded.accountId, 'account_automation');
+        const { registerAutomationV3Routes } = await import('@/app/api/routes/automations/registerAutomationV3Routes');
+        registerAutomationV3Routes(app);
+        const post = (path: string, body: Record<string, unknown>) => app.inject({ method: 'POST', url: path, payload: body,
+            headers: { ...headers, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
+                keyPair, machineId: seeded.machineId, installationId, path, body, nonce: randomUUID(),
+            }) } });
+        try {
+            const get = () => post('/v3/automations/runs/workflow-storage', { operation: 'get', runId, publisherMachineId: seeded.machineId });
+            expect((await get()).json()).toEqual({ error: 'custody_pending' });
+            const failure = { machineId: seeded.machineId, attempt: 2, accountCurrentness: await accountCurrentness(seeded.accountId),
+                errorCode: 'recipient_key_unavailable', errorDetailEnvelope: null };
+            const failPath = `/v3/automations/runs/${runId}/fail`;
+            expect((await post(failPath, { ...failure, attempt: 1 })).statusCode).toBe(404);
+            const settled = await post(failPath, failure);
+            expect(settled.statusCode, settled.body).toBe(200);
+            expect(settled.json().run).toMatchObject({ id: runId, state: 'failed', errorCode: 'recipient_key_unavailable' });
+            const read = await get();
+            expect(read.statusCode, read.body).toBe(422);
+            expect(read.json()).toEqual({ error: 'recipient_key_unavailable', nextStep: 'restore_account_recipient_then_start_new_run' });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject({
+                state: 'failed', workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: null, producedSessionId: null,
+            });
+            const claim = await post('/v3/automations/runs/claim', { machineId: seeded.machineId, leaseDurationMs: 30_000, scope: 'workflow' });
+            expect(claim.statusCode, claim.body).toBe(200);
+            expect(claim.json().run).toBeNull();
+        } finally { await app.close(); }
+    });
+
     async function seed() {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" }, select: { id: true } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,

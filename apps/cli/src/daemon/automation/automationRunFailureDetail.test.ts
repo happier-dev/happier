@@ -12,9 +12,9 @@ import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/pro
 
 describe('Automation Run failure detail sealing', () => {
   it.each([
-    ['plain', true, false], ['e2ee', true, false], ['plain', false, false], ['e2ee', false, false],
-    ['plain', true, true], ['e2ee', true, true],
-  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), uninstalled Agent (%s)', async (mode, contentIdentityMatches, uninstalled) => {
+    ['plain', true, false, false], ['e2ee', true, false, false], ['plain', false, false, false], ['e2ee', false, false, false],
+    ['plain', true, true, false], ['e2ee', true, true, false], ['e2ee', true, true, true],
+  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), missing recipient (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientUnavailable) => {
     const witness = { mode, version: 41, contentKeyFingerprint: mode === 'plain' ? null : 'content-key-41' };
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
@@ -33,7 +33,13 @@ describe('Automation Run failure detail sealing', () => {
       };
     // Run persistence and machine transport are external boundaries. Admission
     // and the private refusal settlement execute through their actual owners.
-    const storage = vi.fn(async () => { throw new Error('unadmitted_run_must_not_write'); });
+    const storage = vi.fn(async (request: Readonly<{ operation: string }>) => {
+      if (recipientUnavailable && request.operation === 'run-key.census') return {
+        runId: 'run-private-failure', ownerAccountId: 'account-1', encryptionMode: 'e2ee', ownerAccountCurrentness: witness,
+        access: 'owner', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+      };
+      throw new Error('unadmitted_run_must_not_write');
+    });
     const machineAdmissionTransport = vi.fn(async () => { throw new Error('unadmitted_run_must_not_dispatch'); });
     const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async ({ runId, workDepth, directory }) => ({
       ...await createWorkflowMaterializationHostV1({ credentials: { token: 'token', encryption: null },
@@ -45,7 +51,7 @@ describe('Automation Run failure detail sealing', () => {
             capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
           } } } }
           : { protocolVersion: 1, results: { 'cli.muse': { ok: true, data: {
-            installed: false, version: null, latestVersion: null, update: { supported: false, command: null },
+            installed: recipientUnavailable, version: null, latestVersion: null, update: { supported: false, command: null },
             signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
             install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [],
           } } } },
@@ -65,25 +71,25 @@ describe('Automation Run failure detail sealing', () => {
         detachedRun: { actionExecutor: { execute: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }) },
           buildActionContext: () => ({ surface: 'cli', authority: 'account_automation' }) } },
       onCommittedTransition: () => {}, storage: { execute: storage, observeChanges: () => ({ async dispose() {} }) },
-      ...(uninstalled ? {
+      ...(materializeWorkflow ? {
         prepareAcceptedWorkspaceTarget: async () => ({ ok: true as const,
           workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } } }),
         resolveMaterializationHost,
       } : {}),
     });
     const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});
-    const definitionContent = uninstalled ? {
+    const definitionContent = materializeWorkflow ? {
       inlineDefinition: { version: 1, inputs: [], defaults: { engine: { agentTarget: {
         kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' },
       } } }, blocks: [{ kind: 'step', id: 'ask', document: { text: 'reply', references: [], attachments: [] },
         input: [], result: { kind: 'text' } }] },
       workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
     } : null;
-    const definitionEnvelope = material && uninstalled
+    const definitionEnvelope = material && materializeWorkflow
       ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'automation_template_payload',
         material: material.material, payload: definitionContent, randomBytes: length => new Uint8Array(length).fill(7) }) }
       : { t: 'plain', v: definitionContent };
-    await executeClaimedRun({
+    const result = await executeClaimedRun({
       machineId: 'machine-1', heartbeatMs: 60_000, leaseDurationMs: 120_000,
       claimClient: { heartbeatRun: async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs, failRun },
       coordinateWorkflowRun: coordinate, resolveAutomationAccountEncryption: async () => currentEncryption,
@@ -93,20 +99,27 @@ describe('Automation Run failure detail sealing', () => {
           recipeKind: 'workflow-v2', triggerId: null, cause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
           executionInputEnvelope: JSON.stringify(definitionEnvelope), resultDelivery: { kind: 'none' } } },
     });
-    expect(storage).not.toHaveBeenCalled();
     expect(machineAdmissionTransport).not.toHaveBeenCalled();
+    if (recipientUnavailable) {
+      expect(storage.mock.calls.map(([request]) => request.operation)).toEqual(['run-key.census']);
+      expect(failRun).toHaveBeenCalledExactlyOnceWith({ protocol: 'v3', runId: 'run-private-failure', machineId: 'machine-1',
+        attempt: 1, accountCurrentness: witness, errorCode: 'recipient_key_unavailable', errorDetailEnvelope: null });
+      expect(result).toEqual({ custodySettled: true });
+      return;
+    }
+    expect(storage).not.toHaveBeenCalled();
     if (!contentIdentityMatches) {
       expect(failRun).not.toHaveBeenCalled();
       return;
     }
     const failure = failRun.mock.calls[0]?.[0];
-    expect(failure).toMatchObject({ runId: 'run-private-failure', errorCode: uninstalled ? 'target_unavailable' : 'source_unavailable',
+    expect(failure).toMatchObject({ runId: 'run-private-failure', errorCode: materializeWorkflow ? 'target_unavailable' : 'source_unavailable',
       accountCurrentness: { ...witness, version: 42 } });
     expect(failure).not.toHaveProperty('errorMessage');
     const { protocol: _protocol, runId: _runId, ...body } = failure!;
     expect(AutomationV3WorkerFailRequestSchema.safeParse(body).success).toBe(true);
     const envelope = JSON.parse(String(failure?.errorDetailEnvelope));
-    if (uninstalled) {
+    if (materializeWorkflow) {
       const opened = openAutomationRunFailureDetailStoredEnvelopeV1({ mode, envelope,
         ...(material ? { material: material.material } : {}) });
       expect(opened).toMatchObject({ kind: 'available', detail: expect.stringContaining('agent_not_installed') });

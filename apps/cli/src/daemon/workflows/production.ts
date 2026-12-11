@@ -43,6 +43,7 @@ import { readTriggerTargetV1 } from '@happier-dev/protocol/workflows/triggers/tr
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, prepareWorkflowDestinationPublicationV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowFinalResultStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { renderSessionRoleBlockV1 } from '@happier-dev/protocol/prompts/roles/renderSessionRoleBlockV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
 import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -2049,7 +2050,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
 }>;
 export type WorkflowClaimCoordinationResult = WorkflowCoordinatorResult | WorkflowTriggerAdmissionRefusal
   | Readonly<{ state: 'restricted_started'; run: WorkflowRunSummaryV1 }>
-  | Readonly<{ state: 'failed'; reason: 'waiting_for_keys'; preInitializationFailure: true }>;
+  | Readonly<{ state: 'failed'; reason: 'waiting_for_keys' | 'recipient_key_unavailable'; preInitializationFailure: true }>;
 
 function refuseWorkflowTriggerAdmission(reason: string, blockId?: string): WorkflowTriggerAdmissionRefusal {
   return { state: 'failed', reason, ...(blockId === undefined ? {} : { blockId }), admission: 'refused' };
@@ -2614,11 +2615,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       const census = accountEncryption?.witness.mode === 'e2ee'
         ? WorkflowRunRecipientCensusResponseV1Schema.parse(await storage.execute({ operation: 'run-key.census', runId: claim.runId, sourceArtifactId, ...visibility }, claim.signal ? { signal: claim.signal } : {}))
         : undefined;
-      const prepared = restricted ? {
-        runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
-        recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
-      } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
-        ...(census ? { census } : {}), homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
+      let prepared;
+      try {
+        prepared = restricted ? {
+          runCrypto: { mode: 'e2ee' as const, runDataKey: restricted.runDataKey },
+          recipientKeyEnvelopes: restricted.recipientKeyEnvelopes,
+        } : accountEncryption ? await prepareWorkflowRunDataKeyV1({ accountId: params.accountId, encryption: accountEncryption,
+          ...(census ? { census } : {}), homeId: params.execution.serverIdentityId, randomBytes: getRandomBytes }) : null;
+      } catch (error) {
+        claim.signal?.throwIfAborted();
+        if (!(error instanceof AccountRecipientKeyUnavailableError)) throw error;
+        logger.debug('[WORKFLOW] Run recipient unavailable before snapshot publication', {
+          runId: claim.runId, attempt: claim.attempt, reason: error.reason,
+        });
+        return { state: 'failed', reason: error.code, preInitializationFailure: true };
+      }
       if (!prepared) return refuse('run_key', 'content_unavailable');
       const triggerCause = claim.automationCause;
       const approvedOperation = triggerCause.kind === 'trigger'

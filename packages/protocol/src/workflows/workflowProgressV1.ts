@@ -1032,7 +1032,7 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'continuation_unavailable',
   'review_reviewer_retry_unavailable',
   'workflow_workspace_restore_unavailable', 'workflow_workspace_restore_failed',
-  'ineligible_state', 'custody_pending', 'requester_custody_unavailable',
+  'ineligible_state', 'custody_pending', 'requester_custody_unavailable', 'recipient_key_unavailable',
   'source_unavailable',
   'github_webhook_home_unreachable',
   'history_not_readable', 'encryption_setup_required', 'waiting_for_keys', 'storage_unavailable',
@@ -1048,6 +1048,8 @@ export const WORKFLOW_OPERATION_ERROR_CODES_V1 = [
 ] as const;
 export const WorkflowOperationErrorCodeV1Schema = lazyZodSchema(() => z.enum(WORKFLOW_OPERATION_ERROR_CODES_V1));
 export type WorkflowOperationErrorCodeV1 = z.infer<typeof WorkflowOperationErrorCodeV1Schema>;
+
+export const WORKFLOW_RUN_RECIPIENT_KEY_NEXT_STEP_V1 = 'restore_account_recipient_then_start_new_run';
 
 // The same closed meaning selects localized app copy and the Action's plain-text explanation.
 const workflowProblemCopy = {
@@ -1079,6 +1081,7 @@ const workflowProblemCopy = {
   ineligible: { key: 'workflows.problem.ineligible', text: "This run has moved on, so that is no longer possible." },
   custodyPending: { key: 'workflows.problem.custodyPending', text: "Happier is still waiting for the machine to confirm." },
   requesterCustodyUnavailable: { key: 'workflows.problem.requesterCustodyUnavailable', text: "Re-save the schedule, or start again, on this Machine." },
+  recipientKeyUnavailable: { key: 'workflows.problem.recipientKeyUnavailable', text: "Restore Account encryption on the Machine that runs this Automation, then start a new Run." },
   contentUnavailable: { key: 'workflows.contentUnavailable', text: "The saved Workflow content is unavailable." },
   historyBody: { key: 'workflows.readState.historyBody', text: "The Workflow history cannot be read on this device." },
   encryptionBody: { key: 'workflows.readState.encryptionBody', text: "Set up Account encryption before reading this Workflow." },
@@ -1137,6 +1140,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   ineligible_state: workflowProblemCopy.ineligible,
   custody_pending: workflowProblemCopy.custodyPending,
   requester_custody_unavailable: workflowProblemCopy.requesterCustodyUnavailable,
+  recipient_key_unavailable: workflowProblemCopy.recipientKeyUnavailable,
   content_unavailable: workflowProblemCopy.contentUnavailable,
   history_not_readable: workflowProblemCopy.historyBody,
   encryption_setup_required: workflowProblemCopy.encryptionBody,
