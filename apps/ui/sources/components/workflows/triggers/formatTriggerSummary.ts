@@ -1,6 +1,6 @@
 import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
-    AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
+    AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
     type AutomationSessionLifecyclePolicy,
@@ -140,20 +140,16 @@ export const SESSION_ATTENTION_KIND_LABELS: Readonly<Record<'any' | AutomationSe
     blocked: 'Is blocked',
 };
 
-function readSummaryAttentionKindFilter(
+export const SESSION_ATTENTION_KIND_FILTER_POINTER = '/attentionKind';
+
+export function readSessionAttentionKindFilter(
     filter: AutomationEventFilterV1 | undefined,
-): AutomationSessionLifecycleAttentionKind | null {
+): 'any' | AutomationSessionLifecycleAttentionKind {
     const clause = filter?.all.find(
-        (candidate) => candidate.field === '/attentionKind' && candidate.op === 'eq',
+        (candidate) => candidate.field === SESSION_ATTENTION_KIND_FILTER_POINTER && candidate.op === 'eq',
     );
-    if (!clause || clause.op !== 'eq' || typeof clause.value !== 'string') return null;
-    const properties = (AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 as Readonly<{
-        properties?: Readonly<Record<string, Readonly<{ enum?: readonly string[] }>>>;
-    }>).properties;
-    const enumValues = properties?.attentionKind?.enum ?? [];
-    return enumValues.includes(clause.value)
-        ? (clause.value as AutomationSessionLifecycleAttentionKind)
-        : null;
+    if (clause?.op !== 'eq') return 'any';
+    return AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1.find((kind) => kind === clause.value) ?? 'any';
 }
 
 const MINUTE_MS = 60_000;
@@ -420,9 +416,9 @@ export function formatTriggerSummary(trigger: TriggerSummarySource, context?: Tr
         case 'sessionLifecycle': {
             const { policy } = trigger;
             const attentionKind = trigger.events.includes('userActionRequired')
-                ? readSummaryAttentionKindFilter(trigger.filter)
-                : null;
-            const attentionLabel = attentionKind ? SESSION_ATTENTION_KIND_LABELS[attentionKind] : null;
+                ? readSessionAttentionKindFilter(trigger.filter)
+                : 'any';
+            const attentionLabel = attentionKind === 'any' ? null : SESSION_ATTENTION_KIND_LABELS[attentionKind];
             if (!context?.sessionLifecycle || !policy) {
                 const base = t(`workflows.triggers.kind.${readSessionLifecycleKind(trigger.events)}`);
                 return attentionLabel ? `${base} · ${attentionLabel}` : base;

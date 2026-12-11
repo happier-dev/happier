@@ -4,7 +4,7 @@ import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1, workflowSel
 import { SessionInitialTriggerDefinitionV1Schema, type WorkflowTriggerSetV1, type SessionInitialTriggerDefinitionV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
     AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
-    AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1,
+    AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1,
     AUTOMATION_SESSION_LIFECYCLE_UNPRODUCED_EVENT_SET_V1,
     type AutomationSessionLifecycleAttentionKind,
     type AutomationSessionLifecycleEvent,
@@ -19,11 +19,13 @@ import type { AutomationRunLifecycleTrigger } from '@happier-dev/protocol/automa
 import type { AutomationActionTrigger } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 
-import { readSessionLifecycleKind } from './formatTriggerSummary';
+import { readSessionLifecycleKind, SESSION_ATTENTION_KIND_FILTER_POINTER } from './formatTriggerSummary';
 import { buildSimpleScheduleCron, parseSimpleSchedule, resolveOnceSchedule, type OnceScheduleDraft, type SimpleSchedule } from './triggerSchedule';
 import { toHappierLocalDateTimeDraft } from '@happier-dev/plugin-ui/presentation';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import { projectWorkflowRunInputFields, buildWorkflowRunStartInputs, type WorkflowRunInputFieldState } from '@/sync/domains/workflows/workflowAuthoring';
+
+export { readSessionAttentionKindFilter } from './formatTriggerSummary';
 
 /**
  * What a session or Account trigger's popover edits (FIN 04 §5.4–§5.5; 07 S16, S16b): **When** and
@@ -87,35 +89,8 @@ export function isSessionLifecycleWhen(when: TriggerWhenValue): when is SessionL
 
 export type SessionAttentionFilterOption = 'any' | AutomationSessionLifecycleAttentionKind;
 
-const ATTENTION_KIND_FILTER_POINTER = '/attentionKind';
-
-function isAttentionKindValue(value: unknown): value is AutomationSessionLifecycleAttentionKind {
-    const properties = (AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 as Readonly<{
-        properties?: Readonly<Record<string, Readonly<{ enum?: readonly string[] }>>>;
-    }>).properties;
-    const enumValues = properties?.attentionKind?.enum ?? [];
-    return typeof value === 'string' && enumValues.includes(value);
-}
-
-/** Projects the 4-way attention filter options directly from the protocol payload schema. */
 export function readSessionAttentionFilterOptions(): readonly SessionAttentionFilterOption[] {
-    const properties = (AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 as Readonly<{
-        properties?: Readonly<Record<string, Readonly<{ enum?: readonly string[] }>>>;
-    }>).properties;
-    const enumValues = (properties?.attentionKind?.enum ?? []).filter(isAttentionKindValue);
-    return ['any', ...enumValues];
-}
-
-export function readSessionAttentionKindFilter(
-    filter: AutomationEventFilterV1 | undefined,
-): SessionAttentionFilterOption {
-    const clause = filter?.all.find(
-        (candidate) => candidate.field === ATTENTION_KIND_FILTER_POINTER && candidate.op === 'eq',
-    );
-    if (clause && clause.op === 'eq' && isAttentionKindValue(clause.value)) {
-        return clause.value;
-    }
-    return 'any';
+    return ['any', ...AUTOMATION_SESSION_LIFECYCLE_ATTENTION_KINDS_V1];
 }
 
 export function setSessionAttentionKindFilter(
@@ -123,14 +98,14 @@ export function setSessionAttentionKindFilter(
     option: SessionAttentionFilterOption,
 ): AutomationEventFilterV1 | undefined {
     const remaining = (filter?.all ?? []).filter(
-        (candidate) => candidate.field !== ATTENTION_KIND_FILTER_POINTER,
+        (candidate) => candidate.field !== SESSION_ATTENTION_KIND_FILTER_POINTER,
     );
     if (option === 'any') {
         return remaining.length === 0 ? undefined : { v: 1, all: remaining };
     }
     return {
         v: 1,
-        all: [{ field: ATTENTION_KIND_FILTER_POINTER, op: 'eq', value: option }, ...remaining],
+        all: [{ field: SESSION_ATTENTION_KIND_FILTER_POINTER, op: 'eq', value: option }, ...remaining],
     };
 }
 
