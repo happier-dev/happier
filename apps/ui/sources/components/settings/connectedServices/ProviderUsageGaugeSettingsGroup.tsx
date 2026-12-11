@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { MultiSelectField } from '@/components/ui/forms/dropdown/MultiSelectField';
 import { Switch } from '@/components/ui/forms/Switch';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -28,6 +29,8 @@ export const ProviderUsageGaugeSettingsGroup = React.memo(function ProviderUsage
     const visibility = useSetting('sessionProviderUsageGaugeMode');
     const legacyWindow = useSetting('sessionProviderUsageGaugeWindowMode');
     const windows = useSetting('sessionProviderUsageGaugeWindowModes');
+    const numberWindow = useSetting('sessionProviderUsageGaugeNumberWindowMode');
+    const [numberMenuOpen, setNumberMenuOpen] = React.useState(false);
     const labels = useSetting('sessionUsageGaugeLabels');
     const routingHints = useSetting('usageRoutingHintsEnabled');
     const { setSetting } = useSettingActionFeedback();
@@ -57,6 +60,27 @@ export const ProviderUsageGaugeSettingsGroup = React.memo(function ProviderUsage
                 optionTestIDPrefix="settings-session-providerUsageGauge-window"
                 minimumSelected={1}
                 exclusiveId="most_constrained"
+            />
+        </SettingAnchor>
+        <SettingAnchor setting={settings.gaugeNumber}>
+            <DropdownMenu
+                testID="settings-session-providerUsageGauge-number"
+                open={numberMenuOpen}
+                onOpenChange={setNumberMenuOpen}
+                variant="selectable"
+                rowKind="item"
+                selectedId={numberWindow}
+                items={candidates.map((candidate) => ({ ...candidate, testID: `settings-session-providerUsageGauge-number:${candidate.id}` }))}
+                onSelect={(id) => {
+                    setNumberMenuOpen(false);
+                    if (isQuotaGaugeWindowMode(id)) void setSetting(settings.gaugeNumber, id);
+                }}
+                itemTrigger={{
+                    title: t(settings.gaugeNumber.titleKey),
+                    subtitle: t('settingsSession.providerUsageGauge.numberSubtitle'),
+                    showSelectedSubtitle: false,
+                    itemProps: { testID: 'settings-session-providerUsageGauge-number-trigger' },
+                }}
             />
         </SettingAnchor>
         <SettingRow

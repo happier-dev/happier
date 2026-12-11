@@ -666,6 +666,27 @@ describe('Usage settings UI Action admission', () => {
         await screen.unmount();
     });
 
+    it('stores the approved ring number choice without changing the drawn windows', async () => {
+        raw.sessionProviderUsageGaugeWindowModes = ['session', 'weekly'];
+        raw.sessionProviderUsageGaugeNumberWindowMode = 'most_constrained';
+        storage.getState().applySettings(settingsParse(raw), ++version);
+        const screen = await renderScreen(<ProviderUsageGaugeSettingsGroup />);
+        const trigger = 'settings-session-providerUsageGauge-number-trigger';
+        const weekly = 'settings-session-providerUsageGauge-number:weekly';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(trigger)).toBeTruthy());
+        await screen.pressByTestIdAsync(trigger);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(weekly)).toBeTruthy());
+        await screen.pressByTestIdAsync(weekly);
+        await waitForHomeGovernance(() => expect(confirmationControl(screen, 'approve')).toBeTruthy());
+        expect(raw.sessionProviderUsageGaugeNumberWindowMode).toBe('most_constrained');
+        await confirm(screen, 'approve');
+        await waitForHomeGovernance(() => expect(raw.sessionProviderUsageGaugeNumberWindowMode).toBe('weekly'));
+        expect(storage.getState().settings.sessionProviderUsageGaugeNumberWindowMode).toBe('weekly');
+        expect(raw.sessionProviderUsageGaugeWindowModes).toEqual(['session', 'weekly']);
+        expect(storage.getState().settings.sessionProviderUsageGaugeWindowModes).toEqual(['session', 'weekly']);
+        await screen.unmount();
+    });
+
     it('keeps the routing hint enabled when approval is rejected', async () => {
         const screen = await renderScreen(<ProviderUsageGaugeSettingsGroup />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-session-providerUsageGauge-routingHints')).toBeTruthy());

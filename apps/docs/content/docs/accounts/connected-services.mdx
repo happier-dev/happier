@@ -602,11 +602,12 @@ window with no reported duration is left unlabeled rather than shown as “1 win
 
 ### Composer gauges in development builds
 
-Choose **Gauge windows** under **Settings → Connected services → Usage**
-or **Settings → Session → Limits and usage → Usage**. Both
-locations edit the same preference for all accounts. The default is one
-**Most constrained** gauge; select several windows, such as **Daily** and
-**Weekly**, to display one gauge for each available window.
+Choose **Gauge windows** under **Settings → Session → Limits and usage → Usage**.
+The default shows the **Most constrained** window. Select several windows, such
+as **Daily** and **Weekly**, to draw a ring for each available window.
+**Ring centre number** chooses which window supplies the displayed percentage
+without changing the rings. If that window is unavailable, the percentage
+comes from the drawn window with the least quota remaining.
 
 For pooled sessions, gauges use only the allowances selected in that pool. A
 pool that tracks only Fable allowances shows Fable's selected windows, even if
@@ -616,8 +617,8 @@ gauges. **Short window** includes allowances such as a five-hour window;
 
 Account favorites select summary meters in account views and add extra composer
 gauges for the account currently used by the session, alongside the global windows.
-Favorites respect the pool’s selected limits and need a reliable percentage to produce a ring. **Show usage labels** and the
-provider-gauge visibility toggle are available in both locations too.
+Favorites respect the pool’s selected limits and need a reliable percentage to
+produce a ring. The same Usage group includes **Show labels** and **Show usage gauge**.
 
 ## Connection methods
 

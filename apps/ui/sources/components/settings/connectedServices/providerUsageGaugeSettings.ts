@@ -9,7 +9,7 @@ export const PROVIDER_USAGE_GAUGE_SETTINGS_SECTION = {
         routingHints: {},
         gaugeWindow: {
             storage: gaugeWindowStorage,
-
         },
+        gaugeNumber: {},
     },
 } as const;
