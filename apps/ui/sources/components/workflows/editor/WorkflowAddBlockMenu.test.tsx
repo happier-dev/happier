@@ -157,6 +157,22 @@ describe('workflow Add Action picker', () => {
         await screen.pressByTestIdAsync('selection-list:verb-root:option:add-verb-session');
         expect(onAdd).toHaveBeenCalledWith({ kind: 'step' });
     });
+    it('opens the step palette on its first step, searching steps, Actions and workflows, with its keys named', async () => {
+        // A fine pointer with no touch points is how the web platform reports a hardware keyboard.
+        vi.stubGlobal('window', { ...(globalThis as { window?: object }).window, matchMedia: () => ({ matches: true }) });
+        vi.stubGlobal('navigator', { ...(globalThis as { navigator?: object }).navigator, maxTouchPoints: 0 });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
+        await screen.pressByTestIdAsync('add');
+        expect(screen.findByType(SelectionListSearchHeader).props.placeholder).toBe(t('workflows.page.blocks.paletteSearch'));
+        const { Item } = await import('@/components/ui/lists/Item');
+        const active = screen.findAllByType(Item).filter(node => node.props.focused === true).map(node => node.props.testID);
+        expect(active).toEqual(['selection-list:add-root:option:add-step']);
+        const footer = screen.getTextContent();
+        for (const hint of [t('commandPalette.hints.move'), t('workflows.page.blocks.insertHint'), t('commandPalette.hints.close')]) {
+            expect(footer).toContain(hint);
+        }
+    });
     it('keeps the Add viewport steady when opening a workflow submenu', async () => {
         const screen = await renderScreen(<WorkflowAddBlockMenu scopeLabel="Workflow" testID="add" onAdd={vi.fn()} />);
         await screen.pressByTestIdAsync('add');

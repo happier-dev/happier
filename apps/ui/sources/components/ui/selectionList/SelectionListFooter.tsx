@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, Platform } from 'react-native';
+import { View } from 'react-native';
 import Animated, {
     useAnimatedStyle,
     useSharedValue,
@@ -9,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { isHappierPageRowNarrow, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -32,11 +33,12 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderTopColor: theme.colors.border.default,
         backgroundColor: theme.colors.surface.base,
     },
+    // Each key and its word stand as one pair, pairs well apart (lab workflow-canvas-v2-1205 canvas-palette).
     animator: {
         flexDirection: 'row',
         flexWrap: 'wrap',
         alignItems: 'center',
-        gap: theme.space.s12,
+        gap: theme.space.s16,
     },
     withAction: {
         flexDirection: 'row',
@@ -52,12 +54,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     hint: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: theme.space.s6,
+        gap: theme.space.s4,
     },
+    // The quietest line on the menu: the type scale's micro step in tertiary ink, under the rows' meta lines.
     description: {
-        fontSize: Platform.select({ ios: 11, default: 10 }),
-        lineHeight: Platform.select({ ios: 14, default: 12 }),
-        color: theme.colors.text.secondary,
+        ...Typography.variant('micro'),
+        color: theme.colors.text.tertiary,
     },
 }));
 

@@ -1417,6 +1417,15 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         ? props.autoFocusInputOnWeb === true
         : props.autoFocusInputOnNative === true;
     const hasQuickActions = Boolean(props.quickActionShortcuts?.length);
+    // An action menu that opens with the keyboard in its search shows the row ↵ acts on from the start, as the
+    // command palette does (lab workflow-canvas-v2-1205 canvas-palette). A list with a current choice stays at rest
+    // until the keyboard moves: its check marks the choice, and a second lit row would read as a second selection.
+    const hasCurrentChoice = React.useMemo(() => {
+        if (selectedOptionIds.size > 0) return true;
+        for (const option of optionIndex.optionById.values()) if (option.selected === true) return true;
+        return false;
+    }, [optionIndex, selectedOptionIds]);
+    const cursorShownAtRest = autoFocusInput && showSearchHeader && inputMode === 'search' && !hasCurrentChoice;
     React.useEffect(() => {
         if (!autoFocusInput) return;
         if (showSearchHeader) {
@@ -1659,7 +1668,7 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
         <SelectionListRosterContext.Provider value={props.roster === true}>
         <SelectionListInputAttentionContext.Provider value={requestInputAttention}>
         <SelectionListPointerFocusContext.Provider value={focusOptionFromPointer}>
-        <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id}>
+        <SelectionListExplicitRowFocusContext.Provider value={focus.hasExplicitRowFocus || searchCursorStepId === currentStep.id || cursorShownAtRest}>
         <SelectionListLabelHighlightQueryContext.Provider value={
             props.highlightLabelQueryMatches === true && currentStep.disableInputFilter !== true
                 ? (filterQuery.trim() || undefined)

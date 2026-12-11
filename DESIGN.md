@@ -759,7 +759,10 @@ live in the page-presentation owners in code.
   stands above a section title or after a section's last row, and none touches a filled row: a selected
   row draws neither its own line nor the one above it, a hovered row hides its own. The list that knows
   the order decides where it falls and the row's anatomy whether it draws; rows never draw their own
-  copy. On a phone, browse lists lie flat on the page, never one card per list or per item.
+  copy. Menus (anchored popovers, pickers opened from a chip, the palettes) part their rows by space
+  alone: their one fill is the active row, and a menu opened with the keyboard in its search shows its
+  first row active when nothing in it is chosen (lab workflow-canvas-v2-1205, FINAL-1211). On a phone,
+  browse lists lie flat on the page, never one card per list or per item.
 - **One row, one decision, one control.**
   - A switch for on/off.
   - A segmented control for two to four short choices, all visible. A short ordinal scale (reasoning

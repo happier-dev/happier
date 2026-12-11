@@ -838,7 +838,8 @@ export const PlanOptionRow = React.memo(function PlanOptionRow(
   // the wrapper's direct children exactly as they have always been; in `grid`
   // mode they are the contents of the option's one cell.
   // A single-column row states its place in its section; the row's anatomy (`Item`) decides whether it draws.
-  const orderedRow = props.followed === undefined || isCard || isGridCell ? row : (
+  // A menu's rows part by space alone, its active row the one fill (lab workflow-canvas-v2-1205 canvas-palette).
+  const orderedRow = props.followed === undefined || isCard || isGridCell || optionPresentation === 'menu' ? row : (
     <HappierListRowFollowedContext.Provider value={props.followed}>
       <HappierListRowPrecedesSelectedContext.Provider value={props.nextFocused === true || (selectionTakesFill && props.nextSelected === true)}>
         {row}

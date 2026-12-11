@@ -39,6 +39,10 @@ export type AgentInputSelectionListPopoverProps = Readonly<{
     /** Preserve the list primitive's declared grid semantics for interactive expanded content. */
     optionsHostInlineControls?: boolean;
     optionPresentation?: SelectionListOptionPresentation;
+    /** The menu's name: its accessible name, and the title of its phone sheet. */
+    accessibilityLabel?: string;
+    /** `sheet`: a phone shows the menu as the shared bottom sheet under its title (default: a panel above its chip). */
+    phonePresentation?: 'panel' | 'sheet';
     testID?: string;
 }>;
 
@@ -67,6 +71,8 @@ export function AgentInputSelectionListPopover(props: AgentInputSelectionListPop
             maxHeightCap={props.maxHeightCap ?? DEFAULT_MAX_HEIGHT_CAP}
             maxWidthCap={props.maxWidthCap ?? DEFAULT_MAX_WIDTH_CAP}
             {...(props.anchor === undefined ? {} : { anchor: props.anchor })}
+            {...(props.accessibilityLabel === undefined ? {} : { accessibilityLabel: props.accessibilityLabel })}
+            {...(props.phonePresentation === undefined ? {} : { phonePresentation: props.phonePresentation })}
             // A list that keeps its whole height needs its whole cap: it opens toward the side that holds it.
             {...(props.heightBehavior === 'fixedToMaxHeight' ? { contentRoom: props.maxHeightCap ?? DEFAULT_MAX_HEIGHT_CAP } : {})}
         >

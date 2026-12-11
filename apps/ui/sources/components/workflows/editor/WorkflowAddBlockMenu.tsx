@@ -13,7 +13,7 @@ import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { resolvePluginContributedActionIconName } from '@/components/plugins/actions/pluginContributedActionPresentation';
-import type { SelectionListOption, SelectionListStep } from '@/components/ui/selectionList';
+import type { SelectionListKeyboardHint, SelectionListOption, SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { t } from '@/text';
@@ -239,6 +239,12 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             onAdd(request);
         };
         const optionId = (suffix: string) => (props.testID === undefined ? suffix : `${props.testID}-${suffix}`);
+        // The palette names its keys under its rows, shown only with a hardware keyboard (lab canvas-palette).
+        const paletteKeyHints: SelectionListKeyboardHint[] = [
+            { id: 'move', label: '↑↓', description: t('commandPalette.hints.move') },
+            { id: 'insert', label: '↵', description: t('workflows.page.blocks.insertHint') },
+            { id: 'close', label: 'esc', description: t('commandPalette.hints.close') },
+        ];
         const workflowOption = (option: WorkflowReferenceOption): SelectionListOption => {
             const self = props.currentWorkflowRef !== undefined && props.currentWorkflowRef === option.ref;
             return {
@@ -260,6 +266,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             id: 'add-workflow',
             title: t('workflows.page.blocks.menuRun'),
             inputPlaceholder: t('workflows.page.blocks.workflowSearch'),
+            footerHints: paletteKeyHints,
             sections: [
                 {
                     kind: 'static',
@@ -319,6 +326,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             id: 'add-action',
             title: t('workflows.page.blocks.menuAction'),
             inputPlaceholder: t('workflows.page.blocks.actionSearch'),
+            footerHints: paletteKeyHints,
             emptyStateLabel: actionDiscoveryLabel,
             sections: [
                 ...(catalog.phase === 'error' ? [{
@@ -388,14 +396,15 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
         return {
             id: 'add-root',
             title: t('workflows.editor.add'),
-            inputPlaceholder: t('common.search'),
+            inputPlaceholder: t('workflows.page.blocks.paletteSearch'),
             emptyStateLabel: actionDiscoveryLabel,
             searchAcrossSections: true,
+            footerHints: paletteKeyHints,
             sections: [
                 {
+                    // The palette opens straight on its steps (lab workflow-canvas-v2-1205 canvas-palette): no heading.
                     kind: 'static',
                     id: 'kinds',
-                    title: t('workflows.tabs.steps'),
                     options: [
                         { id: optionId('step'), label: t('workflows.editor.addStep'), subtitle: t('workflows.page.blocks.agentSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'step' }) },
                         { id: optionId('code'), label: 'Code (JavaScript)', subtitle: 'Runs on your Machine or Sandbox · 0 agent turns', icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.code} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'code' }) },
@@ -445,6 +454,11 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             }}
             onRequestClose={onClose}
             maxHeightCap={480}
+            // The step palette is a narrow column beside the canvas card it inserts under (lab canvas-palette 340).
+            maxWidthCap={340}
+            // On a phone the palette is a bottom sheet under its title (lab canvas-palette 390).
+            accessibilityLabel={props.purpose === 'verb' ? t('workflows.sentence.verbs.title') : t('workflows.page.blocks.paletteTitle')}
+            phonePresentation="sheet"
             {...(props.testID === undefined ? {} : { testID: `${props.testID}-menu` })}
         />
     );

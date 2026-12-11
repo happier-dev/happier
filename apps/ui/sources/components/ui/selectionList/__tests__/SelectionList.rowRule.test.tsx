@@ -82,16 +82,19 @@ async function focusFirstChoice(screen: Awaited<ReturnType<typeof renderScreen>>
 }
 
 describe('the one list-row rule in a selection list (owner 2026-11-17 23:52Z, DESIGN.md 2026-11-15)', () => {
-  it.each(['row', 'menu'] as const)(
-    'parts two-line %s rows by a rule under every row another follows',
-    async (presentation) => {
-      const screen = await render(2, presentation);
-      const drawn = ruled(screen);
-      // Never after the last row, and never under a filled (focused) row nor the row above it.
-      expect(drawn).not.toContain('d');
-      expect(drawn.length).toBeGreaterThanOrEqual(2);
-    },
-  );
+  it('parts two-line rows by a rule under every row another follows', async () => {
+    const screen = await render(2, 'row');
+    const drawn = ruled(screen);
+    // Never after the last row, and never under a filled (focused) row nor the row above it.
+    expect(drawn).not.toContain('d');
+    expect(drawn.length).toBeGreaterThanOrEqual(2);
+  });
+
+  // A menu's rows part by space alone, its active row the one fill (lab workflow-canvas-v2-1205 canvas-palette).
+  it('draws no rule between two-line menu rows', async () => {
+    const screen = await render(2, 'menu');
+    expect(ruled(screen)).toEqual([]);
+  });
 
   it.each(['row', 'menu'] as const)(
     'draws no rule between one-line %s rows',

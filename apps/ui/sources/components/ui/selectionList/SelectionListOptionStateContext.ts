@@ -14,8 +14,9 @@ export const SelectionListOptionStateContext =
   React.createContext<SelectionListOptionState | null>(null);
 
 /**
- * Whether the keyboard (or a moving pointer) has moved onto a row. Until it has, no row paints the cursor: the row
- * the list merely starts on would read as a second selection beside the chosen one.
+ * Whether the cursor paints: the keyboard (or a moving pointer) has moved onto a row, or the list is an action menu
+ * that opened with the keyboard in its search (no current choice; ↵ acts on its first row). Otherwise no row paints
+ * the cursor: the row the list merely starts on would read as a second selection beside the chosen one.
  */
 export const SelectionListExplicitRowFocusContext = React.createContext(false);
 
