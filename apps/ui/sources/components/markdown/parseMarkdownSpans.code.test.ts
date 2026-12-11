@@ -52,3 +52,18 @@ it('does not treat a longer closing run as a match', () => {
         { text: '``', url: null, styles: [] },
     ]);
 });
+
+
+it('keeps an explicit link enclosing multi-backtick text intact', () => {
+    expect(parseMarkdownSpans('[``x``](https://example.com)', false)).toEqual([
+        { text: '``x``', url: 'https://example.com', styles: [] },
+    ]);
+});
+
+it('preserves emphasis around multi-backtick code', () => {
+    expect(parseMarkdownSpans('**before ``x`` after**', false)).toEqual([
+        { text: 'before ', url: null, styles: ['bold'] },
+        { text: 'x', url: null, styles: ['bold', 'code'] },
+        { text: ' after', url: null, styles: ['bold'] },
+    ]);
+});

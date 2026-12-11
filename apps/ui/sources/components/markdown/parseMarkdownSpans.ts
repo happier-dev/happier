@@ -3,7 +3,11 @@ import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandlin
 
 // Positional groups keep composed patterns compatible with the native regex transform.
 const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
-const codePattern = /`([^`]+)`/;
+// The delimiter is group 3 after the link's two groups. Consume complete backtick
+// runs and leave unmatched runs to the legacy single-backtick syntax.
+const multiBacktickCode = /(`{2,})(?!`)((?:[^`]+`+(?!`))*?[^`]+)\3(?!`)/;
+const singleBacktickCode = /`*`([^`]+)`/;
+const codeSyntax = `${multiBacktickCode.source}|${singleBacktickCode.source}|${/`+/.source}`;
 const emphasisTokens = [
     [String.raw`\*\*`, /.+?/],
     [String.raw`\*`, /[^\s*](?:[^*]*[^\s*])?/],
@@ -22,7 +26,7 @@ function autoLinkSyntax(asterisk: string): string {
     return String.raw`\b((?:https?:\/\/|www\.)(?:${urlCharacters.source}|${asterisk})+)`;
 }
 
-const inlineSyntax = `${linkPattern.source}|${codePattern.source}`;
+const inlineSyntax = `${linkPattern.source}|${codeSyntax}`;
 const plainAutoLink = autoLinkSyntax(String.raw`\*`);
 // Markdown emphasis can start directly after a URL. An asterisk in raw text
 // (including a URL path) remains literal when Markdown is not being parsed.
@@ -57,7 +61,7 @@ type AppendSpan = (span: MarkdownSpan) => void;
 
 function pushMergedSpan(out: MarkdownSpan[], span: MarkdownSpan): void {
     const previous = out[out.length - 1];
-    if (previous?.url === null && span.url === null) {
+    if (previous?.url === null && span.url === null && !previous.styles.includes('code') && !span.styles.includes('code')) {
         previous.text += span.text;
     } else {
         out.push(span);
@@ -90,79 +94,26 @@ export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     return spans;
 }
 
-
-/**
- * Splits the text around multi-backtick code spans (`` `` `` and longer). A span only closes on a
- * backtick run of exactly the same length as its opener, so single backticks inside them stay literal.
- * Runs of length one are left for the legacy single-backtick pattern untouched, and unmatched runs fall
- * through to it as before. Returns null when no multi-backtick span is present, so the common path
- * allocates nothing.
- */
-function splitMultiBacktickCodeSegments(markdown: string): Array<{ code: boolean; text: string }> | null {
-    if (!markdown.includes('``')) return null;
-    const segments: Array<{ code: boolean; text: string }> = [];
-    let plainStart = 0;
-    let index = 0;
-    let found = false;
-    while (index < markdown.length) {
-        if (markdown[index] !== '`') {
-            index++;
-            continue;
-        }
-        let runEnd = index + 1;
-        while (runEnd < markdown.length && markdown[runEnd] === '`') runEnd++;
-        const runLength = runEnd - index;
-        if (runLength < 2) {
-            index = runEnd;
-            continue;
-        }
-        let closeStart = -1;
-        let closeEnd = -1;
-        let search = runEnd;
-        while (search < markdown.length) {
-            const tick = markdown.indexOf('`', search);
-            if (tick === -1) break;
-            let end = tick + 1;
-            while (end < markdown.length && markdown[end] === '`') end++;
-            if (end - tick === runLength) {
-                closeStart = tick;
-                closeEnd = end;
-                break;
-            }
-            search = end;
-        }
-        if (closeStart === -1) {
-            index = runEnd;
-            continue;
-        }
-        segments.push({ code: false, text: markdown.slice(plainStart, index) });
-        segments.push({ code: true, text: markdown.slice(runEnd, closeStart) });
-        plainStart = closeEnd;
-        index = closeEnd;
-        found = true;
-    }
-    if (!found) return null;
-    segments.push({ code: false, text: markdown.slice(plainStart) });
-    return segments;
-}
-
-function parseInlineSpansPlain(markdown: string, header: boolean, emphasis?: MarkdownSpan['styles']): MarkdownSpan[] {
+function parseInlineSpans(markdown: string, header: boolean, emphasis?: MarkdownSpan['styles']): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
     const styles = emphasis ?? [];
     const append: AppendSpan = emphasis ? (span) => pushMergedSpan(spans, span) : (span) => spans.push(span);
     let lastIndex = 0;
     for (const match of markdown.matchAll(emphasis ? styledPattern : unstyledPattern)) {
-        if (match.index > lastIndex) {
-            append({ styles, text: markdown.slice(lastIndex, match.index), url: null });
+        const [token, label, destination, , multiCode, singleCode, autoLink, bold, italic] = match;
+        if (token[0] === '`' && multiCode === undefined && singleCode === undefined) continue;
+        const plainEnd = match.index + (singleCode !== undefined && !emphasis ? token.length - singleCode.length - 2 : 0);
+        if (plainEnd > lastIndex) {
+            append({ styles, text: markdown.slice(lastIndex, plainEnd), url: null });
         }
-
-        const [, label, destination, code, autoLink, bold, italic] = match;
         if (bold || italic) {
             spans.push(...parseInlineSpans(bold || italic, header, header ? [] : [bold ? 'bold' : 'italic']));
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination) });
-        } else if (code && !emphasis) {
-            append({ styles: ['code'], text: code, url: null });
+        } else if (multiCode !== undefined) {
+            append({ styles: [...styles, 'code'], text: multiCode, url: null });
+        } else if (singleCode !== undefined && !emphasis) {
+            append({ styles: ['code'], text: singleCode, url: null });
         } else if (autoLink) {
             appendAutoLink(autoLink, styles, append);
         } else {
@@ -174,24 +125,6 @@ function parseInlineSpansPlain(markdown: string, header: boolean, emphasis?: Mar
         append({ styles, text: markdown.slice(lastIndex), url: null });
     }
     return spans;
-}
-
-function parseInlineSpans(markdown: string, header: boolean, emphasis?: MarkdownSpan['styles']): MarkdownSpan[] {
-    if (!emphasis) {
-        const segments = splitMultiBacktickCodeSegments(markdown);
-        if (segments) {
-            const spans: MarkdownSpan[] = [];
-            for (const segment of segments) {
-                if (segment.code) {
-                    spans.push({ styles: ['code'], text: segment.text, url: null });
-                } else if (segment.text.length > 0) {
-                    spans.push(...parseInlineSpansPlain(segment.text, header, undefined));
-                }
-            }
-            return spans;
-        }
-    }
-    return parseInlineSpansPlain(markdown, header, emphasis);
 }
 
 export function parseMarkdownSpans(markdown: string, header: boolean): MarkdownSpan[] {

@@ -4,7 +4,6 @@ import { Platform, View } from 'react-native';
 
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { useTemporaryCopyFeedback } from '@/components/ui/copy/useTemporaryCopyFeedback';
-import { t } from '@/text';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
 
 import type { Option, OptionLongPressHandler } from '../MarkdownBlockView';
@@ -212,7 +211,7 @@ function MarkdownInlineCodeCopy({ contentRef }: Readonly<{ contentRef: React.Ref
         const copyInlineCode = (event: MouseEvent) => {
             if (!(event.target instanceof Element)) return;
             const code = event.target.closest('code, [data-markdown-inline-code]');
-            if (!code || !content.contains(code) || code.closest('pre, a, button, [role="button"]')) return;
+            if (!code || !content.contains(code) || code.closest('pre, a, button, [role="link"], [role="button"]')) return;
             const text = code.textContent;
             if (!text) return;
 
