@@ -17,6 +17,7 @@ export const COPILOT_ACP_RUNTIME_DEFINITION = Object.freeze({
   models: COPILOT_ACP_MODEL_CONTROLS,
   managedHookFiles: COPILOT_ACP_MANAGED_HOOK_FILES,
   sessionUpdates: {
+    requireRegisteredMessageLaunch: true,
     readMessageLaunchToolCallId(update) {
       const meta = isRecord(update) && isRecord(update._meta) ? update._meta['github.com/copilot'] : undefined;
       return isRecord(meta) && typeof meta.agentId === 'string' ? meta.agentId : null;

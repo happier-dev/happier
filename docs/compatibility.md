@@ -12273,6 +12273,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, an ACP plugin may set `requireRegisteredMessageLaunch` when
+its child chunk ID needs confirmation against a registered launch. With the
+option omitted, an exact launch tool-call ID can place a chunk on its sidechain
+before the launch update arrives in the active Turn. The option is process-local
+and requires a matching host. Transcript and wire formats keep their shapes.
+
 In unreleased 0.3, a native accounting observation can carry `sessionSourceFields`
 when its plugin knows the exact Session source within the admitted capture
 source. The daemon combines those fields with the original capture source,

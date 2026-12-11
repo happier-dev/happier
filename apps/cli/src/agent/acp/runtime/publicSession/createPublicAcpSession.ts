@@ -1269,10 +1269,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   ): void => {
     const launch = subagentLaunches.get(message.launchToolCallId);
     const turnId = nativeChildActivity ? launch?.turnId : fallbackTurnId;
-    if (!launch || !turnId || launch.turnId !== turnId) return;
-    if (message.channel === 'assistant') launch.streamedAssistantText = true;
+    if (!turnId || (launch && launch.turnId !== turnId)) return;
+    if (!launch && options.definition?.sessionUpdates?.requireRegisteredMessageLaunch) return;
+    if (launch && message.channel === 'assistant') launch.streamedAssistantText = true;
     publish({ kind: 'message-delta', turnId, channel: message.channel, text: message.text,
-      sidechainId: launch.sidechainId }, message);
+      sidechainId: launch?.sidechainId ?? resolveLaunchSidechainId(turnId, message.launchToolCallId) }, message);
   };
   const emitBackendToolCall = (
     message: Extract<ProjectedBackendMessage, { type: 'tool-call' }>, turnId: string, turn: ActiveTurn | null,

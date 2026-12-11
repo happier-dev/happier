@@ -175,7 +175,7 @@ it.each([
   });
 });
 
-it('projects Qwen child text and tools live under the native launch while keeping the parent turn open', async () => {
+it('projects Qwen child text before and after the native launch arrives while keeping the parent turn open', async () => {
   await withTempDir('happier-acp-qwen-child-', async dir => {
     // Qwen Code v0.29.7 ToolCallEmitter and SubAgentTracker attach parentToolCallId
     // to child tool starts/results in _meta. The subprocess stands in for Qwen.
@@ -191,10 +191,10 @@ it('projects Qwen child text and tools live under the native launch while keepin
         else if (message.method === 'session/new') send({ id: message.id, result: { sessionId: 'native' } });
         else if (message.method === 'session/prompt') {
           promptId = message.id;
-          update({ sessionUpdate: 'tool_call', toolCallId: 'launch', title: 'Agent', kind: 'other', status: 'in_progress',
-            rawInput: { subagent_type: 'Explore' }, _meta: { toolName: 'agent', provenance: 'builtin' } });
           update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Child thinking' },
             _meta: { parentToolCallId: 'launch', subagentType: 'Explore' } });
+          update({ sessionUpdate: 'tool_call', toolCallId: 'launch', title: 'Agent', kind: 'other', status: 'in_progress',
+            rawInput: { subagent_type: 'Explore' }, _meta: { toolName: 'agent', provenance: 'builtin' } });
           update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Child inspecting' },
             _meta: { parentToolCallId: 'launch', subagentType: 'Explore' } });
           update({ sessionUpdate: 'tool_call', toolCallId: 'child', title: 'ReadFile', kind: 'read', status: 'in_progress',
