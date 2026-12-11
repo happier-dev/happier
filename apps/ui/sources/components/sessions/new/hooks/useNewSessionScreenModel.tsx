@@ -191,7 +191,7 @@ import { useNewSessionProfileEditPersistence } from '@/components/sessions/new/h
 import { buildNewSessionScreenVariantModel } from '@/components/sessions/new/hooks/screenModel/buildNewSessionScreenVariantModel';
 import { useNewSessionTranscriptStorageState } from '@/components/sessions/new/hooks/screenModel/useNewSessionTranscriptStorageState';
 import { useNewSessionAgentAuthoringOptionsState } from '@/components/sessions/new/hooks/screenModel/useNewSessionAgentAuthoringOptionsState';
-import { canRetainNewSessionModelSelection, useNewSessionTeamCredentialModelState, useRetireNewSessionTeamCredentialModel } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
+import { buildNewSessionTeamModelBlockLine, canRetainNewSessionModelSelection, useNewSessionTeamCredentialModelState, useRetireNewSessionTeamCredentialModel } from '@/components/sessions/new/hooks/screenModel/useNewSessionTeamCredentialModelState';
 import { useNewSessionPermissionModeState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPermissionModeState';
 import { useNewSessionPromptAutomationState } from '@/components/sessions/new/hooks/screenModel/useNewSessionPromptAutomationState';
 import { useNewSessionSecretSelectionState } from '@/components/sessions/new/hooks/screenModel/useNewSessionSecretSelectionState';
@@ -5008,10 +5008,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
         setComposerPickerRequest({ kind, key: randomUUID() });
     }, []);
-    const teamModelBlockLine = teamCredentialModelRequirement.providerErrorCode === 'provider_incompatible_with_agent'
-        ? { text: t('session.providerBinding.modelIncompatibleWithAgent', { agent: agentLabel }),
-            action: { label: t('session.providerBinding.chooseModelAction'), onPress: () => requestComposerPicker('model') } }
-        : null;
+    const teamModelBlockLine = buildNewSessionTeamModelBlockLine(teamCredentialModelRequirement, agentLabel, () => requestComposerPicker('model'));
     const credentialDefaultsBlockLine = !poolMaySupplyLaunchRoute && connectedAccountDefaultsStatus === 'unavailable'
         ? discoveredConnectedAccountDefaultsBlockLine : null;
     const launchStatus = React.useMemo(

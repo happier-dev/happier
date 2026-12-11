@@ -7,6 +7,7 @@ import { teamsUnavailableHomeReason } from '@/components/settings/teams/teamsDir
 import type { HomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { t } from '@/text';
+import type { AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import type { NewSessionCreateRequirement } from './newSessionCreateAdmission';
 import * as React from 'react';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
@@ -28,6 +29,18 @@ export type NewSessionTeamModelRequirement = NewSessionCreateRequirement & Reado
 }>;
 
 /** Project only the still-entitled selection. The scoped draft retains the intent for recovery. */
+/** The blocked-Start line for a restored Team model its Agent cannot use; the typed refusal is the Team model owner's. */
+export function buildNewSessionTeamModelBlockLine(
+    requirement: Pick<NewSessionTeamModelRequirement, 'providerErrorCode'>,
+    agentLabel: string,
+    chooseModel: () => void,
+): AgentSessionStartBlockLine | null {
+    return requirement.providerErrorCode === 'provider_incompatible_with_agent'
+        ? { text: t('session.providerBinding.modelIncompatibleWithAgent', { agent: agentLabel }),
+            action: { label: t('session.providerBinding.chooseModelAction'), onPress: chooseModel } }
+        : null;
+}
+
 export function resolveNewSessionTeamModelRequirement(input: Readonly<{
     selection: TeamCredentialProviderModelSelectionV1 | null;
     catalog?: NewSessionTeamModelCatalog;

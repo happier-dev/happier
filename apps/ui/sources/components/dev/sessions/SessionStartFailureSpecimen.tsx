@@ -9,16 +9,19 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { resolveSessionSpawnNewActionFailureMessage, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { projectManualSessionSpawnOperationResult } from '@/sync/ops/actions/sessionSpawnNewAction';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 
 /**
  * Dev-only: the start-failure notice an inactive Session shows above its composer, mounted through the
  * real notice owner and banner for each closed-cause shape a QA Machine cannot produce on demand:
  * a retryable startup refusal, a non-retryable one, a disabled Agent plugin and a model that must be
- * chosen. `?cause=retry|blocked|plugin|model|all` (default all). `?cause=teamRefusal` instead opens the real alert
+ * chosen. `?cause=retry|blocked|plugin|model|all` (default all). `?cause=teamCode` opens the alert for a failed Start operation that carries only the Team credential code (the real projector and presenter). `?cause=teamRefusal` instead opens the real alert
  * New Session shows when the Home refuses its Team model binding (an older shared-model revision). No RPC is issued.
  */
-export type SessionStartFailureSpecimenCause = 'retry' | 'blocked' | 'plugin' | 'model' | 'teamRefusal';
+export type SessionStartFailureSpecimenCause = 'retry' | 'blocked' | 'plugin' | 'model' | 'teamRefusal' | 'teamCode';
 
 const ISSUES = {
     retry: { code: 'agent_startup_model_reconciliation_failed', source: 'agent_session_error',
@@ -29,7 +32,7 @@ const ISSUES = {
         failureCause: { phase: 'client_start', failureReason: 'model_selection_required', retryable: false } },
 } as const;
 
-function noticeFor(cause: Exclude<SessionStartFailureSpecimenCause, 'teamRefusal'>) {
+function noticeFor(cause: Exclude<SessionStartFailureSpecimenCause, 'teamRefusal' | 'teamCode'>) {
     const issue = SessionRuntimeIssueV1Schema.parse({ v: 1, scope: 'primary_session', status: 'failed',
         occurredAt: Date.UTC(2026, 10, 17, 9, 40), ...ISSUES[cause] });
     return resolveSessionStartFailureNotice({ issue, sessionActive: false });
@@ -46,11 +49,31 @@ function TeamRefusalScene() {
     return <View testID="session-start-failure-specimen-teamRefusal" style={styles.scene} />;
 }
 
-function Scene(props: Readonly<{ cause: SessionStartFailureSpecimenCause }>) {
-    return props.cause === 'teamRefusal' ? <TeamRefusalScene /> : <NoticeScene cause={props.cause} />;
+/**
+ * The alert New Session raises when the daemon's failed Start operation carries only the Team credential code: the real
+ * terminal-operation projector and failure presenter, then the same Technical details alert. No RPC is issued.
+ */
+function TeamCodeScene() {
+    React.useEffect(() => {
+        const failure = { errorCode: 'session_team_credential_binding_rejected', error: 'session_team_credential_binding_rejected' };
+        const operation: ActionOperationSnapshotV1 = { version: 1, operationId: 'failed-start', revision: 3, actionId: 'session.spawn_new',
+            state: 'failed', scope: { accountId: 'account-1', machineId: 'machine-1' }, requestId: 'req-7f3a', title: 'Create session',
+            createdAt: 1, startedAt: 2, settledAt: 3, cancellation: 'supported', error: failure };
+        const settled = projectManualSessionSpawnOperationResult(operation, { serverId: 'server-1', machineId: 'machine-1' });
+        if (settled.ok) return;
+        alertActionFailure({ reason: resolveSessionSpawnNewActionFailureMessage(settled, 'details'), code: settled.errorCode,
+            requestId: settled.requestId, failureCause: settled.failureCause, context: readSafeFailureDetails(settled.details) });
+    }, []);
+    return <View testID="session-start-failure-specimen-teamCode" style={styles.scene} />;
 }
 
-function NoticeScene(props: Readonly<{ cause: Exclude<SessionStartFailureSpecimenCause, 'teamRefusal'> }>) {
+function Scene(props: Readonly<{ cause: SessionStartFailureSpecimenCause }>) {
+    if (props.cause === 'teamRefusal') return <TeamRefusalScene />;
+    if (props.cause === 'teamCode') return <TeamCodeScene />;
+    return <NoticeScene cause={props.cause} />;
+}
+
+function NoticeScene(props: Readonly<{ cause: Exclude<SessionStartFailureSpecimenCause, 'teamRefusal' | 'teamCode'> }>) {
     const notice = React.useMemo(() => noticeFor(props.cause), [props.cause]);
     if (!notice) return <Text>{`No notice for ${props.cause}`}</Text>;
     return (
