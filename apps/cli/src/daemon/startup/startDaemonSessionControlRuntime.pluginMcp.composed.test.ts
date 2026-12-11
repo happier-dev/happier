@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { ChildProcess } from 'node:child_process';
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
@@ -9,11 +8,8 @@ import { updateSettings } from '@/persistence';
 import { readRequesterSessionCredentialsForChild, requesterSessionCredentialPath, REQUESTER_SESSION_ID_ENV } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
-import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
-import * as processIdentity from '@/daemon/processIdentity';
-import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createRunnerAgentSessionRuntimeSource } from '@/agent/runtime/session/process/runnerAgentSessionRuntimeSource';
-import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { resolveCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry/registry';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
@@ -32,8 +28,6 @@ import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpa
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunch';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
-import { buildCodexAppServerConfigOverrides, assignInjectedServerKeys } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/config/overrides';
-import { resolveClaudeLaunchSettingsOverlayArgs } from '../../../../../packages/plugins/claude/src/agent/runtime/launchSettings';
 
 const boundary = vi.hoisted(() => ({ control: null as Parameters<typeof startDaemonControlServer>[0] | null }));
 // Only the private HTTP listener is substituted. Installation, source custody,
@@ -54,6 +48,7 @@ it.each([
   const homeId = 'srv_mcp_fixture';
   const profileId = 'session-home';
   const wireName = nativeCollision ? 'tools_2' : 'tools';
+  const nativeFetch = globalThis.fetch;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, member, {
     manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: {
       agents: [{ id: 'agent', title: 'Fixture Agent', runtime: { kind: 'custom' }, primary: 'sessions',
@@ -94,44 +89,47 @@ it.each([
   if (!childCredentials) throw new Error('Missing genuine child requester credential custody');
   expect(childCredentials.requesterSessionCredentialScope?.requesterSession?.homeServerIdentityId).toBe(homeId);
   expect(childCredentials.requesterSessionCredentialScope?.requesterSession?.attribution.serverId).toBe(profileId);
-  const runnerCommand = `${process.execPath} ${join(h.f.directory, '.runner-snapshots', 'fixture-runner', 'index.mjs')}`;
   // Tokens remain distinct; Account ownership comes from the actual Machine
   // row and immutable Session birth, never token equality or a changed birth.
   expect(h.tracked.requesterWorkAttributionV1?.accountId).toBe('requester');
   expect(h.requester.bootstrap.attribution.accountId).toBe('requester');
   expect(h.requester.bootstrap.credentials.token).not.toBe('custodian-token');
-  h.runner.snapshotIdentity = 'snapshot:fixture-runner';
-  h.runner.processCommandHash = hashProcessCommand(runnerCommand);
-  h.tracked.processCommandHash = h.runner.processCommandHash;
-  vi.spyOn(processIdentity, 'readProcessIdentityByPid').mockResolvedValue({ pid: process.pid,
-    processStartTimeMs: h.runner.processStartTimeMs, command: runnerCommand });
-  const authorityFilePath = await createAgentRuntimeDaemonServiceAuthorityPath({ happyHomeDir: h.f.directory,
-    publicReleaseRing: configuration.publicReleaseRing });
-  await publishAgentRuntimeDaemonServiceAuthority({ happyHomeDir: h.f.directory, publicReleaseRing: configuration.publicReleaseRing,
-    path: authorityFilePath, sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, httpPort: 43129 });
   const homeFetch = globalThis.fetch;
+  const daemonServices = boundary.control?.agentRuntimeDaemonServices;
+  if (!daemonServices) throw new Error('Missing daemon Session services');
   const endpoints: string[] = [];
-  let nativeDiscoveries = 0;
-  vi.stubGlobal('fetch', async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
-    if (new URL(String(url)).pathname !== AGENT_RUNTIME_DAEMON_SERVICES_PATH) return await homeFetch(url, init);
-    const request = AgentRuntimeDaemonServiceRequestV1Schema.parse(JSON.parse(String(init?.body)));
-    if (request.operation.kind === 'mcp.plugin.discover') nativeDiscoveries += 1;
-    const delivery = new AbortController();
-    const response = await boundary.control!.agentRuntimeDaemonServices!.dispatch(request, {
-      sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, trackedSession: h.tracked,
-      invocationContext: h.tracked.runnerAgentInvocationContext!, isCurrent: async () => true,
-      signal: init?.signal ? AbortSignal.any([init.signal, delivery.signal]) : delivery.signal,
-    });
-    if (response.ok && response.result.kind === 'mcp.plugin.materialized') {
-      for (const server of response.result.servers) {
-        if (server.id === serverId && (server.transport.kind === 'http' || server.transport.kind === 'sse')) endpoints.push(server.transport.url);
-      }
-    }
-    // A delivered response closes its HTTP request lifetime. Real discovery
-    // below must still work against the Session-owned hosted endpoint.
-    delivery.abort();
-    return Response.json(response);
+  vi.stubGlobal('fetch', (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    return endpoints.some(endpoint => new URL(endpoint).origin === url.origin) ? nativeFetch(input, init) : homeFetch(input, init);
   });
+  let nativeDiscoveries = 0;
+  const authority = await createSessionDaemonAuthorityFixture({ sessionId: h.sessionId,
+    retainedAgent: h.retainedAgent,
+    execute: async () => { throw new Error('No Action effect during MCP preparation'); },
+    dispatchService: async request => {
+      if (request.operation.kind === 'mcp.plugin.discover') nativeDiscoveries += 1;
+      const delivery = new AbortController();
+      const response = await daemonServices.dispatch(request, {
+        sessionId: h.sessionId, runner: h.runner, retainedAgent: h.retainedAgent, trackedSession: h.tracked,
+        invocationContext: h.tracked.runnerAgentInvocationContext!, isCurrent: async () => true,
+        signal: delivery.signal,
+      });
+      if (response.ok && response.result.kind === 'mcp.plugin.materialized') {
+        for (const server of response.result.servers) {
+          if (server.id === serverId && (server.transport.kind === 'http' || server.transport.kind === 'sse')) endpoints.push(server.transport.url);
+        }
+      }
+      // A delivered response closes its HTTP request lifetime. Real discovery
+      // below must still work against the Session-owned hosted endpoint.
+      delivery.abort();
+      return response;
+    },
+  });
+  onTestFinished(() => authority.close());
+  Object.assign(h.runner, authority.runner);
+  h.tracked.processStartTimeMs = authority.runner.processStartTimeMs;
+  h.tracked.processCommandHash = authority.runner.processCommandHash;
+  const authorityFilePath = authority.trackedSession.agentRuntimeDaemonServiceAuthorityFilePath!;
   const source = await createRunnerAgentSessionRuntimeSource({ happyHomeDir: h.f.directory,
     publicReleaseRing: configuration.publicReleaseRing, authorityFilePath, expectedSessionId: h.sessionId });
   if (!source) throw new Error('Missing real runner admission');
@@ -168,7 +166,7 @@ it.each([
     rpcHandlerManager: new RpcHandlerManager({ scopePrefix: h.sessionId, encryptionMode: 'plain' }), updateMetadata() {},
     enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: true }),
   }, { getPluginMcpPort: () => bridge?.pluginMcp ?? null });
-  const input = { session, credentials: childCredentials, accountSettings: settings, isolationEnabled: false,
+  const input = { session, credentials: childCredentials, accountSettings: settings, isolationEnabled: member,
     accountSettingsSnapshot: { source: 'network' as const, settings, settingsVersion: 1, loadedAtMs: 1,
       settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(h.f.bootstrap.credentials.token),
       mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, catalog, revision: 1, diagnostics: [] } },
@@ -189,28 +187,22 @@ it.each([
   const first = await resolveRunnerMcpServers(input);
   onTestFinished(() => first.happierMcpServer.stop());
   expect(Object.keys(first.mcpServers)).toEqual([wireName]);
-  expect(first.mcpServerIdentities?.[wireName]).toMatchObject({ serverId, plugin: { pluginId, localId: 'tools' } });
-  expect(first.mcpToolPolicy?.[wireName]).toEqual({ unlisted: 'ask', tools: {} });
-  const key = assignInjectedServerKeys([wireName]).get(wireName);
-  expect(buildCodexAppServerConfigOverrides(first.mcpServers, { mcpToolPolicy: first.mcpToolPolicy }))
-    .toContain(`mcp_servers.${key}.default_tools_approval_mode="prompt"`);
-  const claudeArgs = resolveClaudeLaunchSettingsOverlayArgs({ args: [], interactionKind: 'noninteractive_sdk',
-    permissionMode: 'default', launchSettings: {}, mcpToolPolicy: first.mcpToolPolicy });
-  expect(claudeArgs.join(' ')).toContain(`mcp__${wireName}`);
+  expect(first.mcpServerIdentities?.[wireName]).toMatchObject({ serverId, managedDispatch: true, plugin: { pluginId, localId: 'tools' } });
+  // The Session-owned relay decides tool approvals for managed plugin servers.
+  expect(first.mcpToolPolicy?.[wireName]).toBeUndefined();
   expect((await probeMcpStdioServerTools({ config: first.mcpServers[wireName]! })).tools.map(tool => tool.name)).toEqual(['echo']);
 
   // Reapply owns a new attachment. Retiring the previous applied profile must
   // close its endpoint without closing the successor.
-  const second = await resolveRunnerMcpServers({ ...input, session: applyRunnerMcpSessionContext(session, { getPermissionMode: () => 'yolo' }) });
+  const second = await resolveRunnerMcpServers(input);
   onTestFinished(() => second.happierMcpServer.stop());
-  expect(second.mcpToolPolicy?.[wireName]).toEqual({ unlisted: 'allow', tools: {} });
   expect(endpoints).toHaveLength(2);
   expect(endpoints[0]).not.toBe(endpoints[1]);
-  first.happierMcpServer.stop();
-  await vi.waitFor(async () => { await expect(homeFetch(endpoints[0]!)).rejects.toThrow(); });
+  await first.happierMcpServer.stop();
+  await expect(nativeFetch(endpoints[0]!)).rejects.toThrow();
   expect((await probeMcpStdioServerTools({ config: second.mcpServers[wireName]! })).tools.map(tool => tool.name)).toEqual(['echo']);
   // The launched bridge holds the endpoint bearer; any other local caller of the loopback port is refused.
-  expect((await homeFetch(endpoints[1]!, { method: 'POST', headers: { 'content-type': 'application/json' },
+  expect((await nativeFetch(endpoints[1]!, { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) })).status).toBe(401);
   // Same Account separation cannot admit an untracked Session. Keep the
   // genuine bridge/dispatcher in place; remove only Machine runner custody.
@@ -234,7 +226,7 @@ it.each([
   } finally { log.mockRestore(); fatal.mockRestore(); }
   await h.daemon.onChildExited(h.tracked.pid, { reason: 'explicit-stop', code: 0, signal: null });
   runnerExited = true;
-  await expect(homeFetch(endpoints[1]!)).rejects.toThrow();
+  await expect(nativeFetch(endpoints[1]!)).rejects.toThrow();
   await expect(probeMcpStdioServerTools({ config: second.mcpServers[wireName]! })).rejects.toThrow();
   // The daemon already retired these attachments. Repeated local retirement
   // must drain the stand-in's handles without restoring either endpoint.
