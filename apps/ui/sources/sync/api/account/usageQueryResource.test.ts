@@ -9862,6 +9862,7 @@ describe('usage query captured Resource adapter', () => {
     const nowMs = 1_710_000_000_000;
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);
     const member = 'cohort-member';
+    let memberRevision = 1;
     let held: ReturnType<typeof createDeferred<void>> | null = createDeferred<void>();
     const entered = createDeferred<void>();
     const captured = await context(async request => {
@@ -9872,16 +9873,17 @@ describe('usage query captured Resource adapter', () => {
       await held?.promise;
       const ids = input.requests[0]!.sessionIds ?? input.requests[0]!.candidateSessionIds ?? [member];
       return Response.json({ requests: input.requests.map(demand => ({ query: demand.query, sessionIds: ids })), results: ids.map(id => ({ sessionId: id,
-        detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1 }) } },
+        detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id, seq: id === member ? memberRevision : 1 }) } },
         turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: nowMs - 100, turns: [
-          { turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: nowMs - 900, terminalAt: nowMs - 600, updatedAt: nowMs - 100 },
+          { turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: nowMs - 900,
+            terminalAt: nowMs - (id === member && memberRevision === 2 ? 500 : 600), updatedAt: nowMs - 100 },
         ] } },
       })) } satisfies UsageSessionEvidenceResponse);
     });
     const summary = normalizeUsageQuery({ period: { relative: '7days' }, includeComparison: false,
       includeWorkEvidence: false, includeTranscriptEvidence: false, workProjection: 'detail' });
     const periodSummary = normalizeUsageQuery({ ...summary, includeComparison: true, includeWorkEvidence: true, workProjection: 'summary' });
-    const evidenceDemands = () => home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
+    const evidenceDemands = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
       .map(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests);
     const discoveries = () => evidenceDemands().filter(demands => demands.every(demand =>
       demand.sessionIds === undefined && demand.candidateSessionIds === undefined));
@@ -9909,14 +9911,18 @@ describe('usage query captured Resource adapter', () => {
       await expect.poll(() => [first.getSnapshot().pending, second.getSnapshot().pending]).toEqual(['idle', 'idle']);
       expect(activity()?.intervals?.agentTimeMs).toBe(300);
       expect(discoveries(), 'a second consumer does not start a second cohort read').toHaveLength(1);
-      const memberReads = () => evidenceDemands().flatMap(demands => demands.flatMap(demand => demand.sessionIds ?? []));
-      const beforeWake = memberReads().length;
+      releaseSecond();
+      releaseSecond = undefined;
+      const beforeWake = evidenceDemands().length;
+      memberRevision = 2;
       wake([member]);
-      await expect.poll(() => memberReads().slice(beforeWake), 'the settled member alone is re-admitted').toEqual([member]);
+      await expect.poll(() => activity()?.intervals?.agentTimeMs, { message: 'the member publishes its new revision' }).toBe(400);
       await expect.poll(() => first.getSnapshot().pending).toBe('idle');
+      const renewedIds = evidenceDemands().slice(beforeWake).flatMap(demands => demands.flatMap(demand => demand.sessionIds ?? []));
+      expect([...new Set(renewedIds)], 'no other member is re-admitted').toEqual([member]);
       expect(discoveries(), 'a settled cohort survives its member wake').toHaveLength(1);
       wake(['arriving']);
-      await expect.poll(() => activity()?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
+      await expect.poll(() => activity()?.intervals?.agentTimeMs, { message: 'the joining row adds to the admitted cohort' }).toBe(700);
       expect(discoveries(), 'a changed Session outside the cohort does not re-read the window').toHaveLength(1);
       expect(windowQuestions(), 'only that Session is asked about').toEqual(['arriving']);
       expect(activity()?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
