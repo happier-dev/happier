@@ -66,13 +66,18 @@ export async function createDayPartitionedJsonl<T>(input: Readonly<{
       }
     }),
     read: (sinceMs) => serialize(async () => {
-      const records: T[] = [];
-      for (const name of await partitionNames()) {
+      const matchingNames = (await partitionNames()).filter((name) => {
         const partitionDay = name.slice(input.prefix.length + 1, -'.jsonl'.length);
-        if (Number.isFinite(sinceMs) && Date.parse(`${partitionDay}T00:00:00Z`) + 86_400_000 <= sinceMs) continue;
-        const contents = await readProtectedLocalStateFile(join(input.directory, name));
+        return !(Number.isFinite(sinceMs) && Date.parse(`${partitionDay}T00:00:00Z`) + 86_400_000 <= sinceMs);
+      });
+      const outcomes = await Promise.allSettled(
+        matchingNames.map((name) => readProtectedLocalStateFile(join(input.directory, name))),
+      );
+      const records: T[] = [];
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') throw outcome.reason;
         // Newline is the commit marker: a final unterminated row may be torn.
-        const lines = contents.split('\n');
+        const lines = outcome.value.split('\n');
         lines.pop();
         for (const line of lines) {
           let value: unknown;
@@ -85,9 +90,15 @@ export async function createDayPartitionedJsonl<T>(input: Readonly<{
     }),
     pruneOlderThan: (days) => serialize(async () => {
       const oldestDay = day(nowMs() - days * 86_400_000);
-      for (const name of await partitionNames()) {
+      const expiredNames = (await partitionNames()).filter((name) => {
         const partitionDay = name.slice(input.prefix.length + 1, -'.jsonl'.length);
-        if (partitionDay < oldestDay) await removeProtectedLocalStateFile(join(input.directory, name));
+        return partitionDay < oldestDay;
+      });
+      const outcomes = await Promise.allSettled(
+        expiredNames.map((name) => removeProtectedLocalStateFile(join(input.directory, name))),
+      );
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') throw outcome.reason;
       }
     }),
   };

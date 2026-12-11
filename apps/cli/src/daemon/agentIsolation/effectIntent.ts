@@ -34,13 +34,15 @@ export async function resolveAgentIsolationEffectIntentResult(enabled: boolean, 
   if (!Number.isSafeInteger(sessionsToReplace) || sessionsToReplace < 0) return unavailable('session_inventory',
     'Restore the daemon Session inventory before reviewing isolation.');
   const bindingScope = !enabled ? effects.readMemberBindingScope?.() : null;
-  const memberInventory = bindingScope ? await readAgentIsolationMemberBindings(bindingScope) : null;
+  const [memberInventory, daemon] = await Promise.all([
+    bindingScope ? readAgentIsolationMemberBindings(bindingScope) : Promise.resolve(null),
+    effects.elevation.observe().catch(() => null),
+  ]);
   const memberBindings = memberInventory?.bindings ?? [];
   const retirementWarnings: NonNullable<AgentIsolationEffectPlanV1['retirement']> = !enabled && memberInventory?.coverage !== 'complete'
     ? [{ stepId: 'member-runas-inventory', kind: 'file', target: 'Managed member RunAs rules',
       observation: 'unknown', action: 'retain', reasonCode: 'native_check_unavailable',
       remedy: 'Restore the private member binding inventory and retry, or have an administrator inspect retained managed member RunAs rules.' }] : [];
-  const daemon = await effects.elevation.observe().catch(() => null);
   const memberBinaryPath = effects.memberCliRuntime?.executable;
   const sharedBinaryPath = effects.sharedCliRuntime?.executable;
   if (!daemon || daemon.daemonIdentity !== 'nonRoot' || daemon.daemonUid === null || daemon.daemonUid <= 0 || !daemon.daemonUsername || !daemon.daemonPrimaryGroup) {
@@ -114,14 +116,25 @@ async function readWorkspaceAccess(effects: AgentIsolationEffectDependencies,
     } catch (error) { throw workspaceAccessError(root, error); }
   }));
   roots.sort((left, right) => left.rootId.localeCompare(right.rootId) || left.path.localeCompare(right.path));
+  const uniqueAncestors = new Map<string, (typeof roots)[number]>();
+  for (const root of roots) {
+    for (let path = dirname(root.path); path !== dirname(path); path = dirname(path)) {
+      if (!uniqueAncestors.has(path)) uniqueAncestors.set(path, root);
+    }
+  }
+  const ancestorEntries = [...uniqueAncestors.entries()];
+  const ancestorStats = await Promise.allSettled(ancestorEntries.map(([path]) => lstat(path)));
   const ancestors = new Set<string>();
-  for (const root of roots) for (let path = dirname(root.path); path !== dirname(path); path = dirname(path)) {
-    try {
-      const stat = await lstat(path);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) throw new WorkspaceAccessError({
-        workspaceId: root.rootId, path: root.path, code: 'workspace_ancestor_invalid' });
-      if (!(stat.mode & 0o001)) ancestors.add(path);
-    } catch (error) { throw workspaceAccessError(root, error); }
+  for (let index = 0; index < ancestorEntries.length; index += 1) {
+    const [path, root] = ancestorEntries[index]!;
+    const outcome = ancestorStats[index]!;
+    if (outcome.status === 'rejected') throw workspaceAccessError(root, outcome.reason);
+    const stat = outcome.value;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw workspaceAccessError(root, new WorkspaceAccessError({
+        workspaceId: root.rootId, path: root.path, code: 'workspace_ancestor_invalid' }));
+    }
+    if (!(stat.mode & 0o001)) ancestors.add(path);
   }
   const ancestorAcls = [...ancestors].sort().map(path => ({ path, add: 'x' as const }));
   return { roots, ancestorAcls };

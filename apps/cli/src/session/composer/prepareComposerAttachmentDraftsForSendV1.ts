@@ -57,6 +57,11 @@ export async function prepareComposerAttachmentDraftsForSendV1(params: Readonly<
     group.inputs.push(input);
   }
   const preparedByInstanceId = new Map<string, ComposerAttachmentDraftV1>();
+  type PendingPrepareGroup = Readonly<{
+    group: { attachment: PluginContributionIdentityV1; inputs: ComposerAttachmentDraftV1[] };
+    request: ReturnType<typeof ComposerAttachmentPrepareRequestV1Schema.parse>;
+  }>;
+  const pendingGroups: PendingPrepareGroup[] = [];
   for (const group of groups.values()) {
     if (!params.attachments.isDeclared(group.attachment)) {
       throw new PluginError({
@@ -86,49 +91,94 @@ export async function prepareComposerAttachmentDraftsForSendV1(params: Readonly<
       }
       continue;
     }
-    if (!await params.attachments.supports({ attachment: group.attachment, phase: 'prepareForSend' })) {
-      throw new PluginError({
-        code: 'composer_attachment_callback_unavailable',
-        message: `Composer attachment '${group.attachment.pluginId}/${group.attachment.localId}' does not provide 'prepareForSend'`,
-      });
-    }
-    const result = await params.attachments.prepareForSend({
-      attachment: group.attachment,
-      request: parsedRequest.data,
-      signal: params.signal,
-    });
-    result.attachments.forEach((outcome, index) => {
-      // Message preparation is all-or-none, like the dispatch-phase resolution
-      // owner: a blocked outcome rejects the whole preparation and keeps the
-      // plugin's typed reason, instead of silently admitting the remaining
-      // attachments.
-      if (outcome.status !== 'ready') {
+    pendingGroups.push({ group, request: parsedRequest.data });
+  }
+  if (pendingGroups.length > 0) {
+    const supportOutcomes = await Promise.allSettled(pendingGroups.map(({ group }) => (
+      params.attachments.supports({ attachment: group.attachment, phase: 'prepareForSend' })
+    )));
+    for (let index = 0; index < pendingGroups.length; index += 1) {
+      const outcome = supportOutcomes[index]!;
+      if (outcome.status === 'rejected') throw outcome.reason;
+      if (!outcome.value) {
+        const { group } = pendingGroups[index]!;
         throw new PluginError({
-          code: `composer_attachment_prepare_${outcome.status}`,
-          retryable: outcome.retryable,
-          message: outcome.message ?? `Composer attachment preparation is ${outcome.status}`,
+          code: 'composer_attachment_callback_unavailable',
+          message: `Composer attachment '${group.attachment.pluginId}/${group.attachment.localId}' does not provide 'prepareForSend'`,
         });
       }
-      const input = group.inputs[index]!;
-      const { forgeEvidence: _previousForgeEvidence, ...unannotatedInput } = input;
-      preparedByInstanceId.set(
-        input.instanceId,
-        Object.freeze({
-          ...unannotatedInput,
-          value: outcome.value,
-          ...(outcome.forgeEvidence ? { forgeEvidence: outcome.forgeEvidence } : {}),
-          ...(outcome.content ? { content: outcome.content } : {}),
-          ...(outcome.presentation
-            ? {
-                presentation: Object.freeze({
-                  ...input.presentation,
-                  ...outcome.presentation,
-                }),
-              }
-            : {}),
-        }),
-      );
-    });
+    }
+
+    const controller = new AbortController();
+    const onParentAbort = () => controller.abort(params.signal.reason);
+    if (params.signal.aborted) {
+      controller.abort(params.signal.reason);
+    } else {
+      params.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+    let prepareOutcomes: PromiseSettledResult<Awaited<ReturnType<ComposerAttachmentSendPreparationRegistryV1['prepareForSend']>>>[];
+    try {
+      prepareOutcomes = await Promise.allSettled(pendingGroups.map(async ({ group, request }) => {
+        try {
+          const result = await params.attachments.prepareForSend({
+            attachment: group.attachment,
+            request,
+            signal: controller.signal,
+          });
+          // Message preparation is all-or-none, like the dispatch-phase resolution
+          // owner: a blocked outcome rejects the whole preparation and keeps the
+          // plugin's typed reason, instead of silently admitting the remaining
+          // attachments.
+          for (const outcome of result.attachments) {
+            if (outcome.status !== 'ready') {
+              const failure = new PluginError({
+                code: `composer_attachment_prepare_${outcome.status}`,
+                retryable: outcome.retryable,
+                message: outcome.message ?? `Composer attachment preparation is ${outcome.status}`,
+              });
+              if (!controller.signal.aborted) controller.abort(failure);
+              throw failure;
+            }
+          }
+          return result;
+        } catch (error) {
+          if (!controller.signal.aborted) controller.abort(error);
+          throw error;
+        }
+      }));
+    } finally {
+      params.signal.removeEventListener('abort', onParentAbort);
+    }
+    for (const outcome of prepareOutcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+    }
+    for (let groupIndex = 0; groupIndex < pendingGroups.length; groupIndex += 1) {
+      const { group } = pendingGroups[groupIndex]!;
+      const outcomeResult = prepareOutcomes[groupIndex]!;
+      if (outcomeResult.status !== 'fulfilled') continue;
+      outcomeResult.value.attachments.forEach((outcome, index) => {
+        if (outcome.status !== 'ready') return;
+        const input = group.inputs[index]!;
+        const { forgeEvidence: _previousForgeEvidence, ...unannotatedInput } = input;
+        preparedByInstanceId.set(
+          input.instanceId,
+          Object.freeze({
+            ...unannotatedInput,
+            value: outcome.value,
+            ...(outcome.forgeEvidence ? { forgeEvidence: outcome.forgeEvidence } : {}),
+            ...(outcome.content ? { content: outcome.content } : {}),
+            ...(outcome.presentation
+              ? {
+                  presentation: Object.freeze({
+                    ...input.presentation,
+                    ...outcome.presentation,
+                  }),
+                }
+              : {}),
+          }),
+        );
+      });
+    }
   }
   return admittedSelected.flatMap((input) => {
     const prepared = preparedByInstanceId.get(input.instanceId);

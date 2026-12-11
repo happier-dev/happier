@@ -121,8 +121,10 @@ async function retireExternalSessionCandidateIndexAtPaths(
     await withCandidateIndexLock(paths.lockPath, signal, async () => {
         if (signal?.aborted) return;
         rowStateCache.delete(paths.statePath);
-        await rm(paths.statePath, { force: true });
-        for (const retired of paths.retiredIndexPaths) await rm(retired, { recursive: true, force: true });
+        await Promise.all([
+            rm(paths.statePath, { force: true }),
+            ...paths.retiredIndexPaths.map((retired) => rm(retired, { recursive: true, force: true })),
+        ]);
     });
     if (signal?.aborted) return;
     rowStateCache.delete(paths.statePath);
@@ -195,19 +197,34 @@ export async function reconcileExternalSessionCandidateIndexes(params: Readonly<
         retainedSourceKeysByAgentKey.set(keys.agentKey, retainedSourceKeys);
     }
     const root = candidateIndexRoot(params.activeServerDir);
+    const agentKeys: string[] = [];
     for await (const agentKey of readCandidateIndexDirectoryNames(root)) {
         if (params.signal?.aborted) return;
+        agentKeys.push(agentKey);
+    }
+    const stalePerAgent = await Promise.all(agentKeys.map(async (agentKey) => {
+        if (params.signal?.aborted) return [];
         const retainedSourceKeys = retainedSourceKeysByAgentKey.get(agentKey);
         const agentDirectory = join(root, agentKey);
+        const stalePaths: ReturnType<typeof resolvePaths>[] = [];
         for await (const sourceKey of readCandidateIndexDirectoryNames(agentDirectory)) {
-            if (params.signal?.aborted) return;
+            if (params.signal?.aborted) return [];
             if (retainedSourceKeys?.has(sourceKey)) continue;
-            await retireExternalSessionCandidateIndexAtPaths(resolvePaths(params.activeServerDir, {
+            stalePaths.push(resolvePaths(params.activeServerDir, {
                 agentKey,
                 sourceKey,
                 sourceCustody: null,
-            }), params.signal);
+            }));
         }
+        return stalePaths;
+    }));
+    if (params.signal?.aborted) return;
+    const allStale = stalePerAgent.flat();
+    const outcomes = await Promise.allSettled(
+        allStale.map((paths) => retireExternalSessionCandidateIndexAtPaths(paths, params.signal)),
+    );
+    for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') throw outcome.reason;
     }
 }
 
@@ -403,7 +420,7 @@ async function recordCandidateRowStates(params: Readonly<{
         } else {
             rowStateCache.delete(params.paths.statePath);
         }
-        for (const retired of params.paths.retiredIndexPaths) await rm(retired, { recursive: true, force: true });
+        await Promise.all(params.paths.retiredIndexPaths.map((retired) => rm(retired, { recursive: true, force: true })));
     });
 }
 

@@ -458,15 +458,19 @@ export async function importCodexSessionBundle(params: Readonly<{
         preparedFiles,
       );
       throwIfAborted(params.signal);
-      for (const file of preparedFiles) {
-        throwIfAborted(params.signal);
-        if (await inspectCodexImportDestination(physicalCodexHome, file) !== 'identical') {
+      const verificationOutcomes = await Promise.allSettled(
+        preparedFiles.map((file) => inspectCodexImportDestination(physicalCodexHome, file)),
+      );
+      throwIfAborted(params.signal);
+      for (let index = 0; index < preparedFiles.length; index += 1) {
+        const outcome = verificationOutcomes[index]!;
+        if (outcome.status === 'rejected') throw outcome.reason;
+        if (outcome.value !== 'identical') {
           throw targetIdentityConflict(
-            file.relativePath,
+            preparedFiles[index]!.relativePath,
             'the destination disappeared during final verification',
           );
         }
-        throwIfAborted(params.signal);
       }
     }
   );

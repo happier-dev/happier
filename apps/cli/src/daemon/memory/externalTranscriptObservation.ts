@@ -39,15 +39,30 @@ export async function discoverMemoryExternalTranscriptSources(input: Parameters<
   const [{ discoverNativeUsageSourceMetadata }, {
     materializeConfiguredExternalSessionSourceCandidates, resolveConfiguredExternalSessionSourceAtAdmission,
   }] = await Promise.all([import('@/usage/collector/nativeUsageSourceDiscovery'), import('@/session/external/configuredSourceMaterializer')]);
+  const activeCandidates = materializeConfiguredExternalSessionSourceCandidates(input)
+    .filter(candidate => !candidate.refusal);
+  const boundaryByAgentId = new Map<string, Promise<NativeUsageSourceBoundary | null>>();
+  const resolveBoundaryCached = (agentId: string) => {
+    let pending = boundaryByAgentId.get(agentId);
+    if (!pending) {
+      pending = input.resolveBoundary(agentId).catch(() => null);
+      boundaryByAgentId.set(agentId, pending);
+    }
+    return pending;
+  };
+  const [admittedKeys, descriptors] = await Promise.all([
+    Promise.all(activeCandidates.map(async (candidate) => {
+      const boundary = await resolveBoundaryCached(candidate.agentId);
+      const admitted = await resolveConfiguredExternalSessionSourceAtAdmission({ ...input,
+        agentId: candidate.agentId, source: candidate.source, catalogEntry: boundary?.catalogEntry ?? null });
+      return admitted.ok ? JSON.stringify([candidate.agentId, admitted.sourceKey]) : null;
+    })),
+    discoverNativeUsageSourceMetadata({ ...input, includeAccountingSource: false }),
+  ]);
   const configuredSourceKeys = new Set<string>();
-  for (const candidate of materializeConfiguredExternalSessionSourceCandidates(input)) {
-    if (candidate.refusal) continue;
-    const boundary = await input.resolveBoundary(candidate.agentId).catch(() => null);
-    const admitted = await resolveConfiguredExternalSessionSourceAtAdmission({ ...input,
-      agentId: candidate.agentId, source: candidate.source, catalogEntry: boundary?.catalogEntry ?? null });
-    if (admitted.ok) configuredSourceKeys.add(JSON.stringify([candidate.agentId, admitted.sourceKey]));
+  for (const key of admittedKeys) {
+    if (key !== null) configuredSourceKeys.add(key);
   }
-  const descriptors = await discoverNativeUsageSourceMetadata({ ...input, includeAccountingSource: false });
   return { descriptors, configuredSourceKeys };
 }
 
@@ -194,48 +209,89 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
     const prior = new Set(records);
     const retained = new Map(records.map(record => [JSON.stringify([record.descriptor.agentId, record.descriptor.sourceKey]), record]));
     const next: typeof records[number][] = [];
+    const createdDemands: ObservationDemand[] = [];
     try {
       const { descriptors, configuredSourceKeys: nextConfiguredSourceKeys } = await discoverMemoryExternalTranscriptSources({ agents: selected, account,
         configuredSettings,
         activeServerId: configuration.activeServerId, activeServerDir: configuration.activeServerDir,
         resolveBoundary: acquire, signal: operationSignal });
       operationSignal.throwIfAborted();
-      for (const descriptor of descriptors) {
-        const agentId = selected.find(agent => agent.identity?.pluginId === descriptor.agent.pluginId
-          && agent.identity.localId === descriptor.agent.localId)?.id;
-        if (!agentId) continue;
-        const boundary = await acquire(agentId);
-        if (!boundary) continue;
-        const sourceKey = descriptor.configuredSourceKey ?? descriptor.sourceKey;
-        const key = JSON.stringify([agentId, sourceKey]);
-        const previous = retained.get(key);
-        if (scopedRefresh && !invalidatedSources.has(key) && previous
-          && previous.descriptor.occurrenceId === boundary.occurrenceId
-          && isDeepStrictEqual(previous.descriptor.source, descriptor.source)) {
-          next.push(previous);
-          continue;
+      const refreshController = new AbortController();
+      const onOperationAbort = () => refreshController.abort(operationSignal.reason);
+      if (operationSignal.aborted) {
+        refreshController.abort(operationSignal.reason);
+      } else {
+        operationSignal.addEventListener('abort', onOperationAbort, { once: true });
+      }
+      const boundaryByAgentId = new Map<string, Promise<NativeUsageSourceBoundary | null>>();
+      const acquireCached = (agentId: string) => {
+        let pending = boundaryByAgentId.get(agentId);
+        if (!pending) {
+          pending = acquire(agentId);
+          boundaryByAgentId.set(agentId, pending);
         }
-        const resolved = await resolveNativeUsageSourceMetadata({ agents: selected, agentId,
-          source: descriptor.source, boundary, activeServerDir: configuration.activeServerDir, signal: operationSignal });
-        if (!resolved) continue;
-        const sourceObservation = resolved.metadata.accountingSource;
-        const demand = sourceObservation ? await observation.registerAccountingSource({
-          resource: { pluginId: descriptor.agent.pluginId, agentLocalId: descriptor.agent.localId,
-            occurrenceId: boundary.occurrenceId, resourceKey: sourceObservation.resourceKey,
-            retirementSignal: AbortSignal.any([lifetime.signal, boundary.retirementSignal]) },
-          source: resolved.descriptor.source, changeObservation: sourceObservation.changeObservation,
-          ...(sourceObservation.watchFileChanges ? { watchFileChanges: sourceObservation.watchFileChanges } : {}),
-          onChange: ({ reason, changedNativeSessionIds }) => changed({ agentId, sourceKey,
-            refreshSources: reason !== 'file_changed', ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) }),
-        }) : null;
-        next.push({ descriptor: { agentId, sourceKey, source: resolved.descriptor.source, occurrenceId: boundary.occurrenceId }, demand });
+        return pending;
+      };
+      const activeObservation = observation;
+      let settled: PromiseSettledResult<typeof records[number] | null>[];
+      try {
+        settled = await Promise.allSettled(descriptors.map(async (descriptor) => {
+          try {
+            const agentId = selected.find(agent => agent.identity?.pluginId === descriptor.agent.pluginId
+              && agent.identity.localId === descriptor.agent.localId)?.id;
+            if (!agentId) return null;
+            const boundary = await acquireCached(agentId);
+            if (!boundary) return null;
+            const sourceKey = descriptor.configuredSourceKey ?? descriptor.sourceKey;
+            const key = JSON.stringify([agentId, sourceKey]);
+            const previous = retained.get(key);
+            if (scopedRefresh && !invalidatedSources.has(key) && previous
+              && previous.descriptor.occurrenceId === boundary.occurrenceId
+              && isDeepStrictEqual(previous.descriptor.source, descriptor.source)) {
+              return previous;
+            }
+            refreshController.signal.throwIfAborted();
+            const resolved = await resolveNativeUsageSourceMetadata({ agents: selected, agentId,
+              source: descriptor.source, boundary, activeServerDir: configuration.activeServerDir, signal: refreshController.signal });
+            if (!resolved) return null;
+            refreshController.signal.throwIfAborted();
+            const sourceObservation = resolved.metadata.accountingSource;
+            const demand = sourceObservation ? await activeObservation.registerAccountingSource({
+              resource: { pluginId: descriptor.agent.pluginId, agentLocalId: descriptor.agent.localId,
+                occurrenceId: boundary.occurrenceId, resourceKey: sourceObservation.resourceKey,
+                retirementSignal: AbortSignal.any([lifetime.signal, boundary.retirementSignal]) },
+              source: resolved.descriptor.source, changeObservation: sourceObservation.changeObservation,
+              ...(sourceObservation.watchFileChanges ? { watchFileChanges: sourceObservation.watchFileChanges } : {}),
+              onChange: ({ reason, changedNativeSessionIds }) => changed({ agentId, sourceKey,
+                refreshSources: reason !== 'file_changed', ...(changedNativeSessionIds ? { changedNativeSessionIds } : {}) }),
+            }) : null;
+            if (demand) createdDemands.push(demand);
+            return { descriptor: { agentId, sourceKey, source: resolved.descriptor.source, occurrenceId: boundary.occurrenceId }, demand };
+          } catch (error) {
+            if (!refreshController.signal.aborted) refreshController.abort(error);
+            throw error;
+          }
+        }));
+      } finally {
+        operationSignal.removeEventListener('abort', onOperationAbort);
+      }
+      operationSignal.throwIfAborted();
+      for (const outcome of settled) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+      }
+      for (const outcome of settled) {
+        if (outcome.status === 'fulfilled' && outcome.value !== null) next.push(outcome.value);
       }
       operationSignal.throwIfAborted();
       records = next;
       configuredSourceKeys = [...nextConfiguredSourceKeys];
     } catch (error) {
       refreshAllSources ||= fullRefresh;
-      await Promise.all(next.filter(record => !prior.has(record)).map(record => record.demand?.dispose()));
+      const toDispose = new Set<ObservationDemand>(createdDemands);
+      for (const record of next) {
+        if (!prior.has(record) && record.demand) toDispose.add(record.demand);
+      }
+      await Promise.all([...toDispose].map(demand => demand.dispose()));
       throw error;
     }
     const active = new Set(next);

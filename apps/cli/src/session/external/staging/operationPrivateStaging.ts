@@ -612,6 +612,7 @@ async function removeUnadmittedGroupRowMetadata(
     firstUnadmittedCaptureIndex: number,
 ): Promise<void> {
     const entries = await readdir(operationDirectory, { withFileTypes: true });
+    const namesToRemove: string[] = [];
     for (const entry of entries) {
         if (!entry.isFile()) continue;
         const match = GROUP_ROW_FILE_NAME_PATTERN.exec(entry.name);
@@ -623,8 +624,9 @@ async function removeUnadmittedGroupRowMetadata(
         ) {
             continue;
         }
-        await rm(join(operationDirectory, entry.name), { force: true });
+        namesToRemove.push(entry.name);
     }
+    await Promise.all(namesToRemove.map((name) => rm(join(operationDirectory, name), { force: true })));
 }
 
 async function tightenPrivateDirectory(path: string): Promise<void> {
@@ -1941,26 +1943,32 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
 
                 // Publish successor authority before removing discarded predecessors. If a
                 // crash leaves duplicates, cleanup discharges one duplicate without unlinking.
-                for (const manifest of manifests) {
+                const predecessorUpdates = manifests.flatMap((manifest) => {
                     if (
                         manifest.operationId === operationId
                         || manifest.lifecycle.state !== 'discard_required'
                     ) {
-                        continue;
+                        return [];
                     }
                     const nextMedia = manifest.createdWorkspaceMedia.filter(
                         (entry) => !transferableKeys.has(ownedWorkspaceMediaPathKey(entry)),
                     );
-                    if (nextMedia.length === manifest.createdWorkspaceMedia.length) continue;
+                    if (nextMedia.length === manifest.createdWorkspaceMedia.length) return [];
                     const ownerPaths = stagingPathsInRoot(
                         paths.rootDirectory,
                         manifest.operationId,
                     );
-                    await atomicWrite(ownerPaths.manifestPath, Object.freeze({
-                        ...manifest,
-                        createdWorkspaceMedia: Object.freeze(nextMedia),
-                    }));
-                }
+                    return [{
+                        manifestPath: ownerPaths.manifestPath,
+                        nextManifest: Object.freeze({
+                            ...manifest,
+                            createdWorkspaceMedia: Object.freeze(nextMedia),
+                        }),
+                    }];
+                });
+                await Promise.all(predecessorUpdates.map(({ manifestPath, nextManifest }) => (
+                    atomicWrite(manifestPath, nextManifest)
+                )));
             });
         },
 
@@ -2177,16 +2185,16 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 // large payload shapes are gone. A crash before the atomic
                 // header write can therefore overcharge briefly, but it can
                 // never leave an uncounted private payload behind.
-                for (const group of groups.slice(acknowledgedPrefixLength)) {
-                    await rm(
+                await Promise.all(groups.slice(acknowledgedPrefixLength).flatMap((group) => [
+                    rm(
                         resolvePageGroupPath(paths.operationDirectory, group.captureIndex),
                         { force: true },
-                    );
-                    await rm(
+                    ),
+                    rm(
                         resolvePreparedReplayGroupPath(paths.operationDirectory, group.captureIndex),
                         { force: true },
-                    );
-                }
+                    ),
+                ]));
                 const retainedSummary = summarizeGroupRows(retained);
                 await atomicWrite(paths.manifestPath, Object.freeze({
                     ...manifest,
@@ -2338,21 +2346,27 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                         manifest.createdWorkspaceMedia.map(ownedWorkspaceMediaPathKey),
                     );
                     const manifests = await readAllHeaders(paths.rootDirectory);
-                    for (const candidate of manifests) {
-                        if (candidate.operationId === operationId) continue;
+                    const siblingUpdates = manifests.flatMap((candidate) => {
+                        if (candidate.operationId === operationId) return [];
                         const nextMedia = candidate.createdWorkspaceMedia.filter(
                             (entry) => !publishedKeys.has(ownedWorkspaceMediaPathKey(entry)),
                         );
-                        if (nextMedia.length === candidate.createdWorkspaceMedia.length) continue;
+                        if (nextMedia.length === candidate.createdWorkspaceMedia.length) return [];
                         const candidatePaths = stagingPathsInRoot(
                             paths.rootDirectory,
                             candidate.operationId,
                         );
-                        await atomicWrite(candidatePaths.manifestPath, Object.freeze({
-                            ...candidate,
-                            createdWorkspaceMedia: Object.freeze(nextMedia),
-                        }));
-                    }
+                        return [{
+                            manifestPath: candidatePaths.manifestPath,
+                            nextManifest: Object.freeze({
+                                ...candidate,
+                                createdWorkspaceMedia: Object.freeze(nextMedia),
+                            }),
+                        }];
+                    });
+                    await Promise.all(siblingUpdates.map(({ manifestPath, nextManifest }) => (
+                        atomicWrite(manifestPath, nextManifest)
+                    )));
                 }
                 await rm(paths.operationDirectory, { recursive: true, force: true });
                 stagingPaths.release(operationId);

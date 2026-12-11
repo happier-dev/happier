@@ -645,15 +645,20 @@ async function resumeCandidateScan(scan: PiCandidateScanState, cursor: PiCandida
 }
 
 async function validateCandidateScan(state: PiCandidateScanState): Promise<void> {
-  const sourceGeneration = await readDirectoryGeneration(state.sessionsRoot) ?? `missing:${state.sessionsRoot}`;
+  const rootEntries = [...state.rootGenerations.entries()];
+  const [sourceGenRaw, rootGenerations] = await Promise.all([
+    readDirectoryGeneration(state.sessionsRoot),
+    mapWithConcurrency(rootEntries, PI_IO_CONCURRENCY, ([path]) => readDirectoryGeneration(path)),
+  ]);
+  const sourceGeneration = sourceGenRaw ?? `missing:${state.sessionsRoot}`;
   if (sourceGeneration !== state.sourceGeneration) {
     throw new PiCandidateSourceChangedError(
       'Pi candidate source changed during its bounded scan.',
     );
   }
-  for (const [path, expectedGeneration] of state.rootGenerations) {
-    const generation = await readDirectoryGeneration(path);
-    if (generation !== expectedGeneration) {
+  for (let index = 0; index < rootEntries.length; index += 1) {
+    const [, expectedGeneration] = rootEntries[index]!;
+    if (rootGenerations[index] !== expectedGeneration) {
       throw new PiCandidateSourceChangedError(
         'Pi candidate session root changed while scanning or paging.',
       );

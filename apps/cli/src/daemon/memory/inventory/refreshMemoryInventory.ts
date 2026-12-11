@@ -277,9 +277,28 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
     archived: params.state.archived,
   };
 
-  for (const scope of scopes) {
-    params.signal?.throwIfAborted();
+  params.signal?.throwIfAborted();
+  const scopeController = new AbortController();
+  const onParentAbort = () => scopeController.abort(params.signal?.reason);
+  if (params.signal) {
+    if (params.signal.aborted) {
+      scopeController.abort(params.signal.reason);
+    } else {
+      params.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+  }
+
+  type ScopeRefreshResult = Readonly<{
+    scope: MemoryInventoryScope;
+    eligibilities: readonly MemoryInventorySessionEligibility[];
+    nextCursorState: MemoryInventoryScopeCursorV1;
+  }>;
+
+  const fetchScope = async (scope: MemoryInventoryScope): Promise<ScopeRefreshResult> => {
+    const scopeSignal = scopeController.signal;
+    scopeSignal.throwIfAborted();
     const scopeState = params.state[scope];
+    const eligibilities: MemoryInventorySessionEligibility[] = [];
     if (isSnapshot) {
       let cursor: string | undefined;
       const seenCursors = new Set<string>();
@@ -288,9 +307,9 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
           scope,
           ...(cursor === undefined ? {} : { cursor }),
           limit,
-          ...(params.signal ? { signal: params.signal } : {}),
+          signal: scopeSignal,
         });
-        params.signal?.throwIfAborted();
+        scopeSignal.throwIfAborted();
         for (const row of page.sessions) {
           if (params.isSessionEligible && !params.isSessionEligible(row)) continue;
           const eligibility = resolveMemoryInventorySessionEligibility({
@@ -300,13 +319,7 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
             enabledAtMs,
             nowMs: params.nowMs,
           });
-          if (!eligibility || emitted.has(eligibility.sessionId)) continue;
-          emitted.add(eligibility.sessionId);
-          observedSeqBySessionId.set(eligibility.sessionId, eligibility.observedSeq);
-          if (eligibility.allowInitialBackfill) {
-            allowInitialBackfillSessionIds.push(eligibility.sessionId);
-          }
-          sessionIds.push(eligibility.sessionId);
+          if (eligibility) eligibilities.push(eligibility);
         }
         // The first active page may prepend pinned rows ahead of its
         // meaningful-activity ordering. Its final row still belongs to the
@@ -323,8 +336,11 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
         seenCursors.add(page.nextCursor);
         cursor = page.nextCursor;
       }
-      nextState[scope] = INITIAL_MEMORY_INVENTORY_STATE[scope];
-      continue;
+      return {
+        scope,
+        eligibilities,
+        nextCursorState: INITIAL_MEMORY_INVENTORY_STATE[scope],
+      };
     }
 
     const cursor = scopeState.hasNext ? scopeState.cursor ?? undefined : undefined;
@@ -332,9 +348,9 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
       scope,
       ...(cursor === undefined ? {} : { cursor }),
       limit,
-      ...(params.signal ? { signal: params.signal } : {}),
+      signal: scopeSignal,
     });
-    params.signal?.throwIfAborted();
+    scopeSignal.throwIfAborted();
 
     const selected = selectSessionsForBackfill({
       sessions: page.sessions,
@@ -347,7 +363,7 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
       if (!rowsById.has(id)) rowsById.set(id, row);
     }
     for (const id of selected.sessionIds) {
-      if (!id || emitted.has(id)) continue;
+      if (!id) continue;
       const row = rowsById.get(id);
       if (!row) continue;
       if (params.isSessionEligible && !params.isSessionEligible(row)) continue;
@@ -358,20 +374,51 @@ export async function refreshMemoryInventoryOnce(params: Readonly<{
         enabledAtMs,
         nowMs: params.nowMs,
       });
-      if (!eligibility) continue;
-      emitted.add(id);
-      observedSeqBySessionId.set(id, eligibility.observedSeq);
-      if (params.seenSessionIds.has(id)) continue;
-      sessionIds.push(id);
+      if (eligibility) eligibilities.push(eligibility);
     }
 
-    if (!scopeState.hasNext) {
-      nextState[scope] = { cursor: null, hasNext: false };
-    } else if (selected.shouldStopPaging) {
-      nextState[scope] = { cursor: null, hasNext: false };
-    } else {
-      nextState[scope] = { cursor: page.nextCursor, hasNext: Boolean(page.hasNext) };
+    const nextCursorState: MemoryInventoryScopeCursorV1 = !scopeState.hasNext
+      ? { cursor: null, hasNext: false }
+      : selected.shouldStopPaging
+        ? { cursor: null, hasNext: false }
+        : { cursor: page.nextCursor, hasNext: Boolean(page.hasNext) };
+    return { scope, eligibilities, nextCursorState };
+  };
+
+  let settled: PromiseSettledResult<ScopeRefreshResult>[];
+  try {
+    settled = await Promise.allSettled(scopes.map(async (scope) => {
+      try {
+        return await fetchScope(scope);
+      } catch (error) {
+        if (!scopeController.signal.aborted) scopeController.abort(error);
+        throw error;
+      }
+    }));
+  } finally {
+    params.signal?.removeEventListener('abort', onParentAbort);
+  }
+  params.signal?.throwIfAborted();
+  for (const outcome of settled) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+  }
+  for (const outcome of settled) {
+    if (outcome.status !== 'fulfilled') continue;
+    const { scope, eligibilities, nextCursorState } = outcome.value;
+    for (const eligibility of eligibilities) {
+      if (emitted.has(eligibility.sessionId)) continue;
+      emitted.add(eligibility.sessionId);
+      observedSeqBySessionId.set(eligibility.sessionId, eligibility.observedSeq);
+      if (isSnapshot) {
+        if (eligibility.allowInitialBackfill) {
+          allowInitialBackfillSessionIds.push(eligibility.sessionId);
+        }
+        sessionIds.push(eligibility.sessionId);
+      } else if (!params.seenSessionIds.has(eligibility.sessionId)) {
+        sessionIds.push(eligibility.sessionId);
+      }
     }
+    nextState[scope] = nextCursorState;
   }
 
   return {

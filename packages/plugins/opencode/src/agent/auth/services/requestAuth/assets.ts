@@ -105,34 +105,25 @@ export async function retireCompetingOpenCodeAuthAssets(
   configHome: string,
 ): Promise<void> {
   const pluginDir = resolveOpenCodeRequestAuthPluginDir(configHome);
-  const entries = await readdir(pluginDir, { withFileTypes: true }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
-    throw error;
-  });
-  await Promise.all(entries
-    .filter((entry) => (
-      entry.isFile()
-      && (
-        /^happier-broker-(?:openai|anthropic)(?:-[^/]+)?\.js$/u.test(entry.name)
-        || /^happier-request-auth-(?:openai|anthropic)-[^/]+\.js$/u.test(entry.name)
-      )
-    ))
-    .map((entry) => rm(join(pluginDir, entry.name), { force: true })));
-  await rm(join(rootDir, 'broker'), { recursive: true, force: true });
-  await rm(join(configHome, 'happier-v2-plugins'), { recursive: true, force: true });
-}
-
-function buildAssetSource(
-  provider: OpenCodeRequestAuthProvider,
-  purpose: NonNullable<OpenCodeRequestAuthPurposeMap[OpenCodeRequestAuthProvider]>,
-): string {
-  return buildOpenCodeRequestAuthPluginSource({
-    provider,
-    purpose,
-    requestAuthClientSource: buildConnectedAccountRequestAuthClientSource({
-      capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-    }),
-  });
+  await Promise.all([
+    (async () => {
+      const entries = await readdir(pluginDir, { withFileTypes: true }).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      });
+      await Promise.all(entries
+        .filter((entry) => (
+          entry.isFile()
+          && (
+            /^happier-broker-(?:openai|anthropic)(?:-[^/]+)?\.js$/u.test(entry.name)
+            || /^happier-request-auth-(?:openai|anthropic)-[^/]+\.js$/u.test(entry.name)
+          )
+        ))
+        .map((entry) => rm(join(pluginDir, entry.name), { force: true })));
+    })(),
+    rm(join(rootDir, 'broker'), { recursive: true, force: true }),
+    rm(join(configHome, 'happier-v2-plugins'), { recursive: true, force: true }),
+  ]);
 }
 
 export async function ensureOpenCodeRequestAuthPluginAssets(
@@ -141,20 +132,26 @@ export async function ensureOpenCodeRequestAuthPluginAssets(
 ): Promise<readonly string[]> {
   const pluginDir = resolveOpenCodeRequestAuthPluginDir(configHome);
   await mkdir(pluginDir, { recursive: true });
-  const written: string[] = [];
-  for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
+  const activeProviders = OPEN_CODE_REQUEST_AUTH_PROVIDERS.flatMap((provider) => {
     const purpose = purposes[provider];
-    if (!purpose) continue;
+    return purpose ? [{ provider, purpose }] : [];
+  });
+  if (activeProviders.length === 0) return Object.freeze([]);
+  const clientSource = buildConnectedAccountRequestAuthClientSource({
+    capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
+  });
+  const written = await Promise.all(activeProviders.map(async ({ provider, purpose }) => {
     const path = resolveOpenCodeRequestAuthPluginPath(configHome, provider);
     const v2Path = resolveOpenCodeRequestAuthV2PluginSourcePath(configHome, provider);
     await mkdir(resolveOpenCodeRequestAuthV2PluginDir(configHome, provider), { recursive: true });
-    const clientSource = buildConnectedAccountRequestAuthClientSource({
-      capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
-    });
     await Promise.all([
       writeAtomicTextFileIfChanged({
         path,
-        contents: buildAssetSource(provider, purpose),
+        contents: buildOpenCodeRequestAuthPluginSource({
+          provider,
+          purpose,
+          requestAuthClientSource: clientSource,
+        }),
         mode: 0o600,
       }),
       writeAtomicTextFileIfChanged({
@@ -167,7 +164,7 @@ export async function ensureOpenCodeRequestAuthPluginAssets(
         mode: 0o600,
       }),
     ]);
-    written.push(path);
-  }
+    return path;
+  }));
   return Object.freeze(written);
 }

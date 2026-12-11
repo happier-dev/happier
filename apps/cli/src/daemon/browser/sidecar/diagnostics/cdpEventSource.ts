@@ -375,23 +375,31 @@ export function createSidecarCdpDiagnosticsEventSource(
             });
 
             void (async () => {
-                for (const [method, families] of Object.entries(DIAGNOSTICS_CDP_DOMAINS)) {
-                    if (stopped) return;
+                const domainEntries = Object.entries(DIAGNOSTICS_CDP_DOMAINS);
+                const domainOutcomes = await Promise.all(domainEntries.map(async ([method]) => {
+                    if (stopped) return { ok: false as const, skipped: true as const };
                     try {
                         await input.transport.dispatchPageCommand({ ...pageTarget(), method });
+                        return { ok: true as const };
+                    } catch (error) {
+                        return { ok: false as const, skipped: false as const, error };
+                    }
+                }));
+                if (stopped) return;
+                for (let index = 0; index < domainEntries.length; index += 1) {
+                    const [method, families] = domainEntries[index]!;
+                    const outcome = domainOutcomes[index]!;
+                    if (outcome.ok) {
                         if (method === 'DOMStorage.enable') storageEnabled = true;
                         if (active()) for (const family of families) {
                             if (family !== 'storage') subscriber.onCdpEvent({ capturedAtMs: now(), event: { kind: 'diagnostics.available', family } });
                         }
-                    } catch (error) {
-                        if (active()) {
-                            input.onError?.(error);
-                            for (const family of families) subscriber.onUnavailable({ capturedAtMs: now(), family, reason: 'collector_unavailable' });
-                        }
+                    } else if (!outcome.skipped && active()) {
+                        input.onError?.(outcome.error);
+                        for (const family of families) subscriber.onUnavailable({ capturedAtMs: now(), family, reason: 'collector_unavailable' });
                     }
                 }
-                await publishTitle();
-                await publishStorage();
+                await Promise.all([publishTitle(), publishStorage()]);
             })();
             return {
                 stop() {

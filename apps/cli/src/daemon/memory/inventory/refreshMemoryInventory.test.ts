@@ -402,9 +402,12 @@ describe('refreshMemoryInventoryOnce', () => {
       fetchSessionsPage,
     });
 
-    expect(calls).toEqual([
+    expect(calls).toHaveLength(4);
+    expect(calls.filter((call) => call.scope === 'active')).toEqual([
       { scope: 'active', cursor: undefined, limit: 50 },
       { scope: 'active', cursor: 'active-2', limit: 50 },
+    ]);
+    expect(calls.filter((call) => call.scope === 'archived')).toEqual([
       { scope: 'archived', cursor: undefined, limit: 50 },
       { scope: 'archived', cursor: 'archived-2', limit: 50 },
     ]);
