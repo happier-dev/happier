@@ -1718,6 +1718,15 @@ describe('WorkflowRunScreen', () => {
             params: expect.objectContaining({ id: definitionId, debugRunSeedId: expect.any(String) }) }));
         await screen.unmount();
     });
+    it('keeps Debug in editor off the failed Run root, which has no authored step', async () => {
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled',
+            sourceArtifactId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+        const root = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'failed', parentRecordId: null });
+        const screen = await renderRunScreen({ run, invocations: [root], failedInvocation: root });
+        await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(root.id));
+        expect(screen.findByTestId('workflow-run-recovery-debug-in-editor')).toBeNull();
+        await screen.unmount();
+    });
     it('opens the exact detached execution inspector rather than an unclaimed destination', async () => {
         const screen = await renderSelectedPermissionRequests();
         await act(async () => { await readContentProps()?.onOpenExecutionRun?.('exec-exact'); });

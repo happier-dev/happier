@@ -2124,29 +2124,30 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
         void admitRunAgain(undefined, 'another_round');
     }, [admitRunAgain, anotherRoundStart]);
 
-    // The failed occurrence is the cut; Run admission owns access to the saved destination.
+    // The Run root records settlement. Only an authored occurrence can be a Debug cut.
+    const debugProgress = selectedProgress?.blockKind === 'root' ? null : selectedProgress;
     const canDebugInEditor = summary !== null && summary.sourceArtifactId !== null
         && isTerminalWorkflowRunState(summary.state) && visibleAcceptedContext !== null && visibleDefinition !== null
-        && selectedProgress !== null && selectedProgress !== undefined && selectedInvocationId !== null;
+        && debugProgress != null && selectedInvocationId !== null;
     const debugInEditor = React.useCallback(() => {
-        if (summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition || !selectedProgress
+        if (summary?.sourceArtifactId == null || !visibleAcceptedContext || !visibleDefinition || !debugProgress
             || selectedInvocationId === null || !accountLifetime?.isCurrent() || !isContentIdentityCurrent(contentIdentity)) return;
         const prepared = prepareWorkflowRunStartV1({ definition: visibleDefinition, acceptedContext: visibleAcceptedContext });
         const block = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(visibleDefinition))
-            .find((candidate) => candidate.id === selectedProgress.invocationPath.blockId);
+            .find((candidate) => candidate.id === debugProgress.invocationPath.blockId);
         router.push({ pathname: '/workflows/[id]', params: {
             id: summary.sourceArtifactId,
             debugRunSeedId: storeWorkflowDebugRunSeed({
                 sourceRunId: summary.id, definitionId: summary.sourceArtifactId,
-                fromOccurrencePath: selectedProgress.invocationPath, sourceAttemptId: selectedInvocationId,
-                stepLabel: block ? workflowBlockReferenceLabel(block) : selectedProgress.invocationPath.blockId,
+                fromOccurrencePath: debugProgress.invocationPath, sourceAttemptId: selectedInvocationId,
+                stepLabel: block ? workflowBlockReferenceLabel(block) : debugProgress.invocationPath.blockId,
                 inputs: prepared.inputs ?? {},
                 project: projectAcceptedWorkflowRunTarget(visibleAcceptedContext.workspaceTarget.project),
                 executionTarget: visibleAcceptedContext.executionTarget,
             }, exactServerId ? accountLifetime : undefined),
             ...(exactServerId ? { serverId: exactServerId } : {}),
         } } as never);
-    }, [accountLifetime, contentIdentity, exactServerId, isContentIdentityCurrent, router, selectedInvocationId, selectedProgress,
+    }, [accountLifetime, contentIdentity, exactServerId, isContentIdentityCurrent, router, selectedInvocationId, debugProgress,
         summary, visibleAcceptedContext, visibleDefinition]);
 
     const requestRunWithAnotherAgent = React.useCallback(() => {
