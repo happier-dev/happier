@@ -49,10 +49,23 @@ import { useProjectRouteActions } from '../detail/useProjectRouteActions';
 import { readProjectRouteCheckoutRootPath } from '../detail/projectRouteState';
 import { useProjectSource } from '../sources/useProjectSources';
 import { projectPageLabel } from '../navigation/projectPageDisplay';
+import type { DeploymentEnvironmentCollectionV1 } from '@happier-dev/deployments/contracts/v1';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
+import { formatDeploymentLiveAddress } from '../deployments/deploymentLiveAddressFacts';
+import { deploymentEnvironmentRoute } from '../deployments/deploymentNavigation';
+import { useDeploymentPresentationDemand } from '../deployments/useDeploymentPresentationDemand';
+import { useDeploymentProjectRoute } from '../deployments/useDeploymentProject';
+import { useDeploymentCollection } from '../deployments/useDeploymentReads';
+import { useOpenNewApp } from '../starters/newAppPresentation';
 import {
   ProjectCheckoutChip,
   ProjectShellHeader,
   type ProjectShellCheckout,
+  type ProjectShellHeaderLiveAddress,
+  type ProjectShellHeaderPublish,
   type ProjectShellPage,
 } from './ProjectShellHeader';
 
@@ -60,6 +73,97 @@ const OPEN_ELSEWHERE = '\u0000open-elsewhere';
 const SOURCE_HEADER_PAGES: readonly ProjectShellPage[] = [];
 const SOURCE_HEADER_MENU: readonly PageHeaderMenuAction[] = [];
 const keepSourcePage = () => {};
+
+type DeploymentEnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
+
+export type ProjectHeaderProductionLiveAddressFact = Readonly<{
+  url: string;
+  displayAddress: string;
+  environmentId: string;
+  serverId: string;
+  projectSourceId: string;
+}>;
+
+/**
+ * Selects the Project's authoritative live Production address from its Environment collection
+ * (Plan 60 P60-R7). Ignores removed Environments and PR previews.
+ */
+export function selectProjectHeaderProductionLiveAddress(
+  items: readonly DeploymentEnvironmentItem[] | null | undefined,
+): ProjectHeaderProductionLiveAddressFact | null {
+  if (!items || items.length === 0) return null;
+  for (const item of items) {
+    if (item.environment.deletedAtMs !== undefined) continue;
+    if (item.environment.purpose === 'preview') continue;
+    if (item.environment.protection !== 'production') continue;
+    if (typeof item.liveAddress !== 'string' || item.liveAddress.length === 0) continue;
+    return {
+      url: item.liveAddress,
+      displayAddress: formatDeploymentLiveAddress(item.liveAddress),
+      environmentId: item.environment.id,
+      serverId: item.environment.serverId,
+      projectSourceId: item.environment.projectSourceId,
+    };
+  }
+  return null;
+}
+
+/**
+ * Project-header Publish / live-address controller (Plan 60 P60-R7, Nov 6 owner ruling):
+ * reuses the Project's scoped deployment collection when a Source exists (zero reads without one)
+ * and routes Publish to the existing New app / Create & Deploy flow.
+ */
+function useProjectHeaderPublish(
+  serverId: string | null,
+  projectSourceId: string | null,
+  presented: boolean,
+): ProjectShellHeaderPublish {
+  const demand = useDeploymentPresentationDemand(presented);
+  const { controller, scope } = useDeploymentProjectRoute(serverId, projectSourceId, demand);
+  const collection = useDeploymentCollection(controller, demand);
+  const openNewApp = useOpenNewApp();
+  const router = useRouter();
+  const items = collection.snapshot.value?.items;
+  const previousFact = React.useRef<ProjectHeaderProductionLiveAddressFact | null>(null);
+  const liveFact = React.useMemo(() => {
+    const next = selectProjectHeaderProductionLiveAddress(items);
+    const retained = next === null ? null : retainShallow(previousFact.current ?? undefined, next);
+    previousFact.current = retained;
+    return retained;
+  }, [items]);
+  const writeClipboard = useClipboardWrite(serverId, { enabled: liveFact !== null });
+  const onPublish = React.useCallback(() => {
+    openNewApp(null, null, {
+      ...(projectSourceId ? { projectSourceId } : {}),
+      ...(serverId ? { projectSourceServerId: serverId } : {}),
+    });
+  }, [openNewApp, projectSourceId, serverId]);
+  const accountId = scope?.accountId ?? null;
+  const liveAddress = React.useMemo((): ProjectShellHeaderLiveAddress | null => {
+    if (!liveFact) return null;
+    return {
+      url: liveFact.url,
+      displayAddress: liveFact.displayAddress,
+      onOpen: () => {
+        void requestOpenExternalUrl(liveFact.url, {
+          serverId: liveFact.serverId,
+          ...(accountId ? { expectedAccountId: accountId } : {}),
+        });
+      },
+      onCopy: () => {
+        void writeClipboard(liveFact.url);
+      },
+      onOpenDeployments: () => {
+        router.push(deploymentEnvironmentRoute({
+          serverId: liveFact.serverId,
+          projectSourceId: liveFact.projectSourceId,
+          environmentId: liveFact.environmentId,
+        }));
+      },
+    };
+  }, [accountId, liveFact, router, writeClipboard]);
+  return React.useMemo((): ProjectShellHeaderPublish => ({ onPublish, liveAddress }), [onPublish, liveAddress]);
+}
 
 /** A stored Project's header uses its exact admitted Source; it has no checkout or checkout-only destinations. */
 export const ProjectSourceShellHeaderHost = React.memo(function ProjectSourceShellHeaderHost(props: Readonly<{
@@ -69,9 +173,10 @@ export const ProjectSourceShellHeaderHost = React.memo(function ProjectSourceShe
 }>) {
   const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
   const { source } = useProjectSource(props.presented ? binding : null, props.sourceId);
+  const publish = useProjectHeaderPublish(props.serverId, props.sourceId, props.presented);
   return <ProjectShellHeader projectName={source?.source.name ?? projectPageLabel('deployments')}
     checkout={null} pages={SOURCE_HEADER_PAGES} activePage="deployments" onSelectPage={keepSourcePage}
-    onNewSession={null} menuActions={SOURCE_HEADER_MENU} />;
+    onNewSession={null} publish={publish} menuActions={SOURCE_HEADER_MENU} />;
 });
 
 function lastPathSegment(path: string): string {
@@ -339,6 +444,11 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
     const placements = React.useMemo(() => resolveNavigationPlacements(pages, preferences), [pages, preferences]);
     const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef,
       activeRootPath: props.activeRootPath, page: props.page });
+    const publish = useProjectHeaderPublish(
+      props.workspaceRef.serverId,
+      props.workspaceRef.source?.sourceId ?? null,
+      true,
+    );
     const executeNavigation = useMountedScopeActionCommand(catalog.authority?.scope ?? null);
     const selectPage = React.useCallback((id: string) => {
         void executeNavigation('shell.column.set', { column: 'main', visible: true, tab: id }, {
@@ -378,6 +488,7 @@ function ProjectShellHeaderContent(props: ProjectShellHeaderHostProps) {
           placement={{ items: placementItems, preferences, scope: catalog.authority?.scope ?? null, onChange: writePlacement }}
           onSelectPage={selectPage}
           onNewSession={newSession.open}
+          publish={publish}
           menuActions={menuActions}
           {...(props.pageActionsKey === undefined ? {} : { pageActionsKey: props.pageActionsKey })}
           look={<ProjectAtmosphereLookChip />}
@@ -400,7 +511,12 @@ export const ProjectPhoneHead = React.memo(function ProjectPhoneHead(
   const project = React.useMemo(() => ({ serverId, projectKey: projectKey ?? id }), [id, projectKey, serverId]);
   // The same Project-launched composer the wide header's New session opens (one launcher, one draft owner).
   const newSession = useProjectNewSessionAction({ workspaceRef: props.workspaceRef, activeRootPath: props.activeRootPath });
-  return <ProjectPhoneHeadView project={project} launchers={props.launchers} onNewSession={newSession.open} />;
+  const publish = useProjectHeaderPublish(
+    props.workspaceRef.serverId,
+    props.workspaceRef.source?.sourceId ?? null,
+    true,
+  );
+  return <ProjectPhoneHeadView project={project} launchers={props.launchers} onNewSession={newSession.open} publish={publish} />;
 });
 
 const PHONE_CHECKOUT_ROW_STYLE = {
@@ -418,14 +534,45 @@ export function ProjectPhoneHeadView(props: Readonly<{
   project: Readonly<{ serverId: string; projectKey: string }>;
   launchers: ProjectHeaderActionsProps;
   onNewSession?: () => void;
+  publish?: ProjectShellHeaderPublish | null;
 }>) {
   const lookAnchorRef = React.useRef<View | null>(null);
   const [lookOpen, setLookOpen] = React.useState(false);
   const closeLook = React.useCallback(() => setLookOpen(false), []);
-  const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => [{
-    id: 'look', title: t('settingsAppearance.glassControls.look'), testID: 'project-phone-head.look',
-    onSelect: () => setLookOpen(true),
-  }], []);
+  const publish = props.publish ?? null;
+  const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
+    const actions: PageHeaderMenuAction[] = [];
+    if (publish?.liveAddress) {
+      actions.push(
+        {
+          id: 'live-address',
+          title: publish.liveAddress.displayAddress,
+          testID: 'project-phone-head.liveAddress',
+          onSelect: publish.liveAddress.onOpen,
+        },
+        {
+          id: 'publish',
+          title: t('newApp.menuTitle'),
+          testID: 'project-phone-head.publish',
+          onSelect: publish.onPublish,
+        },
+      );
+    } else if (publish) {
+      actions.push({
+        id: 'publish',
+        title: t('files.branchMenu.publish.short'),
+        testID: 'project-phone-head.publish',
+        onSelect: publish.onPublish,
+      });
+    }
+    actions.push({
+      id: 'look',
+      title: t('settingsAppearance.glassControls.look'),
+      testID: 'project-phone-head.look',
+      onSelect: () => setLookOpen(true),
+    });
+    return actions;
+  }, [publish]);
   return (
     <ProjectHeaderActions
       {...props.launchers}

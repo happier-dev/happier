@@ -100,6 +100,25 @@ const ACTIONS_GAP_PX = 6;
  */
 const TWO_ROW_BAND_WIDTH_PX = 720;
 
+/**
+ * The Project header's Publish / live-address control (Plan 60 P60-R7):
+ * before a live Production address exists, a bordered Publish button routes to the existing
+ * New app / Create & Deploy flow; once an authoritative Production address is serving,
+ * a live-address chip replaces it and keeps Open, Copy address, Deployments, and Deploy an app… in its menu.
+ */
+export type ProjectShellHeaderLiveAddress = Readonly<{
+  url: string;
+  displayAddress: string;
+  onOpen: () => void;
+  onCopy: () => void;
+  onOpenDeployments: () => void;
+}>;
+
+export type ProjectShellHeaderPublish = Readonly<{
+  onPublish: () => void;
+  liveAddress: ProjectShellHeaderLiveAddress | null;
+}>;
+
 /** The key a Project's plugin tab lends its actions under and this header claims them by (D11). */
 export function projectPageActionsKey(scopeId: string): string {
   return `project-page-actions:${scopeId}`;
@@ -129,6 +148,7 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
     }>;
     changeCount?: number;
     onNewSession: (() => void) | null;
+    publish?: ProjectShellHeaderPublish | null;
     menuActions: readonly PageHeaderMenuAction[];
     /**
      * The key the shown page lends its actions under (`PageActionsLendScope`): a plugin tab's primary becomes this
@@ -313,12 +333,48 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
       onPress={onPress}
     />
   );
+  const renderPublish = () => {
+    const publish = props.publish;
+    if (!publish) return null;
+    if (publish.liveAddress) {
+      return (
+        <ProjectLiveAddressChip
+          liveAddress={publish.liveAddress}
+          onPublish={publish.onPublish}
+          compact={compact}
+          testID={`${testID}.liveAddress`}
+        />
+      );
+    }
+    const label = t('files.branchMenu.publish.short');
+    return compact ? (
+      <IconButton
+        testID={`${testID}.publish`}
+        iconName="rocket-launch"
+        variant="plain"
+        accessibilityLabel={label}
+        tooltip={label}
+        interactiveTargetGapPx={ACTIONS_GAP_PX}
+        onPress={publish.onPublish}
+      />
+    ) : (
+      <RoundButton
+        testID={`${testID}.publish`}
+        size="small"
+        display="secondary"
+        title={label}
+        leading={<Icon name="rocket-launch" size={ICON_SIZE.xs} color={theme.colors.text.primary} />}
+        onPress={publish.onPublish}
+      />
+    );
+  };
   // Over atmosphere art the actions read through the same floating glass as the page tabs' track, never straight over
   // the planet's dots or the picture. The surface stays mounted with no coat while the art is away, and its padding is
   // cancelled by its margin, so nothing moves when the art arrives.
   const actionsNode = (
     <GlassSurface surfaceGroup="floating" noCoat={!overArt} style={[styles.actions, styles.actionsTrack]}>
       {props.look}
+      {renderPublish()}
       {pagePrimary?.menu !== undefined ? (
         <DropdownMenu
           testID={`${testID}.pagePrimary.menu`}
@@ -556,6 +612,100 @@ export const ProjectCheckoutChip = React.memo(function ProjectCheckoutChip(
   );
 });
 
+/**
+ * The authoritative Production live-address chip (Plan 60 P60-R7): replaces Publish once Production is serving
+ * and keeps Open, Copy address, Deployments, and Deploy an app… reachable from its menu.
+ */
+const ProjectLiveAddressChip = React.memo(function ProjectLiveAddressChip(
+  props: Readonly<{
+    liveAddress: ProjectShellHeaderLiveAddress;
+    onPublish: () => void;
+    compact: boolean;
+    testID: string;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const paintColor = useHappierMaterialColorResolver();
+  const [open, setOpen] = React.useState(false);
+  const [focusVisible, setFocusVisible] = React.useState(false);
+  const items = React.useMemo((): DropdownMenuItem[] => {
+    const glyph = (name: IconName) => (
+      <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+    );
+    return [
+      { id: 'open', title: t('common.open'), testID: `${props.testID}.menu.open`, icon: glyph('arrow-square-out') },
+      { id: 'copy', title: t('localServices.pane.copyAddress'), testID: `${props.testID}.menu.copy`, icon: glyph('copy') },
+      { id: 'deployments', title: t('projects.pages.deployments'), testID: `${props.testID}.menu.deployments`, icon: glyph('sliders-horizontal') },
+      { id: 'publish', title: t('newApp.menuTitle'), testID: `${props.testID}.menu.publish`, icon: glyph('rocket-launch') },
+    ];
+  }, [props.testID, theme.colors.text.secondary]);
+  const onSelect = React.useCallback((id: string) => {
+    setOpen(false);
+    if (id === 'open') props.liveAddress.onOpen();
+    else if (id === 'copy') props.liveAddress.onCopy();
+    else if (id === 'deployments') props.liveAddress.onOpenDeployments();
+    else if (id === 'publish') props.onPublish();
+  }, [props.liveAddress, props.onPublish]);
+
+  return (
+    <DropdownMenu
+      testID={`${props.testID}.menu`}
+      open={open}
+      onOpenChange={setOpen}
+      allowEmptySelection
+      items={items}
+      onSelect={onSelect}
+      placement="bottom"
+      popoverAnchorAlign="end"
+      variant="slim"
+      matchTriggerWidth={false}
+      maxWidthCap={280}
+      popoverPortalWebTarget="body"
+      trigger={({ toggle }) => (
+        <Pressable
+          testID={props.testID}
+          onPress={toggle}
+          onFocus={(event) => setFocusVisible(isHappierFocusVisible(event?.target))}
+          onBlur={() => setFocusVisible(false)}
+          accessibilityRole="button"
+          accessibilityLabel={props.liveAddress.displayAddress}
+          accessibilityState={{ expanded: open }}
+          style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+            styles.chip,
+            styles.liveAddressChip,
+            props.compact ? styles.liveAddressChipCompact : null,
+            HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+            {
+              borderColor: theme.colors.border.default,
+              backgroundColor:
+                open || hovered || pressed
+                  ? theme.colors.surface.selectedFocused
+                  : paintColor(theme.colors.surface.base),
+            },
+            happierFocusRingStyle({
+              visible: focusVisible,
+              color: theme.colors.border.focus,
+            }),
+          ]}
+        >
+          <Icon
+            name="globe"
+            size={ICON_SIZE.xs}
+            color={theme.colors.state.success.foreground ?? theme.colors.text.secondary}
+          />
+          <Text
+            numberOfLines={1}
+            style={[styles.chipText, styles.liveAddressText, { color: theme.colors.text.primary }]}
+          >
+            {props.liveAddress.displayAddress}
+          </Text>
+          <Icon name="caret-down" size={12} color={theme.colors.text.tertiary} />
+        </Pressable>
+      )}
+    />
+  );
+});
+
 /** The room a picture band opens above the header (lab `at2-project-pageH`). */
 const PICTURE_BAND_TOP_INSET_PX = 128;
 
@@ -632,6 +782,9 @@ const styles = StyleSheet.create(() => ({
   // A compact band gives its room to the page tabs first: a long branch ellipsizes before a tab moves
   // behind More (lab `p-overview` FIT keeps five labelled tabs beside a branch-only chip).
   chipCompact: { maxWidth: 180 },
+  liveAddressChip: { maxWidth: 220 },
+  liveAddressChipCompact: { maxWidth: 140 },
+  liveAddressText: { ...Typography.default('semiBold') },
   chipFullWidth: { maxWidth: '100%' },
   chipFullWidthWrapper: {
     maxWidth: '100%',
