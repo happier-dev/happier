@@ -58,10 +58,18 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
             const isEnrollment = request.operation === 'enroll';
             const previousRevision = isEnrollment ? request.resourceRevision : request.resourceRevision - 1;
             const envelope = request.operation === 'withdraw' ? null : request.envelope;
+            const withdrawn = request.operation === 'withdraw';
             const result = await pool.query(`UPDATE broker_credential_binding SET revision = $2, envelope = $3, withdrawn = $4
                 WHERE resource_id = $1 AND revision = $5 AND NOT withdrawn AND (envelope IS NULL) = $6`,
-            [request.resourceId, request.resourceRevision, envelope, request.operation === 'withdraw', previousRevision, isEnrollment]);
-            return result.rowCount === 1;
+            [request.resourceId, request.resourceRevision, envelope, withdrawn, previousRevision, isEnrollment]);
+            if (result.rowCount === 1) return true;
+
+            // A lost acknowledgement can be recovered from the committed binding. A different
+            // envelope at the same revision is a competing mutation, not a replay.
+            const committed = await pool.query(`SELECT 1 FROM broker_credential_binding WHERE resource_id = $1
+                AND revision = $2 AND withdrawn = $3 AND envelope IS NOT DISTINCT FROM $4::jsonb`,
+            [request.resourceId, request.resourceRevision, withdrawn, envelope]);
+            return committed.rowCount === 1;
         },
         async consume(request: PrivateBrokerInspectionRequestV1, digest: string) {
             // Serialize acquisition against credential rotation and withdrawal. Release the database lock

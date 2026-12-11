@@ -46,7 +46,7 @@ type Props = CustomModalInjectedProps & Readonly<{
 
 type Mode = 'check' | 'enroll' | 'rotate' | 'withdraw';
 
-function isUncertainInspection(code: string | null): boolean {
+function isUncertainBrokerOutcome(code: string | null): boolean {
     return code === 'broker_operation_outcome_uncertain' || code === 'outcome_unknown'
         || code === 'home_unreachable' || code === 'home_invalid' || code === 'home_unknown';
 }
@@ -96,9 +96,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
     };
     const run = async () => {
         if (!enrollment || running.current || !lifetime.isCurrent()) return;
-        const reviewed = source.status === 'ready' ? source.source?.source : null;
-        const repository = readProjectSourceRepositoryIdentityV1(reviewed?.repository);
-        if (!reviewed || !repository) { setIssue('broker_signer_unavailable'); return; }
+        const previous = attempted.current;
         const controller = new AbortController();
         running.current = controller;
         const { signal } = controller;
@@ -109,22 +107,25 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
         setSaved(null);
         setStorageFailed(false);
         try {
-            if (mode === 'withdraw' && !await Modal.confirm(t('projects.deployments.platformLink.brokerPilot.withdraw'),
+            if (!previous && mode === 'withdraw' && !await Modal.confirm(t('projects.deployments.platformLink.brokerPilot.withdraw'),
                 t('projects.deployments.platformLink.brokerPilot.withdrawBody'), { destructive: true })) return;
             if (!current()) return;
-            const previous = mode === 'check' ? attempted.current : null;
             if (previous && previous.request.expiresAt <= Date.now()) {
                 setIssue('broker_operation_outcome_uncertain');
                 return;
             }
-            const answer = previous ? { kind: 'inspection' as const, signed: previous } : await preparePrivateDeploymentBrokerRequest({
-                lifetime, enrollment, source: { projectSourceId: reviewed.id, sourceRevision: reviewed.revision, repository }, signal,
-                intent: mode === 'check' ? { operation: 'vercel.inspect' } : mode === 'withdraw' ? { operation: 'withdraw' }
-                    : { operation: mode, token },
-            });
+            const reviewed = source.status === 'ready' ? source.source?.source : null;
+            const repository = readProjectSourceRepositoryIdentityV1(reviewed?.repository);
+            const answer = previous?.request.operation === 'vercel.inspect' ? { kind: 'inspection' as const, signed: previous }
+                : await preparePrivateDeploymentBrokerRequest(previous ? { lifetime, signal, signed: previous } : {
+                    lifetime, enrollment, signal,
+                    source: { projectSourceId, ...(reviewed && repository ? { sourceRevision: reviewed.revision, repository } : {}) },
+                    intent: mode === 'check' ? { operation: 'vercel.inspect' } : mode === 'withdraw' ? { operation: 'withdraw' }
+                        : { operation: mode, token },
+                    onSigned: signed => { attempted.current = signed; },
+                });
             if (!current()) return;
             if (answer.kind === 'inspection') {
-                attempted.current = answer.signed;
                 const result = await check({ target, projectSourceId, environmentId, fields: {}, controllerMachineId: null,
                     brokerInspection: answer.signed }, { signal });
                 attempted.current = null;
@@ -134,6 +135,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
                 else setOutcome(result);
                 return;
             }
+            attempted.current = null;
             setToken('');
             const next = mode === 'withdraw' ? null : { ...enrollment, binding: { ...enrollment.binding, resourceRevision: answer.resourceRevision } };
             setEnrollment(next);
@@ -144,7 +146,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
             if (!current()) return;
             const refusal = readDeploymentActionError(error);
             const code = refusal.kind === 'refused' ? refusal.code : 'broker_operation_unavailable';
-            if (!isUncertainInspection(code)) attempted.current = null;
+            if (!isUncertainBrokerOutcome(code)) attempted.current = null;
             setIssue(code);
         } finally {
             running.current = null;
@@ -153,15 +155,16 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
     };
     const copy = 'projects.deployments.platformLink.brokerPilot' as const;
     const code = issue;
-    const uncertain = attempted.current !== null && isUncertainInspection(code);
+    const hasAttempt = attempted.current !== null;
+    const uncertain = hasAttempt && isUncertainBrokerOutcome(code);
     const issueTitle = code === 'broker_enrollment_invalid' ? t(`${copy}.invalidPackage`)
         : code === 'broker_signer_unavailable' ? t(`${copy}.signerUnavailable`)
         : code === 'broker_already_linked' ? t(`${copy}.alreadyLinked`)
         : uncertain ? t(`${copy}.uncertain`) : t('projects.deployments.platformLink.refused');
-    const title = !enrollment ? t(`${copy}.usePackage`) : mode === 'check'
-        ? t(attempted.current ? `${copy}.readResult` : `${copy}.check`) : t(`${copy}.${mode}`);
+    const title = !enrollment ? t(`${copy}.usePackage`) : hasAttempt ? t(`${copy}.readResult`) : t(`${copy}.${mode}`);
     const editingToken = mode === 'enroll' || mode === 'rotate';
-    const primaryDisabled = !enrollment ? !packageText.trim() : editingToken ? !token.trim() : false;
+    const primaryDisabled = !enrollment ? !packageText.trim() : editingToken && !hasAttempt && !token.trim();
+    const canGoBack = mode !== 'check' && !hasAttempt;
 
     return <>
         <View style={deploymentSheetStyles.body}>
@@ -171,7 +174,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
             </HappierField> : <>
                 <Text style={deploymentSheetStyles.lead}>{t(`${copy}.target`, { repository: enrollment.target.repository.repository,
                     project: enrollment.target.providerProjectId, account: enrollment.target.providerAccountId })}</Text>
-                {mode === 'check' && !attempted.current ? <View style={deploymentSheetStyles.fields}>
+                {mode === 'check' && !hasAttempt ? <View style={deploymentSheetStyles.fields}>
                     <SectionActionButton title={t(`${copy}.enroll`)} disabled={busy} onPress={() => choose('enroll')} />
                     <SectionActionButton title={t(`${copy}.rotate`)} disabled={busy} onPress={() => choose('rotate')} />
                     <SectionActionButton title={t(`${copy}.withdraw`)} disabled={busy} onPress={() => choose('withdraw')} />
@@ -182,7 +185,7 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
                     }} />
                 </View> : null}
                 {editingToken ? <HappierField theme={fieldTheme} label={t('projects.deployments.platformLink.homeToken')}>
-                    <FieldTextInput value={token} onChangeText={setToken} autoCapitalize="none" secureTextEntry contextMenuHidden editable={!busy}
+                    <FieldTextInput value={token} onChangeText={setToken} autoCapitalize="none" secureTextEntry contextMenuHidden editable={!busy && !hasAttempt}
                         accessibilityLabel={t('projects.deployments.platformLink.homeToken')} testID="project-deployments.broker.token" />
                 </HappierField> : null}
             </>}
@@ -192,8 +195,8 @@ export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, enviro
             {saved ? <SurfaceStateCard size="line" kind="success" title={t(`${copy}.${saved}`)} /> : null}
             {storageFailed ? <SurfaceStateCard size="line" kind="warning" title={t(`${copy}.storageFailed`)} /> : null}
         </View>
-        <ModalCardFooterActions cancel={{ onPress: mode !== 'check' ? () => choose('check') : onClose,
-            ...(mode !== 'check' ? { title: t('common.back') } : {}), disabled: busy }}>
+        <ModalCardFooterActions cancel={{ onPress: canGoBack ? () => choose('check') : onClose,
+            ...(canGoBack ? { title: t('common.back') } : {}), disabled: busy }}>
             <RoundButton size="normal" testID="project-deployments.broker.submit" title={title} loading={busy}
                 disabled={busy || primaryDisabled} onPress={enrollment ? () => { void run(); } : importEnrollment} />
         </ModalCardFooterActions>

@@ -119,6 +119,11 @@ describe('isolated worker Vercel inspection', () => {
             expect(DeploymentTargetCheckResultV1Schema.parse(checked.json()).kind).toBe('ready');
             const callCount = fetchProvider.mock.calls.length;
             expect(callCount).toBe(3);
+            await database.exec('ALTER TABLE broker_operation RENAME COLUMN result TO unavailable_result');
+            const failedLookup = await submit(proof).finally(async () => {
+                await database.exec('ALTER TABLE broker_operation RENAME COLUMN unavailable_result TO result');
+            });
+            expect(failedLookup.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
             expect((await submit(proof)).json()).toEqual(checked.json());
             expect(fetchProvider).toHaveBeenCalledTimes(callCount);
 

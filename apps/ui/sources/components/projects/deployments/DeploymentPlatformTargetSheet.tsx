@@ -13,7 +13,6 @@ import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-d
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { Platform, View } from 'react-native';
-import { PLUGIN_MANIFEST as VERCEL_MANIFEST } from '@happier-dev/plugins-deploy-vercel/manifest';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -85,7 +84,7 @@ import { t } from '@/text';
 
 import { readDeploymentActionError, readDeploymentRefusal } from './deploymentActionOutcome';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import type { DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentTargetLinkProvisionedResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { deploymentActionRefusalRemedy, readDeploymentConnectionPermissionRemedy } from './deploymentPresentation';
 import type { createDeploymentActions } from './deploymentActions';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -1244,7 +1243,7 @@ export function DeploymentPlatformTargetEditor(
     <>
       <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
         value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
-      {Platform.OS !== 'web' && target.pluginId === VERCEL_MANIFEST.id && !props.onPrepared && props.environment.id ? (
+      {Platform.OS !== 'web' && target.pluginId === PRIVATE_VERCEL_BROKER_PLUGIN_ID && !props.onPrepared && props.environment.id ? (
         <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
           disabled={busy !== null} title={t('projects.deployments.platformLink.brokerPilot.title')} onPress={() => {
             if (!props.environment.id) return;

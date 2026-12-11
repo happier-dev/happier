@@ -40,7 +40,7 @@ import { preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type 
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
-    type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    type DeploymentTargetHostedOptionsInputV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 export type HostedDeploymentTargetOptionsInput = Omit<DeploymentTargetHostedOptionsInputV1, 'fields'> & {
     fields: Readonly<Record<string, unknown>>;
@@ -72,23 +72,29 @@ export async function readHostedDeploymentTargetOptions(input: HostedDeploymentT
     }
 }
 
-/** Called by the installed Vercel form after the person reviews an independently imported package. */
+/** The installed Vercel form keeps the signed request before dispatch so it can replay an uncertain acknowledgement. */
 export async function preparePrivateDeploymentBrokerRequest(params: Readonly<{
     lifetime: ServerAccountScopeLifetime;
-    enrollment: DeploymentBrokerEnrollmentPackageV1;
-    source: ReviewedPrivateBrokerSource;
-    intent: PrivateBrokerOperationIntent;
     signal: AbortSignal;
-}>) {
-    const { lifetime, enrollment, source, intent, signal } = params;
+}> & Readonly<
+    | { signed: SignedPrivateBrokerOperationV1 }
+    | { enrollment: DeploymentBrokerEnrollmentPackageV1; source: ReviewedPrivateBrokerSource; intent: PrivateBrokerOperationIntent;
+        onSigned: (signed: SignedPrivateBrokerOperationV1) => void }
+>) {
+    const { lifetime, signal } = params;
     const unavailable = () => { throw new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' }); };
     if (Platform.OS === 'web' || !lifetime.isCurrent() || signal.aborted) return unavailable();
     const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
     try {
-        const signed = await preparePrivateBrokerOperation({ homeId: account.serverIdentityId, accountId: account.accountId,
-            credentials: account.credentials, isCurrent: () => !signal.aborted && lifetime.isCurrent() }, enrollment, source, intent);
+        const signed = 'signed' in params ? params.signed : await preparePrivateBrokerOperation({
+            homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
+            isCurrent: () => !signal.aborted && lifetime.isCurrent(),
+        }, params.enrollment, params.source, params.intent);
         account.assertCurrent();
         if (!signed) return unavailable();
+        if ('signed' in params && (account.credentialAuthorityKind !== 'account'
+            || signed.request.homeId !== account.serverIdentityId || signed.request.accountId !== account.accountId)) return unavailable();
+        if ('onSigned' in params) params.onSigned(signed);
         if (signed.request.operation === 'vercel.inspect') return { kind: 'inspection' as const, signed };
         const response = await requestHomeDomain({ scope: lifetime.scope, requestAuthority: account,
             path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,

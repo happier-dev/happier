@@ -13,7 +13,7 @@ import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@h
 import {
     createBrokerOperationSigningInputV1, DeploymentTargetCheckResultV1Schema, PrivateBrokerCredentialBindingV1Schema,
     DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
-    PrivateBrokerTargetPinV1Schema, SignedPrivateBrokerOperationV1Schema, type PrivateBrokerInspectionRequestV1,
+    PrivateBrokerTargetPinV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, SignedPrivateBrokerOperationV1Schema, type PrivateBrokerInspectionRequestV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentRevisionV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
@@ -23,7 +23,7 @@ import { hostedApiDeploymentTargets } from '@/app/workers/hostedApiDeploymentTar
 import { prepareHostedDeploymentTargetRead } from '@/app/workers/hostedDeploymentTargetRead';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 
-const vercel = 'happier.deploy.vercel/vercel';
+const vercel = `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` as const;
 const vercelTarget = hostedApiDeploymentTargets[vercel];
 const failure = (errorCode: string) => ({ ok: false as const, error: errorCode, errorCode });
 const unavailable = () => failure('broker_operation_unavailable');
@@ -81,12 +81,18 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
 
     async function runInspection(input: PrivateBrokerInspectionRequestV1, digest: string, signal: AbortSignal) {
         if (signal.aborted) return unavailable();
-        const envelope = await store.consume(input, digest);
-        if (!envelope) {
-            const previous = await store.readOutcome(input.operationId);
-            if (previous?.digest !== digest) return unavailable();
-            const result = settlementSchema.safeParse(previous.result);
-            return result.success ? result.data : uncertain();
+        let envelope;
+        try {
+            envelope = await store.consume(input, digest);
+            if (!envelope) {
+                const previous = await store.readOutcome(input.operationId);
+                if (previous?.digest !== digest) return unavailable();
+                const result = settlementSchema.safeParse(previous.result);
+                return result.success ? result.data : uncertain();
+            }
+        } catch {
+            // Neither a failed consume acknowledgement nor a failed lookup rules out consumption.
+            return uncertain();
         }
         let result: ReturnType<typeof readDeploymentTargetInspectionV1>;
         const credential = await openPrivateBrokerCredentialV1(settings.key, input, envelope);
@@ -99,7 +105,7 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 providerAccountId: input.providerAccountId, projectId: input.providerProjectId,
                 providerEnvironment: input.providerEnvironment,
                 credentialPrincipal: { kind: 'account', accountId: input.accountId, purpose: {
-                    consumer: { pluginId: 'happier.deploy.vercel', localId: vercelTarget.inspectActionId }, purpose: vercelTarget.purpose,
+                    consumer: { pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: vercelTarget.inspectActionId }, purpose: vercelTarget.purpose,
                 }, target: { kind: 'hosted', hostedCredential: { resourceId: input.resourceId, resourceRevision: input.resourceRevision } } },
             } }, signal, settings.fetchProvider, () => { responseLost = true; });
             try {
@@ -124,7 +130,8 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
             if ((input.operation === 'vercel.inspect') !== inspection || input.brokerId !== settings.brokerId) {
                 return reply.code(400).send(unavailable());
             }
-            const binding = await store.read(input.resourceId);
+            const binding = await store.read(input.resourceId).catch(() => null);
+            if (binding === null) return reply.code(503).send(uncertain());
             if (!binding || input.accountId !== binding.scope.accountId) {
                 return reply.code(403).send(failure('broker_signer_unavailable'));
             }
@@ -152,7 +159,9 @@ export async function createPrivateDeploymentBroker(settings: WorkerBrokerSettin
                 if (input.operation !== 'withdraw' && !await openPrivateBrokerCredentialV1(settings.key, input, input.envelope)) {
                     return reply.code(400).send(unavailable());
                 }
-                return await store.mutate(input) ? { ok: true, resourceRevision: input.resourceRevision }
+                const committed = await store.mutate(input).catch(() => null);
+                if (committed === null) return reply.code(503).send(uncertain());
+                return committed ? { ok: true, resourceRevision: input.resourceRevision }
                     : reply.code(409).send(unavailable());
             }
             const controller = new AbortController();

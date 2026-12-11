@@ -71,13 +71,14 @@ function readInstalledAccountSigningAuthority(authority: InstalledAccountSigning
     return { credentials, homeId, accountId };
 }
 
-export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId' | 'sourceRevision' | 'repository'>;
+export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId'>
+    & Partial<Pick<PrivateBrokerTargetPinV1, 'sourceRevision' | 'repository'>>;
 export type PrivateBrokerOperationIntent = Readonly<
     | { operation: 'vercel.inspect' | 'withdraw' }
     | { operation: 'enroll' | 'rotate'; token: string }
 >;
 
-/** Signs the selected Source only against the package imported from the operator. */
+/** Withdrawal signs the existing binding. Other operations also require the currently reviewed Source. */
 export async function preparePrivateBrokerOperation(
     authority: InstalledAccountSigningAuthority,
     trustedEnrollment: unknown,
@@ -88,10 +89,13 @@ export async function preparePrivateBrokerOperation(
     const parsed = DeploymentBrokerEnrollmentPackageV1Schema.safeParse(trustedEnrollment);
     if (!admitted || !parsed.success) return null;
     const { binding, target, wrappingKey, proofLifetimeMs, accountSigningPublicKey } = parsed.data;
-    const repository = normalizeScmHostingRepositoryIdentity(source.repository);
-    if (!repository || binding.homeId !== admitted.homeId || binding.accountId !== admitted.accountId
-        || target.projectSourceId !== source.projectSourceId || target.sourceRevision !== source.sourceRevision
-        || createCanonicalJsonSigningInput(target.repository) !== createCanonicalJsonSigningInput(repository)) return null;
+    if (binding.homeId !== admitted.homeId || binding.accountId !== admitted.accountId
+        || target.projectSourceId !== source.projectSourceId) return null;
+    if (intent.operation !== 'withdraw') {
+        const repository = normalizeScmHostingRepositoryIdentity(source.repository);
+        if (!repository || target.sourceRevision !== source.sourceRevision
+            || createCanonicalJsonSigningInput(target.repository) !== createCanonicalJsonSigningInput(repository)) return null;
+    }
 
     const recoverySecret = decodeCanonicalBase64UrlFixedLength(admitted.credentials.secret, 32);
     if (!recoverySecret) return null;

@@ -8594,6 +8594,21 @@ rotation, and withdrawal.
    client's private Vercel enrollment. Keep old Home backups subject to the
    handling required for their historical credential access.
 
+#### Recover an unconfirmed request
+
+If a result cannot be confirmed, choose **Read the same result** in the open
+form before its signed proof expires. The form resubmits that proof. The worker
+returns the recorded inspection result when it can read it. For credential
+changes, it recognizes the committed revision and sealed envelope, or the
+withdrawn revision, and returns the acknowledgement so the form can update
+its saved enrollment. If the form closes or the proof expires while the
+result is uncertain, contact the operator to reconcile the binding.
+
+Withdrawal uses the original binding and target from the enrollment package.
+Renaming the selected Project Source leaves that binding available for
+withdrawal. New inspections, enrollments, and rotations still require the
+reviewed Source and pinned repository to match the package.
+
 #### Recover from Strongbox
 
 1. Record each broker key ID and private seed in the operator-controlled offline

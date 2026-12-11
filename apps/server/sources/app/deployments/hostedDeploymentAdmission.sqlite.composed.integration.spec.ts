@@ -38,7 +38,7 @@ import { readArtifactForCallerInTx } from '@/app/artifacts/artifactAccessService
 import { claimHostedDeploymentInTx } from '@/app/deployments/deploymentService';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
-import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { createProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -554,6 +554,7 @@ describe('hosted deployment admission', () => {
                     submissionTokens: [submissionToken], key, fetchProvider: provider });
                 try {
                     let workerStatus: number | undefined;
+                    let dropWorkerResponse = false;
                     const transport = vi.fn<typeof fetch>(async (url, init) => {
                         const destination = new URL(String(url));
                         expect(destination.origin).toBe(privateOrigin);
@@ -566,6 +567,7 @@ describe('hosted deployment admission', () => {
                         const response = await broker.app.inject({ method: 'POST', url: destination.pathname,
                             headers: Object.fromEntries(headers), payload });
                         workerStatus = response.statusCode;
+                        if (dropWorkerResponse) throw new TypeError('Worker response lost after processing the request');
                         return new Response(response.body, { status: response.statusCode });
                     });
                     vi.stubGlobal('fetch', transport);
@@ -591,6 +593,17 @@ describe('hosted deployment admission', () => {
                     expect((await post(checkPath, { brokerInspection: { ...signed, request: { ...signed.request, providerProjectId: 'other' } } })).json())
                         .toMatchObject({ errorCode: 'broker_operation_unavailable' });
                     expect(provider).not.toHaveBeenCalled();
+                    dropWorkerResponse = true;
+                    const lost = await post(checkPath, { brokerInspection: signed });
+                    dropWorkerResponse = false;
+                    expect(workerStatus).toBe(200);
+                    expect(lost.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
+                    expect(provider).toHaveBeenCalledTimes(2);
+                    // Fail the settlement lookup while leaving the consume query and the durable row intact.
+                    await storage.database.exec('ALTER TABLE broker_operation RENAME COLUMN result TO unavailable_result');
+                    const lookupFailure = await post(checkPath, { brokerInspection: signed }).finally(async () => {
+                        await storage.database.exec('ALTER TABLE broker_operation RENAME COLUMN unavailable_result TO result');
+                    });
                     const ready = await post(checkPath, { brokerInspection: signed });
                     expect(ready.statusCode, `Home: ${ready.body}; worker: ${workerStatus}; provider calls: ${provider.mock.calls.length}`).toBe(200);
                     expect(DeploymentTargetCheckResultV1Schema.parse(ready.json()).kind).toBe('ready');
@@ -603,6 +616,31 @@ describe('hosted deployment admission', () => {
                     expect(response.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
                     expect((await post(checkPath, ambiguous)).json()).toEqual(response.json());
                     expect(provider).toHaveBeenCalledTimes(3);
+
+                    const rotatedBinding = { ...binding, resourceRevision: 2 };
+                    const rotatedEnvelope = await sealPrivateBrokerCredentialV1(key, rotatedBinding, 'replacement-provider-token', randomBytes);
+                    const rotation = await sign({ ...scope, ...rotatedBinding, operation: 'rotate', envelope: rotatedEnvelope });
+                    dropWorkerResponse = true;
+                    const lostRotation = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, rotation);
+                    dropWorkerResponse = false;
+                    expect(workerStatus).toBe(200);
+                    const replayedRotation = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, rotation);
+                    expect.soft(replayedRotation.json(), replayedRotation.body).toEqual({ ok: true, resourceRevision: 2 });
+                    expect.soft(lostRotation.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
+                    const competingEnvelope = await sealPrivateBrokerCredentialV1(key, rotatedBinding, 'different-provider-token', randomBytes);
+                    const competingRotation = await sign({ ...scope, ...rotatedBinding, operation: 'rotate', envelope: competingEnvelope });
+                    expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, competingRotation)).json())
+                        .toMatchObject({ errorCode: 'broker_operation_unavailable' });
+                    const renamed = await inTx(tx => updateProjectSourceInTx(tx, account.id, {
+                        serverId, sourceId: target.projectSourceId, expectedRevision: target.sourceRevision, patch: { name: 'Renamed project' },
+                    }));
+                    expect(renamed).toMatchObject({ ok: true, source: { revision: target.sourceRevision + 1, name: 'Renamed project' } });
+                    const withdrawal = await sign({ ...scope, operation: 'withdraw', resourceRevision: 3 });
+                    expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, withdrawal, other)).statusCode).toBe(403);
+                    expect((await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, withdrawal)).json())
+                        .toEqual({ ok: true, resourceRevision: 3 });
+                    expect.soft(lookupFailure.statusCode, lookupFailure.body).toBe(409);
+                    expect(lookupFailure.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
                     expect(await db.savedSecretResource.findUnique({ where: { id: binding.resourceId } })).toBeNull();
                 } finally { await broker.close(); }
             } finally { await storage.close(); }

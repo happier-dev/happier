@@ -244,5 +244,12 @@ describe('reviewed private Vercel inspection signer', () => {
         expect(proof.request.expiresAt - proof.request.issuedAt).toBe(enrollment.proofLifetimeMs);
         expect(await verifyAccountMlDsa65(createBrokerOperationSigningInputV1(proof.request),
             decodeBase64(proof.signature, 'base64url'), decodeBase64(enrollment.accountSigningPublicKey, 'base64url'))).toBe(true);
+
+        const renamedSource = { ...source, sourceRevision: 5 };
+        const withdrawal = await preparePrivateBrokerOperation(authority, enrollment, renamedSource, { operation: 'withdraw' });
+        expect(withdrawal?.request).toMatchObject({ operation: 'withdraw', projectSourceId: source.projectSourceId,
+            sourceRevision: 4, resourceId: 'broker:vercel', resourceRevision: 2 });
+        expect(await preparePrivateBrokerOperation(authority, enrollment, { ...renamedSource, projectSourceId: 'other' },
+            { operation: 'withdraw' })).toBeNull();
     });
 });

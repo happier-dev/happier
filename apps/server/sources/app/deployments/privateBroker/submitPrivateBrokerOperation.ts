@@ -32,10 +32,10 @@ export async function submitPrivateBrokerOperation<T extends typeof DeploymentBr
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(signed) });
         body = await response.json();
     } catch {
-        return inspection ? uncertain : unavailable;
+        return uncertain;
     }
     const parsed = resultSchema.safeParse(body);
     if (parsed.success) return parsed.data as z.output<T>;
     const failure = ActionExecuteFailureSchema.safeParse(body);
-    return failure.success ? failure.data : inspection ? uncertain : unavailable;
+    return failure.success ? failure.data : uncertain;
 }

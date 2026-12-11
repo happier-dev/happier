@@ -2,7 +2,7 @@ import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } 
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerInspectionInputV1,
+import { DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentBrokerInspectionInputV1,
     type DeploymentTargetCheckResultV1, type DeploymentTargetHostedCheckInputV1, type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
@@ -90,7 +90,7 @@ export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerIn
     if (metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
     const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
     return projectHostedTargetAssociation(inspection, { ...scope, target: {
-        pluginId: 'happier.deploy.vercel', localId: hostedApiDeploymentTargets['happier.deploy.vercel/vercel'].contributionId,
+        pluginId: PRIVATE_VERCEL_BROKER_PLUGIN_ID, localId: hostedApiDeploymentTargets[`${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`].contributionId,
     } }, 'vercel', metadata.owner, requesterAccountId, authentication);
 }
 
