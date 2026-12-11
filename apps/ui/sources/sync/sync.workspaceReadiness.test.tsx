@@ -161,9 +161,8 @@ describe('Sync workspace readiness', () => {
             if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture());
             if (path === '/v1/account/profile') {
                 if (supersede && url.origin === home.serverUrl) { profileStarted.resolve(); await oldProfile.promise; }
-                // A failed core attempt must expose the shell/error even if a
-                // sibling core read has not returned yet.
-                if (failSettings) await retry.promise;
+                // Profile has its own first-attempt gate, independent of Settings recovery.
+                if (failSettings) { profileStarted.resolve(); await oldProfile.promise; }
                 if (url.origin === nextHome.serverUrl) nextProfileRead = true;
                 return Response.json({ ...profileDefaults, id: url.origin === home.serverUrl ? home.accountId : nextHome.accountId });
             }
@@ -240,7 +239,16 @@ describe('Sync workspace readiness', () => {
                 await secondRestore;
                 expect(storage.getState().sessionArchiveOperations[home.id]?.[archiveOperation!.sessionId]).toBe(archiveOperation);
                 expect(storage.getState().beginSessionArchive({ serverId: home.id, sessionId: archiveOperation!.sessionId })).toBeNull();
-            } else await firstRestore;
+            } else {
+                await firstRestore;
+                if (failSettings) {
+                    await profileStarted.promise;
+                    await vi.waitFor(() => expect(failedSettings).toBe(true));
+                    expect(storage.getState().isDataReady).toBe(false);
+                    expect(sessionsRead).toBe(false);
+                    oldProfile.resolve();
+                }
+            }
             await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true), { timeout: holdSessions ? 2000 : 30_000 });
             if (holdSessions) {
                 // The retained workspace must admit its own routes while the
