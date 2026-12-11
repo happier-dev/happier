@@ -28,8 +28,7 @@ import {
 import { writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
-import { useFloatingWindowPointerGesture } from '@happier-dev/plugin-ui/presentation';
+import { useFloatingWindowPointerGesture, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
 import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
 import type {
   DesignLayerEditV1,
