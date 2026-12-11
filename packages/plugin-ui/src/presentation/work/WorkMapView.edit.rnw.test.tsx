@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
-import { View } from 'react-native';
-import { describe, expect, it } from 'vitest';
+import { act, type ReactNode } from 'react';
+import { TextInput, View } from 'react-native';
+import { describe, expect, it, vi } from 'vitest';
 
 import { HappierUiEnvironmentProvider } from '../../environment/context.js';
 import { projectHappierUiEnvironment } from '../../environment/projectEnvironment.js';
@@ -116,7 +116,8 @@ describe('Work map edit mode', () => {
     }
   });
 
-  it('shows the producer title editor in place of a title, and that card stops opening', () => {
+  it('keeps the inline title field active while the card stops opening', () => {
+    const onOpen = vi.fn();
     const mounted = mountThroughReactNativeWeb(
       inSurface(
         <HappierWorkMapView
@@ -126,10 +127,10 @@ describe('Work map edit mode', () => {
           selectedNodeId={null}
           testIDPrefix="map"
           accessibilityLabelForNode={(node) => node.label}
-          onOpen={() => {}}
+          onOpen={onOpen}
           renderSlot={() => null}
           renderLabel={(node) =>
-            node.nodeId === 'fetch' ? <View testID="rename-field" /> : undefined
+            node.nodeId === 'fetch' ? <TextInput testID="rename-field" /> : undefined
           }
         />,
       ),
@@ -138,7 +139,14 @@ describe('Work map edit mode', () => {
       const card = mounted.container.querySelector(
         '[data-testid="map-node-fetch"]',
       )!;
-      expect(card.querySelector('[data-testid="rename-field"]')).not.toBeNull();
+      const field = card.querySelector<HTMLInputElement>('[data-testid="rename-field"]')!;
+      expect(field.closest('[aria-disabled="true"]')).toBeNull();
+      act(() => {
+        field.focus();
+        field.click();
+      });
+      expect(document.activeElement).toBe(field);
+      expect(onOpen).not.toHaveBeenCalled();
       expect(card.textContent).not.toContain('Fetch the board');
       expect(card.getAttribute('role')).not.toBe('button');
       expect(

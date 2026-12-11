@@ -6,6 +6,7 @@ import { resolveHappierWorkStatusSurfaceStyle, softenHappierWorkColor, type Happ
 import type { HappierWorkColors, HappierWorkHost, HappierWorkTextRole, HappierWorkTheme } from './workTheme.js';
 import type { HappierWorkMapNodeAppearance, HappierWorkMapNodePresentation, WorkMapStyles } from './WorkMapView.js';
 import { useMapNodeSelected, type MapSelection } from './mapSelection.js';
+import { readKeyboardEventKey } from '../interaction/Pressable.js';
 import { useHappierMaterialColorResolver } from '../layout/Surface.js';
 
 /**
@@ -62,6 +63,7 @@ type WorkMapItemProps<TNode extends HappierWorkMapNode> = Readonly<{
   leading: ReactNode;
   /** The producer's title in place (a rename field); the card does not open while it is shown. */
   labelEditor?: ReactNode;
+  onNodeKeyDown?: (node: TNode, key: string) => boolean;
   subtitle: ReactNode;
   status: ReactNode;
   detail: ReactNode;
@@ -118,16 +120,27 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
       testID={`${testIDPrefix}-node-${node.nodeId}`}
       accessibilityRole={readOnly || editingLabel ? undefined : 'button'}
       accessibilityState={{ selected, ...(disabled && !readOnly ? { disabled: true } : {}) }}
-      disabled={disabled || editingLabel}
+      disabled={disabled}
+      accessible={editingLabel ? false : undefined}
+      tabIndex={editingLabel ? -1 : undefined}
       accessibilityLabel={props.accessibilityLabel}
-      onPress={(event) => props.onOpen(node, event)}
+      onPress={editingLabel ? undefined : (event) => props.onOpen(node, event)}
+      {...(disabled || editingLabel || props.onNodeKeyDown === undefined ? {} : {
+        onKeyDown: (event: Readonly<{ preventDefault(): void; stopPropagation(): void }>) => {
+          const key = readKeyboardEventKey(event);
+          if (key !== null && props.onNodeKeyDown?.(node, key)) {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        },
+      })}
       style={({ pressed }) => [
         appearance === 'card' ? styles.card : appearance === 'lane' ? styles.laneCaption : styles.headerRow,
         wrapRow ? styles.rowWrap : null,
         appearance === 'card' ? cardToneSurface(tone, theme.colors) : null,
         presentation.muted ? styles.cardMuted : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
-        pressed && !disabled ? styles.rowPressed : null,
+        pressed && !disabled && !editingLabel ? styles.rowPressed : null,
       ]}
     >
       {leading ? (

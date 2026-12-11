@@ -48,6 +48,8 @@ export type WorkflowFlowCanvasEdit = Readonly<{
     /** Whether a node holds a block list this draft can add to (its connections get the editor's slot). */
     holdsList: (node: WorkflowFlowNode) => boolean;
     renderSlot: (slot: HappierWorkMapSlot) => React.ReactNode;
+    renderLabel: (node: WorkflowFlowNode) => React.ReactNode | undefined;
+    onNodeKeyDown: (node: WorkflowFlowNode, key: string) => boolean;
     /** An authored fact read beside the node's run state (a configured retry), never in its place. */
     renderFact?: (node: WorkflowFlowNode) => React.ReactNode;
     /** The node's mark as the editor holds it (the step's grip), around the map's own mark. */
@@ -266,7 +268,9 @@ export function WorkflowFlowView(props: Readonly<{
             selectedNodeId={props.selectedNodeId}
             testIDPrefix={testIDPrefix}
             {...(props.density === undefined ? {} : { density: props.density })}
-            {...(canvasEdit === undefined ? {} : { renderSlot: canvasEdit.renderSlot })}
+            {...(canvasEdit === undefined ? {} : {
+                renderSlot: canvasEdit.renderSlot, renderLabel: canvasEdit.renderLabel, onNodeKeyDown: canvasEdit.onNodeKeyDown,
+            })}
             header={canvasEdit !== undefined ? canvasEdit.header : projection.relationships === 'unknown' && !compact ? (
                 <Text testID={`${testIDPrefix}-observed-note`} style={styles.incomplete}>
                     {t('workflows.run.observedActivityBody')}

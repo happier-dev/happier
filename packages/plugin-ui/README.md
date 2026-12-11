@@ -57,6 +57,29 @@ import { CodeBlock, ContentInset, Stack, Text } from '@happier-dev/plugin-ui';
 Keep code blocks, Collection fills and other full-width surfaces outside the
 text inset. `Text` itself remains usable inline and inside existing row anatomy.
 
+## Work Map keyboard edits (0.3 development)
+
+In an editable Work Map, use `onNodeKeyDown` to route a focused card's keyboard
+command to its editor. Return `true` after handling a key to consume it.
+`renderLabel` can put the editor in place of that card's title.
+
+```tsx
+import { HappierWorkMapView } from '@happier-dev/plugin-ui';
+
+<HappierWorkMapView
+  {...mapProps}
+  mode="edit"
+  onNodeKeyDown={(node, key) => {
+    if (key !== 'F2') return false;
+    setRenamingNodeId(node.nodeId);
+    return true;
+  }}
+  renderLabel={node => node.nodeId === renamingNodeId
+    ? renderNameEditor(node)
+    : undefined}
+/>;
+```
+
 ## Bulk selection (0.3 development)
 
 Selection is opt-in in the unpublished 0.3 development source. Use one

@@ -581,6 +581,21 @@ it('shows a Group body and its first Always insertion point in the phone List', 
     await screen.unmount();
 });
 
+it('renames the focused canvas step inline with F2 without opening Step I/O', async () => {
+    const harness = await loadHarness();
+    const change = vi.fn();
+    const screen = await renderBody(harness, { view: 'flow', onRunNow: () => {}, onChange: change });
+    const card = screen.findHostByTestId('workflow-editor-flow-node-analyze');
+    expect(card).not.toBeNull();
+    await act(async () => card?.props.onKeyDown?.({ nativeEvent: { key: 'F2' }, preventDefault() {}, stopPropagation() {} }));
+    const field = 'workflow-editor-flow-rename-analyze';
+    expect(screen.findHostByTestId(field)).not.toBeNull();
+    expect(screen.findHostByTestId('workflow-editor-step-io-close')).toBeNull();
+    await act(async () => screen.changeTextByTestId(field, 'Inspect the repository'));
+    expect(change.mock.lastCall?.[0].blocks[0]).toMatchObject({ id: 'analyze', name: 'Inspect the repository' });
+    await screen.unmount();
+});
+
 it.each(['root', 'nested'] as const)('opens and closes Step options through every real %s block control', async location => {
     const harness = await loadHarness();
     const { WorkflowInspector } = await import('../editor/WorkflowInspector');

@@ -108,6 +108,8 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
    * is shown the card does not open on press.
    */
   renderLabel?: (node: TNode) => ReactNode | undefined;
+  /** `edit` only: handle a key on a focused node. Return true to consume it. */
+  onNodeKeyDown?: (node: TNode, key: string) => boolean;
   isNodeDisabled?: (node: TNode) => boolean;
   /**
    * Opening forwards the node (and its open target); the press event lets callers restore focus.
@@ -581,6 +583,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         rootSequencePosition={rootSequencePosition}
         leading={leading}
         labelEditor={editing ? props.renderLabel?.(node) : undefined}
+        onNodeKeyDown={editing ? props.onNodeKeyDown : undefined}
         subtitle={subtitle}
         status={status === undefined ? props.renderStatus?.(node) : (
           <Text role={detailRole} strong={status.tone !== undefined && status.tone !== 'neutral'}

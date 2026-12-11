@@ -7,6 +7,7 @@ import {
   View,
   type ViewStyle,
   type LayoutChangeEvent,
+  type TextInput,
 } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
@@ -43,6 +44,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { InlineTextField } from '@/components/ui/text/InlineTextField';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Typography } from '@/constants/Typography';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -159,6 +161,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     scope: props.runScope,
   });
   const [zoom, setZoom] = React.useState(1);
+  const [renaming, setRenaming] = React.useState<string | null>(null);
   // A step is held by its card and dragged; the connections it can go to are each one draft edit. The List
   // keeps the press path (its Move up and down) for anyone not dragging.
   const runtime = useEntityDragDropRuntime();
@@ -208,6 +211,24 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     onSelectBlock(target?.blockId ?? nodeId);
     if (target !== null) onEditStep(target);
   });
+  const onNodeKeyDown = React.useCallback((node: WorkflowFlowNode, key: string) => {
+    if (key !== 'F2' || ownBlock(node) === null) return false;
+    setRenaming(node.blockId);
+    return true;
+  }, [ownBlock]);
+  const finishRename = useEventCallback(() => {
+    setRenaming(null);
+    props.onCommitChange?.();
+  });
+  const renderLabel = React.useCallback((node: WorkflowFlowNode) => {
+    const block = node.blockId === renaming ? ownBlock(node) : null;
+    if (block === null) return undefined;
+    return <WorkflowCanvasRename block={block} testIDPrefix={testIDPrefix} onDone={finishRename}
+      onChange={name => {
+        const result = applyWorkflowDefinitionEditsV1(draftStore.get(), [{ kind: 'set_block_name', blockId: block.id, name }]);
+        if (result.ok) onChange(result.draft, t('workflows.editor.history.renameStep'), false);
+      }} />;
+  }, [draftStore, finishRename, onChange, ownBlock, renaming, testIDPrefix]);
   const holdsList = React.useCallback(
     (node: WorkflowFlowNode) =>
       resolveWorkflowCanvasNodeList(projection, node) !== null,
@@ -298,6 +319,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   const canvasEdit = React.useMemo(
     (): WorkflowFlowCanvasEdit => ({
       holdsList,
+      onNodeKeyDown,
+      renderLabel,
       renderSlot,
       renderFact,
       bindLeading,
@@ -309,7 +332,9 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       canvasHeader,
       holdsList,
       props.result,
+      onNodeKeyDown,
       renderFact,
+      renderLabel,
       renderSlot,
     ],
   );
@@ -738,7 +763,25 @@ const WorkflowCanvasGrip = React.memo(function WorkflowCanvasGrip(
   );
 });
 
+function WorkflowCanvasRename(props: Readonly<{
+  block: WorkflowBlock;
+  onChange: (name: string) => void;
+  onDone: () => void;
+  testIDPrefix: string;
+}>): React.ReactElement {
+  const controlRef = React.useRef<TextInput | null>(null);
+  React.useEffect(() => { controlRef.current?.focus(); }, []);
+  const label = workflowBlockReferenceLabel(props.block);
+  return <InlineTextField style={styles.renameField} placeholderTone="ink" editor={{
+    value: props.block.name ?? '', placeholder: label, controlRef,
+    accessibilityLabel: `${t('workflows.editor.rename')} · ${label}`,
+    onChangeText: props.onChange, onCommit: props.onDone,
+    testID: `${props.testIDPrefix}-rename-${props.block.id}`,
+  }} />;
+}
+
 const styles = StyleSheet.create((theme) => ({
+  renameField: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary, flex: 1 },
   canvas: {
     flex: 1,
     minHeight: 0,

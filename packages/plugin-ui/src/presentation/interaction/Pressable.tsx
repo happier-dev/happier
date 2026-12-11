@@ -234,7 +234,7 @@ function isThenable(value: unknown): value is PromiseLike<unknown> {
   return typeof (value as { then?: unknown }).then === 'function';
 }
 
-function readKeyboardEventKey(event: unknown): string | null {
+export function readKeyboardEventKey(event: unknown): string | null {
   if (!event || typeof event !== 'object') return null;
   const candidate = event as Readonly<{
     key?: unknown;
