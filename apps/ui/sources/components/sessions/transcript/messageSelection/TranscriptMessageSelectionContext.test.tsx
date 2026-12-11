@@ -9,6 +9,7 @@ import {
     TranscriptMessageSelectionProvider,
     useTranscriptSelectionActions,
     useOptionalTranscriptSelectionState,
+    useOptionalTranscriptSelectionRow,
     useTranscriptSelectionRow,
     useTranscriptSelectionState,
 } from './TranscriptMessageSelectionContext';
@@ -17,9 +18,16 @@ function SelectionHarness(props: { eligibleMessageIds: string[]; enabled?: boole
     return (
         <TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={props.eligibleMessageIds} enabled={props.enabled}>
             <SelectionProbe />
+            <GroupProbe />
         </TranscriptMessageSelectionProvider>
     );
 }
+
+const GROUP = ['a', 'b'];
+const GroupProbe = React.memo(function GroupProbe() {
+    const row = useOptionalTranscriptSelectionRow(GROUP);
+    return React.createElement('GroupState', { testID: 'group-state', all: row.isSelected, mixed: row.isPartiallySelected });
+});
 
 function OptionalSelectionProbe() {
     const state = useOptionalTranscriptSelectionState();
@@ -118,6 +126,14 @@ describe('TranscriptMessageSelectionProvider', () => {
         expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, count: 2 });
         await pressByTestId(screen, 'toggle-group');
         expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: false, count: 0 });
+    });
+
+    it('publishes a mixed row when a member becomes eligible without changing the selection', async () => {
+        const screen = await renderScreen(<SelectionHarness eligibleMessageIds={['a']} />);
+        await pressByTestId(screen, 'enter-a');
+        expect(screen.findByTestId('group-state')?.props).toMatchObject({ all: true, mixed: false });
+        await screen.update(<SelectionHarness eligibleMessageIds={['a', 'b']} />);
+        expect(screen.findByTestId('group-state')?.props).toMatchObject({ all: false, mixed: true });
     });
 
     it('exits selection mode when the last selected id is toggled off', async () => {

@@ -112,17 +112,24 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
         snapshot: createSnapshot({ isSelectionMode: false, selectedIds: new Set(), selectionVersion: 0 }),
     };
 
-    const emit = () => {
-        state.snapshot = createSnapshot(state);
+    const notify = () => {
         for (const listener of listeners) listener();
     };
 
-    const commit = (next: Pick<MutableSelectionState, 'isSelectionMode' | 'selectedIds'>) => {
+    const emit = () => {
+        state.snapshot = createSnapshot(state);
+        notify();
+    };
+
+    const commit = (next: Pick<MutableSelectionState, 'isSelectionMode' | 'selectedIds'>, rowEligibilityChanged = false) => {
         const nextIsSelectionMode = next.isSelectionMode === true && next.selectedIds.size > 0;
         const sameMode = nextIsSelectionMode === state.isSelectionMode;
         const sameSelection = next.selectedIds.size === state.selectedIds.size
             && Array.from(next.selectedIds).every((id) => state.selectedIds.has(id));
-        if (sameMode && sameSelection) return;
+        if (sameMode && sameSelection) {
+            if (rowEligibilityChanged) notify();
+            return;
+        }
         state.isSelectionMode = nextIsSelectionMode;
         state.selectedIds = next.selectedIds;
         state.selectionVersion += 1;
@@ -140,11 +147,18 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
     const store: TranscriptMessageSelectionStore = {
         getSnapshot: () => state.snapshot,
         getRowSnapshot: (messageIds: RowMessageIds) => {
-            const eligible = typeof messageIds === 'string' ? null : messageIds.filter((id) => state.eligibleIds.has(id));
-            const checked = typeof messageIds === 'string'
-                ? state.selectedIds.has(messageIds)
-                : Boolean(eligible?.length && eligible.every((id) => state.selectedIds.has(id)));
-            return `${state.isSelectionMode ? '1' : '0'}:${checked ? '1' : '0'}`;
+            if (!state.isSelectionMode) return '0:0';
+            if (typeof messageIds === 'string') return state.selectedIds.has(messageIds) ? '1:1' : '1:0';
+
+            let eligibleCount = 0;
+            let selectedCount = 0;
+            for (const id of messageIds) {
+                if (!state.eligibleIds.has(id)) continue;
+                eligibleCount += 1;
+                if (state.selectedIds.has(id)) selectedCount += 1;
+            }
+            if (selectedCount === 0) return '1:0';
+            return selectedCount === eligibleCount ? '1:1' : '1:2';
         },
         subscribe: (listener: () => void) => {
             listeners.add(listener);
@@ -153,9 +167,21 @@ function createSelectionStore(sessionId: string, eligibleMessageIdsInOrder: Read
             };
         },
         updateEligibleIds: (eligibleMessageIdsInOrder: ReadonlyArray<string>) => {
-            state.eligibleIds = new Set(normalizeIds(eligibleMessageIdsInOrder));
+            const eligibleIds = new Set(normalizeIds(eligibleMessageIdsInOrder));
+            if (!state.isSelectionMode) {
+                state.eligibleIds = eligibleIds;
+                return;
+            }
+
+            const previousEligibleIds = state.eligibleIds;
+            state.eligibleIds = eligibleIds;
             const pruned = filterEligible(state.selectedIds);
-            commit({ isSelectionMode: state.isSelectionMode, selectedIds: pruned });
+            const rowEligibilityChanged = eligibleIds.size !== previousEligibleIds.size
+                || eligibleMessageIdsInOrder.some((id) => {
+                    const normalizedId = id.trim();
+                    return normalizedId.length > 0 && !previousEligibleIds.has(normalizedId);
+                });
+            commit({ isSelectionMode: true, selectedIds: pruned }, rowEligibilityChanged);
         },
         resetForSession: (nextSessionId: string, eligibleMessageIdsInOrder: ReadonlyArray<string>) => {
             if (nextSessionId === state.sessionId) {
@@ -266,14 +292,17 @@ export function useInertTranscriptSelectionActions(): TranscriptMessageSelection
     return INERT_SELECTION_ACTIONS;
 }
 
+type TranscriptSelectionRow = Readonly<{
+    isSelectionMode: boolean;
+    isSelected: boolean;
+    isPartiallySelected: boolean;
+    toggle: () => void;
+}>;
+
 function useTranscriptSelectionRowFromStore(
     messageId: RowMessageIds,
     store: TranscriptMessageSelectionStore | null,
-): Readonly<{
-    isSelectionMode: boolean;
-    isSelected: boolean;
-    toggle: () => void;
-}> {
+): TranscriptSelectionRow {
     const rowSnapshot = React.useSyncExternalStore(
         store?.subscribe ?? subscribeInertSelection,
         () => store?.getRowSnapshot(messageId) ?? getInertRowSnapshot(),
@@ -283,22 +312,15 @@ function useTranscriptSelectionRowFromStore(
     return React.useMemo(() => ({
         isSelectionMode: modeFlag === '1',
         isSelected: selectedFlag === '1',
+        isPartiallySelected: selectedFlag === '2',
         toggle: store ? () => store.toggle(messageId) : noopSelectionAction,
     }), [messageId, modeFlag, selectedFlag, store]);
 }
 
-export function useTranscriptSelectionRow(messageId: string): Readonly<{
-    isSelectionMode: boolean;
-    isSelected: boolean;
-    toggle: () => void;
-}> {
+export function useTranscriptSelectionRow(messageId: string): TranscriptSelectionRow {
     return useTranscriptSelectionRowFromStore(messageId, useTranscriptSelectionStore());
 }
 
-export function useOptionalTranscriptSelectionRow(messageId: RowMessageIds): Readonly<{
-    isSelectionMode: boolean;
-    isSelected: boolean;
-    toggle: () => void;
-}> {
+export function useOptionalTranscriptSelectionRow(messageId: RowMessageIds): TranscriptSelectionRow {
     return useTranscriptSelectionRowFromStore(messageId, React.useContext(TranscriptMessageSelectionContext));
 }

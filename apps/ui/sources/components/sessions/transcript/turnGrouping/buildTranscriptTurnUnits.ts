@@ -201,6 +201,7 @@ function appendToolGroupUnits(params: Readonly<{
 
 export function buildTranscriptTurnUnits(params: Readonly<{
     items: readonly TranscriptTurnUnitSourceItem[];
+    previousItems?: readonly { kind: string }[];
     getMessageById: (messageId: string) => Message | null;
     metadataByMessageId?: Readonly<Record<string, { originSessionId: string; isReadOnlyContext: boolean }>>;
     isGroupExpanded: (toolMessageIds: readonly string[]) => boolean;
@@ -267,6 +268,7 @@ export function buildTranscriptTurnUnits(params: Readonly<{
 
     return params.groupThinking === false ? output : groupAdjacentThinkingRows({
         items: output,
+        previousItems: params.previousItems,
         getMessageById: params.getMessageById,
         rollbackRanges: params.rollbackRanges,
         rollbackActionsByMessageId: params.rollbackActionsByMessageId,

@@ -1,5 +1,7 @@
 import type { Message } from '@/sync/domains/messages/messageTypes';
 
+import { unwrapLegacyThinkingWrapper } from '../messageSelection/resolveSelectableMessageText';
+
 export function mergeThinkingGroupMessage(params: Readonly<{
     message: Message;
     thinkingGroupMessageIds?: readonly string[];
@@ -21,7 +23,7 @@ export function mergeThinkingGroupMessage(params: Readonly<{
             ? message
             : params.getMessageById(groupedMessageId);
         if (groupedMessage?.kind === 'agent-text' && groupedMessage.isThinking === true) {
-            texts.push(groupedMessage.text);
+            texts.push(unwrapLegacyThinkingWrapper(groupedMessage.text));
         }
     }
     return texts.length > 1

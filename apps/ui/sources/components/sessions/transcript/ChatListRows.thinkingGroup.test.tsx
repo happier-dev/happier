@@ -172,8 +172,8 @@ describe('ChatListMessageRow grouped thinking (real MessageView)', () => {
         const storageModule = await import('@/sync/domains/state/storage');
         const store = (storageModule as unknown as { getStorage: () => { setState: (updater: unknown) => void } }).getStorage();
 
-        const t1 = thinkingMessage('t1', 'first thought', 1);
-        const t2 = thinkingMessage('t2', 'second thought', 2);
+        const t1 = thinkingMessage('t1', '*Thinking...*\n\n*first thought*', 1);
+        const t2 = thinkingMessage('t2', '*Thinking...*\n\n*second thought*', 2);
         const entry = {
             messages: [t1, t2],
             messagesById: { t1, t2 } as Record<string, AgentTextMessage>,

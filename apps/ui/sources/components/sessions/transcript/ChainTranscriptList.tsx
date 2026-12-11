@@ -301,19 +301,24 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
         () => new Set<string>(),
     );
 
+    const previousItems = React.useRef<readonly ChainTranscriptListItem[]>([]);
     const items = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (groupingMode === 'turns') {
             // N2c stable virtualization units: turns decompose into per-unit rows so
             // intra-row tool-group growth becomes between-row insertion.
             const turns = turnsCache?.turns ?? [];
-            return buildTranscriptTurnUnits({
+            const next = buildTranscriptTurnUnits({
+                previousItems: previousItems.current,
                 items: turns.map((turn) => ({ kind: 'turn', id: turn.id, turn })),
                 getMessageById: (messageId) => messagesById[messageId] ?? null,
                 isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
                 collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             });
+            previousItems.current = next;
+            return next;
         }
-        return groupAdjacentThinkingRows({
+        const next = groupAdjacentThinkingRows({
+            previousItems: previousItems.current,
             items: linearCache?.items ?? buildChatListItems({
                 messageIdsOldestFirst,
                 messagesById,
@@ -324,6 +329,8 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
             }),
             getMessageById: (messageId) => messagesById[messageId] ?? null,
         });
+        previousItems.current = next;
+        return next;
     }, [expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
         if (shellFrame.dataOrder === 'newest-first') {

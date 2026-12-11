@@ -205,8 +205,10 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
     });
     // Window boundaries operate on individual sequences, including a target inside a thinking run.
     const groupThinking = !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
+    const previousDecomposedItems = React.useRef<readonly ChatTranscriptListItem[]>([]);
     const decomposedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
-        return buildTranscriptTurnUnits({
+        const next = buildTranscriptTurnUnits({
+            previousItems: previousDecomposedItems.current,
             // Window gaps are projection output, never turn-decomposition input.
             items: items.filter((item) => item.kind !== 'transcript-window-gap'),
             getMessageById: getTurnMessageById,
@@ -217,6 +219,8 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
             groupThinking,
         });
+        previousDecomposedItems.current = next;
+        return next;
     }, [
         deps.rollbackRanges,
         deps.rollbackActionsByMessageId,
