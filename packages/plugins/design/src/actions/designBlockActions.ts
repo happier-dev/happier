@@ -202,6 +202,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     const writeRevision = basis.artifact.revision.bodyVersion + 1;
     const systems = new Map<string, SystemBasis>();
     const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
+    const droppedSlots = new Set<string>();
     let localChangesKept = 0;
     let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'localChangesKept'> | undefined;
     for (const { frameId, nodeId, systemRef } of placements) {
@@ -227,6 +228,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             });
             const { operations: refreshOperations, parameters: placementParameters, localChangesKept: kept, ...metadata } = refreshed;
             localChangesKept += kept;
+            for (const name of metadata.droppedSlots) droppedSlots.add(name);
             detail = metadata;
             operations = refreshOperations;
             const parameters = reconcilePlacementParameters(work, frameId, nodeId, placementParameters);
@@ -241,7 +243,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     context.signal.throwIfAborted();
     const saved = frames.length ? await save(context, basis, work, undefined, media === basis.media ? undefined : media)
         : { revision: basis.artifact.revision };
-    return { saved, frames, localChangesKept, detail };
+    return { saved, frames, localChangesKept, droppedSlots: [...droppedSlots].sort(), detail };
 }
 
 export const designBlockActions = {
@@ -342,8 +344,8 @@ export const designBlockActions = {
     ]), true, async (input, context): Promise<JsonValue> => {
         const basis = await readMutation(context, input);
         if ('placements' in input) {
-            const { saved, frames, localChangesKept } = await refreshWorkBlocks(context, basis, input.placements);
-            return { ...saved, frames, localChangesKept };
+            const { saved, frames, localChangesKept, droppedSlots } = await refreshWorkBlocks(context, basis, input.placements);
+            return { ...saved, frames, localChangesKept, droppedSlots };
         }
         const { saved, frames, detail, localChangesKept } = await refreshWorkBlocks(context, basis, [input], input.mode, input.blockId);
         const change = frames[0];

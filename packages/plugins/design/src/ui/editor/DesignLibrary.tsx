@@ -423,14 +423,14 @@ export function DesignLibraryBlockSection({
   const runAction = (
     kind: 'update' | 'reset' | 'detach' | 'swap',
     task: () => Promise<DesignLibraryBlockActionResult | void>,
-    doneMessage: (result: DesignLibraryBlockActionResult | void) => string,
+    doneMessage?: (result: DesignLibraryBlockActionResult | void) => string,
   ) => {
     if (busy) return;
     setBusy(kind);
     setFeedback(null);
     void task().then(
       (result) => {
-        setFeedback(doneMessage(result));
+        setFeedback(doneMessage?.(result) ?? null);
       },
       (error: unknown) => {
         setFeedback(error instanceof Error ? error.message : 'The library block could not be updated.');
@@ -452,7 +452,7 @@ export function DesignLibraryBlockSection({
             type="button"
             className="dce-btn secondary update"
             disabled={busy !== null}
-            onClick={() => runAction('update', () => library.onUpdate([placement]), () => 'Updated to latest')}
+            onClick={() => runAction('update', () => library.onUpdate([placement]))}
           >
             Update
           </button>

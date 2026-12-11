@@ -355,15 +355,19 @@ it('DESIGN-R3: reconciles placement parameter definitions on refresh and restore
 });
 
 
-it('commits and undoes all placements with one write per gesture and leaves the Work untouched when the second placement is locked', async () => {
+it('refreshes and undoes all placements with one write, reports removed parameters, and refuses a locked batch atomically', async () => {
     const { rows, seed, invoke, readWork, context } = setup();
-    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree: importDesignHtml('<h1>Before</h1>') };
+    const block = { id: 'hero', title: 'Hero', revision: 1,
+        layerTree: importDesignHtml('<article><h1>Before</h1><p data-design-param="caption">Default caption</p></article>') };
     seed('system', { ...system, blocks: [block] } as typeof system);
     for (let index = 0; index < 2; index++) {
         await invoke(ids.insert, { ref: ref('target'), expectedRevision: rows.get('target')!.revision,
             frameId: 'frame', systemRef: ref('system'), blockId: block.id });
     }
     const before = readWork('target');
+    for (const layer of Object.values(before.frames.frame!.layerTree.nodes)) {
+        if (layer.kind === 'text' && layer.text === 'Default caption') layer.text = 'Custom caption';
+    }
     const head = rows.get('target')!.revision;
     const locked = structuredClone(before);
     const tree = locked.frames.frame!.layerTree;
@@ -381,6 +385,7 @@ it('commits and undoes all placements with one write per gesture and leaves the 
 
     rows.get('target')!.body = JSON.stringify(before);
     const result = await invoke(ids.refresh, request) as { frames: { frameId: string; inverse: Parameters<typeof editDesignWorkLayers>[2] }[] };
+    expect(result).toMatchObject({ droppedSlots: ['caption'] });
     expect(rows.get('target')!.revision.bodyVersion).toBe(head.bodyVersion + 1);
     const updated = readWork('target');
     expect(Object.values(updated.frames.frame!.layerTree.nodes).filter(layer => layer.kind === 'text' && layer.text === 'After')).toHaveLength(2);

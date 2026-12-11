@@ -1012,7 +1012,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await reopen();
       if (!frames.every(frame => committed?.frames[frame.frameId]?.frameRevision === frame.frameRevision)) return;
       const first = frames[0];
-      if (first) layerHistory.record(frames.length === 1 ? first : { ...first, group: frames });
+      if (!first) return;
+      layerHistory.record(frames.length === 1 ? first : { ...first, group: frames });
+      if (!isRecord(result)) return;
+      const kept = typeof result.localChangesKept === 'number' ? result.localChangesKept : 0;
+      const dropped = Array.isArray(result.droppedSlots) ? result.droppedSlots.filter(name => typeof name === 'string') : [];
+      const summary = kept > 0 ? `${kept} local ${kept === 1 ? 'change' : 'changes'} kept.` : 'Updated library blocks.';
+      input.onStatus(dropped.length ? `${summary} Removed parameters ${dropped.join(', ')}.` : summary);
     });
   }
 

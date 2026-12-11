@@ -10,12 +10,15 @@ import { importDesignHtml } from '../artifacts/designMarkup.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
 import { encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
+import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
@@ -24,6 +27,73 @@ import { mountDesignEditor, type DesignArtifactEditorOpened } from './mountDesig
 const emptyDiscussions = { v: 1, serverId: 'home', nextCursor: null, incomplete: false, discussions: [] };
 
 describe('hosted Design editor mounted observation', () => {
+    it('shows a refused library update in Studio and reports removed parameters after retry', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const host = document.createElement('div');
+        document.body.append(host);
+        const lifetime = new AbortController();
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const old = { id: 'hero', title: 'Hero', revision: 1,
+            layerTree: importDesignHtml('<article><p data-design-param="caption">Default caption</p></article>') };
+        const { layerTree } = placeDesignBlock(old, 'system', id => `library-${id}`);
+        for (const node of Object.values(layerTree.nodes)) {
+            if (node.kind === 'text') node.text = 'Custom caption';
+        }
+        work.frames[frameId]!.layerTree = layerTree;
+        const latest = { ...old, revision: 2, layerTree: importDesignHtml('<article><h2>New hero</h2></article>') };
+        const system = { v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [], provenance: [], specimens: [], assets: [], blocks: [latest] };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        let opened: DesignArtifactEditorOpened = { artifactId: 'work', revision, title: 'Pricing', work, canEdit: true };
+        let refuse = true;
+        const refusal = 'The Work changed while the library was being refreshed.';
+        const statuses: string[] = [];
+        const boundary = { signal: lifetime.signal, accountScope: { serverId: 'home', accountId: 'owner' },
+            services: { actions: { async execute(id: string, value: unknown) {
+                if (id === 'artifact.get') {
+                    const { artifactId } = value as { artifactId: string };
+                    const snapshot = artifactId === 'system' ? system : opened.work;
+                    return { artifact: { artifactId, header: { kind: snapshot.kind }, access: 'owner',
+                        body: JSON.stringify(snapshot), revision: artifactId === 'system' ? revision : opened.revision } };
+                }
+                if (id !== 'artifact.update') throw new Error(id);
+                if (refuse) throw new PluginError({ code: 'version_mismatch', message: refusal });
+                const update = value as { body: string };
+                opened = { ...opened, work: DesignWorkV1Schema.parse(JSON.parse(update.body)), revision: { headerVersion: 1, bodyVersion: 2 } };
+                return { artifactId: 'work', revision: opened.revision };
+            } } } } as unknown as PluginAccountActionContext;
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort();
+            host.remove();
+            vi.unstubAllGlobals();
+        });
+        await act(async () => { detach = mountDesignEditor({ element: host, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
+            opened, reopen: async () => opened, onStatus: message => { statuses.push(message); },
+            editorOptions: { initialSelection: { frameId, layerId: layerTree.roots[0]! } },
+            async executeAction(id, value) {
+                if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
+                if (id === DESIGN_BLOCK_ACTION_IDS.list || id === DESIGN_BLOCK_ACTION_IDS.refresh) return designBlockActions[id].run(value, boundary);
+                throw new Error(id);
+            },
+        }); });
+        const inspector = () => host.querySelector('[aria-label="Library block"]');
+        const update = async () => {
+            const button = [...(inspector()?.querySelectorAll('button') ?? [])].find(item => item.textContent?.trim() === 'Update');
+            expect(button).toBeDefined();
+            await act(async () => button!.click());
+        };
+        await update();
+        expect(statuses.at(-1)).toBe(refusal);
+        expect(opened.revision.bodyVersion).toBe(1);
+        expect(inspector()?.querySelector('[role="status"]')).toBeNull();
+        refuse = false;
+        await update();
+        expect(opened.revision.bodyVersion).toBe(2);
+        expect(statuses.at(-1)).toContain('caption');
+    });
+
     it('refreshes linked tokens in the open Studio and Code panel at the same frame revision', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
