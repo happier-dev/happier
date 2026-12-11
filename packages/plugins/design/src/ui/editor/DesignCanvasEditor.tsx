@@ -28,7 +28,8 @@ import {
 import { writeZipEntriesV1 } from '@happier-dev/plugin-sdk/resources';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
-import { resolveFloatingWindowRect, usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
+import { usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
+import { useFloatingWindowPointerGesture } from '@happier-dev/plugin-ui/presentation';
 import type { DesignRepoSaveBasis } from '../../actions/designRepoContracts.js';
 import type {
   DesignLayerEditV1,
@@ -2001,32 +2002,39 @@ function FloatingPanel(props: {
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const header = useRef<HTMLDivElement>(null);
-  const { start: startDrag } = useDesignPointerDrag();
-  const drag = (kind: 'move' | 'resize') => (event: React.PointerEvent) => {
+  const boundsWidth = useRef(0);
+  const paint = (rect: Rect, rightAligned = false) => {
+    const panel = ref.current;
+    if (!panel) return;
+    panel.style.left = rightAligned ? '' : `${rect.x}px`;
+    panel.style.right = rightAligned ? `${-rect.x - rect.width}px` : '';
+    panel.style.top = `${rect.y}px`;
+    panel.style.width = `${rect.width}px`;
+    panel.style.height = `${rect.height}px`;
+  };
+  const restore = () => paint(props.rect, props.rect.x < 0);
+  const gesture = useFloatingWindowPointerGesture({
+    onPreview: paint,
+    onCancel: restore,
+    onRelease(next, changed) {
+      if (!changed) return restore();
+      const rect = next.x < 0 ? { ...next, x: next.x - boundsWidth.current } : next;
+      paint(rect, rect.x < 0);
+      props.onRect(rect);
+    },
+  });
+  const drag = (kind: 'move' | 'resize') => (event: React.PointerEvent<HTMLElement>) => {
     const panel = ref.current;
     const parent = panel?.parentElement;
     if (!panel || !parent) return;
-    event.preventDefault();
     const box = panel.getBoundingClientRect();
     const bounds = parent.getBoundingClientRect();
-    const startX = event.clientX;
-    const startY = event.clientY;
     const rect = { x: box.left - bounds.left, y: box.top - bounds.top, width: box.width, height: box.height };
     const availableRect = { x: 0, y: 0, width: bounds.width, height: bounds.height };
     const headerHeight = header.current?.getBoundingClientRect().height ?? 0;
-    let next = rect;
-    const move = (moveEvent: PointerEvent) => {
-      next = resolveFloatingWindowRect({ rect, availableRect, headerHeight, minWidth: 200, minHeight: 180,
-        gesture: { kind, deltaX: moveEvent.clientX - startX, deltaY: moveEvent.clientY - startY } });
-      panel.style.left = `${next.x}px`;
-      panel.style.right = '';
-      panel.style.top = `${next.y}px`;
-      panel.style.width = `${next.width}px`;
-      panel.style.height = `${next.height}px`;
-    };
-    startDrag(event.pointerId, move, () => {
-      if (next !== rect) props.onRect({ ...next, x: next.x < 0 ? next.x - bounds.width : next.x });
-    });
+    if (gesture.start(event, kind, () => ({ rect, availableRect, headerHeight, minWidth: 200, minHeight: 180 }))) {
+      boundsWidth.current = bounds.width;
+    }
   };
   const { x, y, width, height } = props.rect;
   return (
@@ -2035,6 +2043,10 @@ function FloatingPanel(props: {
       className="dce-flt dce-panel"
       role="dialog"
       aria-label={props.title}
+      onPointerMove={gesture.move}
+      onPointerUp={gesture.finish}
+      onPointerCancel={gesture.cancel}
+      onLostPointerCapture={gesture.cancel}
       style={{
         left: x < 0 ? undefined : x,
         right: x < 0 ? -x - width : undefined,

@@ -109,6 +109,7 @@ export {
   type FloatingFrameMode,
   type FloatingFrameGeometry,
 } from './layout/floatingFrameGeometry.js';
+export { useFloatingWindowPointerGesture } from './layout/useFloatingWindowPointerGesture.js';
 export {
   FloatingFrame,
   HAPPIER_FLOATING_FRAME_METRICS,

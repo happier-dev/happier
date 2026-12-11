@@ -758,6 +758,37 @@ describe('DesignCanvasEditor', () => {
       HTMLElement.prototype.getBoundingClientRect = rect;
     }
   });
+
+  it('keeps the original position on a cancelled floating panel drag and settles a released drag', async () => {
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialSelection: null });
+    try {
+      await act(async () => editor.button('Unpin panel')!.click());
+      const handle = editor.container.querySelector<HTMLElement>('.dce-flt .bar')!;
+      const panel = handle.parentElement!;
+      vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ x: 20, y: 30, width: 280, height: 320 }));
+      vi.spyOn(panel.parentElement!, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 1000, height: 800 }));
+      const originalLeft = panel.style.left;
+      const pointer = (type: string, x: number) => {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 40, button: 0 });
+        Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+        handle.dispatchEvent(event);
+      };
+      await act(async () => {
+        pointer('pointerdown', 30);
+        pointer('pointermove', 100);
+        pointer('pointercancel', 100);
+      });
+      expect(panel.style.left).toBe(originalLeft);
+
+      await act(async () => {
+        pointer('pointerdown', 30);
+        pointer('pointerup', 100);
+      });
+      expect(panel.style.left).toBe('90px');
+    } finally {
+      await editor.unmount();
+    }
+  });
 });
 
 /** One pointer press (down then up) at a viewport point, as the canvas receives it. */

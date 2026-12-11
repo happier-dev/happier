@@ -65,10 +65,19 @@ describe('SideChatFloatingFrame (web) commit cost contract', () => {
       await act(async () => {
         dispatchPointer(header, 'pointerdown', { button: 0, clientX: 150, clientY: 120, pointerId: 2 });
         dispatchPointer(header, 'pointermove', { button: 0, clientX: 190, clientY: 145, pointerId: 2 });
+        dispatchPointer(header, 'pointercancel', { pointerId: 3, isPrimary: false });
         dispatchPointer(header, 'pointerup', { button: 0, clientX: 190, clientY: 145, pointerId: 2 });
       });
       expect(onCommit).toHaveBeenCalledTimes(1);
       expect(onCommit).toHaveBeenCalledWith({ x: 140, y: 125, width: 420, height: 480 });
+
+      await act(async () => {
+        dispatchPointer(header, 'pointerdown', { button: 0, clientX: 150, clientY: 120, pointerId: 4 });
+        dispatchPointer(header, 'pointermove', { button: 0, clientX: 220, clientY: 200, pointerId: 4 });
+        dispatchPointer(header, 'pointercancel', { pointerId: 4 });
+      });
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(frame.style.transform).toBe('translate3d(100px, 100px, 0)');
     } finally {
       await act(async () => root.unmount());
       container.remove();
