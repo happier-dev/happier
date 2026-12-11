@@ -76,7 +76,10 @@ export function countClaudeCliOptionValues(argv: readonly string[], optionIndex:
 
     if (isClaudeCliVariadicOption(option)) {
         let count = option.includes('=') ? 0 : 1;
-        while (optionIndex + count + 1 < argv.length && !argv[optionIndex + count + 1].startsWith('-')) {
+        while (optionIndex + count + 1 < argv.length) {
+            const value = argv[optionIndex + count + 1];
+            // Claude treats a lone dash as an operand, even inside a variadic option.
+            if (value.length > 1 && value.startsWith('-')) break;
             count += 1;
         }
         return count;
