@@ -14,7 +14,7 @@ import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
   readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
-import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
+import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
 import { isValidEd25519PublicKey, ED25519_SECRET_KEY_BYTES } from '../../crypto/ed25519.js';
@@ -71,6 +71,7 @@ export const SessionRequesterBootstrapCredentialsV1Schema = lazyZodSchema(() => 
     encryption: z.nullish(z.strictObject({
       publicKey: z.string().check(z.base64()),
       machineKey: z.string().check(z.base64()),
+      contentRoot: z.optional(z.string().check(z.refine((value) => readCanonicalPaddedBase64DecodedLength(value) === 32))),
     })),
     rotatedContent: z.optional(RotatedAccountContentCredentialV1Schema),
 }).check(z.refine((credentials) => !credentials.rotatedContent || !credentials.encryption)));

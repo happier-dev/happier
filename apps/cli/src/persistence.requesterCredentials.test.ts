@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { resolveTerminalProvisioningMaterial } from '@/auth/terminalProvisioningMaterial';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { openSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
@@ -97,6 +100,41 @@ describe('requester Session private credential custody', () => {
     const guest: StoredCredentials = { token: 'bob-token', encryption: { type: 'dataKey',
       publicKey: new Uint8Array(32).fill(8), machineKey: new Uint8Array(32).fill(7) } };
     expect(JSON.stringify(encodeRequesterCredentials(guest))).toBe(JSON.stringify(encodeStoredCredentials(guest)));
+  });
+
+  it('preserves the Account content root on dataKey and legacy requester credentials for remote E2EE App enrollment', async () => {
+    const keys = tweetnacl.box.keyPair();
+    const contentRoot = tweetnacl.randomBytes(32);
+    const dataKeyGuest: StoredCredentials = {
+      token: 'bob-token',
+      encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey, contentRoot },
+    };
+    const dataKeyWire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(dataKeyGuest));
+    const receivedDataKey = decodeStoredCredentials(dataKeyWire);
+    if (!receivedDataKey || receivedDataKey.encryption?.type !== 'dataKey') {
+      throw new Error('Expected decoded dataKey requester credentials');
+    }
+    expect(receivedDataKey.encryption.contentRoot).toEqual(contentRoot);
+    const fingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(keys.publicKey);
+    await expect(resolveTerminalProvisioningMaterial(receivedDataKey, {
+      mode: 'e2ee', contentKeyFingerprint: fingerprint,
+    })).resolves.toEqual({ type: 'dataKey', key: keys.secretKey, contentRoot });
+
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const legacyGuest: StoredCredentials = { token: 'bob-legacy-token', encryption: { type: 'legacy', secret: recoverySecret } };
+    const legacyWire = SessionRequesterBootstrapCredentialsV1Schema.parse(encodeRequesterCredentials(legacyGuest));
+    const receivedLegacy = decodeStoredCredentials(legacyWire);
+    if (!receivedLegacy || receivedLegacy.encryption?.type !== 'dataKey') {
+      throw new Error('Expected decoded dataKey requester credentials from legacy source');
+    }
+    expect(receivedLegacy.encryption.contentRoot).toEqual(deriveAccountContentRootV2(recoverySecret));
+    const legacyMachineKey = deriveAccountMachineKeyFromRecoverySecret(recoverySecret);
+    const legacyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(
+      tweetnacl.box.keyPair.fromSecretKey(legacyMachineKey).publicKey,
+    );
+    await expect(resolveTerminalProvisioningMaterial(receivedLegacy, {
+      mode: 'e2ee', contentKeyFingerprint: legacyFingerprint,
+    })).resolves.toEqual({ type: 'dataKey', key: legacyMachineKey, contentRoot: deriveAccountContentRootV2(recoverySecret) });
   });
 
   it('round-trips the current key of a re-paired encrypted Account', () => {

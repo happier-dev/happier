@@ -4,6 +4,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 /**
  * Minimal persistence functions for Happier CLI
  * 
@@ -879,11 +880,20 @@ export function encodeRequesterCredentials(credentials: StoredCredentials): Pick
   }
   if (contentKey?.type === 'legacy') {
     const machineKey = resolveAccountContentSecretKey(contentKey);
-    contentKey = { type: 'dataKey', publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, machineKey };
+    contentKey = {
+      type: 'dataKey',
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+      machineKey,
+      contentRoot: deriveAccountContentRootV2(contentKey.secret),
+    };
   }
   return contentKey?.type === 'dataKey' ? {
     token: credentials.token,
-    encryption: { publicKey: encodeBase64(contentKey.publicKey), machineKey: encodeBase64(contentKey.machineKey) },
+    encryption: {
+      publicKey: encodeBase64(contentKey.publicKey),
+      machineKey: encodeBase64(contentKey.machineKey),
+      ...(contentKey.contentRoot ? { contentRoot: encodeBase64(contentKey.contentRoot) } : {}),
+    },
   } : { token: credentials.token };
 }
 
