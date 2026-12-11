@@ -1,4 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 // The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
@@ -760,6 +763,7 @@ const currentAccountOwnerModules = [
 async function mountCurrentEncryptionHome(params: Readonly<{
     mode: 'plain' | 'e2ee';
     retainedCredential?: boolean;
+    retainedRecipientHomeMismatch?: boolean;
     ownerMaterialUnavailable?: boolean;
     provider?: 'mtls' | 'github';
     password?: boolean;
@@ -803,6 +807,7 @@ async function mountCurrentEncryptionHome(params: Readonly<{
     const passwordProof = { provider: 'email_password', pending: 'password-step-up-pending', proof: 'password-step-up-proof' };
     let signingKeyFingerprint: string | null = null;
     let contentKeyFingerprint: string | null = null;
+    let enrolledRecipient: AccountPqCurrentBindingProof | undefined;
     let preparedPasswordCredential: unknown;
     let restorePasswordWorker = () => {};
     if (params.password) {
@@ -840,7 +845,7 @@ async function mountCurrentEncryptionHome(params: Readonly<{
             vi.stubGlobal('postMessage', previousPostMessage);
         };
     }
-    if (params.password || mode === 'e2ee') {
+    if (params.retainedCredential || mode === 'e2ee') {
         const { deriveAccountSigningPublicKey } = await import('@/auth/flows/challenge');
         const { buildContentKeyBinding } = await import('@/auth/oauth/contentKeyBinding');
         signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(deriveAccountSigningPublicKey(new Uint8Array(32).fill(7)));
@@ -866,12 +871,14 @@ async function mountCurrentEncryptionHome(params: Readonly<{
             requests.push({ path, method, body });
             if (path === '/health') return Response.json({});
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: true }));
-            if (path === '/v1/account/encryption' && method === 'PATCH' && params.retainedCredential
+            if (path === '/v1/account/encryption' && method === 'PATCH' && (params.retainedCredential || enrolledRecipient)
                 && (body as { operation?: unknown } | null)?.operation === 'prepare_pq_enrollment') {
+                if (enrolledRecipient) return Response.json({ status: 'enrolled', enrollment: enrolledRecipient });
                 // Plain-to-E2EE conversion asks Home for the restored Account key's retained recipient proof
                 // (ddc394808f6); Home returns only an already enrolled binding.
                 const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
-                const { projection } = await makeSignedAccountResourceRecipient({ homeId: homeIdentity, accountId: 'account-a',
+                const { projection } = await makeSignedAccountResourceRecipient({
+                    homeId: params.retainedRecipientHomeMismatch ? `srv_${crypto.randomUUID()}` : homeIdentity, accountId: 'account-a',
                     recoverySecret: new Uint8Array(32).fill(7), incumbentSigningSeed: new Uint8Array(32).fill(7) });
                 return Response.json({ status: 'enrolled', enrollment: projection.signedXWingRecipient });
             }
@@ -888,6 +895,10 @@ async function mountCurrentEncryptionHome(params: Readonly<{
                 : Response.json({ mode, updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json({ mode, version: accountVersion,
                 updatedAt: 1, signingKeyFingerprint, contentKeyFingerprint,
+                ...(mode === 'e2ee' && enrolledRecipient ? {
+                    accountScopedWriteV2At: 1, pqEnrollmentAvailable: true,
+                    signedXWingRecipient: enrolledRecipient, recipientEd25519Pk: enrolledRecipient.binding.ed25519Pk,
+                } : {}),
                 recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } });
             if (path === '/v1/account/security') return Response.json({ v: 1, encryptionMode: mode,
                 nativeEmail: params.password ? 'person@example.test' : null,
@@ -936,6 +947,7 @@ async function mountCurrentEncryptionHome(params: Readonly<{
                     settingsContent = migration.settingsContent;
                     settingsVersion += 1;
                     accountVersion += 1;
+                    enrolledRecipient = migration.targetAccountRecipient ?? enrolledRecipient;
                     if (migration.keyProof) {
                         signingKeyFingerprint = computeAccountEncryptionMigrateKeyFingerprintV1(new Uint8Array(Buffer.from(migration.keyProof.publicKey, 'base64')));
                         const contentPublicKey = migration.keyProof.contentPublicKey;
@@ -1002,7 +1014,7 @@ async function mountCurrentEncryptionHome(params: Readonly<{
         : <InjectedAuthProvider credentials={credentials}><AccountEncryptionSettingsSection /></InjectedAuthProvider>);
     let screen = await render();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-encryption-mode-switch')?.props.disabled).toBe(false));
-    return { account, credentials, migrations, requests, get screen() { return screen; }, alert, currentStorage, credentialWrites,
+    return { account, credentials, homeIdentity, migrations, requests, get screen() { return screen; }, alert, currentStorage, credentialWrites,
         get mode() { return mode; }, get settingsContent() { return settingsContent; },
         get preparedPasswordCredential() { return preparedPasswordCredential; },
         rejectNextCredentialWrite() { rejectNextCredentialWrite = true; },
@@ -1139,6 +1151,26 @@ describe('Account encryption current Home authority', () => {
         } finally { await home.dispose(); }
     });
 
+    it('preserves a typed refusal when the retained recipient belongs to another Home', async () => {
+        const home = await mountCurrentEncryptionHome({
+            mode: 'plain', retainedCredential: true, retainedRecipientHomeMismatch: true,
+        });
+        try {
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const { ACCOUNT_SETTINGS } = await import('@/components/settings/account/accountSettings');
+            const result = await createDefaultActionExecutor().execute('settings.invoke', {
+                anchor: ACCOUNT_SETTINGS.settings.encryptionMode.anchor,
+                input: { kind: 'account_encryption_mode_convert', toMode: 'e2ee' },
+            }, { serverId: home.account.serverId, surface: 'ui', authority: 'present_user', bypassApprovals: true });
+            expect(home.requests.some(row => row.path === '/v1/account/encryption' && row.method === 'PATCH')).toBe(true);
+            expect(result).toMatchObject({ ok: true, result: {
+                status: 'unavailable', reason: 'recipient_key_unavailable', value: { reason: 'encryption_inconsistent' },
+            } });
+            expect(home.migrations).toEqual([]);
+            expect(home.mode).toBe('plain');
+        } finally { await home.dispose(); }
+    });
+
     it('replays retained mTLS custody after credential persistence fails without issuing a second challenge', async () => {
         const home = await mountCurrentEncryptionHome({ mode: 'plain', provider: 'mtls', mutableDeviceCustody: true });
         try {
@@ -1148,33 +1180,31 @@ describe('Account encryption current Home authority', () => {
             const control = home.screen.findByTestId('settings-account-encryption-mode-switch');
             await act(async () => {
                 await control?.props.onValueChange(true);
-                // The rendered Switch dispatches a native event; its return value does not await the
-                // migration request, the rejected credential write or the failure alert.
-                await vi.waitFor(() => {
-                    expect(home.migrations, home.requests.map(({ method, path }) => `${method} ${path}`).join('\n')).toHaveLength(1);
-                    expect(home.credentialWrites).toHaveLength(1);
-                    expect(home.alert).toHaveBeenCalled();
-                });
             });
-            const retained = await currentTokens.readPendingExternalAuthStateForServerUrl(home.account.home.serverUrl, { serverId: home.account.serverId });
-            expect(retained.value?.accountEncryptionFirstKey?.migrationSubmissionAttempted).toBe(true);
-            expect(retained.value?.provider).toBe('mtls');
-            await act(async () => {
-                await control?.props.onValueChange(true);
-                await vi.waitFor(() => expect(home.migrations).toHaveLength(2));
+            // The mounted recovery effect runs after React flushes the mode change.
+            await vi.waitFor(() => {
+                expect(home.migrations).toHaveLength(2);
+                expect(home.credentialWrites).toHaveLength(2);
             });
             expect(home.requests.filter(row => row.path === '/v1/auth/mtls' && row.method === 'POST')).toHaveLength(1);
             expect(home.migrations[1]).toEqual(home.migrations[0]);
             expect(home.migrations[0].externalAuthProof).toMatchObject({ provider: 'mtls', pending: 'mtls-pending', proof: expect.any(String) });
             const challenge = home.requests.find(row => row.path === '/v1/auth/mtls')?.body;
             const { externalAuthProof: _proof, ...boundRequest } = home.migrations[0];
+            expect(boundRequest.keyProof?.publicKey).toEqual(expect.any(String));
+            await expect(verifyAccountPqEnrollmentV1(boundRequest.targetAccountRecipient, {
+                homeId: home.homeIdentity, accountId: 'account-a',
+                ed25519Pk: encodeBase64(decodeBase64(boundRequest.keyProof!.publicKey), 'base64url'),
+            })).resolves.toMatchObject({ binding: { v: 1, predecessorInstallations: [] } });
+            expect(home.requests.some(row => row.path === '/v1/auth/challenge' && row.method === 'POST')).toBe(false);
             expect(challenge).toMatchObject({ purpose: 'account_encryption_first_key', proofHash: expect.stringMatching(/^[a-f0-9]{64}$/),
                 requestDigest: createAccountEncryptionMigrateRequestBindingDigestV1({ request: boundRequest, accountId: 'account-a', sourceMode: 'plain' }) });
             expect(home.credentialWrites).toHaveLength(2);
             const { getCurrentAuth } = await import('@/auth/context/currentAuth');
             await vi.waitFor(() => expect(getCurrentAuth()?.credentials).toEqual(home.credentialWrites[1]));
             expect(home.credentialWrites[1]).toMatchObject({ token: home.credentials.token, secret: expect.any(String) });
-            await expect(currentTokens.readPendingExternalAuthStateForServerUrl(home.account.home.serverUrl, { serverId: home.account.serverId })).resolves.toEqual({ value: null, serverMismatch: false });
+            await vi.waitFor(async () => expect(await currentTokens.readPendingExternalAuthStateForServerUrl(home.account.home.serverUrl,
+                { serverId: home.account.serverId })).toEqual({ value: null, serverMismatch: false }));
             expect(home.mode).toBe('e2ee');
         } finally { await home.dispose(); }
     });
@@ -1189,10 +1219,23 @@ describe('Account encryption current Home authority', () => {
         try {
             const { TokenStorage: currentTokens } = await import('@/auth/storage/tokenStorage');
             await currentTokens.clearPendingExternalAuth();
-            await act(async () => { await home.screen.findByTestId('settings-account-encryption-mode-switch')?.props.onValueChange(true); });
-            const pending = await currentTokens.readPendingExternalAuthStateForServerUrl(home.account.home.serverUrl, { serverId: home.account.serverId });
+            await act(async () => {
+                await home.screen.findByTestId('settings-account-encryption-mode-switch')?.props.onValueChange(true);
+            });
+            const pending = await vi.waitFor(async () => {
+                const retained = await currentTokens.readPendingExternalAuthStateForServerUrl(home.account.home.serverUrl, { serverId: home.account.serverId });
+                expect(home.requests.some(row => row.path === '/v1/auth/external/github/params')).toBe(true);
+                expect(retained.value?.accountEncryptionFirstKey).toBeDefined();
+                return retained;
+            });
             expect(pending.value?.provider, home.requests.map(({ method, path }) => `${method} ${path}`).join('\n')).toBe('github');
             expect(pending.value?.accountEncryptionFirstKey).toMatchObject({ accountId: 'account-a', requestJson: expect.any(String) });
+            const boundRequest = AccountEncryptionMigrateRequestSchema.parse(JSON.parse(pending.value!.accountEncryptionFirstKey!.requestJson));
+            expect(boundRequest.keyProof?.publicKey).toEqual(expect.any(String));
+            await expect(verifyAccountPqEnrollmentV1(boundRequest.targetAccountRecipient, {
+                homeId: home.homeIdentity, accountId: 'account-a',
+                ed25519Pk: encodeBase64(decodeBase64(boundRequest.keyProof!.publicKey), 'base64url'),
+            })).resolves.toMatchObject({ binding: { v: 1, predecessorInstallations: [] } });
             expect(home.migrations).toEqual([]);
             home.rejectNextCredentialWrite();
             const { getCurrentAuth } = await import('@/auth/context/currentAuth');
@@ -1201,14 +1244,13 @@ describe('Account encryption current Home authority', () => {
             const { resumeAccountEncryptionFirstKeyExternalAuth: resumeCurrent } = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
             await expect(resumeCurrent({ provider: 'github', pending: 'oauth-pending', currentCredentials: home.credentials,
                 target: { serverId: home.account.serverId, serverUrl: home.account.home.serverUrl }, persistCredentials: auth.loginWithCredentials })).rejects.toThrow('Failed to save credentials');
-            expect(home.migrations, home.requests.map(({ method, path }) => `${method} ${path}`).join('\n')).toHaveLength(1);
-            expect(home.credentialWrites).toHaveLength(1);
-            const beforeRemount = home.requests.length;
-            await home.remount();
-            await vi.waitFor(() => expect(home.credentialWrites).toHaveLength(2));
-            expect(home.migrations).toHaveLength(2);
+            await vi.waitFor(() => {
+                expect(home.migrations).toHaveLength(2);
+                expect(home.credentialWrites).toHaveLength(2);
+            });
             expect(home.migrations[1]).toEqual(home.migrations[0]);
-            expect(home.requests.slice(beforeRemount).some(row => row.path.startsWith('/v1/auth/external/') || row.path === '/v1/auth/mtls')).toBe(false);
+            expect(home.requests.filter(row => row.path === '/v1/auth/external/github/params')).toHaveLength(1);
+            expect(home.requests.some(row => row.path === '/v1/auth/mtls' || row.path === '/v1/auth/challenge')).toBe(false);
             await vi.waitFor(async () => expect(await currentTokens.readPendingExternalAuthStateForServerUrl(home.account.home.serverUrl,
                 { serverId: home.account.serverId })).toEqual({ value: null, serverMismatch: false }));
             expect(home.mode).toBe('e2ee');

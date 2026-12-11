@@ -9685,7 +9685,11 @@ Home returns `recipient_key_unavailable`. The Account mode controller asks the
 captured Home for the retained proof, checks the Home and Account identity,
 and verifies the locator and X-Wing public key against the restored Account
 key. The prepare operation returns only an already enrolled binding while the
-Account is Plain. Enrollment remains a separate prerequisite.
+Account is Plain. For a truly keyless Account, the client signs a first X-Wing
+recipient with its proposed Account key and includes it in the request that
+fresh external authentication authorizes. Home verifies and admits the recipient
+before converting the content. The proof, recipient, and mode commit together.
+The existing exact read-only replay still applies after a successful conversion.
 
 The predecessor Session and membership-history repair preflight covers each
 target tuple and its Session owner's tuple under the same fence. A stored SELF

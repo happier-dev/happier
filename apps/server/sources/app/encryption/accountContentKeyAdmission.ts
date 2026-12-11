@@ -34,7 +34,7 @@ import type { MachineInstallationRecipientV1 } from '@happier-dev/protocol/machi
 import { encodeCanonicalBase64Url } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 
-import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { isTrulyKeylessPlainAccountRow, resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import type { Tx } from "@/storage/inTx";
 import { LRUTtlMap } from "@/utils/collections/lru";
 import { publishAccountEncryptionCurrentnessAfterTx } from './accountEncryptionCurrentness';
@@ -428,6 +428,43 @@ export async function readAccountPqRecipientEnrollmentInTx(tx: Tx, accountId: st
     return (await readCurrentAccountPqBindingInTx(tx, accountId))?.proof ?? null;
 }
 
+async function writeAccountPqEnrollmentInTx(tx: Tx, accountId: string, enrollment: AccountPqEnrollmentV1): Promise<void> {
+    const { binding, incumbentSignature, possessionSignature } = enrollment;
+    await tx.account.update({ where: { id: accountId }, data: {
+        pqSigningPublicKey: copyBytes(decodeBase64(binding.mlDsa65Pk, 'base64url')),
+        xWingContentPublicKey: copyBytes(decodeBase64(binding.xWingDraft11Pk, 'base64url')),
+        pqEnrollmentIncumbentSignature: copyBytes(decodeBase64(incumbentSignature, 'base64url')),
+        pqEnrollmentPossessionSignature: copyBytes(decodeBase64(possessionSignature, 'base64url')),
+        pqEnrollmentPredecessorInstallations: binding.predecessorInstallations,
+    }, select: { id: true } });
+}
+
+/** The mode coordinator holds the exclusive Account fence and has consumed the exact fresh-auth proof. */
+export async function admitFirstAccountPqEnrollmentForModeConversionInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    verifiedAccountPublicKeyHex: string;
+    candidate: AccountPqCurrentBindingProof | undefined;
+}>): Promise<AccountPqEnrollmentV1 | null> {
+    const { accountId, verifiedAccountPublicKeyHex, candidate } = params;
+    if (!candidate || candidate.binding.v !== 1) return null;
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: {
+        ...accountPqEnrollmentSelect, contentPublicKey: true, contentPublicKeySig: true,
+        pqRecoveryHistoryCapsule: true, accountScopedWriteV2At: true,
+    } });
+    const homeId = await readCurrentServerIdentityId(process.env, tx);
+    if (!account || !homeId || !isTrulyKeylessPlainAccountRow(account)
+        || account.pqRecoveryHistoryCapsule !== null || account.accountScopedWriteV2At !== null) return null;
+    const state = await readAccountPqEnrollmentState({
+        account: { ...account, publicKey: verifiedAccountPublicKeyHex }, homeId, accountId,
+    });
+    // A truly keyless Plain Account has no E2EE predecessor installation cohort.
+    if (state?.status !== 'unenrolled' || candidate.binding.predecessorInstallations.length !== 0) return null;
+    const enrollment = await verifyAccountPqEnrollmentV1(candidate, state.expected);
+    if (!enrollment) return null;
+    await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
+    return enrollment;
+}
+
 export async function admitAccountPqEnrollmentInTx(
     tx: Tx,
     accountId: string,
@@ -467,13 +504,7 @@ export async function admitAccountPqEnrollmentInTx(
         binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,
     }, expected);
     if (!enrollment) return { status: "conflict" };
-    await tx.account.update({ where: { id: accountId }, data: {
-        pqSigningPublicKey: copyBytes(decodeBase64(mlDsa65Pk, 'base64url')),
-        xWingContentPublicKey: copyBytes(decodeBase64(xWingDraft11Pk, 'base64url')),
-        pqEnrollmentIncumbentSignature: copyBytes(decodeBase64(incumbentSignature, 'base64url')),
-        pqEnrollmentPossessionSignature: copyBytes(decodeBase64(possessionSignature, 'base64url')),
-        pqEnrollmentPredecessorInstallations: predecessorInstallations,
-    }, select: { id: true } });
+    await writeAccountPqEnrollmentInTx(tx, accountId, enrollment);
     await markAccountChanged(tx, { accountId, kind: "account", entityId: "self", hint: { pqEnrollmentAvailable: true } });
     const completed = await completeAccountContentRootUpgradeInTx(tx, accountId, enrollment);
     if (!completed) await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);

@@ -1,5 +1,7 @@
-import { projectVerifiedOtherResourceRecipientV1,
+import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1,
     type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
+import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
+import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { InactiveAccountError } from "@/app/auth/accountStatus";
 import { AccountEncryptionMigrateSettingsHistoryInventoryPageSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -45,6 +47,7 @@ import {
 } from "@/app/events/eventPayloadBuilders";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import {
+    admitFirstAccountPqEnrollmentForModeConversionInTx,
     readAccountPqModeConversionBindingInTx,
     verifyAccountContentKeyBinding,
     type VerifiedAccountContentKeyBinding,
@@ -447,7 +450,11 @@ async function readMigrationAccountContinuationProof(params: Readonly<{
     return proof && await proof.verify(params.pqSigningPublicKey) ? proof : null;
 }
 
-class MigrationAccountProofRejected extends Error {}
+class MigrationAccountProofRejected extends Error {
+    constructor(readonly reason?: "key_proof_required") {
+        super("Account migration proof rejected");
+    }
+}
 
 async function authorizeAccountEncryptionTransitionFromHttpRequestInTx(
     params: Readonly<{
@@ -1541,7 +1548,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 }
 
                 let targetRecipient: VerifiedOtherResourceRecipientV1 | undefined;
-                if (toMode === "e2ee") {
+                let firstKeyEnrollment: AccountPqEnrollmentV1 | null = null;
+                if (toMode === "e2ee" && !isFirstKeyEnrollment) {
                     const proof = await readAccountPqModeConversionBindingInTx(tx, userId, migrationRequest.targetAccountRecipient);
                     if (!proof) return {
                         type: "invalid-params" as const,
@@ -1673,11 +1681,18 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         };
                     }
                     if (currentPasswordCredential && externalAuth.provider !== "email_password") {
-                        return {
-                            type: "invalid-params" as const,
-                            reason: AccountEncryptionMigrateInvalidParamsReasonSchema.def.entries.key_proof_required,
-                        };
+                        throw new MigrationAccountProofRejected("key_proof_required");
                     }
+                }
+                if (isFirstKeyEnrollment) {
+                    if (publicKeyHexUpdate) {
+                        firstKeyEnrollment = await admitFirstAccountPqEnrollmentForModeConversionInTx(tx, {
+                            accountId: userId, verifiedAccountPublicKeyHex: publicKeyHexUpdate,
+                            candidate: migrationRequest.targetAccountRecipient,
+                        });
+                    }
+                    if (!firstKeyEnrollment) throw new AccountRecipientKeyUnavailableError("encryption_inconsistent");
+                    targetRecipient = projectVerifiedOtherResourceRecipientV1(firstKeyEnrollment.binding);
                 }
 
                 if (migrationProof && !await migrationProof.consumeInTx(tx)) throw new MigrationAccountProofRejected();
@@ -2135,6 +2150,9 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     );
                 }
 
+                if (firstKeyEnrollment) {
+                    await completeAccountContentRootUpgradeInTx(tx, userId, firstKeyEnrollment, "account_mode_conversion");
+                }
                 afterTx(tx, () => {
                     eventRouter.emitUpdate({
                         userId,
@@ -2224,7 +2242,12 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     : {}),
             }));
         } catch (error) {
-            if (error instanceof MigrationAccountProofRejected) return reply.code(400).send({ error: "invalid-params" });
+            if (error instanceof MigrationAccountProofRejected) {
+                return reply.code(400).send({ error: "invalid-params", ...(error.reason ? { reason: error.reason } : {}) });
+            }
+            if (error instanceof AccountRecipientKeyUnavailableError) {
+                return reply.code(400).send({ error: "invalid-params", reason: error.code });
+            }
             if (error instanceof InactiveAccountError) throw error;
             if (
                 error

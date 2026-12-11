@@ -35,6 +35,10 @@ import {
     encodePlainArtifactStoredContent,
     sealEncryptedDataKeyEnvelopeV1,
 } from "@happier-dev/protocol";
+import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowPayloadV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -177,6 +181,8 @@ function createTestApp() {
         // harness; these migration cases exercise an admitted Account owner.
         request.authAuthority = "present_user";
         request.authTokenKind = "account";
+        request.authTokenLegacy = false;
+        request.authMachineId = null;
         captureAccountStoredContentCompatibilityForHttpRequest(request);
     });
     enableErrorHandlers(typed);
@@ -2471,7 +2477,11 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }
     });
 
-    it("consumes a fresh external-auth proof exactly once for first-key enrollment and recognizes only the exact read-only replay", async () => {
+    it.each([
+        { scenario: "admits the signed first recipient and recognizes the exact read-only replay", expected: undefined },
+        { scenario: "refuses a migration outside the exact fresh-auth binding", expected: "key_proof_required" },
+        { scenario: "rolls back first-key conversion and keeps the fresh proof when recipient admission fails", expected: "recipient_key_unavailable" },
+    ] as const)("$scenario", async ({ expected }) => {
         harness.resetEnv({
             GITHUB_CLIENT_ID: "client",
             GITHUB_CLIENT_SECRET: "secret",
@@ -2497,9 +2507,38 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 profile: {},
             },
         });
-        const signing = tweetnacl.sign.keyPair();
-        const contentBinding =
-            createSignedContentKeyBinding(signing.secretKey);
+        const recoverySecret = new Uint8Array(32).fill(54);
+        const signing = deriveEd25519KeyPair(recoverySecret);
+        const homeId = await getOrCreateServerIdentityId();
+        const enrollmentHomeId = expected === "recipient_key_unavailable" ? `srv_${randomUUID()}` : homeId;
+        const facts = {
+            homeId: enrollmentHomeId,
+            accountId: account.id,
+            ed25519Pk: encodeBase64(signing.publicKey, "base64url"),
+            predecessorInstallations: [],
+        };
+        const proposed: AccountPqEnrollmentV1[] = [];
+        await enrollAccountFromRecoverySecretV1({
+            homeId: enrollmentHomeId,
+            accountId: account.id,
+            recoverySecret,
+            randomBytes: (length) => new Uint8Array(length).fill(28),
+            credentialIsCurrent: async () => true,
+            mutate: async (body) => {
+                if (body.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+                const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = body;
+                const enrollment = {
+                    binding: { v: 1 as const, ...facts, mlDsa65Pk, xWingDraft11Pk },
+                    incumbentSignature,
+                    possessionSignature,
+                };
+                proposed.push(enrollment);
+                return { status: 'enrolled', enrollment };
+            },
+        });
+        expect(proposed).toHaveLength(1);
+        const [targetAccountRecipient] = proposed;
+        const contentBinding = createSignedContentKeyBinding(signing.secretKey);
         const unsignedWithoutExternalAuth = {
             toMode: "e2ee",
             expectedAccountVersion: account.seq,
@@ -2514,6 +2553,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             artifacts: { action: "assert_empty" },
             sessions: { action: "assert_empty" },
             ...EMPTY_AMENDMENT9_DIRECTIVES,
+            targetAccountRecipient,
             keyProof: {
                 v: 1,
                 publicKey: privacyKit.encodeBase64(
@@ -2556,8 +2596,20 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     new Date(Date.now() + 60_000),
             },
         });
+        const readRecipient = () => db.account.findUniqueOrThrow({
+            where: { id: account.id },
+            select: { pqSigningPublicKey: true, xWingContentPublicKey: true,
+                pqEnrollmentIncumbentSignature: true, pqEnrollmentPossessionSignature: true,
+                pqEnrollmentPredecessorInstallations: true, accountScopedWriteV2At: true },
+        });
+        const before = await readSessionMigrationState(account.id);
+        const beforeRecipient = await readRecipient();
+        const beforeProof = await db.repeatKey.findUnique({ where: { key: pending } });
         const unsignedRequest = {
             ...unsignedWithoutExternalAuth,
+            settingsContent: expected === "key_proof_required"
+                ? { t: "encrypted", c: "different-bound-settings" }
+                : unsignedWithoutExternalAuth.settingsContent,
             externalAuthProof: {
                 provider: "github",
                 pending,
@@ -2583,13 +2635,30 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 },
                 payload: request,
             });
+            if (expected) {
+                expect(first.statusCode, first.body).toBe(400);
+                expect(first.json()).toEqual({ error: "invalid-params", reason: expected });
+                await expect(db.repeatKey.findUnique({ where: { key: pending } })).resolves.toEqual(beforeProof);
+                await expect(readSessionMigrationState(account.id)).resolves.toEqual(before);
+                await expect(readRecipient()).resolves.toEqual(beforeRecipient);
+                expect(socketEmit).not.toHaveBeenCalled();
+                return;
+            }
             expect(first.statusCode, first.body).toBe(200);
             const firstBody = first.json();
             await expect(db.repeatKey.findUnique({
                 where: { key: pending },
             })).resolves.toBeNull();
-            const committed =
-                await readSessionMigrationState(account.id);
+            const committed = await readSessionMigrationState(account.id);
+            const committedRecipient = await readRecipient();
+            expect(committedRecipient).toMatchObject({
+                pqSigningPublicKey: privacyKit.decodeBase64(targetAccountRecipient.binding.mlDsa65Pk, "base64url"),
+                xWingContentPublicKey: privacyKit.decodeBase64(targetAccountRecipient.binding.xWingDraft11Pk, "base64url"),
+                pqEnrollmentIncumbentSignature: privacyKit.decodeBase64(targetAccountRecipient.incumbentSignature, "base64url"),
+                pqEnrollmentPossessionSignature: privacyKit.decodeBase64(targetAccountRecipient.possessionSignature, "base64url"),
+                pqEnrollmentPredecessorInstallations: [],
+            });
+            expect(committedRecipient.accountScopedWriteV2At).toBeInstanceOf(Date);
             expect(committed.account).toMatchObject({
                 encryptionMode: "e2ee",
                 settingsVersion: 1,
@@ -2619,6 +2688,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await expect(
                 readSessionMigrationState(account.id),
             ).resolves.toEqual(committed);
+            await expect(readRecipient()).resolves.toEqual(committedRecipient);
             expect(ioTo).not.toHaveBeenCalled();
             expect(socketEmit).not.toHaveBeenCalled();
 
@@ -2657,6 +2727,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await expect(
                 readSessionMigrationState(account.id),
             ).resolves.toEqual(committed);
+            await expect(readRecipient()).resolves.toEqual(committedRecipient);
             expect(ioTo).not.toHaveBeenCalled();
             expect(socketEmit).not.toHaveBeenCalled();
         } finally {

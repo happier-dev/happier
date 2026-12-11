@@ -61,7 +61,7 @@ import { buildAccountEncryptionConnectedAccountCatalogDirectives,
 
 type MigrationRecipientProof = Readonly<{
   targetAccountRecipient: AccountPqCurrentBindingProof;
-  signContinuation: (operation: KeyChallengeContinuationV1) => Promise<
+  signContinuation?: (operation: KeyChallengeContinuationV1) => Promise<
     Pick<Extract<AccountEncryptionMigrateKeyProof, { proofSuite: 'ml-dsa-65' }>, 'proofSuite' | 'challengeId' | 'signature'>
   >;
 }>;
@@ -319,7 +319,7 @@ export async function buildAccountEncryptionMigrateToE2eeRequest(params: Readonl
       ...(providerConnections ? { providerConnections } : {}),
       ...(mcpServerCatalog ? { mcpServerCatalog } : {}),
     });
-  if (params.recipientProof) {
+  if (params.recipientProof?.signContinuation) {
     const continuation = createAccountEncryptionMigrationContinuationV1(createAccountEncryptionMigrateRequestBindingDigestV1({
       request: unsignedRequest, accountId: params.accountId, sourceMode: 'plain',
     }));

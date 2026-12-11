@@ -47,11 +47,11 @@ export async function completeAccountContentRootUpgradeInTx(
     tx: Tx,
     accountId: string,
     admittedEnrollment?: AccountPqEnrollmentV1,
-    transition: "initial_enrollment" | "recovery_rotation" = "initial_enrollment",
+    transition: "initial_enrollment" | "recovery_rotation" | "account_mode_conversion" = "initial_enrollment",
 ): Promise<boolean> {
     const account = await tx.account.findUnique({
         where: { id: accountId, status: "active", encryptionMode: "e2ee",
-            ...(transition === "initial_enrollment" ? { accountScopedWriteV2At: null } : {}) },
+            ...(transition !== "recovery_rotation" ? { accountScopedWriteV2At: null } : {}) },
         select: { pqSigningPublicKey: true, xWingContentPublicKey: true, legacySignInsRevoked: true, tokenEpoch: true, accountScopedWriteV2At: true },
     });
     if (!account?.pqSigningPublicKey || !account.xWingContentPublicKey) return false;
@@ -63,7 +63,10 @@ export async function completeAccountContentRootUpgradeInTx(
     for await (const _ of findBlockingMachineReadersInTx(tx, accountId, account.legacySignInsRevoked, proof)) return false;
 
     await tx.account.update({ where: { id: accountId }, data: { accountScopedWriteV2At: account.accountScopedWriteV2At ?? new Date() }, select: { id: true } });
-    await markAccountChanged(tx, { accountId, kind: "account", entityId: "self" });
-    await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    // A mode conversion already owns the Account replay cursor and currentness publication.
+    if (transition !== "account_mode_conversion") {
+        await markAccountChanged(tx, { accountId, kind: "account", entityId: "self" });
+        await publishAccountEncryptionCurrentnessAfterTx(tx, accountId);
+    }
     return true;
 }

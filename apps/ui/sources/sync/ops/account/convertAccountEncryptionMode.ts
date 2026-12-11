@@ -4,7 +4,8 @@ import { requestAccountPqEnrollmentAtHome } from '@/auth/flows/enrollCreatedAcco
 import { authChallengeProofV3 } from '@/auth/flows/challenge';
 import { KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -279,11 +280,19 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 : null;
         requireCurrentScope();
         let recipientProof: Parameters<typeof buildAccountEncryptionMigrateToE2eeRequest>[0]['recipientProof'];
-        if (preparedE2eeKey) {
-            const expectedAudience = resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId });
-            if (!expectedAudience || preparedE2eeKey.requiresExternalAuthProof || isTokenOnlyAuthCredentials(credentials)) {
-                throw new AccountRecipientKeyUnavailableError('update_required');
-            }
+        const expectedAudience = preparedE2eeKey
+            ? resolveHomeKeyChallengeExpectedAudience({ kind: 'saved_profile', profileRef: target.serverId })
+            : null;
+        if (preparedE2eeKey && !expectedAudience) throw new AccountRecipientKeyUnavailableError('update_required');
+        if (preparedE2eeKey?.requiresExternalAuthProof && expectedAudience) {
+            const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId: expectedAudience.serverIdentityId, accountId,
+                recoverySecret: preparedE2eeKey.seed, randomBytes: getRandomBytes,
+            });
+            requireCurrentScope();
+            recipientProof = { targetAccountRecipient: enrollment };
+        } else if (preparedE2eeKey && expectedAudience) {
+            if (isTokenOnlyAuthCredentials(credentials)) throw new AccountRecipientKeyUnavailableError('update_required');
             const response = await requestAccountPqEnrollmentAtHome(
                 async (path, init, consume) => consume(await homeRequest(path, init, { retry: 'none' })),
                 { operation: 'prepare_pq_enrollment' }, params.signal,
