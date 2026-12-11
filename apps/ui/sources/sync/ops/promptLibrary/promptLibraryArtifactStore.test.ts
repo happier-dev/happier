@@ -23,6 +23,7 @@ import {
 import { resolvePromptStackSystemAppendBlocksV1 } from './resolvePromptStackSystemAppendBlocksV1';
 import { expandPromptTemplateInvocation } from '@/sync/domains/input/slashCommands/expandPromptTemplateInvocation';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit';
 import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { encodeBase64 } from '@/encryption/base64';
@@ -852,6 +853,8 @@ describe('UI qualified prompt-library Artifact authority', () => {
     setRuntimeFetch(async (input, init) => {
       const path = new URL(String(input)).pathname;
       if (path === '/v1/account/encryption') return new Response(JSON.stringify({ mode: 'plain', updatedAt: 0 }), { status: 200 });
+      // The Account mode is read from its currentness route (263571943a8).
+      if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ version: 0, updatedAt: 0 }));
       if (path === '/v1/artifacts') return createArtifactListHttpResponse(new URL(String(input)), [{ ...row, header: 'invalid stored header' }]);
       return (await f.boundary.handle(path, init)) ?? new Response('{}', { status: 404 });
     });
