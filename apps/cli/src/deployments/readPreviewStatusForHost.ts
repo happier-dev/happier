@@ -68,6 +68,32 @@ function findDeploymentPreviewReceiptRuntimeLinkV1(
     return undefined;
 }
 
+/** Native Account storage reads the exact private documents and returns only the serving preview head. */
+export async function readDeploymentPreviewHeadForHost(
+    detail: Receipt,
+    context: ActionExecutorContext,
+    host: Parameters<typeof openDeploymentReceiptForHost>[2] & Readonly<{
+        readEnvironment(environmentId: string): ReturnType<typeof readDeploymentEnvironmentForHost>;
+    }>,
+) {
+    const serving = detail.deployment;
+    if (serving.state !== 'succeeded' || serving.operation === 'teardown' || !hasDeploymentReceiptContentV1(serving)) return detail;
+    const child = await host.readEnvironment(serving.environmentId);
+    const preview = child.content.previewProvenance;
+    if (!preview || child.environment.purpose !== 'preview' || child.environment.deletedAtMs !== undefined
+        || child.environment.runtimeTargetLinkId !== serving.targetLinkId
+        || !child.targetLinks.some(link => link.id === serving.targetLinkId && link.activeDeploymentId === serving.id)
+        || child.environment.previewTemplateEnvironmentId !== preview.templateEnvironmentId
+        || child.environment.previewPullRequestId !== preview.pullRequestId) return detail;
+    const { sourceIntent } = (await openDeploymentReceiptForHost(serving, context, host)).content;
+    if (sourceIntent?.kind !== 'repository' || !sourceIntent.sha
+        || sourceIntent.projectSourceId !== child.environment.projectSourceId) return detail;
+    return DeploymentReceiptGetResultV1Schema.parse({ ...detail,
+        previewHead: { templateEnvironmentId: preview.templateEnvironmentId, repository: preview.repository,
+            pullRequestId: preview.pullRequestId, pullRequestNumber: preview.pullRequestNumber,
+            deployedSha: sourceIntent.sha } });
+}
+
 /** Native Account storage reads the exact private documents and returns only publication facts. */
 export async function readDeploymentPreviewStatusForHost(
     address: Readonly<{ serverId: string; deploymentId: string; environmentId?: string }>,

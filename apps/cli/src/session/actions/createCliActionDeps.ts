@@ -1744,7 +1744,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         return execution.ok ? DeploymentActionOutputSchemasV1[actionId].parse(execution.result) : execution;
       }
       if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && (!('projection' in input) || input.projection === undefined
-        || input.projection === 'investigation' || input.projection === 'previewStatus')) {
+        || input.projection === 'investigation' || input.projection === 'previewHead' || input.projection === 'previewStatus')) {
         const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
         try {
           const read = await deploymentStorage(actionId, address, context);
@@ -1752,6 +1752,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
           const receipt = DeploymentReceiptGetResultV1Schema.parse(read);
           if (!receipt.ok || projection === undefined && (receipt.deployment.state === 'queued'
             || receipt.deployment.state === 'succeeded' || receipt.deployment.state === 'running_unverified')) return receipt;
+          if (projection === 'previewHead') {
+            const { readDeploymentPreviewHeadForHost } = await import('@/deployments/readPreviewStatusForHost');
+            return await readDeploymentPreviewHeadForHost(receipt, context, {
+              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, undefined, address.serverId),
+              open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
+            });
+          }
           if (projection === 'previewStatus') {
             const { readDeploymentPreviewStatusForHost } = await import('@/deployments/readPreviewStatusForHost');
             return await readDeploymentPreviewStatusForHost(address, receipt, context, {
