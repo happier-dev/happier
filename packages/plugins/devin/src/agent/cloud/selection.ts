@@ -37,7 +37,7 @@ export function isDevinCloudEnvironmentValid(environment: DevinCloudEnvironment)
 }
 
 export function readDevinCloudDescriptor(descriptor: RuntimeDescriptorV1 | undefined): DevinCloudEnvironment | null {
-    if (descriptor?.agentId !== 'devin' || descriptor.agent.source !== 'cloud') return null;
+    if (descriptor?.agent.source !== 'cloud') return null;
     const environment = readEnvironment(descriptor.agent);
     return environment && isDevinCloudEnvironmentValid(environment) ? environment : null;
 }

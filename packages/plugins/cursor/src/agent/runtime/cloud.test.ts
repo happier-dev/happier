@@ -103,6 +103,19 @@ describe('Cursor Cloud Session at the HTTPS/SSE boundary', () => {
     return { session, calls, submissions, cursors, events, send, signal, firstRunObserved, finishCancelStream, cancelPath };
   }
 
+  it('opens the Cloud runtime with the retained qualified Cursor identity', async () => {
+    const signal = new AbortController().signal;
+    const runtime = createCursorAgentRuntime({ plugin: { id: 'happier.agent.cursor', version: '0.0.0' }, agent: { id: 'cursor' }, signal });
+    const descriptor = { v: 1, agentId: 'happier.agent.cursor/cursor', agent: { source: 'cloud' } } as const;
+    const session = await runtime.sessions.open({ kind: 'resume', sessionId: 'session', cwd: '/fixture',
+      providerSessionId: agentId, runtimeDescriptorV1: descriptor }, {
+      signal, services: { http: {} },
+    } as AgentSessionRuntimeContext);
+    try {
+      expect(session.readCloudTranscript).toBeTypeOf('function');
+    } finally { await session.dispose(); }
+  });
+
   it('resumes a run with its opaque cursor and continues on the same Agent without submitting twice', async () => {
     const { session, calls, submissions, events, send } = await openFixture('success');
     await expect(send('first', 'Start here')).resolves.toEqual({ status: 'admitted' });

@@ -1,6 +1,7 @@
 import { normalizeCodexBackendMode } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
+import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identity/routing';
 
 type CanonicalSpawnRuntimeSelectionInput = Readonly<{
   /** Resolved current catalog identity, used only to bind the opaque descriptor. */
@@ -25,7 +26,7 @@ export function readSpawnRuntimeDescriptorV1(
   options: Readonly<Pick<CanonicalSpawnRuntimeSelectionInput, 'agentId' | 'runtimeDescriptorV1'>>,
 ): RuntimeDescriptorV1 | undefined {
   const descriptor = readRuntimeDescriptorV1(options.runtimeDescriptorV1) ?? undefined;
-  if (descriptor && options.agentId && descriptor.agentId !== options.agentId) {
+  if (descriptor && options.agentId && !areSameAgentRoutingIdentity(descriptor.agentId, options.agentId)) {
     throw new Error('runtimeDescriptorV1 agentId must match the selected Agent');
   }
   return descriptor;
@@ -51,7 +52,7 @@ export function readCanonicalSpawnRuntimeSelectionFromCompatIngress(
     normalizeCodexBackendMode(options.codexBackendMode)
     ?? (options.experimentalCodexAcp === true ? 'acp' : undefined);
   const selectedAgentId = options.agentId ?? runtimeDescriptorV1?.agentId;
-  if (codexBackendMode && selectedAgentId && selectedAgentId !== 'codex') {
+  if (codexBackendMode && selectedAgentId && !areSameAgentRoutingIdentity(selectedAgentId, 'codex')) {
     throw new Error('Legacy Codex runtime selection cannot target another Agent');
   }
   // A current descriptor's `agent` payload is interpreted only by its Agent.

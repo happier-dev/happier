@@ -175,6 +175,18 @@ describe('readCanonicalSpawnRuntimeSelectionFromCompatIngress', () => {
     });
   });
 
+  it.each([
+    ['cursor', 'happier.agent.cursor/cursor'],
+    ['devin', 'happier.agent.devin/devin'],
+  ])('admits a qualified retained Cloud descriptor for %s', (agentId, qualifiedId) => {
+    const runtimeDescriptorV1 = { v: 1 as const, agentId: qualifiedId, agent: { source: 'cloud' } };
+    expect(readCanonicalSpawnRuntimeSelectionFromCompatIngress({ agentId, runtimeDescriptorV1 }))
+      .toEqual({ runtimeDescriptorV1 });
+    expect(() => readCanonicalSpawnRuntimeSelectionFromCompatIngress({
+      agentId, runtimeDescriptorV1: { ...runtimeDescriptorV1, agentId: `other.plugin/${agentId}` },
+    })).toThrow(/must match the selected Agent/);
+  });
+
   it('rejects a runtime descriptor that does not match the selected Agent', () => {
     expect(() => readCanonicalSpawnRuntimeSelectionFromCompatIngress({
       agentId: 'opencode',

@@ -28,7 +28,8 @@ it('resolves a valid Devin Cloud environment and refuses an invalid saved ID', a
     expect(await resolve({ kind: 'environment', selection: { savedEnvironmentId: 'org/repo' } })).toBeNull();
 });
 
-it('refuses a requester whose admitted Cloud credential is for another organization before any Devin request', async () => {
+it.each(['devin', 'happier.agent.devin/devin'])(
+  'refuses a requester whose admitted %s Cloud credential is for another organization before any Devin request', async agentId => {
     const signal = new AbortController().signal;
     const vendorRequest = vi.fn(async () => ({ status: 200, headers: {}, body: new Uint8Array() }));
     const requesterAccount = { service: { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' }, accountId: 'requester-service-user' };
@@ -43,7 +44,7 @@ it('refuses a requester whose admitted Cloud credential is for another organizat
     const runtime = await createDevinCloudRuntime({
         plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal,
     });
-    const descriptor = { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org-owner', repo: 'fixture/repo' } } as const;
+    const descriptor = { v: 1, agentId, agent: { source: 'cloud', organizationId: 'org-owner', repo: 'fixture/repo' } } as const;
 
     await expect(runtime.sessions!.open({
         sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',

@@ -42,7 +42,7 @@ export function buildCursorCloudDescriptor(selection: { savedEnvironmentId: stri
 }
 
 export function readCursorCloudDescriptor(descriptor: RuntimeDescriptorV1 | undefined) {
-  return descriptor?.agentId === agentId && descriptor.agent.source === 'cloud' ? descriptor.agent : null;
+  return descriptor?.agent.source === 'cloud' ? descriptor.agent : null;
 }
 
 function readTerminalRun(status: unknown, text: unknown, git: unknown): TerminalRun | null {
