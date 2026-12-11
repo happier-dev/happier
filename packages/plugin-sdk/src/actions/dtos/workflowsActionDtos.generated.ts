@@ -765,6 +765,7 @@ export type WorkflowsActionInputById = {
             project?: ActionDtoShape_6f16229b29f8ee2d;
             cloudGrowth?: ActionDtoShape_01d25785eebac54d;
             cloudDataView?: ActionDtoShape_b46d4188ce20d433;
+            intervalStartsAt?: number | undefined;
             priority?: 'high' | 'normal' | undefined;
             maxActiveRuns?: null | number | undefined;
         };

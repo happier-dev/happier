@@ -19,6 +19,7 @@ import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automati
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
 import { AutomationCloudDataViewTargetSchema, AutomationCloudGrowthTargetSchema, AutomationDefinitionDetailSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
+import { AutomationOnceScheduleSchema } from '../../automations/automationSchedule.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
 import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { AutomationIdV1Schema } from '../../automations/automationIdV1.js';
@@ -400,6 +401,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
     project: zMini.optional(WorkflowProjectTargetV1Schema),
     cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
     cloudDataView: z.optional(AutomationCloudDataViewTargetSchema),
+    intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
     ...zMini.partial(ContextFields).shape,
     target: zMini.optional(TriggerTargetV1Schema),
     enabled: z.optional(z.boolean()),
@@ -415,6 +417,9 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   }
   if (value.patch.trigger !== undefined && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'A trigger definition update needs its trigger id' });
+  }
+  if (value.patch.intervalStartsAt !== undefined && (value.patch.cloudDataView === undefined || value.triggerId === undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['patch', 'intervalStartsAt'], message: 'An interval start needs its hosted Data View trigger' });
   }
   if ((value.patch.deployment !== undefined || value.patch.actionApproval !== undefined) && value.triggerId === undefined) {
     ctx.addIssue({ code: 'custom', path: ['triggerId'], message: 'Deployment routing requires its trigger id' });

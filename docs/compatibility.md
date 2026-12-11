@@ -12281,6 +12281,14 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a hosted Data View interval resume can send
+`intervalStartsAt` on its schedule mutation. Home seeds the existing schedule
+cursor with that instant, matching the private broker's signed interval
+anchor. The new resume path requires matching UI and Home builds. A strict
+older Home refuses the enable write and leaves the schedule paused. Omission
+keeps the existing schedule cursor initialization, and stored formats and
+broker requests keep their shapes.
+
 In unreleased 0.3, an ACP plugin may set `requireRegisteredMessageLaunch` when
 its child chunk ID needs confirmation against a registered launch. With the
 option omitted, an exact launch tool-call ID can place a chunk on its sidechain

@@ -1620,12 +1620,13 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (row.templateVersion !== input.expectedRevision) refuse('currentness_conflict', { revision: row.templateVersion });
       if (input.triggerId && !row.triggers.some((item) => item.id === input.triggerId)) refuse('content_unavailable');
       if (row.observationOnly) {
-        const { cloudDataView, enabled, trigger, ...otherChanges } = input.patch;
+        const { cloudDataView, enabled, trigger, intervalStartsAt, ...otherChanges } = input.patch;
         if (scope || Object.keys(otherChanges).length > 0
           || (cloudDataView === undefined && trigger !== undefined && trigger.kind !== 'pluginEvent')) refuse('invalid_input');
         const enablingDisabledSet = input.triggerId !== undefined && enabled === true && !row.enabled;
         const triggers = retainedTriggers(row).map((item, index) => item.triggerId === input.triggerId
-          ? { ...item, ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }) }
+          ? { ...item, ...(enabled === undefined ? {} : { enabled }), ...(trigger === undefined ? {} : { trigger }),
+              ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }) }
           : enablingDisabledSet && row.triggers[index]?.enabled ? { ...item, enabled: false } : item);
         const templateVersion = row.templateVersion + 1;
         const arming = await prepareArming(input, { automationId: row.id, templateVersion },

@@ -403,6 +403,7 @@ describe('canonical Run page occurrence target', () => {
         { name: 'active alert', series: { kind: 'alert', seasonality: 'weekday' }, resume: null },
         { name: 'due one-shot digest', series: { kind: 'digest' }, resume: 'once' },
         { name: 'due cron digest', series: { kind: 'digest' }, resume: 'cron' },
+        { name: 'interval digest', series: { kind: 'digest' }, resume: 'interval' },
         { name: 'one-shot digest with rejected enable', series: { kind: 'digest' }, resume: 'once', rejectEnable: true },
     ] as const)(
         'preserves the reviewed series and schedule for $name', async scenario => {
@@ -459,8 +460,11 @@ describe('canonical Run page occurrence target', () => {
             const dueAt = Date.now() - 1_000;
             const resumedSchedule = resume === 'cron'
                 ? { kind: 'cron', scheduleExpr: '0,15,30,45 * * * *', everyMs: null, timezone: 'UTC' } as const
-                : { kind: 'once', scheduledAt: dueAt } as const;
-            const resumedAt = resume === 'cron' ? Math.ceil(dueAt / 900_000) * 900_000 : dueAt;
+                : resume === 'interval'
+                    ? { kind: 'interval', everyMs: 900_000, scheduleExpr: null, timezone: null } as const
+                    : { kind: 'once', scheduledAt: dueAt } as const;
+            const resumedAt = resume === 'cron' ? Math.ceil(dueAt / 900_000) * 900_000
+                : resume === 'interval' ? dueAt + 900_000 : dueAt;
             const incumbent = { ...definition, enabled: !paused,
                 observationOnly: { kind: 'observationOnly', templateVersion: 3 }, hostedDataViewArtifactId: artifactId,
                 hostedDataViewDeliveryReview: { kind: 'delivery', target: { dataViewId: hostedDataViewId, revision: 1 }, series },
@@ -487,7 +491,11 @@ describe('canonical Run page occurrence target', () => {
                         nextRunAt: enabled ? (paused ? resumedAt : 86_400_000) : null })) };
                 return { body: home };
             } });
-            harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
+            harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: async input => {
+                if (resume === 'interval') {
+                    intervalArmReceived.resolve();
+                    await acceptIntervalArm.promise;
+                }
                 signedRequests.push(input);
                 return { body: { ok: true } };
             } });
@@ -517,6 +525,14 @@ describe('canonical Run page occurrence target', () => {
             expect(signedRequests).toEqual([]);
             await screen.pressByTestIdAsync('hosted-terms-accept');
             await screen.pressByTestIdAsync('hosted-terms-continue');
+            if (resume === 'interval') {
+                await intervalArmReceived.promise;
+                try {
+                    expect(home.enabled).toBe(false);
+                } finally {
+                    acceptIntervalArm.resolve();
+                }
+            }
             if (reenabled && rejectEnable) await expect(reenabled).rejects.toMatchObject({ rawCode: 'currentness_conflict' });
             else if (reenabled) await expect(reenabled).resolves.toBe(true);
             else await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
@@ -531,6 +547,11 @@ describe('canonical Run page occurrence target', () => {
                 expect(armsAtDueAdmission).toEqual([expect.objectContaining({ request: expect.objectContaining({
                     triggerId, triggerRevision: armedRevision, schedule: resumedSchedule, startsAt: resumedAt,
                 }) })]);
+            }
+            if (resume === 'interval') {
+                expect(reconciliations.at(-1)).toMatchObject({ enabled: true, triggers: [
+                    { triggerId, intervalStartsAt: resumedAt },
+                ] });
             }
             if (rejectEnable) {
                 expect(home.enabled).toBe(false);

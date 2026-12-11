@@ -35,6 +35,7 @@ import { AccountPqCurrentBindingProofSchema } from '../crypto/accountPqCurrentBi
 import { MachineInstallationBindingPayloadV1Schema } from '../machines/identity/installationKeySchemas.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
 import { AutomationTriggerDispositionEntryV1Schema } from './automationTriggerDispositionV1.js';
+import { AutomationOnceScheduleSchema } from './automationSchedule.js';
 import {
   AutomationAccountCurrentnessWitnessV1Schema,
   AutomationEventPayloadV1Schema,
@@ -462,6 +463,8 @@ export const AutomationTriggerReconcileExistingItemSchema = lazyZodSchema(() => 
   triggerId: AutomationTriggerIdSchema,
   expectedRevision: AutomationTriggerRevisionSchema,
   enabled: z.optional(z.boolean()),
+  /** First occurrence authorized by the broker when resuming a hosted interval. */
+  intervalStartsAt: z.optional(AutomationOnceScheduleSchema.shape.scheduledAt),
   trigger: zMini.optional(AutomationTriggerDefinitionSchema),
   /**
    * A next-revision Event definition envelope. E2EE Account writers carry an

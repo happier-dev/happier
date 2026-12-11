@@ -6478,6 +6478,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 continue;
             }
             const trigger = existingTriggersById.get(item.triggerId)!;
+            if (item.intervalStartsAt !== undefined && (!cloudDataView || !params.input.enabled || !(item.enabled ?? trigger.enabled)
+                || (existing.enabled && trigger.enabled) || trigger.kind !== "schedule" || item.trigger?.kind !== "schedule"
+                || item.trigger.schedule.kind !== "interval" || !item.trigger.advanceRevision)) {
+                throw new AutomationValidationError("An interval start requires a paused hosted Data View schedule");
+            }
             const unchanged = automationTriggerPatchMatches(existing, trigger, item, settledWebhookFingerprints);
             if (!unchanged) changedTriggerIds.add(item.triggerId);
 
@@ -6606,6 +6611,7 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             if (item.enabled === undefined && item.trigger === undefined) continue;
             const trigger = existing.triggers.find((candidate) => candidate.id === item.triggerId)!;
             const nextEnabled = item.enabled ?? trigger.enabled;
+            const { intervalStartsAt } = item;
             const nextRevision = trigger.revision + 1;
             let nextKind = trigger.kind;
             let data: Prisma.AutomationTriggerUncheckedUpdateInput;
@@ -6625,6 +6631,10 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                     existing: trigger,
                 });
                 data = { ...normalized.data, revision: nextRevision, updatedAt: now };
+                if (intervalStartsAt !== undefined) {
+                    data.nextRunAt = new Date(intervalStartsAt);
+                    afterTx(tx, emitAutomationScheduleWake);
+                }
                 nextKind = item.trigger.kind;
             } else {
                 if (trigger.watchDeadline) await writeAutomationPullRequestWatchDeadlineTx({

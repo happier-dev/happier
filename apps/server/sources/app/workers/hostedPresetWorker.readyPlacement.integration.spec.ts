@@ -433,18 +433,21 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             expect(paused.statusCode, paused.body).toBe(200);
             const pausedDetail = await reviewDelivery(false);
             const pausedTrigger = pausedDetail.triggers[0];
-            if (pausedTrigger?.kind !== 'schedule') throw new Error('Expected the retained schedule');
+            if (pausedTrigger?.kind !== 'schedule' || pausedTrigger.schedule.kind !== 'interval') {
+                throw new Error('Expected the retained interval schedule');
+            }
+            const intervalStartsAt = Date.now() - 3_000;
             const resumed = await app.inject({ method: 'PUT', url: `/v3/automations/${automationId}`, headers, payload: {
                 expectedTemplateVersion: pausedDetail.templateVersion,
                 name: pausedDetail.name, description: pausedDetail.description, enabled: true,
                 cloudDataView: { dataViewId: view.id, revision: view.revision },
                 assignments: [], removedTriggers: [],
                 triggers: [{ kind: 'existing', triggerId, expectedRevision: pausedTrigger.revision,
-                    enabled: true, trigger: { kind: 'schedule', advanceRevision: true, schedule: pausedTrigger.schedule } }],
+                    enabled: true, intervalStartsAt, trigger: { kind: 'schedule', advanceRevision: true, schedule: pausedTrigger.schedule } }],
             } });
             expect(resumed.statusCode, resumed.body).toBe(200);
             const resumedDetail = await reviewDelivery(true);
-            expect(resumedDetail.triggers[0]).toMatchObject({ enabled: true, revision: pausedTrigger.revision + 1 });
+            expect(resumedDetail.triggers[0]).toMatchObject({ enabled: true, revision: pausedTrigger.revision + 1, nextRunAt: intervalStartsAt });
             const sourceOnlyId = randomUUID();
             const sourceOnlyTriggerId = randomUUID();
             const sourceOnly = await app.inject({ method: 'POST', url: '/v3/automations',

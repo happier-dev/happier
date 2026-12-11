@@ -52,7 +52,7 @@ type TriggerIdentity = ReturnType<typeof deriveWorkflowObservationTriggerIdentit
 type Publication = Readonly<{ target: AutomationCloudDataViewTarget; source: ArmIntent['source']; series?: ArmIntent['series'] }>;
 type HostedScheduleResume = Readonly<{ startsAt: number; confirmAbandoned: (triggerRevision: number) => Promise<boolean> }>;
 
-async function previewCronResume(schedule: Extract<ScheduleTrigger['schedule'], { kind: 'cron' }>, operation: ViewOperation) {
+async function previewRecurringResume(schedule: Exclude<ScheduleTrigger['schedule'], { kind: 'once' }>, operation: ViewOperation) {
     const { accountLifetime, signal } = operation;
     const account = await captureActionAccountTransport(accountLifetime.scope, signal);
     try {
@@ -358,15 +358,20 @@ export async function renewHostedDataViewAutomation(
     }
     // The broker only replaces an incumbent with different signed inputs at a later revision.
     const trigger = { kind, schedule, overlapPolicy, preflightFilter, defaultApprovalProfileId, advanceRevision: true } as const;
-    const reconcile = async (expectedRevision: number, activate: boolean) => (await updateWorkflowTrigger({
+    const reconcile = async (expectedRevision: number, activate: boolean, intervalStartsAt?: number) => (await updateWorkflowTrigger({
         ...identity, expectedRevision,
-        patch: { cloudDataView: draft.publication?.target, trigger, ...(activate ? { enabled: true } : {}) },
+        patch: {
+            cloudDataView: draft.publication?.target,
+            trigger,
+            ...(intervalStartsAt === undefined ? {} : { intervalStartsAt }),
+            ...(activate ? { enabled: true } : {}),
+        },
     }, operation)).set;
-    if (!enable || (definition.enabled && scheduleTrigger.enabled) || schedule.kind === 'interval') {
+    if (!enable || (definition.enabled && scheduleTrigger.enabled)) {
         return writeHostedSchedule(draft, operation, identity, schedule, scheduleTrigger.revision + 1,
             () => reconcile(definition.revision, enable));
     }
-    const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : await previewCronResume(schedule, operation);
+    const startsAt = schedule.kind === 'once' ? schedule.scheduledAt : await previewRecurringResume(schedule, operation);
     // Reserve a new revision while the schedule is still paused so even an unreleased
     // broker arm from an interrupted attempt cannot block a different enrollment.
     const reserved = await reconcile(definition.revision, false);
@@ -375,7 +380,7 @@ export async function renewHostedDataViewAutomation(
         brokerRefusal('data_view_rearm_required');
     }
     return writeHostedSchedule(draft, operation, identity, schedule, reservedTrigger.revision + 1,
-        () => reconcile(reserved.revision, true), {
+        () => reconcile(reserved.revision, true, schedule.kind === 'interval' ? startsAt : undefined), {
             startsAt,
             async confirmAbandoned(armedRevision) {
                 const current = await reviewHostedDataViewTriggerSet(identity.automationId, operation);
