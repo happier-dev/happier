@@ -24,7 +24,7 @@ import {
     sendDatabaseReadinessResponse,
 } from "@/app/monitoring/readiness";
 import { isShutdown } from "@/utils/process/shutdown";
-import { isWebLatencyTraceEnabled, recordWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
+import { isWebLatencyTraceEnabled, readWebLatencyRequestId, recordWebLatencyPhase, withWebLatencyTrace } from '@/utils/webLatencyTrace';
 
 import { log } from "@/utils/logging/log";
 import {
@@ -206,6 +206,7 @@ function getCachedHttpMetricHandles(
 
 export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions = {}) {
     const sqlTelemetryEnabled = isSqlTelemetryEnabled();
+    const webLatencyTraceEnabled = isWebLatencyTraceEnabled();
     const startRequestTrace = sqlTelemetryEnabled
         ? (requestId: string, done: () => void) => withWebLatencyTrace(requestId, () => withSqlTelemetryScope(done))
         : withWebLatencyTrace;
@@ -217,7 +218,11 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
         trackRuntimeHttpRequest(reply.raw, request.routeOptions?.url || 'unmatched', startedAt);
         // Continue Fastify inside the diagnostic scope so authentication and DB
         // reads share it too. Caller headers and query values never supply ids.
-        startRequestTrace(request.id, done);
+        startRequestTrace(request.id, webLatencyTraceEnabled ? () => {
+            const requestId = readWebLatencyRequestId();
+            if (requestId) reply.header('x-request-id', requestId);
+            done();
+        } : done);
     });
 
     if (sqlTelemetryEnabled) {
@@ -240,7 +245,7 @@ export function enableMonitoring(app: Fastify, options: EnableMonitoringOptions 
         // Labels retain their values for the process lifetime. Unmatched paths
         // share one label rather than retaining caller-controlled URL identities.
         const route = finishRuntimeHttpRequest(reply.raw) ?? (routeOptions?.url || 'unmatched');
-        if (isWebLatencyTraceEnabled()) {
+        if (webLatencyTraceEnabled) {
             recordWebLatencyPhase(`http.${method}.${route}`, duration * 1000);
         }
 

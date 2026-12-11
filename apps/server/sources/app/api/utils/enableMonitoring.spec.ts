@@ -68,8 +68,12 @@ describe("enableMonitoring", () => {
         });
 
         try {
-            const replies = await Promise.all([app.inject("/transaction"), app.inject("/read")]);
+            const replies = await Promise.all([
+                app.inject({ url: "/transaction", headers: { "request-id": "caller-supplied" } }),
+                app.inject("/read"),
+            ]);
             expect(replies.map(reply => reply.statusCode)).toEqual([200, 200]);
+            expect(replies.map(reply => reply.headers["x-request-id"])).toEqual(["req-1", "req-2"]);
             const summaries = vi.mocked(log).mock.calls
                 .map(([fields]) => fields)
                 .filter(fields => fields && typeof fields === "object" && "phase" in fields);
