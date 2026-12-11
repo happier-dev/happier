@@ -12,7 +12,6 @@ import { ANALYTICS_PAGEVIEW_EVENT, createAnalyticsEventNormalizer, createAnalyti
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
 import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
-import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
@@ -138,8 +137,8 @@ type LoadedEnvironment = Extract<Awaited<ReturnType<typeof admitHostedAnalyticsR
 /** Owns hosted event admission, metering and the conversion from Environment authority to a storage partition. */
 export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
-    const table = resolveLimitTable(env);
-    const retentionDays = table.ok && table.plans.size > 0
+    const happierCloud = requiresHappierCloudTerms(env);
+    const retentionDays = happierCloud
         ? HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays
         : resolveAnalyticsRetentionDays(env.HAPPIER_ANALYTICS_RETENTION_DAYS);
     const store = url ? createClickHouseAnalyticsStore({
@@ -147,7 +146,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
     const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim() || undefined;
-    const ingestionConfigured = visitorSaltSecret !== undefined || !requiresHappierCloudTerms(env);
+    const ingestionConfigured = visitorSaltSecret !== undefined || !happierCloud;
     const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
 
     async function admitPublic(input: PublicRequest) {

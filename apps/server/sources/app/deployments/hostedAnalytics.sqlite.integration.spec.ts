@@ -1126,11 +1126,21 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     });
 
     it('sets the hosted ClickHouse TTL to the advertised Cloud analytics retention', async () => {
+        harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev', HAPPIER_ANALYTICS_RETENTION_DAYS: '17' });
         await start();
         const f = await fixture();
         expect((await query(f)).statusCode).toBe(200);
         expect(ttlSql).toHaveLength(1);
         expect(ttlSql[0]).toContain(`INTERVAL ${HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays} DAY`);
+    });
+
+    it('honors ClickHouse retention configured by a self-hosted Home with paid plans', async () => {
+        harness.resetEnv({ ...env, HAPPIER_ANALYTICS_RETENTION_DAYS: '17' });
+        await start();
+        const f = await fixture();
+        expect((await query(f)).statusCode).toBe(200);
+        expect(ttlSql).toHaveLength(1);
+        expect(ttlSql[0]).toContain('INTERVAL 17 DAY');
     });
 
     it('refuses reads with a typed not-included code when the owner plan has no hosted analytics events', async () => {

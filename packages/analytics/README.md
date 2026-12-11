@@ -84,8 +84,9 @@ selects a different store. Existing rows stay in their original store.
 
 Set `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the Happier server to enable
 the hosted endpoints. Point every server replica at the same dedicated
-ClickHouse database. Set `HAPPIER_ANALYTICS_RETENTION_DAYS` on those servers to
-override the 365-day table TTL. The SQL user needs access to create and alter
+ClickHouse database. On a self-hosted Home, set `HAPPIER_ANALYTICS_RETENTION_DAYS`
+on every replica to override the 365-day table TTL, including on Homes with paid
+plans. Happier Cloud uses its advertised 90-day window. The SQL user needs access to create and alter
 the analytics table, insert events, and run reads and actor deletes.
 With the hosted URL absent, the endpoints return
 `503 hosted_analytics_not_configured`. Self-hosted collectors use their own
