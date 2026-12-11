@@ -796,6 +796,15 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   const result = await finalizeFrozenCommit({
     repo, ref, label: 'checkCommitTypeCoherence', candidate, sign,
   });
+  if (result.commit && git.gitText(['rev-parse', '--is-bare-repository']).trim() === 'false'
+    && git.gitText(['rev-parse', '--symbolic-full-name', ref]).trim() === git.gitText(['rev-parse', '--symbolic-full-name', 'HEAD']).trim()) {
+    const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');
+    try {
+      await reconcileExactTreeCheckout({ repo, commit: result.commit });
+    } catch (error) {
+      console.error(`WARNING HSTACK_COMMITTED_CHECKOUT_DRIFT ${result.commit}: ${error.message}`);
+    }
+  }
   return { commit: result.commit, checked: { ...checked, base: result.head ?? original.base, tree: result.tree ?? original.tree, gate: result.gate } };
 }
 

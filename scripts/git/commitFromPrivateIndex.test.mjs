@@ -82,6 +82,43 @@ test('a private ref publication realigns only untouched index entries for the wh
   assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'committed\nfollow-up disk edit\n');
 });
 
+test('an exact tree publication reconciles untouched pre-images and preserves foreign edits', async t => {
+  const { finalizeCommitTypeCoherence } = await import('../workspaces/checkCommitTypeCoherence.mjs');
+  const f = fixture(t);
+  const base = f.git('rev-parse', 'HEAD').trim();
+  const packet = (...args) => execFileSync('git', args, {
+    cwd: f.cwd, encoding: 'utf8',
+    env: { ...process.env, GIT_INDEX_FILE: path.join(f.cwd, '.git', 'packet') },
+  }).trim();
+  packet('read-tree', base);
+  f.write('changed', 'committed replacement\n');
+  f.write('unrelated', 'committed replacement\n');
+  f.write('added', 'new\n');
+  fs.unlinkSync(path.join(f.cwd, 'deleted'));
+  packet('add', '--all', '--', 'changed', 'unrelated', 'added', 'deleted');
+  const tree = packet('write-tree');
+  f.write('changed', 'base\n');
+  f.write('deleted', 'base\n');
+  f.write('unrelated', 'foreign staging\n');
+  f.git('add', '--', 'unrelated');
+  f.write('unrelated', 'foreign disk\n');
+  fs.unlinkSync(path.join(f.cwd, 'added'));
+  const foreign = f.git('ls-files', '--stage', '-z', '--', 'unrelated');
+
+  const { commit } = await finalizeCommitTypeCoherence({
+    repo: f.cwd, checked: { base, tree }, message: 'fix: publish exact tree\n',
+  });
+
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), commit);
+  assert.equal(f.git('diff', '--name-status', '--', 'changed', 'deleted', 'added'), '');
+  assert.equal(f.git('diff', '--cached', '--name-status', '--', 'changed', 'deleted', 'added'), '');
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'changed'), 'utf8'), 'committed replacement\n');
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'added'), 'utf8'), 'new\n');
+  assert.equal(fs.existsSync(path.join(f.cwd, 'deleted')), false);
+  assert.equal(f.git('ls-files', '--stage', '-z', '--', 'unrelated'), foreign);
+  assert.equal(fs.readFileSync(path.join(f.cwd, 'unrelated'), 'utf8'), 'foreign disk\n');
+});
+
 test('the private-index CLI preserves foreign staging on a path it commits', async t => {
   const f = fixture(t);
   f.write('changed', 'foreign staging\n');

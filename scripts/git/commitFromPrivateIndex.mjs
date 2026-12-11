@@ -99,8 +99,11 @@ function checkoutHunksMatch(landed, dirty, update) {
     hunk.oldLine === expected[i].oldLine && hunk.body === expected[i].body);
 }
 
-function reconcileCheckout(cwd, env, commit) {
+function reconcileCheckout(cwd, env, commit, exactTree) {
   const git = gitAt(cwd, env);
+  const sharedEnv = { ...env };
+  delete sharedEnv.GIT_INDEX_FILE;
+  const sharedGit = gitAt(cwd, sharedEnv);
   const parent = git('rev-parse', `${commit}^`).trim();
   const names = git('diff', '--name-only', '--no-renames', '-z', parent, commit).split('\0').filter(Boolean);
   const patch = (from, to, name) => runGit(cwd, env, ['diff', ...diffOptions, '--binary', '--full-index',
@@ -132,6 +135,43 @@ function reconcileCheckout(cwd, env, commit) {
       const before = snapshot();
       const checkout = diff(commit, before, name);
       if (!checkout) continue;
+      // An explicit frozen tree can update a whole file when the live checkout
+      // still has its exact pre-image and the shared index has the landed entry.
+      const applyProvenUpdate = (update, target) => {
+        if (diff(commit, 'HEAD', name) || before !== snapshot()) {
+          warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: hasMissingAddition });
+          return;
+        }
+        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+          const blob = git('rev-parse', `${before}:${name}`).trim();
+          const raw = git('hash-object', '--no-filters', '--', name).trim();
+          if (raw !== blob) {
+            warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
+            return;
+          }
+          if (git('ls-tree', target, '--', name)) {
+            const filtered = runGit(cwd, env, ['cat-file', '--filters', `--path=${name}`, `${target}:${name}`], { encoding: 'buffer' });
+            const filteredBlob = runGit(cwd, env, ['hash-object', '--stdin'], { input: filtered }).trim();
+            if (filteredBlob !== git('rev-parse', `${target}:${name}`).trim()) {
+              warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
+              return;
+            }
+          }
+        }
+        // --index also checks the live path against our private snapshot at apply.
+        apply(update, '--index');
+      };
+      if (exactTree) {
+        dirty = diff(parent, before, name);
+        const staged = sharedGit('diff', '--cached', '--ita-invisible-in-index', ...diffOptions, '--name-only', commit, '--', name);
+        if (dirty || staged) {
+          warn('unproven-preimage', 'Checkout or staged content belongs to another change');
+          continue;
+        }
+        hasMissingAddition = /^new file mode /m.test(landed);
+        applyProvenUpdate(patch(parent, commit, name), commit);
+        continue;
+      }
       const landedHunks = textHunks(landed);
       const deletions = landedHunks.filter(hunk => hunk.newCount === 0);
       const checkoutHunks = textHunks(checkout);
@@ -170,22 +210,7 @@ function reconcileCheckout(cwd, env, commit) {
         warn('unproven-preimage', missing);
         continue;
       }
-      if (diff(commit, 'HEAD', name) || before !== snapshot()) {
-        warn('checkout-moved', 'HEAD or the checkout changed during reconciliation', missingHunks, { genuineMissingAddition: hasMissingAddition });
-        continue;
-      }
-      if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
-        const blob = git('rev-parse', `${before}:${name}`).trim();
-        const raw = git('hash-object', '--no-filters', '--', name).trim();
-        const filtered = runGit(cwd, env, ['cat-file', '--filters', `--path=${name}`, `${merged}:${name}`], { encoding: 'buffer' });
-        const filteredBlob = runGit(cwd, env, ['hash-object', '--stdin'], { input: filtered }).trim();
-        if (raw !== blob || filteredBlob !== git('rev-parse', `${merged}:${name}`).trim()) {
-          warn('unproven-preimage', 'Checkout conversion could change unrelated bytes');
-          continue;
-        }
-      }
-      // --index also checks the live path against our private snapshot at apply.
-      apply(update, '--index');
+      applyProvenUpdate(update, merged);
     } catch (error) {
       const isGenuineAddition = !dirty && hasMissingAddition;
       warn(isGenuineAddition ? 'missing-addition' : 'unproven-preimage',
@@ -196,8 +221,8 @@ function reconcileCheckout(cwd, env, commit) {
   return unresolved;
 }
 
-function reconcilePublishedCheckout(cwd, env, commit) {
-  const unresolved = reconcileCheckout(cwd, env, commit);
+function reconcilePublishedCheckout(cwd, env, commit, exactTree = false) {
+  const unresolved = reconcileCheckout(cwd, env, commit, exactTree);
   if (!unresolved.length) return;
   const urgent = unresolved.filter(item => item.genuineMissingAddition);
   const localOnly = unresolved.filter(item => !item.genuineMissingAddition);
@@ -234,6 +259,16 @@ function reconcilePublishedCheckout(cwd, env, commit) {
     execFileSync(process.execPath, [poster, ...args], { cwd, stdio: ['ignore', 'inherit', 'inherit'] });
   } catch (error) {
     console.error(`ERROR HSTACK_COMMITTED_CHECKOUT_REPORT_FAILED ${commit}: ${error.message}`);
+  }
+}
+
+export async function reconcileExactTreeCheckout({ repo, commit }) {
+  const temp = allocateRegisteredScratch('commit-scratch', commitGateScratchRoot(), 'happier-commit-');
+  const env = { ...process.env, GIT_LITERAL_PATHSPECS: '1', GIT_INDEX_FILE: path.join(temp, 'index') };
+  try {
+    reconcilePublishedCheckout(repo, env, commit, true);
+  } finally {
+    await removeHappierTempDirAsync(temp);
   }
 }
 
