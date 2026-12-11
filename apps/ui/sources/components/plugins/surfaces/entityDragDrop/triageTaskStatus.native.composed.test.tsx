@@ -179,15 +179,17 @@ it('carries the actual Tasks Board card entity through native DOM drag and relea
         const layout: unknown = Reflect.get(stage, '__reactLayoutHandler');
         if (typeof layout !== 'function') throw new Error('Missing native Collection layout boundary');
         await act(async () => layout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 1000 } } }));
-        await act(async () => page!.press(await page!.getByRole('radio', { name: 'Board' })));
-        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-shell-fill:column:started"]')).not.toBeNull());
+        // The compact toolbar keeps its view choice in the View menu.
+        await act(async () => page!.press(await page!.getByRole('button', { name: 'View' })));
+        await act(async () => page!.press(await page!.getByRole('menuitemradio', { name: 'Board' })));
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-shell-fill:column:backlog"]')).not.toBeNull());
         const row = [...document.querySelectorAll<HTMLElement>('[data-testid^="triage-entry-row:"]')]
             .find(element => !element.dataset.testid?.endsWith(':peek') && element.textContent?.includes('Finish the task'))!;
         expect(row).toBeTruthy();
         const entitySource = row.closest<HTMLElement>('[data-testid^="triage-entry-drag:"]');
         expect(entitySource?.getAttribute('draggable')).toBe('true');
         expect(row.closest('[draggable="true"]')).not.toBeNull();
-        const target = document.querySelector<HTMLElement>('[data-testid="triage-shell-fill:column:started"]')!;
+        const target = document.querySelector<HTMLElement>('[data-testid="triage-shell-fill:column:backlog"]')!;
         const drop = target.firstElementChild as HTMLElement;
         // DOM geometry is the platform boundary. All target choice and admission are real.
         vi.spyOn(drop, 'getBoundingClientRect').mockReturnValue(new DOMRect(500, 0, 250, 800));
@@ -228,7 +230,7 @@ it('carries the actual Tasks Board card entity through native DOM drag and relea
         await vi.waitFor(() => expect(outcomes).toContainEqual({ status: 'applied' }));
         expect(domainWrites).toEqual([{ pluginId: PLUGIN_MANIFEST.id, localId: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 }]);
         expect(hostWrites).toEqual(['tasks.internal.transition']);
-        expect(rows.get('todo.a')?.value).toMatchObject({ state: 'started' });
+        expect(rows.get('todo.a')?.value).toMatchObject({ state: 'backlog' });
     } finally {
         stopObserving?.();
         await act(async () => { await page?.dispose(); runtime.cancel(); accountStorage.setState({ profileScope: previousScope }); });

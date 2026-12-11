@@ -116,8 +116,11 @@ it.each([2, 2000])('releases a source-derived %i-row Collection status destinati
             tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false, capabilitiesOf: () => INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities } });
         expect(items).toHaveLength(taskIds.length);
         const item = items.find(item => item.row.entryRef.entryId === 'a')!;
-        const group = assignTriageTaskStatusGroup({ key: 'started', title: 'In progress' }, items, { verb: 'Change status', unavailableReason: 'Use the status menu.' });
+        const group = assignTriageTaskStatusGroup({ key: 'backlog', title: 'Backlog' }, items, { verb: 'Change status', unavailableReason: 'Use the status menu.' });
         if (group.membership?.kind !== 'assignable') throw new Error('Expected a Collection status destination');
+        // Two native statuses share the `started` category, so that column stays on the status menu instead of guessing one.
+        const ambiguous = assignTriageTaskStatusGroup({ key: 'started', title: 'In progress' }, items, { verb: 'Change status', unavailableReason: 'Use the status menu.' });
+        expect(ambiguous.membership).toMatchObject({ kind: 'assignable', target: { input: { candidatesByEntry: {} } } });
         const source = binding.mountSource({ mountId: 'a', sourceId: sourceDefinition.id, reference: { entryRef: item.row.entryRef,
             sourceInstance: { source: item.row.entryRef.source, sourceInstanceId: item.row.sourceInstanceId! },
             lastKnownLocator: item.locator!, title: item.row.title, subtitle: item.row.scopeLabel } })!;
@@ -130,7 +133,7 @@ it.each([2, 2000])('releases a source-derived %i-row Collection status destinati
             reset(); domainWrites.length = 0; hostWrites.length = 0;
             if (route === 'agent') {
                 expect(await kit.invokeAction(TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, { v: 1, entryRef: item.row.entryRef,
-                    sourceInstanceId: item.row.sourceInstanceId!, transitionId: 'started' }, invocation('agent'))).toMatchObject({ kind: 'applied' });
+                    sourceInstanceId: item.row.sourceInstanceId!, transitionId: 'backlog' }, invocation('agent'))).toMatchObject({ kind: 'applied' });
             } else {
                 const carry = source.begin(route === 'card' ? 'pointer' : route)!;
                 if (route === 'pointer' || route === 'card') carry.move({ x: 150, y: route === 'card' ? 50 : 500 }); else carry.choose(target.id);
@@ -139,7 +142,7 @@ it.each([2, 2000])('releases a source-derived %i-row Collection status destinati
                 expect(domainWrites).toEqual([{ pluginId: PLUGIN_MANIFEST.id, localId: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1 }]);
             }
             expect(hostWrites).toEqual(['tasks.internal.transition']);
-            expect(rows.get('todo.a')?.value).toMatchObject({ done: false, state: 'started' });
+            expect(rows.get('todo.a')?.value).toMatchObject({ done: false, state: 'backlog' });
             expect(rows.get('todo.index')?.value).toEqual({ undoneOrder: taskIds, completedOrder: [] });
         }
         reset(); domainWrites.length = 0; hostWrites.length = 0;
