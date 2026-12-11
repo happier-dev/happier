@@ -25,6 +25,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal, type CustomModalChromeConfig, type CustomModalInjectedProps } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
+import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { resolveSessionListIdentityItems } from '../sessionListViewOptionsPresentation';
 import { useSaveSessionRowDisplay } from '../useSessionListViewOptionWriter';
 import { SessionRowLayoutDraftPreview } from './SessionRowLayoutDraftPreview';
@@ -159,6 +160,7 @@ function SessionRowLayoutLane(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { lane, lanes, onEdit } = props;
+    const stacked = useViewportClass() === 'compact';
     const items = lanes[lane].map((slot, index) => ({ id: slot === 'spacer' ? `${slot}:${index}` : slot, slot, title: t(SESSION_ROW_SLOT_LABELS[slot]) }));
     const hidden = lane === 'hidden';
     const orderedIds = items.map(item => item.id);
@@ -185,10 +187,11 @@ function SessionRowLayoutLane(props: Readonly<{
     const placeOptions = (index: number) => SESSION_ROW_LAYOUT_LANES
         .filter(id => lanes[lane][index] !== 'spacer' || id !== 'hidden')
         .map(id => ({ id, label: t(`sessionRowLayout.${id}`), disabled: lanes[lane][index] === 'title' && id !== 'top' }));
-    return <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 }}>
-        <Text variant="meta" style={[LANE_LABEL_STYLE, { minWidth: theme.space.s48, color: theme.colors.text.secondary }]}>{laneLabel}</Text>
+    // A phone has no room for a label column beside the chips: the line's name sits above its track instead.
+    return <View style={stacked ? { gap: theme.space.s4 } : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 }}>
+        <Text variant="meta" style={[LANE_LABEL_STYLE, stacked ? null : { minWidth: theme.space.s48 }, { color: theme.colors.text.secondary }]}>{laneLabel}</Text>
         {/* The lines are quiet tracks; Hidden is the pool beside them: an open, dashed outline with nothing filling it. */}
-        <View style={[{ flex: 1, minWidth: 0, borderRadius: theme.borderRadius.md, padding: theme.space.s4 },
+        <View style={[{ flex: stacked ? undefined : 1, minWidth: 0, borderRadius: theme.borderRadius.md, padding: theme.space.s4 },
             hidden ? { borderWidth: 1, borderStyle: 'dashed', borderColor: theme.colors.border.default }
                 : { backgroundColor: theme.colors.surface.inset }]}>
             <EntityFlatReorderList binding={binding} axis="horizontal" alwaysOrganizing testID={`session-row-lane-${lane}`}>

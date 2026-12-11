@@ -1472,6 +1472,13 @@ export const zhHans: TranslationStructure = {
         previewTitle: "准备发行说明",
         previewSidebar: "侧边栏",
         previewPhone: "手机",
+        sampleWorkingTitle: "修复设置弹窗重复挂载",
+        sampleWorkingNow: "正在编辑设置草稿",
+        sampleWorkingMessage: "提升草稿状态，使切换标签页后仍保留",
+        sampleApprovalTitle: "使用退避策略重试重新连接",
+        sampleApprovalNow: "等待你的批准",
+        sampleFinishedTitle: "发布 0.3 版本说明",
+        sampleFinishedMessage: "版本说明已准备好发布",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 个会话即将离开`,

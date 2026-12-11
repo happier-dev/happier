@@ -1507,6 +1507,13 @@ export const pt: TranslationStructure = {
         previewTitle: "Preparar notas de lançamento",
         previewSidebar: "Barra lateral",
         previewPhone: "Telefone",
+        sampleWorkingTitle: "Corrigir a remontagem do diálogo de configurações",
+        sampleWorkingNow: "Editando o rascunho das configurações",
+        sampleWorkingMessage: "Elevar o rascunho para que trocar de aba o mantenha",
+        sampleApprovalTitle: "Tentar a reconexão de novo com espera progressiva",
+        sampleApprovalNow: "Aguardando sua aprovação",
+        sampleFinishedTitle: "Publicar as notas de versão 0.3",
+        sampleFinishedMessage: "As notas de versão estão prontas para publicar",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessão saindo' : `${count} sessões saindo`),

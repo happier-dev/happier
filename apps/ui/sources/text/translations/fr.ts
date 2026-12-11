@@ -1421,6 +1421,13 @@ export const fr: TranslationStructure = {
         previewTitle: "Préparer les notes de version",
         previewSidebar: "Barre latérale",
         previewPhone: "Téléphone",
+        sampleWorkingTitle: "Corriger le remontage de la fenêtre des réglages",
+        sampleWorkingNow: "Modifie le brouillon des réglages",
+        sampleWorkingMessage: "Remonter le brouillon pour qu'un changement d'onglet le garde",
+        sampleApprovalTitle: "Réessayer la reconnexion avec temporisation",
+        sampleApprovalNow: "En attente de ton approbation",
+        sampleFinishedTitle: "Publier les notes de version 0.3",
+        sampleFinishedMessage: "Les notes de version sont prêtes à être publiées",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 session sur le départ' : `${count} sessions sur le départ`),

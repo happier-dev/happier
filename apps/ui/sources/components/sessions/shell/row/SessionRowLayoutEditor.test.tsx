@@ -6,6 +6,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
 import { StyleSheet } from 'react-native';
+import type { ReactTestInstance } from 'react-test-renderer';
 import { HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 const viewport = vi.hoisted(() => ({ klass: 'medium' as 'compact' | 'medium' }));
@@ -16,7 +17,9 @@ vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => ({
 }));
 
 const { SessionRowLayoutEditor } = await import('./SessionRowLayoutEditor');
-const { SessionRowLayoutPreview } = await import('./SessionRowLayoutPreview');
+const { SESSION_ROW_SLOT_LABELS, SessionRowLayoutPreview } = await import('./SessionRowLayoutPreview');
+const { resolveSessionRowPreviewSamples } = await import('./sessionRowPreviewSamples');
+const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
 const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
 const { SelectionListFilterChip } = await import('@/components/ui/selectionList/SelectionListFilterChips');
 
@@ -44,6 +47,10 @@ async function renderEditor() {
   );
 }
 
+/** The words a rendered subtree draws, one host text per line. */
+const textOf = (root: ReactTestInstance) => root.findAll((node) => typeof node.type === 'string')
+  .flatMap((node) => node.children.filter((child): child is string => typeof child === 'string')).join('\n');
+
 const tileChecked = (
   screen: Awaited<ReturnType<typeof renderEditor>>,
   id: string,
@@ -61,11 +68,10 @@ describe('SessionRowLayoutEditor', () => {
     }
     expect(tileChecked(screen, 'calm')).toBe(true);
     expect(tileChecked(screen, 'detailed')).toBe(false);
-    // Each tile previews the row itself, and the draft is previewed twice more (Sidebar, Phone), so the row's title
-    // appears once per tile and once per preview.
+    // Each tile previews the row itself with the picker's own words (the draft previews draw sample Sessions).
     expect(
       screen.getTextContent().split(t('sessionRowLayout.previewTitle')).length - 1,
-    ).toBe(6);
+    ).toBe(4);
   });
 
   // UI system R1 R3-1 (Plan 02 U2, lab t3 round 3): the person sees the real row at the widths it is drawn at.
@@ -79,23 +85,62 @@ describe('SessionRowLayoutEditor', () => {
         for (let node = row.parent; node; node = node.parent) if (node === frame) return true;
         return false;
       });
-      expect(rows).toHaveLength(1);
-      return { frame: frame!, layout: rows[0]!.props.layout };
+      return { frame: frame!, rows };
     };
-    expect(previewOf('sidebar').layout).toEqual({ preset: 'calm' });
-    expect(previewOf('phone').layout).toEqual({ preset: 'calm' });
+    for (const surface of ['sidebar', 'phone'] as const) {
+      expect(previewOf(surface).rows.every((row) => row.props.layout.preset === 'calm')).toBe(true);
+    }
     expect(StyleSheet.flatten(previewOf('sidebar').frame.props.style).width).toBe(HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX);
     await screen.pressByTestIdAsync('session-row-layout-preset:detailed');
-    expect(previewOf('sidebar').layout).toEqual({ preset: 'detailed' });
-    expect(previewOf('phone').layout).toEqual({ preset: 'detailed' });
+    for (const surface of ['sidebar', 'phone'] as const) {
+      expect(previewOf(surface).rows.every((row) => row.props.layout.preset === 'detailed')).toBe(true);
+    }
   });
 
-  it('leaves the preview to the tiles on a phone, where each tile is already a row at the list width', async () => {
+  // UI system boundary review BR-4: the draft is drawn with Sessions as the list will show them, not with slot names.
+  it('draws the draft with sample Sessions that carry real values, never the slot names the tiles use', async () => {
+    const screen = await renderEditor();
+    await screen.pressByTestIdAsync('session-row-layout-preset:detailed');
+    const samples = resolveSessionRowPreviewSamples();
+    // The slots the chosen layout draws below the title, read from the layout owner.
+    const { middle, bottom } = resolveSessionRowLayout({ preset: 'detailed' });
+    const shown = [...middle, ...bottom].filter((slot) => slot !== 'spacer');
+    expect(new Set(samples.map((sample) => sample.title)).size).toBe(samples.length);
+    for (const surface of ['sidebar', 'phone'] as const) {
+      const text = textOf(screen.findByTestId(`session-row-layout-draft-preview:${surface}`)!);
+      for (const sample of samples) {
+        expect(text).toContain(sample.title);
+        for (const slot of shown) {
+          const part = sample.parts[slot as keyof typeof sample.parts];
+          if (part) expect(text).toContain(part.text);
+        }
+      }
+      for (const slot of shown) expect(text).not.toContain(t(SESSION_ROW_SLOT_LABELS[slot as keyof typeof SESSION_ROW_SLOT_LABELS]));
+    }
+    // The picker's tiles keep naming the slots: they say where things go, not what a Session holds.
+    expect(screen.getTextContent()).toContain(t(SESSION_ROW_SLOT_LABELS[shown[0] as keyof typeof SESSION_ROW_SLOT_LABELS]));
+  });
+
+  it('draws the sample Sessions differently where they hold different things', async () => {
+    const screen = await renderEditor();
+    await screen.pressByTestIdAsync('session-row-layout-preset:detailed');
+    const [working, approval, finished] = resolveSessionRowPreviewSamples();
+    const frameText = textOf(screen.findByTestId('session-row-layout-draft-preview:sidebar')!);
+    // Only the Session with a pull request draws one, and only the calm Session draws its age.
+    expect(frameText).toContain(approval!.parts.pullRequest!.text);
+    expect(frameText.split(approval!.parts.pullRequest!.text)).toHaveLength(2);
+    expect(working!.parts.pullRequest).toBeUndefined();
+    expect(frameText).toContain(finished!.age!);
+    expect(frameText.split(finished!.age!)).toHaveLength(2);
+  });
+
+  it('draws the draft once on a phone, as the phone list, where the sheet has no Sessions column beside it', async () => {
     viewport.klass = 'compact';
     const screen = await renderEditor();
     expect(screen.findByTestId('session-row-layout-draft-preview:sidebar')).toBeNull();
-    expect(screen.findByTestId('session-row-layout-draft-preview:phone')).toBeNull();
-    expect(screen.findAllByType(SessionRowLayoutPreview)).toHaveLength(4);
+    expect(screen.findByTestId('session-row-layout-draft-preview:phone')).not.toBeNull();
+    // Four picker tiles plus the phone frame's sample Sessions.
+    expect(screen.findAllByType(SessionRowLayoutPreview)).toHaveLength(4 + resolveSessionRowPreviewSamples().length);
   });
 
   it('draws each preset tile wide enough for the real row to read untruncated (one sidebar column)', async () => {

@@ -1471,6 +1471,13 @@ export const it: TranslationStructure = {
         previewTitle: "Prepara le note di rilascio",
         previewSidebar: "Barra laterale",
         previewPhone: "Telefono",
+        sampleWorkingTitle: "Correggere il rimontaggio della finestra delle impostazioni",
+        sampleWorkingNow: "Modifica della bozza delle impostazioni",
+        sampleWorkingMessage: "Alzare la bozza perché un cambio di scheda la mantenga",
+        sampleApprovalTitle: "Ritentare la riconnessione con backoff",
+        sampleApprovalNow: "In attesa della tua approvazione",
+        sampleFinishedTitle: "Pubblicare le note di rilascio 0.3",
+        sampleFinishedMessage: "Le note di rilascio sono pronte da pubblicare",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessione in uscita' : `${count} sessioni in uscita`),

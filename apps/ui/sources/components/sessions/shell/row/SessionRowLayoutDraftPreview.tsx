@@ -8,9 +8,10 @@ import type {
 import { useUnistyles } from 'react-native-unistyles';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { Text } from '@/components/ui/text/Text';
-import { t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { SessionRowLayoutPreview } from './SessionRowLayoutPreview';
+import { resolveSessionRowPreviewSamples, type SessionRowPreviewSample } from './sessionRowPreviewSamples';
 
 /** The phone viewport the design labs and every phone capture use; a phone's list is no wider than its screen. */
 const PHONE_VIEWPORT_WIDTH_PX = 390;
@@ -18,7 +19,7 @@ const PHONE_VIEWPORT_WIDTH_PX = 390;
 /**
  * The layout applies to every device, and the two places a row is read are not the same width: the Sessions column
  * (as wide as the shell's column) and a phone's list (the room the sheet gives it). Each is the real row, drawn
- * from the draft at that width.
+ * from the draft at that width, drawing Sessions in the states a row has to hold rather than placeholder words.
  */
 export const SessionRowLayoutDraftPreview = React.memo(
   function SessionRowLayoutDraftPreview(
@@ -29,9 +30,12 @@ export const SessionRowLayoutDraftPreview = React.memo(
     }>,
   ) {
     const { theme } = useUnistyles();
-    // A phone's sheet gives the preset tiles the width of its list, so the tiles are already the phone-width rows and
-    // there is no Sessions column to picture: the draft is not drawn a second time.
-    if (useViewportClass() === 'compact') return null;
+    const language = usePreferredLanguage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the samples' words follow the language
+    const samples = React.useMemo(() => resolveSessionRowPreviewSamples(), [language]);
+    // On a phone the sheet has no Sessions column to picture beside the list, so the draft is drawn once, as the
+    // phone's list.
+    const compact = useViewportClass() === 'compact';
     return (
       <SectionContentRow>
       <View
@@ -42,12 +46,15 @@ export const SessionRowLayoutDraftPreview = React.memo(
           alignItems: 'flex-start',
         }}
       >
-        <PreviewFrame
-          surface="sidebar"
-          caption={t('sessionRowLayout.previewSidebar')}
-          style={{ width: HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX }}
-          {...props}
-        />
+        {compact ? null : (
+          <PreviewFrame
+            surface="sidebar"
+            caption={t('sessionRowLayout.previewSidebar')}
+            style={{ width: HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX }}
+            samples={samples}
+            {...props}
+          />
+        )}
         <PreviewFrame
           surface="phone"
           caption={t('sessionRowLayout.previewPhone')}
@@ -57,6 +64,7 @@ export const SessionRowLayoutDraftPreview = React.memo(
             flexBasis: HAPPIER_SHELL_COLUMN_DEFAULT_WIDTH_PX,
             maxWidth: PHONE_VIEWPORT_WIDTH_PX,
           }}
+          samples={samples}
           {...props}
         />
       </View>
@@ -73,6 +81,7 @@ function PreviewFrame(
     layout: SessionRowLayout;
     mark: SessionListIdentityDisplay;
     words: boolean;
+    samples: readonly SessionRowPreviewSample[];
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -99,11 +108,16 @@ function PreviewFrame(
       >
         {props.caption}
       </Text>
-      <SessionRowLayoutPreview
-        layout={props.layout}
-        mark={props.mark}
-        words={props.words}
-      />
+      {props.samples.map((sample, index) => (
+        <SessionRowLayoutPreview
+          key={index}
+          layout={props.layout}
+          mark={props.mark}
+          words={props.words}
+          sample={sample}
+          phone={props.surface === 'phone'}
+        />
+      ))}
     </View>
   );
 }

@@ -26452,6 +26452,13 @@ const enSessionRowLayout = {
     previewTitle: "Prepare release notes",
     previewSidebar: "Sidebar",
     previewPhone: "Phone",
+    sampleWorkingTitle: "Fix settings modal remount",
+    sampleWorkingNow: "Editing the settings draft",
+    sampleWorkingMessage: "Lifting the draft so a tab switch keeps it",
+    sampleApprovalTitle: "Retry reconnect with backoff",
+    sampleApprovalNow: "Waiting for your approval",
+    sampleFinishedTitle: "Ship 0.3 release notes",
+    sampleFinishedMessage: "The release notes are ready to publish",
 };
 
 export const en: TranslationStructure = {

@@ -1452,6 +1452,13 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         previewTitle: "準備版本資訊",
         previewSidebar: "側邊欄",
         previewPhone: "手機",
+        sampleWorkingTitle: "修復設定彈窗重複掛載",
+        sampleWorkingNow: "正在編輯設定草稿",
+        sampleWorkingMessage: "提升草稿狀態，使切換分頁後仍保留",
+        sampleApprovalTitle: "使用退避策略重試重新連線",
+        sampleApprovalNow: "等待你的核准",
+        sampleFinishedTitle: "發佈 0.3 版本說明",
+        sampleFinishedMessage: "版本說明已準備好發佈",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 個工作階段即將離開`,

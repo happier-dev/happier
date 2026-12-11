@@ -1439,6 +1439,13 @@ export const ca: TranslationStructure = {
         previewTitle: "Prepara les notes de versió",
         previewSidebar: "Barra lateral",
         previewPhone: "Telèfon",
+        sampleWorkingTitle: "Arreglar el remuntatge del diàleg de configuració",
+        sampleWorkingNow: "Editant l'esborrany de configuració",
+        sampleWorkingMessage: "Pujar l'esborrany perquè un canvi de pestanya el conservi",
+        sampleApprovalTitle: "Reintentar la reconnexió amb espera progressiva",
+        sampleApprovalNow: "Esperant la teva aprovació",
+        sampleFinishedTitle: "Publicar les notes de la versió 0.3",
+        sampleFinishedMessage: "Les notes de la versió estan llestes per publicar",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 sessió marxa' : `${count} sessions marxen`),

@@ -1456,6 +1456,13 @@ export const ja: TranslationStructure = {
         previewTitle: "リリースノートを準備",
         previewSidebar: "サイドバー",
         previewPhone: "スマートフォン",
+        sampleWorkingTitle: "設定モーダルの再マウントを修正",
+        sampleWorkingNow: "設定の下書きを編集中",
+        sampleWorkingMessage: "タブを切り替えても残るよう下書きを引き上げる",
+        sampleApprovalTitle: "バックオフ付きで再接続をやり直す",
+        sampleApprovalNow: "あなたの承認を待っています",
+        sampleFinishedTitle: "0.3 のリリースノートを公開",
+        sampleFinishedMessage: "リリースノートは公開できる状態です",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} 件のセッションがクラウドを離れます`,

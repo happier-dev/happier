@@ -10,11 +10,13 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { resolveSessionListRowContext } from '@/sync/domains/session/listing/sessionListRowContext';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusRowMark } from '@/components/work/status/workStatusRowMarkModel';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { resolveSessionListRowIdentityMetrics } from '../resolveSessionListDensityViewState';
 import { SessionListIdentity } from '../SessionListIdentity';
 import { projectSessionRowStatus, SessionRowLayoutBody } from './SessionRowLayoutBody';
 import { SessionRowLineText } from './SessionRowLineText';
+import type { SessionRowPreviewSample, SessionRowSamplePartSlot } from './sessionRowPreviewSamples';
 
 export const SESSION_ROW_SLOT_LABELS = {
     title: 'sessionRowLayout.slotTitle',
@@ -63,41 +65,55 @@ const PREVIEW_WORKING_INDICATOR = {
     },
 } as const;
 
-export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPreview({ layout, mark, words }: Readonly<{
+/**
+ * The real row at static props. Without a sample it names each slot (a layout picker's tile pictures where things go);
+ * with one it draws that Session's own values, the way the list will.
+ */
+export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPreview({ layout, mark, words, sample, phone = false }: Readonly<{
     layout: SessionRowLayout;
     mark: SessionListIdentityDisplay;
     words: boolean;
+    sample?: SessionRowPreviewSample;
+    /** Draw the row as a phone's list does: at the readable touch size, not the sidebar's. */
+    phone?: boolean;
 }>) {
     usePreferredLanguage();
     const { theme } = useUnistyles();
-    const touchCompact = useTouchCompactRow(true);
+    const touchCompact = useTouchCompactRow(true) || phone;
     const lanes = React.useMemo(() => resolveSessionRowLayout(layout), [layout]);
     const { identity } = resolveSessionListRowContext({
         facts: { serverId: null, project: null, machineId: null, workspaceId: null, path: null },
         identityDisplay: mark,
     });
     const identityMetrics = resolveSessionListRowIdentityMetrics({ density: 'minimal', readableNativePhoneMinimal: touchCompact });
-    const status: WorkStatusPresentation = {
+    const status: WorkStatusPresentation = sample?.status ?? {
         state: 'thinking', bucket: 'working', tone: 'neutral', word: t('workStatus.buckets.working'),
         attentionType: null, glyph: 'refresh',
     };
     const { showWord, showMark } = projectSessionRowStatus(lanes, status, words, false);
-    const text = (slot: keyof typeof SESSION_ROW_SLOT_LABELS) => <SessionRowLineText tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
-    return <SessionRowLayoutBody layout={lanes} sidebar touchCompact={touchCompact} density="compact"
+    // A calm row gives the status slot to its age.
+    const showAge = sample?.age !== undefined && resolveWorkStatusRowMark(status) === 'none' && lanes.statusForm !== 'hideAge';
+    const part = (slot: SessionRowSamplePartSlot) => {
+        if (!sample) return <SessionRowLineText tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
+        const value = sample.parts[slot];
+        return value ? <SessionRowLineText tone={slot === 'currentWork' ? 'secondary' : 'quiet'} icon={value.icon}>{value.text}</SessionRowLineText> : null;
+    };
+    return <SessionRowLayoutBody layout={lanes} sidebar={!phone} touchCompact={touchCompact} density="compact"
         identity={identity.leadingMark !== 'none' ? <SessionListIdentity
             session={PREVIEW_SESSION} display={identity.leadingMark === 'agent' ? 'agentLogo' : identity.leadingMark}
             serverId={null} connected color={theme.colors.text.secondary}
             avatarSize={identityMetrics.slotSize} agentLogoSize={identityMetrics.agentLogoSize}
             testID="session-row-layout-preview-mark"
         /> : null}
-        title={<CollectionRowTitle density="compact" touchCompact={touchCompact}>{t('sessionRowLayout.previewTitle')}</CollectionRowTitle>}
-        status={showWord || showMark ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+        title={<CollectionRowTitle density="compact" touchCompact={touchCompact}>{sample?.title ?? t('sessionRowLayout.previewTitle')}</CollectionRowTitle>}
+        status={showWord || showMark || showAge ? <View style={{ flexDirection: 'row', alignItems: 'center' }}>
             {showWord ? <SessionRowLineText testID="session-row-layout-preview-status-word" tone="quiet">{status.word}</SessionRowLineText> : null}
             {showMark ? <WorkStatusRowMark status={status} testIDSuffix={`layout-preview-${layout.preset}`}
                 animationEnabled={false} workingIndicator={PREVIEW_WORKING_INDICATOR} /> : null}
+            {showAge ? <SessionRowLineText tone="quiet">{sample.age!}</SessionRowLineText> : null}
         </View> : null}
-        parts={{ currentWork: text('currentWork'), progress: text('progress'), project: text('project'), machine: text('machine'),
-            branch: text('branch'), engine: text('engine'), pullRequest: text('pullRequest'), changes: text('changes'),
-            latestMessage: text('latestMessage'), tags: text('tags') }}
+        parts={{ currentWork: part('currentWork'), progress: part('progress'), project: part('project'), machine: part('machine'),
+            branch: part('branch'), engine: part('engine'), pullRequest: part('pullRequest'), changes: part('changes'),
+            latestMessage: part('latestMessage'), tags: part('tags') }}
     />;
 });

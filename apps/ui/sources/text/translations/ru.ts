@@ -1486,6 +1486,13 @@ export const ru: TranslationStructure = {
         previewTitle: "Подготовить заметки о выпуске",
         previewSidebar: "Боковая панель",
         previewPhone: "Телефон",
+        sampleWorkingTitle: "Исправить повторное монтирование окна настроек",
+        sampleWorkingNow: "Редактирует черновик настроек",
+        sampleWorkingMessage: "Поднять черновик, чтобы он переживал смену вкладки",
+        sampleApprovalTitle: "Повторить переподключение с задержкой",
+        sampleApprovalNow: "Ждёт вашего подтверждения",
+        sampleFinishedTitle: "Опубликовать заметки о выпуске 0.3",
+        sampleFinishedMessage: "Заметки о выпуске готовы к публикации",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'сессия уходит', few: 'сессии уходят', many: 'сессий уходят' })}`,

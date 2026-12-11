@@ -1251,6 +1251,13 @@ export const de: TranslationStructure = {
         previewTitle: "Versionshinweise vorbereiten",
         previewSidebar: "Seitenleiste",
         previewPhone: "Telefon",
+        sampleWorkingTitle: "Neumontage des Einstellungsdialogs beheben",
+        sampleWorkingNow: "Bearbeitet den Einstellungsentwurf",
+        sampleWorkingMessage: "Entwurf anheben, damit ein Tabwechsel ihn behält",
+        sampleApprovalTitle: "Wiederverbinden mit Backoff wiederholen",
+        sampleApprovalNow: "Wartet auf deine Freigabe",
+        sampleFinishedTitle: "Release Notes für 0.3 veröffentlichen",
+        sampleFinishedMessage: "Die Release Notes sind bereit zur Veröffentlichung",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => (count === 1 ? '1 Session verlässt' : `${count} Sessions verlassen`),

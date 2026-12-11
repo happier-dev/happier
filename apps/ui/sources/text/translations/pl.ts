@@ -1485,6 +1485,13 @@ export const pl: TranslationStructure = {
         previewTitle: "Przygotuj informacje o wydaniu",
         previewSidebar: "Panel boczny",
         previewPhone: "Telefon",
+        sampleWorkingTitle: "Napraw ponowne montowanie okna ustawień",
+        sampleWorkingNow: "Edytuje wersję roboczą ustawień",
+        sampleWorkingMessage: "Podnieś wersję roboczą, aby zmiana karty ją zachowała",
+        sampleApprovalTitle: "Ponów łączenie z rosnącym opóźnieniem",
+        sampleApprovalNow: "Czeka na Twoją zgodę",
+        sampleFinishedTitle: "Opublikuj notatki do wydania 0.3",
+        sampleFinishedMessage: "Notatki do wydania są gotowe do publikacji",
     },
     keepOrLetGo: {
         footLeavingTitle: ({ count }: { count: number }) => `${count} ${plural({ count, one: 'sesja opuszcza', few: 'sesje opuszczają', many: 'sesji opuszcza' })}`,
