@@ -136,6 +136,8 @@ export type ApprovalProfileSessionAttentionBoundsV1 = z.infer<
   typeof ApprovalProfileSessionAttentionBoundsV1Schema
 >;
 
+export type ApprovalProfileSessionAttentionActionIdV1 = 'session.permission.respond' | 'session.user_action.answer';
+
 export type ApprovalProfileSessionAttentionDecisionV1 =
   | Readonly<{ allowed: true }>
   | Readonly<{
@@ -365,7 +367,7 @@ export function resolveProfiledActionsSettingsV1(settings: ActionsSettingsV1, ap
  */
 export function evaluateApprovalProfileSessionAttentionAutoDecisionV1(params: Readonly<{
   profile: ApprovalProfileV1 | null | undefined;
-  actionId: 'session.permission.respond' | 'session.user_action.answer';
+  actionId: ApprovalProfileSessionAttentionActionIdV1;
   attentionKind: z.infer<typeof FollowNeedsYouTypeV1Schema>;
   safety: 'safe' | 'danger';
   projectId?: string | null;

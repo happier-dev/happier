@@ -7,7 +7,7 @@ import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { getApprovalProfileCatalogRows } from '@/sync/engine/settings/approvalProfileCatalog';
 
 import { ACCOUNT_ACTION_SETTINGS_TARGET, resolveActionSettingsTargetWrite,
-    type ActionSettingsTarget, type ActionSettingsTargetWrite } from './actionSettingsTarget';
+    type ActionSettingsTarget, type ActionSettingsTargetIntent, type ActionSettingsTargetWrite } from './actionSettingsTarget';
 
 /**
  * Submit one policy intent for the screen's target; mounted Action admission owns the Account and approval lifetime.
@@ -15,13 +15,16 @@ import { ACCOUNT_ACTION_SETTINGS_TARGET, resolveActionSettingsTargetWrite,
  */
 export function useActionPolicyWriter(
     target: ActionSettingsTarget = ACCOUNT_ACTION_SETTINGS_TARGET,
-): (input: ActionSettingsTargetWrite) => Promise<ActionExecuteResult> {
+): (input: ActionSettingsTargetIntent | ActionSettingsTargetWrite) => Promise<ActionExecuteResult> {
     const scope = useStorage(state => state.settingsScope);
     const { execute } = useMountedActionExecution(scope);
     const profileId = target.kind === 'profile' ? target.id : null;
-    return React.useCallback((input: ActionSettingsTargetWrite) => {
+    return React.useCallback((input: ActionSettingsTargetIntent | ActionSettingsTargetWrite) => {
         if ('ok' in input) return Promise.resolve(input);
-        if (profileId === null) return execute('actions.policy.set', input);
+        if (profileId === null) {
+            if ('sessionAttention' in input) throw new Error('approval_profile_unsupported_change');
+            return execute('actions.policy.set', input);
+        }
         const account = normalizeActionsSettingsV1(getStorage().getState().settings.actionsSettingsV1);
         const write = resolveActionSettingsTargetWrite({ target: { kind: 'profile', id: profileId }, account,
             profileRows: getApprovalProfileCatalogRows(scope), input });

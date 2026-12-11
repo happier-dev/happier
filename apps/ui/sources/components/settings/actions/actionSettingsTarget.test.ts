@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { applyApprovalProfileOverlayV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { applyApprovalProfileOverlayV1, evaluateApprovalProfileSessionAttentionAutoDecisionV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ActionPolicyInputSchemas } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { readActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -86,6 +87,33 @@ describe('Actions settings writer target', () => {
         target: profileTarget, account, profileRows: [viewOnly], input,
       })).toBe(input);
     }
+  });
+
+  it('edits attention bounds at the held profile revision and preserves the other Action fields', () => {
+    const input = {
+      actionId: 'session.permission.respond' as const,
+      sessionAttention: { allowedProjectIds: ['project-a'], allowDanger: false },
+    };
+    const write = resolveActionSettingsTargetWrite({ target: profileTarget, account, profileRows, input });
+    const profile = updated(ActionPolicyInputSchemas['actions.policy.set'].parse(write));
+    const evaluate = (projectId: string, safety: 'safe' | 'danger') => evaluateApprovalProfileSessionAttentionAutoDecisionV1({
+      profile, actionId: input.actionId, attentionKind: 'approval', projectId, safety,
+    });
+    expect(evaluate('project-a', 'safe')).toEqual({ allowed: true });
+    expect(evaluate('project-b', 'safe')).toEqual({ allowed: false, reason: 'project_not_allowed' });
+    expect(evaluate('project-a', 'danger')).toEqual({ allowed: false, reason: 'danger_requires_explicit_rule' });
+    expect(profile.actions?.['session.spawn_new']).toEqual(careful.actions['session.spawn_new']);
+    const editedRow = { ...profileRow, profile };
+    const surfaceWrite = updated(resolveActionSettingsTargetWrite({ target: profileTarget, account, profileRows: [editedRow],
+      input: { actionId: input.actionId, audience: 'agent', mode: 'ask_first' },
+    }));
+    expect(surfaceWrite.actions?.[input.actionId]?.sessionAttention).toEqual(input.sessionAttention);
+    expect(updated(resolveActionSettingsTargetWrite({ target: profileTarget, account, profileRows: [editedRow],
+      input: { actionId: input.actionId, sessionAttention: null },
+    })).actions?.[input.actionId]).toBeUndefined();
+    expect(resolveActionSettingsTargetWrite({ target: profileTarget, account,
+      profileRows: [{ ...profileRow, access: 'view' }], input: { actionId: input.actionId, sessionAttention: null },
+    })).toMatchObject({ ok: false, errorCode: 'forbidden' });
   });
 
   it('sends Account intents unchanged', () => {

@@ -7,6 +7,9 @@ import type { ActionPolicySetInput } from '@happier-dev/protocol/actions/actionP
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   applyApprovalProfileOverlayV1,
+  type ApprovalProfileActionRowV1,
+  type ApprovalProfileSessionAttentionActionIdV1,
+  type ApprovalProfileSessionAttentionBoundsV1,
   type ApprovalProfileV1,
   type ReadableApprovalProfileV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -35,6 +38,12 @@ export type ApprovalProfileCapabilities = ArtifactAccessCapabilities & Readonly<
   canCopy: boolean;
 }>;
 
+type SessionAttentionSettingsIntent = Readonly<{
+  actionId: ApprovalProfileSessionAttentionActionIdV1;
+  sessionAttention: ApprovalProfileSessionAttentionBoundsV1 | null;
+}>;
+
+export type ActionSettingsTargetIntent = ActionPolicySetInput | SessionAttentionSettingsIntent;
 export type ActionSettingsTargetWrite = ActionPolicySetInput | ActionExecuteFailure;
 
 const FORBIDDEN_PROFILE_WRITE: ActionExecuteFailure = { ok: false, errorCode: 'forbidden', error: 'forbidden' };
@@ -105,19 +114,19 @@ export function approvalProfileSetsAction(
 /**
  * The write one Settings intent means for a target. The Account takes the intent as it is. A profile takes its own
  * row for that Action, built by the profile owner from the per-surface choice; a profile carries per-surface use and
- * approval only, so placements, tool exposure, per-Machine choices and whole-Action Off return null (the profile
- * screens never offer them).
+ * approval, including Session attention bounds. Placements, tool exposure and per-Machine choices stay on the
+ * Account settings.
  */
 export function resolveActionSettingsTargetWrite(
   params: Readonly<{
     target: ActionSettingsTarget;
     account: ActionsSettingsV1;
     profileRows: readonly ReadableApprovalProfileV1[];
-    input: ActionPolicySetInput;
+    input: ActionSettingsTargetIntent;
   }>,
 ): ActionSettingsTargetWrite | null {
   const { target, account, profileRows, input } = params;
-  if (target.kind === 'account') return input;
+  if (target.kind === 'account') return 'sessionAttention' in input ? null : input;
   if ('profileChange' in input) {
     const change = input.profileChange;
     if (change.kind === 'create' || change.kind === 'machine_default') return input;
@@ -131,6 +140,25 @@ export function resolveActionSettingsTargetWrite(
   if (!row || ('scope' in input && input.scope !== undefined)) return null;
   if (!readApprovalProfileCapabilities(row.access)?.canEdit) return FORBIDDEN_PROFILE_WRITE;
   const profile = row.profile;
+  if ('sessionAttention' in input) {
+    const { [input.actionId]: currentRow, ...actions } = profile.actions ?? {};
+    const { sessionAttention: _previous, ...otherPolicy } = currentRow ?? {};
+    const nextRow: ApprovalProfileActionRowV1 = input.sessionAttention === null
+      ? otherPolicy
+      : { ...otherPolicy, sessionAttention: input.sessionAttention };
+    if (Object.keys(nextRow).length > 0) actions[input.actionId] = nextRow;
+    return {
+      profileChange: {
+        kind: 'update',
+        id: row.id,
+        expectedRevision: row.revision,
+        profile: toApprovalProfileContentV1({
+          ...profile,
+          actions: Object.keys(actions).length > 0 ? actions : undefined,
+        }),
+      },
+    };
+  }
   const actionId = input.actionId as ActionSettingsActionId;
   if ('change' in input) {
     if (
