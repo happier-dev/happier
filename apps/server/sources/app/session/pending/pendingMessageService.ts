@@ -26,6 +26,7 @@ import {
     assertSessionOwnerInTx,
     resolveStructuralSessionAccess,
     resolveSessionAccessForOperation,
+    resolveSessionAccessForRowsInTx,
     type SessionAccessOperationDecision,
     buildSessionAccessProjectionSelect,
     readSessionAccessProjectionContextInTx,
@@ -35,7 +36,7 @@ import {
 } from "@/app/session/access/sessionAccess";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
-import { PendingResetStartsReadInputV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import type { PendingResetStartsReadInputV1, PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import type { PendingMessageWithdrawOutcomeV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import type { PendingMessageRow, PendingMessageRowRaw } from "@/app/session/pending/mapPendingMessageRow";
@@ -170,26 +171,28 @@ async function isForeignDiscussionCauseHeldInTx(tx: Tx, input: Readonly<{
     return source !== null && source.accountId !== input.accountId;
 }
 
-/** Shared admission fact for reset mutation and its content-free waiting projection. */
+type PendingResetSession = Readonly<{ id: string; accountId: string; archivedAt: Date | null }>;
+type PendingResetInput = Parameters<typeof readPendingOwnerInputAdmission>[0]['pending'];
+
+/** Reset eligibility consumes the exact owner receipt from the admitted Session. */
+function readPendingResetStartAdmission(sessionId: string, session: PendingResetSession | null, pending: PendingResetInput,
+    actorAccountId?: string) {
+    if (!session || session.id !== sessionId || session.archivedAt !== null
+        || actorAccountId !== undefined && actorAccountId !== session.accountId) return undefined;
+    return readPendingOwnerInputAdmission({ sessionId, accountId: session.accountId, pending });
+}
+
 async function readCurrentPendingResetStartTargetInTx(tx: Tx, sessionId: string, pending: Readonly<{
     messageRole: string | null; authorAccountId: string | null; inputAdmissionReceipt: unknown;
 }>, actorAccountId?: string) {
     const session = await tx.session.findUnique({ where: { id: sessionId }, select: { id: true, accountId: true, archivedAt: true } });
-    return (await readCurrentPendingResetStartTargetsInTx(tx, [{ sessionId, session, pending, actorAccountId }]))[0] ?? null;
+    const target = readPendingResetStartAdmission(sessionId, session, pending, actorAccountId)?.admittedTarget ?? null;
+    return (await readCurrentPendingResetStartTargetsInTx(tx, [target]))[0] ?? null;
 }
 
 /** Point mutations and snapshot lists consume the same exact reset-target decision. */
-async function readCurrentPendingResetStartTargetsInTx(tx: Tx, inputs: readonly Readonly<{
-    sessionId: string;
-    session: Readonly<{ id: string; accountId: string; archivedAt: Date | null }> | null;
-    pending: Readonly<{ messageRole: string | null; authorAccountId: string | null; inputAdmissionReceipt: unknown }>;
-    actorAccountId?: string;
-}>[]): Promise<readonly (SessionInputMachineTargetV1 | null)[]> {
-    const targets = inputs.map(({ sessionId, session, pending, actorAccountId }) => {
-        if (!session || session.id !== sessionId || session.archivedAt !== null
-            || actorAccountId !== undefined && actorAccountId !== session.accountId) return null;
-        return readPendingOwnerInputAdmission({ sessionId, accountId: session.accountId, pending })?.admittedTarget ?? null;
-    });
+async function readCurrentPendingResetStartTargetsInTx(tx: Tx, targets: readonly (SessionInputMachineTargetV1 | null)[]):
+    Promise<readonly (SessionInputMachineTargetV1 | null)[]> {
     const admittedTargets = targets.filter((target): target is SessionInputMachineTargetV1 => target !== null);
     if (admittedTargets.length === 0) return targets;
     const currentness = await areCurrentSessionInputMachineTargetsInTx(tx, admittedTargets);
@@ -224,8 +227,7 @@ export async function listOwnedPendingResetStartReceivers(accountId: string): Pr
 export async function listPendingResetStartsForSource(params: Readonly<{
     actorUserId: string; authentication: SessionAccessAuthentication; source: PendingResetStartsReadInputV1['source'];
 }>): Promise<PendingResetStartsReadResultV1> {
-    const { source } = PendingResetStartsReadInputV1Schema.parse({ source: params.source });
-    return listPendingResetStarts({ actorUserId: params.actorUserId, authentication: params.authentication, sources: [source] });
+    return listPendingResetStarts({ actorUserId: params.actorUserId, authentication: params.authentication, sources: [params.source] });
 }
 
 export async function listPendingResetStarts(params: Readonly<{
@@ -235,22 +237,29 @@ export async function listPendingResetStarts(params: Readonly<{
     return inReadSnapshot(async tx => {
         const accessWhere = await buildSessionAccessWhere({ mode: 'effective_access_v1', tx,
             accountId: params.actorUserId, capability: 'readTranscript', authentication: params.authentication });
-        const rows = await tx.sessionPendingMessage.findMany({ where: { ...queuedPrimaryPendingWhere, session: accessWhere },
+        const rows = await tx.sessionPendingMessage.findMany({ where: {
+            ...queuedPrimaryPendingWhere, session: accessWhere,
+            OR: [{ requestedAction: pendingResetStartActionWhere() }, {
+                session: { accountId: params.actorUserId, archivedAt: null },
+                authorAccountId: params.actorUserId, messageRole: 'user',
+                inputAdmissionReceipt: { not: getActivePrismaRuntime().AnyNull },
+                requestedAction: { not: getActivePrismaRuntime().JsonNull },
+            }],
+        },
             select: { sessionId: true, localId: true, requestedAction: true, inputAdmissionReceipt: true, messageRole: true, authorAccountId: true,
                 session: { select: { id: true, accountId: true, archivedAt: true } } },
             orderBy: [{ sessionId: 'asc' }, { position: 'asc' }] });
-        // Most queued rows are not reset candidates. Classify their already-read
-        // metadata before loading any per-Session or installed-Machine authority.
+        // The query preselects held resets or owned unbound input. Admission
+        // still checks the exact stored receipt and current target.
         const candidates = rows.flatMap(row => {
             const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
             if (!action.success || action.data.kind === 'reset_start' && !sourceKeys.has(createCanonicalJsonSigningInput(action.data.reset.source))) return [];
-            const owned = row.session.accountId === params.actorUserId && row.session.archivedAt === null;
-            const receipt = owned ? readPendingOwnerInputAdmission({ sessionId: row.sessionId, accountId: params.actorUserId, pending: row }) : undefined;
-            if (action.data.kind !== 'reset_start' && (!owned || row.messageRole !== 'user' || row.authorAccountId !== params.actorUserId || !receipt)) return [];
-            return [{ row, action: action.data }];
+            const receipt = readPendingResetStartAdmission(row.sessionId, row.session, row, params.actorUserId);
+            if (action.data.kind !== 'reset_start' && (row.authorAccountId !== params.actorUserId || !receipt)) return [];
+            return [{ sessionId: row.sessionId, localId: row.localId, action: action.data, admittedTarget: receipt?.admittedTarget ?? null }];
         });
         if (candidates.length === 0) return { entries: [] };
-        const sessionIds = [...new Set(candidates.map(candidate => candidate.row.sessionId))];
+        const sessionIds = [...new Set(candidates.map(candidate => candidate.sessionId))];
         const bySession = new Map<string, SessionAccessProjectionRow>();
         const projectionContext = await readSessionAccessProjectionContextInTx(tx, [params.actorUserId]);
         for (let offset = 0; offset < sessionIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
@@ -258,32 +267,37 @@ export async function listPendingResetStarts(params: Readonly<{
                 select: withSessionContentSelect(buildSessionAccessProjectionSelect(params.actorUserId, projectionContext)) }).then(decodeSessionStoredContent);
             for (const row of sessionRows) bySession.set(row.id, row);
         }
-        const currentTargets = await readCurrentPendingResetStartTargetsInTx(tx, candidates.map(({ row }) => ({
-            sessionId: row.sessionId, session: row.session, pending: row, actorAccountId: params.actorUserId,
-        })));
+        const currentTargets = await readCurrentPendingResetStartTargetsInTx(tx, candidates.map(candidate => candidate.admittedTarget));
+        // Held rows use read access with a submit-authority hint. An unbound
+        // row also needs the exact reset Action grant for its current Machine.
+        const candidateGroups = candidates.map(({ action }, index) => action.kind !== 'reset_start' && params.authentication.apiTokenGrant
+            ? currentTargets[index]?.machineId ?? null : undefined);
+        const sessionRowsByMachine = new Map<string | null | undefined, Map<string, SessionAccessProjectionRow>>();
+        for (const [index, { sessionId }] of candidates.entries()) {
+            const sessionRow = bySession.get(sessionId);
+            if (!sessionRow) continue;
+            const group = candidateGroups[index];
+            const rows = sessionRowsByMachine.get(group) ?? new Map<string, SessionAccessProjectionRow>();
+            rows.set(sessionId, sessionRow);
+            sessionRowsByMachine.set(group, rows);
+        }
+        const accessByMachine = new Map<string | null | undefined, ReadonlyMap<string, SessionAccessOperationDecision>>();
+        for (const [machineId, rows] of sessionRowsByMachine) {
+            accessByMachine.set(machineId, await resolveSessionAccessForRowsInTx(tx, {
+                accountId: params.actorUserId, capability: 'submitAgentInput', authentication: params.authentication,
+                ...(machineId !== undefined ? { apiTokenAction: { actionId: 'session.pending.resetStart.set', targetMachineId: machineId ?? undefined } } : {}),
+            }, [...rows.values()]));
+        }
         const entries: PendingResetStartsReadResultV1['entries'] = [];
         const unboundEntries: NonNullable<PendingResetStartsReadResultV1['unboundEntries']> = [];
-        for (const [index, { row, action }] of candidates.entries()) {
-            const target = currentTargets[index] ?? null;
-            const sessionRow = bySession.get(row.sessionId);
-            if (!sessionRow) continue;
-            const authorityCurrent = target !== null;
+        for (const [index, { sessionId, localId, action }] of candidates.entries()) {
+            if (!bySession.has(sessionId)) continue;
+            const allowed = accessByMachine.get(candidateGroups[index])?.get(sessionId)?.status === 'allowed';
+            const authorityCurrent = currentTargets[index] != null;
             if (action.kind === 'reset_start') {
-                const authority = await resolveSessionAccessForOperation(tx, { accountId: params.actorUserId, row: sessionRow,
-                    sessionId: row.sessionId, capability: 'submitAgentInput', authentication: params.authentication });
-                entries.push({ sessionId: row.sessionId, localId: row.localId, reset: action.reset,
-                    authorityCurrent: authority.status === 'allowed' && authorityCurrent });
-            } else {
-                // Listing unbound input is Account-owner-only, even when ordinary
-                // shared Session input is admitted. Keep lost target authority
-                // observable without disclosing input content.
-                const resetAccess = await resolveSessionAccessForOperation(tx, {
-                    accountId: params.actorUserId, sessionId: row.sessionId, row: sessionRow, authentication: params.authentication,
-                    capability: 'submitAgentInput',
-                    apiTokenAction: { actionId: 'session.pending.resetStart.set', targetMachineId: target?.machineId },
-                });
-                if (resetAccess.status !== 'allowed') continue;
-                unboundEntries.push({ sessionId: row.sessionId, localId: row.localId, authorityCurrent });
+                entries.push({ sessionId, localId, reset: action.reset, authorityCurrent: allowed && authorityCurrent });
+            } else if (allowed) {
+                unboundEntries.push({ sessionId, localId, authorityCurrent });
             }
         }
         return { entries, ...(unboundEntries.length ? { unboundEntries } : {}) };

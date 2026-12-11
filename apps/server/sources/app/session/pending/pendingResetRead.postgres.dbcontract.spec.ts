@@ -11,37 +11,17 @@ import { enqueuePendingMessage, updatePendingRequestedAction } from './pendingMe
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
 import { logger } from '@/utils/logging/log';
+import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
+import type { DriverStatement } from '@/storage/prismaDriverAdapters';
 
 const source = { bindingKind: 'account', ref: { service: { pluginId: 'happier.agent.codex', localId: 'openai' }, accountId: 'account' } } as const;
 const measureSql = process.env.HAPPIER_TEST_PG_STAT_STATEMENTS === '1';
 
-// Profiling only: EXPLAIN the actual normalized Prisma candidate statement
-// with this fixture's bindings. The route and access owner still produce SQL.
-async function explainCandidates(query: string, accountId: string) {
-    const values = new Map<string, string>();
-    const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
-    const bind = (pattern: RegExp, value: string) => {
-        for (const match of query.matchAll(pattern)) values.set(match[1], value);
-    };
-    bind(/LIMIT \$(\d+)/gu, '1');
-    bind(/\bON \$(\d+)/gu, 'true');
-    for (const match of query.matchAll(/\$(\d+), "[^"]+"\."([^"]+)"/gu)) values.set(match[1], literal(match[2]));
-    bind(/\$(\d+)::text AS "public"\."SessionPendingMessageStatus"/gu, literal('queued'));
-    bind(/\$(\d+)::text AS "public"\."AccountStatus"/gu, literal('active'));
-    bind(/"(?:accountId|sharedWithUserId)" = \$(\d+)/gu, literal(accountId));
-    const storage = [...query.matchAll(/"currentStorageState" = \$(\d+)/gu)];
-    storage.forEach((match, index) => values.set(match[1], literal(index === 0 ? 'hosted' : 'snapshot_complete')));
-    bind(/"materializationPublicationId" <> \$(\d+)/gu, literal(''));
-    bind(/"(?:materializedThroughSourceAt|publishedThroughServerSeq)" >= \$(\d+)/gu, '0');
-    bind(/"materializedThroughSourceAt" <= \$(\d+)/gu, String(Number.MAX_SAFE_INTEGER));
-    [...query.matchAll(/\$(\d+)::text AS "public"\."ShareAccessLevel"/gu)]
-        .forEach((match, index) => values.set(match[1], literal(['view', 'edit', 'admin'][index])));
-    const statement = query.replace(/\$(\d+)/gu, (_match, id: string) => {
-        const value = values.get(id);
-        if (value === undefined) throw new Error(`Unknown candidate-query profile binding ${id}`);
-        return value;
-    });
-    const result = await db.$queryRawUnsafe<unknown[]>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement}`);
+// Explain the candidate SELECT and actual driver bindings, including JSON
+// filters. pg_stat_statements normalizes constants out of its query text.
+async function explainCandidates(statement: DriverStatement) {
+    const result = await db.$queryRawUnsafe<unknown[]>(
+        `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${statement.query}`, ...statement.params);
     console.log(JSON.stringify({ resetCandidateExplainAnalyze: result }));
 }
 
@@ -51,6 +31,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
     let peerClient: PrismaClientType | undefined;
     const phases: { phase: string; elapsedMs: number }[] = [];
     let collecting = false;
+    let candidateStatement: DriverStatement | undefined;
     let restoreLogger: (() => void) | undefined;
     beforeAll(async () => {
         const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
@@ -70,7 +51,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
             Reflect.apply(original, logger, [value, ...args]);
         });
         restoreLogger = () => spy.mockRestore();
-        initDbPostgres();
+        initDbPostgres({ onDriverStatement: measureSql ? statement => {
+            if (collecting && statement.query.startsWith('SELECT ') && statement.query.includes('FROM "public"."SessionPendingMessage"')) {
+                candidateStatement = statement;
+            }
+        } : undefined });
         await db.$connect();
         connected = true;
         peerClient = await createDbMaintenanceClient('postgres', supplied);
@@ -100,17 +85,18 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'task-owned private pending text' } } } })).toMatchObject({ ok: true });
         const produced = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
         const receipt = SessionInputAdmissionReceiptV1Schema.parse(produced.inputAdmissionReceipt);
-        const reset = { source, recordId: 'paug_v1_abcdefgh', meterId: 'weekly', witness: { id: 'accepted-history-entry', observedAtMs: 1000 } } as const;
+        const reset = { source, recordId: 'paug_v1_abcdefgh', meterId: 'weekly', witness: { id: `accepted-history-entry-${account.id}`, observedAtMs: 1000 } } as const;
         await db.providerAccountUsageRecord.create({ data: { accountId: account.id, recordId: reset.recordId,
             providerId: 'openai', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account', quotaScopeIdKey: '',
             recordKeyJson: {}, payloadMode: 'plain_json_v1', status: 'ok',
-            history: { create: { id: `${reset.witness.id}-${account.id}`, observedAt: new Date(reset.witness.observedAtMs), payload: {} } } } });
+            history: { create: { id: reset.witness.id, observedAt: new Date(reset.witness.observedAtMs), payload: {} } } } });
         expect(await updatePendingRequestedAction({ actorUserId: account.id, authentication: createPresentUserSessionAccessAuthentication(),
             sessionId: session.id, localId, requestedAction: { v: 1, kind: 'reset_start', reset } })).toMatchObject({ ok: true });
         const peerAccount = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const read = async () => {
                 phases.length = 0;
+                candidateStatement = undefined;
                 if (measureSql) await db.$queryRawUnsafe('SELECT pg_stat_statements_reset()');
                 const started = performance.now();
                 collecting = true;
@@ -122,8 +108,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
                         peerWrites += 1;
                     }
                 })();
+                let candidateRows = 0;
+                const stop = observePrismaRequests(db, { after: ({ model, action }, rows) => {
+                    if (model === 'SessionPendingMessage' && action === 'findMany' && Array.isArray(rows)) candidateRows += rows.length;
+                } });
                 const response = await app.inject({ method: 'POST', url: '/v2/pending/reset-starts/read',
                     headers: { 'x-test-user-id': account.id }, payload: { source } }).finally(async () => {
+                        stop();
                         collecting = false;
                         finished = true;
                         await peer;
@@ -148,14 +139,13 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
                     phases: Object.fromEntries(grouped) },
                     sql: sql.map(row => ({ ...row, calls: Number(row.calls) })) }));
                 if (measureSql) {
-                    const candidate = sql.find(row => row.query.startsWith('SELECT ') && row.query.includes('FROM "public"."SessionPendingMessage"'));
-                    if (!candidate) throw new Error('Candidate SELECT was not observed');
-                    await explainCandidates(candidate.query, account.id);
+                    if (!candidateStatement) throw new Error('Candidate SELECT was not observed');
+                    await explainCandidates(candidateStatement);
                 }
                 expect(JSON.stringify(value)).not.toContain('task-owned private pending text');
                 const ormCalls = phases.filter(row => /^db\.[A-Z]/u.test(row.phase)).length;
                 expect(peerWrites).toBeGreaterThan(0);
-                return { value, sqlCalls, ormCalls };
+                return { value, sqlCalls, ormCalls, candidateRows };
             };
             const baseline = await read();
             const expected: { sessionId: string; localId: string; authorityCurrent: boolean }[] = [];
@@ -185,6 +175,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('r
             // of host speed and does not impose a product latency cutoff.
             expect(expanded.sqlCalls).toBeLessThanOrEqual(baseline.sqlCalls * 2);
             expect(expanded.ormCalls).toBeLessThanOrEqual(baseline.ormCalls * 2);
+            expect(baseline.candidateRows).toBe(1);
+            expect(expanded.candidateRows).toBe(expected.length + 1);
         });
     });
 });

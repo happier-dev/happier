@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -347,11 +347,20 @@ describe('Pending reset start custody (real SQLite)', () => {
         });
     });
 
-    it('reads reset starts for twelve sources with one Pending read and one unbound projection', async () => {
+    it('reads only relevant Pending actions for twelve sources and reconnect as ordinary queues grow', async () => {
         const heldInput = await fixture();
         const unbound = await fixture(true, heldInput.params.actorUserId);
         const foreign = await fixture();
         expect(await updatePendingRequestedAction({ ...heldInput.params, requestedAction: heldInput.held })).toMatchObject({ ok: true });
+        const ordinaryCount = 500;
+        const enqueued = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: {
+            sessionId: heldInput.session.id, localId: heldInput.params.localId,
+        } } });
+        await db.sessionPendingMessage.createMany({ data: Array.from({ length: ordinaryCount }, (_, index) => ({
+            sessionId: heldInput.session.id, localId: randomUUID(), position: index + 2, status: 'queued',
+            messageRole: 'user', authorAccountId: heldInput.params.actorUserId, content: enqueued.content!,
+            requestedAction: { v: 1, kind: 'enqueue' },
+        })) });
         const sources = [reset.source, ...Array.from({ length: 11 }, (_, i) => ({
             ...reset.source, ref: { ...reset.source.ref, accountId: `other-${i}` },
         }))];
@@ -386,6 +395,13 @@ describe('Pending reset start custody (real SQLite)', () => {
             expect(response.body).not.toContain(foreign.session.id);
             expect(pendingReads).toBe(1);
             expect(pendingRows).toBe(2);
+            pendingReads = 0;
+            pendingRows = 0;
+            const receivers = await app.inject({ method: 'GET', url: PENDING_RESET_START_RECEIVERS_PATH_V1, headers });
+            expect(receivers.statusCode, receivers.body).toBe(200);
+            expect(PendingResetStartReceiversV1Schema.parse(receivers.json())).toEqual({ sessionIds: [heldInput.session.id] });
+            expect(pendingReads).toBe(1);
+            expect(pendingRows).toBe(1);
         } finally {
             stop();
             await app.close();
