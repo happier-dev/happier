@@ -627,11 +627,13 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     const sessionGithub = scenario === 'Account GitHub Session plain' || scenario === 'Account GitHub Session E2EE';
     const withMachine = scenario === 'unavailable optional Machine' || availableMachine || sessionGithub;
     const accountGithub = scenario === 'Account GitHub detail plain' || scenario === 'Account GitHub detail E2EE' || sessionGithub;
+    const withChannels = accountGithub || scenario === 'available Machine linked Resource';
     const e2eeSecret = scenario === 'client mounted E2EE' || scenario === 'Account GitHub detail E2EE' || scenario === 'Account GitHub Session E2EE' ? new Uint8Array(32).fill(9) : undefined;
     const withGithub = scenario === 'mixed sources' || availableMachine || accountGithub;
     const machineId = 'optional-unavailable-machine';
     const machineOccurrenceId = 'github-current';
-    await account.restore({ e2eeSecret, machines: withMachine ? [createMachineFixture({ id: machineId, active: availableMachine || sessionGithub, activeAt: availableMachine || sessionGithub ? Date.now() : 0 })] : [], serverIdentityId: 'srv_triage_account_dispatch',
+    await account.restore({ e2eeSecret, currentAccount: availableMachine,
+        machines: withMachine ? [createMachineFixture({ id: machineId, active: availableMachine || sessionGithub, activeAt: availableMachine || sessionGithub ? Date.now() : 0 })] : [], serverIdentityId: 'srv_triage_account_dispatch',
         features: createRootLayoutFeaturesResponse({ features: { plugins: { enabled: true,
             ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } } } }) });
     const lifetime = captureActiveServerAccountScopeLifetime()!;
@@ -719,6 +721,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
         });
     }
+    const machineOperations: { qualifiedActionId: string; input: unknown }[] = [];
     if (availableMachine) {
         const github = BUNDLED_PLUGIN_UI_APP_DECLARATIONS[1]!;
         const manifest = github.presentationManifest!;
@@ -728,7 +731,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             machineId, pluginId: manifest.id, sourceCustody,
         } };
         const [{ PluginProjectionV2Schema}, { RPC_METHODS}] = await Promise.all([import('@happier-dev/protocol/daemon/contributionRegistryProjection'), import('@happier-dev/protocol/rpc/methods')]);
-        const { TriageScanResultV1Schema, TriageListInstancesResultV1Schema, TriageListScopeUnitsResultV1Schema } = await import('@happier-dev/triage-protocol/v1');
+        const { resolveTriageSourceSessionLinkSlicesV1, TriageScanResultV1Schema, TriageListInstancesResultV1Schema, TriageListScopeUnitsResultV1Schema,
+            TriageSourceCredentialInputsV1, TriageSourceReadSessionLinksResultV1Schema } = await import('@happier-dev/triage-protocol/v1');
         const { DaemonPluginUiTargetedContributionsReadResponseSchema,
             DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema,
         } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
@@ -764,6 +768,55 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             kind: 'present', localRef: { kindId: 'pull-request', collisionScope: 'happier-dev/triage-qa-sandbox', entryId: '54' },
             locator: testkitLocator(), snapshot: testkitSnapshot({ title: 'forge-qa-failing' }), viewer: testkitViewer(),
         }] : [], evidence: { kind: 'walkFinished' } });
+        const executeMachineOperation = (qualifiedActionId: string, input: unknown) => {
+            machineOperations.push({ qualifiedActionId, input });
+            if (qualifiedActionId === `${manifest.id}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.listInstances)}`) {
+                return TriageListInstancesResultV1Schema.parse({ kind: 'complete', candidates: [], failures: [] });
+            }
+            if (qualifiedActionId === `${manifest.id}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.listScopeUnits)}`) {
+                return TriageListScopeUnitsResultV1Schema.parse({ kind: 'page', status: 'complete', selection: { kind: 'all' }, units: [] });
+            }
+            if (qualifiedActionId === `${manifest.id}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks)}`) {
+                const request = TriageSourceCredentialInputsV1.readSessionLinks.parse(input);
+                expect(request).toMatchObject({ sessionIds: ['linked-resource-session'] });
+                return TriageSourceReadSessionLinksResultV1Schema.parse({ kind: 'sessionSet', slices: [
+                    { sessionId: 'linked-resource-session', result: { kind: 'complete', links: [] } },
+                ] });
+            }
+            expect(qualifiedActionId).toBe(`${manifest.id}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.scan)}`);
+            return scanResult;
+        };
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+        await answerExternalActionAccountForHome(account.home, account.serverId, {
+            machineId, actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0,
+            execute: (value, { invocation, target }) => {
+                const request = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(value);
+                expect(target.machineId).toBe(machineId);
+                expect(invocation.caller.kind).toBe('plugin');
+                expect(request.action.pluginId).toBe(manifest.id);
+                const declaration = manifest.contributes.actions.find(action => action.id === request.action.localId);
+                expect(declaration).toBeDefined();
+                const accountAction = declaration?.execution?.target === 'account';
+                if (accountAction && request.action.localId === GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks) {
+                    // This Session-set read retains the Account declaration, then
+                    // the GitHub Account reader folds the native Session slices.
+                    const accountProjection = readCurrentAppShellPluginUiProjection({ scope: lifetime.scope });
+                    const accountOccurrence = accountProjection?.actionsById[`${manifest.id}/${request.action.localId}`]?.occurrenceId;
+                    expect(accountOccurrence).toBeDefined();
+                    expect(request.expectedContributorOccurrenceId).toBe(accountOccurrence);
+                    const input = TriageSourceCredentialInputsV1.readSessionLinks.parse(request.input);
+                    if (!('sessionIds' in input)) throw new Error('Expected the admitted Session set');
+                    return resolveTriageSourceSessionLinkSlicesV1(input.sessionIds, executeMachineOperation(
+                        `${manifest.id}/${githubNativeReadActionId(request.action.localId)}`, input));
+                }
+                // Portable Account custody is outside the receiving Machine's occurrence namespace.
+                expect(request.expectedContributorOccurrenceId).toBe(accountAction ? undefined : occurrenceId);
+                const operationId = accountAction ? githubNativeReadActionId(request.action.localId) : request.action.localId;
+                return executeMachineOperation(`${manifest.id}/${operationId}`, request.input);
+            },
+        });
         packaged.machineRpc.mockImplementation(request => {
             if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                 return { protocolVersion: 1, projection };
@@ -781,28 +834,17 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
                 const invocation = DaemonPluginStructuredMessageActionExecuteRequestSchema.parse(request.payload);
                 expect(invocation).toMatchObject({ machineId, expectedContributorOccurrenceId: occurrenceId });
-                if (invocation.qualifiedActionId === `${manifest.id}/triage/list-github-instances-native`) {
+                if (invocation.qualifiedActionId === `${manifest.id}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.listInstances)}`) {
                     expect(invocation.invocation).toMatchObject({ kind: 'clientPluginAction',
                         clientActionBinding: { pluginId: manifest.id, contributionLocalId: GITHUB_TRIAGE_ACTION_IDS_V1.listInstances } });
-                    return { ok: true, result: TriageListInstancesResultV1Schema.parse({ kind: 'complete', candidates: [], failures: [] }) };
                 }
-                if (invocation.qualifiedActionId === `${manifest.id}/triage/list-github-scope-units-native`) {
-                    return { ok: true, result: TriageListScopeUnitsResultV1Schema.parse({ kind: 'page',
-                        status: 'complete', selection: { kind: 'all' }, units: [] }) };
-                }
-                if (invocation.qualifiedActionId === `${manifest.id}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks)}`) {
-                    const { sessionId } = invocation.input as { sessionId: string };
-                    expect(sessionId).toBe('linked-resource-session');
-                    return { ok: true, result: { kind: 'complete', links: [] } };
-                }
-                expect(invocation.qualifiedActionId).toBe(`${manifest.id}/triage/scan-github-native`);
-                return { ok: true, result: scanResult };
+                return { ok: true, result: executeMachineOperation(invocation.qualifiedActionId, invocation.input) };
             }
             throw new Error(`Unexpected Machine method ${request.method}`);
         });
     }
     const collectionOwners = await Promise.all(
-        [declaration, ...(accountGithub ? [BUNDLED_PLUGIN_UI_APP_DECLARATIONS[2]!] : [])]
+        [declaration, ...(withChannels ? [BUNDLED_PLUGIN_UI_APP_DECLARATIONS[2]!] : [])]
             .map(async owner => await owner.loadDeclaration?.() ?? owner),
     );
     const contracts = collectionOwners.flatMap(owner => {
@@ -977,7 +1019,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
                 hostingCapability: { enabled: false }, intent: { pluginId: GITHUB_PLUGIN_ID, desiredVersion: null,
                     enabled: true, offlineUiHosting: 'disabled', writableCollections: [], revision: 'github-catalog' },
-                release: null, packageAssets: [], uiArtifacts: [] }) }, ...(accountGithub ? [{ pluginId: 'happier.channels',
+                release: null, packageAssets: [], uiArtifacts: [] }) }, ...(withChannels ? [{ pluginId: 'happier.channels',
             response: PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: 1,
                 hostingCapability: { enabled: false }, intent: { pluginId: 'happier.channels', desiredVersion: null,
                     enabled: true, offlineUiHosting: 'disabled', writableCollections: BUNDLED_PLUGIN_UI_APP_DECLARATIONS[2]!.collectionContracts, revision: 'channels-catalog' },
@@ -987,7 +1029,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
     if (!personalDetail) {
         await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(declaration.pluginId);
         if (withGithub) await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(GITHUB_PLUGIN_ID);
-        if (accountGithub) await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution('happier.channels');
+        if (withChannels) await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution('happier.channels');
     }
     const { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } = await import('../../../../../../../packages/plugins/triage/src/ui/navigation/location');
     const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
@@ -1315,12 +1357,13 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const section = sections.find(section => section.id === 'plugin-search:happier.triage:entry-search');
             expect(section).toBeDefined();
             const result = await section!.resolve('forge-qa-failing', new AbortController().signal);
-            expect(result.options.map(option => option.label)).toEqual(['forge-qa-failing']);
+            expect(result.options.map(option => option.label), result.emptyHint).toEqual(['forge-qa-failing']);
             expect(result.resultHint).toContain('Offline source');
-            const scans = packaged.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
-                && request.payload.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.scan)}`);
+            const readScans = () => machineOperations.filter(operation =>
+                operation.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.scan)}`);
+            const scans = readScans();
             expect(scans).toHaveLength(1);
-            expect(scans[0]?.[0].payload.input).toMatchObject({ query: 'forge-qa-failing' });
+            expect(scans[0]?.input).toMatchObject({ query: 'forge-qa-failing' });
             const machineSection = buildPluginSearchProviderSections({ projection,
                 scopedLaunchFacts: { serverId: lifetime.scope.serverId, machineId, interactionEnabled: true },
                 homeMachines: [{ machineId: 'outside-explicit-scope', name: 'Other Machine', reachable: true }],
@@ -1328,6 +1371,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                 .find(section => section.id === 'plugin-search:happier.triage:entry-search')!;
             expect((await machineSection.resolve('forge-qa-failing', new AbortController().signal)).options.map(option => option.label))
                 .toEqual(['forge-qa-failing']);
+            // The Home census and the search picker must describe the same Machine state.
+            await account.publishMachines(account.serverId, [createMachineFixture({ id: machineId, active: false, activeAt: 0 })]);
             const offlineSection = buildPluginSearchProviderSections({ projection,
                 scopedLaunchFacts: { serverId: lifetime.scope.serverId, machineId: null, interactionEnabled: true },
                 homeMachines: [{ machineId, name: 'Offline source', reachable: false }],
@@ -1336,8 +1381,7 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             const offlineResult = await offlineSection.resolve('Account personal', new AbortController().signal);
             expect(offlineResult.options.map(option => option.label)).toEqual(['Account personal task']);
             expect(offlineResult.resultHint).toContain('Offline source');
-            expect(packaged.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
-                && request.payload.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.scan)}`)).toHaveLength(2);
+            expect(readScans()).toHaveLength(2);
             return;
         }
         if (scenario === 'personal search') {
@@ -1388,7 +1432,8 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
             return;
         }
             if (scenario !== 'personal CRUD') {
-                expect(await dispatch('sources/read-configured-v1', { v: 1 })).toMatchObject({ kind: 'read', instances: [{ lifecycle: 'active' }] });
+                expect(await dispatch('sources/read-configured-v1', { v: 1, source: INTERNAL_TASK_SOURCE_V1 }))
+                    .toMatchObject({ kind: 'read', instances: [{ lifecycle: 'active' }] });
                 const result = await dispatch('tasks/list-v1', { v: 1,
                     sources: { kind: 'allConfigured' }, limit: 10, order: 'newest', tasks: { completedSinceMs: 0 } });
                 expect(result).toMatchObject({ window: { rows: [{ entryRef: { entryId: 'personal-task' } }] } });
@@ -1424,20 +1469,20 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                     expect.objectContaining({ sourceInstanceId: '22222222-2222-4222-8222-222222222222' }),
                 ]), window: { lanes: expect.arrayContaining([
                     expect.objectContaining({ source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
-                        health: expect.objectContaining({ kind: 'unavailable', error: expect.objectContaining({ code: 'plugin_action_machine_required' }) }) }),
+                        health: expect.objectContaining({ kind: 'unavailable', error: expect.objectContaining({ code: 'target_unavailable' }) }) }),
                 ]) } });
                 if (availableMachine) {
                     expect(result, JSON.stringify(result)).toMatchObject({ window: { lanes: expect.arrayContaining([
                         expect.objectContaining({ source: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1 },
                             health: expect.objectContaining({ kind: 'walkFinished' }) }),
                     ]) } });
-                    expect(packaged.machineRpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE)).toBe(true);
+                    expect(machineOperations).not.toHaveLength(0);
                     if (scenario === 'available Machine linked Resource') {
                         // Real sidebar Resource -> Account Action -> admitted GitHub role.
                         // Resource custody stays Account-scoped; the mounted Machine is
                         // independent addressing for its nested daemon Action.
                         const { createPluginDeclaredResourceStore } = await import('@/components/plugins/surfaces/PluginContextualResourceStoreProvider');
-                        const { TriageReadSourceSessionLinksResultV1Schema } = await import('../../../../../../../packages/plugins/triage/src/actions/sessionLinksProtocol');
+                        const { decodeTriageSessionLinksResource } = await import('../../../../../../../packages/plugins/triage/src/sessions/sessionLinksResource');
                         const store = createPluginDeclaredResourceStore({ accountLifetime: lifetime, pluginId: declaration.pluginId,
                             machineId, serverId: lifetime.scope.serverId, expectedCallerOccurrenceId: origin.custodyId,
                             resourcesById: projection.resourcesById, resourceDeclarationsComplete: true, sessionId: 'linked-resource-session' });
@@ -1445,10 +1490,11 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                         try {
                             const snapshot = await store.getEntry('session-links-v1').refresh();
                             expect(snapshot.error).toBeUndefined();
-                            const linked = TriageReadSourceSessionLinksResultV1Schema.parse(JSON.parse(new TextDecoder().decode(snapshot.value!.bytes)));
-                            expect(linked, JSON.stringify(linked)).toMatchObject({ kind: 'complete', links: [] });
-                            expect(packaged.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE
-                                && request.payload.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks)}`)).toHaveLength(1);
+                            const linked = decodeTriageSessionLinksResource(snapshot.value!.bytes);
+                            expect(linked, JSON.stringify({ linked,
+                                operationIds: machineOperations.map(operation => operation.qualifiedActionId) })).toMatchObject({ kind: 'complete', links: [] });
+                            expect(machineOperations.filter(operation =>
+                                operation.qualifiedActionId === `${GITHUB_PLUGIN_ID}/${githubNativeReadActionId(GITHUB_TRIAGE_ACTION_IDS_V1.readSessionLinks)}`)).toHaveLength(1);
                         } finally { store.dispose(); }
                         // The sibling Machine-sources case exercises Settings;
                         // this case ends at the Session Resource's composed read.
@@ -1483,17 +1529,16 @@ async function prepareTriageAccountDispatchScenario(scenario: typeof TRIAGE_ACCO
                         accountLifetime: lifetime, occurrenceId: settingsOrigin.custodyId,
                         accountExecutionOrigin: settingsOrigin, daemonOccurrenceId: machineOccurrenceId, pluginUiProjection: exact,
                         resolveContributedAction: createPluginUiProjectedActionResolver(exact.actionsById),
-                        interactionEnabled: true, daemonInteractionEnabled: true,
-                    }, binding: { executeHostAction: scopedHomeActionExecutor(lifetime.scope),
-                        isExecutionOriginCurrent: () => current } });
+                        interactionEnabled: true, daemonInteractionEnabled: true, isHostCurrent: () => current,
+                    }, binding: { executeHostAction: scopedHomeActionExecutor(lifetime.scope) } });
                     try {
                         expect(await settingsController.dispatchAction('triage/list-github-instances', { v: 1 }))
                             .toEqual({ kind: 'complete', candidates: [], failures: [] });
-                        const before = packaged.machineRpc.mock.calls.length;
+                        const before = machineOperations.length;
                         current = false;
                         expect(await settingsController.dispatchAction('triage/list-github-instances', { v: 1 }))
-                            .toMatchObject({ code: 'unavailable', diagnostics: ['plugin_surface_contributed_action_unavailable'] });
-                        expect(packaged.machineRpc.mock.calls).toHaveLength(before);
+                            .toMatchObject({ code: 'stale_surface' });
+                        expect(machineOperations).toHaveLength(before);
                     } finally { settingsController.dispose(); }
                 }
             } else {

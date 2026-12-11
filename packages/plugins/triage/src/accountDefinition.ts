@@ -419,7 +419,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         // command-palette entry, and the manifest owner refuses one that is.
         placementBindings: [],
         hostAccess: ['account-storage'],
-        execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
+        execution: TRIAGE_ACTION_CATALOG_EXECUTION_V1,
         // The one canonical search contract, imported rather than restated, so
         // the declaration and the host's parse cannot describe two shapes.
         inputSchema: PluginSearchQueryV1Schema,
@@ -578,7 +578,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
         resultSchema: TriageReadConfiguredSourceInstancesResultV1Schema,
         // The one Collection it touches is `source-instances`, read-only.
         hostAccess: ['account-storage'],
-        execution: TRIAGE_DATA_ACTION_EXECUTION_V1,
+        execution: TRIAGE_ACTION_CATALOG_EXECUTION_V1,
         run: createTriageReadConfiguredSourceInstancesActionHandler(),
       },
 [TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1]: {
