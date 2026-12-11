@@ -955,6 +955,38 @@ describe('Session', () => {
     }
   });
 
+  it('keeps a linked transcript after workspace selection and a pathless resume hook', async () => {
+    const configDir = mkdtempSync(join(tmpdir(), 'happier-claude-resume-'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+    const sessionId = 'sess_linked';
+    const projectId = 'C--Users-me';
+    const transcriptDir = join(configDir, 'projects', projectId);
+    const transcriptPath = join(transcriptDir, `${sessionId}.jsonl`);
+    const metadata = createMetadataStub({
+      claudeSessionId: sessionId,
+      externalHistoryImportV1: {
+        v: 1, providerId: 'claude', remoteSessionId: sessionId, importedAtMs: 1,
+        source: { kind: 'claudeConfig', projectId },
+      },
+    });
+    const session = createSession(createSessionClientStub({ getMetadataSnapshot: () => metadata }), ['--resume', sessionId]);
+
+    try {
+      mkdirSync(transcriptDir, { recursive: true });
+      writeClaudeTranscriptInit(transcriptPath, sessionId);
+      const nativePath = fs.realpathSync(transcriptPath);
+      await session.prepareRecordedResumeTranscript();
+      expect(session.getResumableSessionIdentity()).toEqual({ sessionId, transcriptPath: nativePath });
+
+      session.onSessionFound(sessionId, { source: 'resume', hook_event_name: 'SessionStart' });
+      await session.drainCriticalMetadataWrites();
+      expect(session.getResumableSessionIdentity()).toEqual({ sessionId, transcriptPath: nativePath });
+    } finally {
+      session.cleanup();
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a hook-observed session id provisional for remote resume until its transcript materializes', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'happier-claude-session-'));
     vi.stubEnv('CLAUDE_CONFIG_DIR', tempDir);

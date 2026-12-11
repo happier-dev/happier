@@ -259,13 +259,16 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
     }
   }, 240_000);
 
-  it('converts a linked direct Claude session to persisted mode and resumes it through the persisted runner', async () => {
-    const testDir = run.testDir('direct-sessions-claude-takeover-persist');
+  it.each(process.platform === 'win32' ? ['native'] : ['native', 'Windows history on POSIX'])(
+    'converts a linked direct Claude session to persisted mode and resumes it (%s)', async (variant) => {
+    const foreignWorkspace = variant !== 'native';
+    const testDir = run.testDir(foreignWorkspace ? 'direct-claude-cross-platform-takeover' : 'direct-sessions-claude-takeover-persist');
     const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
     const claudeConfigDir = resolve(join(testDir, '.claude'));
-    const workspaceDir = resolve('/tmp/direct-persist-project');
+    const workspaceDir = resolve(join(testDir, 'selected-workspace'));
     await mkdir(workspaceDir, { recursive: true });
-    const claudeProjectId = resolveClaudeProjectId(workspaceDir);
+    const originalWorkspace = foreignWorkspace ? 'C:\\Users\\me' : workspaceDir;
+    const claudeProjectId = foreignWorkspace ? 'C--Users-me' : resolveClaudeProjectId(workspaceDir);
     const claudeSessionFile = resolve(join(claudeConfigDir, 'projects', claudeProjectId, 'sess-direct-persist.jsonl'));
     const fakeClaudeLogPath = resolve(join(testDir, 'fake-claude.jsonl'));
 
@@ -276,11 +279,12 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       [
         jsonlLine({ type: 'queue-operation', operation: 'enqueue', sessionId: 'sess-direct-persist' }),
         jsonlLine({ type: 'queue-operation', operation: 'dequeue', sessionId: 'sess-direct-persist' }),
-        jsonlLine({ type: 'user', uuid: 'persist-u1', cwd: workspaceDir, message: { content: 'direct import hello' } }),
+        jsonlLine({ type: 'user', uuid: 'persist-u1', sessionId: 'sess-direct-persist', cwd: originalWorkspace, message: { content: 'direct import hello' } }),
         jsonlLine({
           type: 'assistant',
           uuid: 'persist-a1',
-          cwd: workspaceDir,
+          sessionId: 'sess-direct-persist',
+          cwd: originalWorkspace,
           message: {
             model: 'claude-test',
             content: [{ type: 'text', text: 'direct import reply' }],
@@ -357,7 +361,7 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         providerId: 'claude',
         remoteSessionId: 'sess-direct-persist',
         titleHint: 'Direct persist fixture',
-        directoryHint: workspaceDir,
+        directoryHint: originalWorkspace,
         source: { kind: 'claudeConfig', configDir: claudeConfigDir, projectId: claudeProjectId },
       });
       const linkResult = unwrapRpcResult(link, 'direct Claude persisted link');
@@ -367,9 +371,20 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
       }));
       const sessionId = (linkResult as { sessionId: string }).sessionId;
 
+      if (foreignWorkspace) {
+        const refused = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST}`, {
+          machineId: seeded.machineId,
+          sessionId,
+        }, 60_000);
+        expect(unwrapRpcResult(refused, 'foreign Claude workspace selection')).toMatchObject({
+          ok: false,
+          errorDetail: { kind: 'workspace_path_platform_mismatch' },
+        });
+      }
       const takeoverPersist = await machineRpc.call(`${seeded.machineId}:${RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER_PERSIST}`, {
         machineId: seeded.machineId,
         sessionId,
+        ...(foreignWorkspace ? { workspaceDirectory: workspaceDir } : {}),
       }, 60_000);
       const takeoverPersistResult = unwrapRpcResult(takeoverPersist, 'direct Claude takeover persist');
       expect(takeoverPersistResult).toEqual({ ok: true, converted: true });
@@ -492,6 +507,14 @@ describe('core e2e: direct Claude sessions browse/link/tail', () => {
         { timeoutMs: 60_000, pollMs: 100 },
       );
       expect(deliveredText).toContain('persisted follow-up prompt');
+      if (foreignWorkspace) {
+        await waitForFakeClaudeInvocation(fakeClaudeLogPath, (invocation) => {
+          const resumeIndex = invocation.argv.indexOf('--resume');
+          return resumeIndex >= 0
+            && invocation.argv[resumeIndex + 1] === 'sess-direct-persist'
+            && invocation.cwd === workspaceDir;
+        });
+      }
     } finally {
       ui.close();
     }

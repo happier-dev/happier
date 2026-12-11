@@ -15,6 +15,7 @@ import {
   DirectSessionsCandidatesListRequestSchema,
   DirectTranscriptPageRequestSchema,
   DirectTranscriptReadAfterRequestSchema,
+  isWorkspacePathPlatformMismatchSpawnErrorDetail,
   LocalHistoryRpcRequestSchema,
   normalizeCodexBackendMode,
   type LocalHistoryRpcResponse,
@@ -51,6 +52,7 @@ import { validateDirectMachineSource } from '@/api/directSessions/security/valid
 import { findTrustedDirectSessionOwner } from '@/api/directSessions/takeover/findTrustedDirectSessionOwner';
 import { loadLinkedDirectSession } from '@/api/directSessions/takeover/loadLinkedDirectSession';
 import { resolveDirectTakeoverSpawnOptions } from '@/api/directSessions/takeover/resolveDirectTakeoverSpawnOptions';
+import { readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/utils/logger';
@@ -674,17 +676,37 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
     if (transcriptStorage === 'direct' && trustedOwner?.happySessionId === request.sessionId) {
       return { ok: true as const, alreadyRunning: true as const };
     }
-    if (trustedOwner && trustedOwner.happySessionId !== request.sessionId) {
-      if (request.forceStop !== true) return err('invalid_request', 'force_stop_required');
-      control.signal.throwIfAborted();
-      if (!await params.stopSession(trustedOwner.happySessionId)) return err('internal_error', 'trusted_process_stop_failed');
+    if (trustedOwner && trustedOwner.happySessionId !== request.sessionId && request.forceStop !== true) {
+      return err('invalid_request', 'force_stop_required');
     }
-    control.signal.throwIfAborted();
     const spawnOptions = await resolveDirectTakeoverSpawnOptions({
       linked, sessionId: request.sessionId, credentials, transcriptStorage, terminal: request.terminal,
     });
     if (!spawnOptions) return err('invalid_request', 'direct_session_directory_unavailable');
-    return { ok: true as const, alreadyRunning: false as const, linked, credentials, spawnOptions };
+    const originalDirectoryError = readSessionDirectoryPlatformError(spawnOptions.directory);
+    if (request.workspaceDirectory && !originalDirectoryError) {
+      return err('invalid_request', 'direct_session_workspace_selection_unavailable');
+    }
+    const directoryError = request.workspaceDirectory
+      ? readSessionDirectoryPlatformError(request.workspaceDirectory)
+      : originalDirectoryError;
+    if (directoryError) {
+      return { ...err('internal_error', directoryError.errorMessage), errorDetail: directoryError.errorDetail };
+    }
+    if (trustedOwner && trustedOwner.happySessionId !== request.sessionId) {
+      control.signal.throwIfAborted();
+      if (!await params.stopSession(trustedOwner.happySessionId)) return err('internal_error', 'trusted_process_stop_failed');
+    }
+    control.signal.throwIfAborted();
+    return {
+      ok: true as const, alreadyRunning: false as const, linked, credentials,
+      spawnOptions: request.workspaceDirectory ? {
+        ...spawnOptions,
+        directory: request.workspaceDirectory,
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity' as const,
+        approvedNewDirectoryCreation: false,
+      } : spawnOptions,
+    };
   };
 
   const executeDirectTakeover = async (request: DirectSessionTakeoverRequest, control: DirectSessionImportControl): Promise<DirectSessionTakeoverResponse> => {
@@ -793,6 +815,8 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
       },
       projectResult: (result) => result.ok
         ? { ok: true, result }
+        : isWorkspacePathPlatformMismatchSpawnErrorDetail(result.errorDetail)
+          ? { ok: false, errorCode: result.errorDetail.kind, error: result.error }
         : { ok: false, errorCode: result.errorCode, error: result.errorCode === 'internal_error' ? 'direct_session_takeover_failed' : result.error },
     });
     return started.kind === 'started' ? { ok: true as const, started } : err('invalid_request', mode === 'persisted' ? 'direct_session_takeover_in_progress' : 'direct_session_import_in_progress');

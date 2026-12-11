@@ -73,6 +73,7 @@ export type SpawnSessionErrorCode = (typeof SPAWN_SESSION_ERROR_CODES)[keyof typ
  */
 export const SPAWN_SESSION_ERROR_DETAIL_KINDS = {
   TERMINAL_HOST_UNAVAILABLE: 'terminal_host_unavailable',
+  WORKSPACE_PATH_PLATFORM_MISMATCH: 'workspace_path_platform_mismatch',
   /**
    * A connected-service auth switch/resume fail-closed because the resumed session could not be
    * proven reachable in the materialized target before the vendor launched (K1 §2 gate). Surfaced
@@ -149,8 +150,14 @@ export const TerminalHostUnavailableSpawnErrorDetailSchema = lazySchema(() => z.
 }).strict());
 export type TerminalHostUnavailableSpawnErrorDetail = z.infer<typeof TerminalHostUnavailableSpawnErrorDetailSchema>;
 
+const WorkspacePathPlatformMismatchSpawnErrorDetailSchema = lazySchema(() => z.object({
+  kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.WORKSPACE_PATH_PLATFORM_MISMATCH),
+}).strict());
+type WorkspacePathPlatformMismatchSpawnErrorDetail = z.infer<typeof WorkspacePathPlatformMismatchSpawnErrorDetailSchema>;
+
 export type SpawnSessionErrorDetail =
   | TerminalHostUnavailableSpawnErrorDetail
+  | WorkspacePathPlatformMismatchSpawnErrorDetail
   | ConnectedServiceResumeUnreachableSpawnErrorDetail
   | ConnectedServiceUxDiagnosticSpawnErrorDetail;
 
@@ -364,8 +371,13 @@ export function isConnectedServiceUxDiagnosticSpawnErrorDetail(
 
 export function isSpawnSessionErrorDetail(value: unknown): value is SpawnSessionErrorDetail {
   return TerminalHostUnavailableSpawnErrorDetailSchema.safeParse(value).success
+    || isWorkspacePathPlatformMismatchSpawnErrorDetail(value)
     || isConnectedServiceResumeUnreachableSpawnErrorDetail(value)
     || isConnectedServiceUxDiagnosticSpawnErrorDetail(value);
+}
+
+export function isWorkspacePathPlatformMismatchSpawnErrorDetail(value: unknown): value is WorkspacePathPlatformMismatchSpawnErrorDetail {
+  return WorkspacePathPlatformMismatchSpawnErrorDetailSchema.safeParse(value).success;
 }
 
 export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionErrorDetail | undefined {
@@ -373,6 +385,7 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
   if (!detail) return undefined;
   const terminalHost = TerminalHostUnavailableSpawnErrorDetailSchema.safeParse(detail);
   return (terminalHost.success ? terminalHost.data : undefined)
+    ?? (isWorkspacePathPlatformMismatchSpawnErrorDetail(detail) ? detail : undefined)
     ?? normalizeConnectedServiceResumeUnreachableDetail(detail)
     ?? normalizeConnectedServiceUxDiagnosticDetail(detail);
 }

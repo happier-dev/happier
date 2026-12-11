@@ -97,6 +97,20 @@ describe('direct-session import operation', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('reports a workspace mismatch before writing imported history', async () => {
+    session.metadata = JSON.stringify({ ...JSON.parse(session.metadata), path: 'C:\\Users\\me\\work' });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: {} });
+
+    await start();
+    await waitFor(async () => expect(await get()).toMatchObject({
+      kind: 'found',
+      operation: { state: 'failed', error: { errorCode: 'workspace_path_platform_mismatch' } },
+    }));
+
+    expect(post).not.toHaveBeenCalled();
+    expect(spawnSession).not.toHaveBeenCalled();
+  });
+
   it('retries a cancelled import with stable message IDs, completes conversion, and disables stop once starting', async () => {
     const localIds: string[] = [];
     let releaseFirst!: () => void;

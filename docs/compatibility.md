@@ -468,6 +468,7 @@ runner used by handoff, fork, and session creation. `takeoverPersist.start`
 acknowledges admission with the shared operation snapshot. Direct takeover and
 import admission share writer/auth/source checks and exclude competing requests
 for the same linked session; repeat delivery joins the existing completion.
+
 The runner owns both the early admission receipt and final completion for tracked
 spawn, fork, handoff, and takeover requests. Reusing a request identity with changed
 canonical input is rejected. Spawn admission uses the existing native nonce identity
@@ -521,6 +522,24 @@ rules: reopening the session recovers status, while daemon restart loses the
 operation record. An authoritative missing record marks status unavailable and
 settles pending UI work without claiming completion. Retry uses a new request
 identity and the existing importer IDs to preserve accepted history.
+
+### Workspace selection for Windows paths (development)
+
+A Windows drive or UNC path that the daemon's host would interpret as relative
+fails before directory access or creation. Ordinary Resume returns
+`DIRECTORY_CREATE_FAILED` and a readable message with an optional, path-free
+`workspace_path_platform_mismatch` detail. Synchronous Direct takeover keeps its
+existing `internal_error` response and adds the detail. Persisted Direct takeover
+reports the same reason in the existing Action Operation failure before importing
+history. Explicit recovery retries on the same machine and uses the existing
+`replace_with_runtime_identity` attach policy to publish the chosen workspace.
+
+Released `cli-v0.2.27` and `ui-web-v0.2.28` at
+`8b2df2ce7f9ba571dea6c2797a99d7530f258490` use passthrough Direct response schemas
+and normalize ordinary spawn errors without unknown details. Older clients can
+show the failure messages. Updated clients send the optional Direct
+`workspaceDirectory` input only after receiving the typed failure from that
+daemon. An older daemon reports no such detail and keeps its existing behavior.
 
 ### ACP session-list browse source
 

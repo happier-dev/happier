@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, open } from 'node:fs/promises';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { resolve } from 'node:path';
 
-import { getProjectPath } from '@/backends/claude/utils/path';
+import { resolveClaudeSessionTranscriptPath } from '@/backends/claude/utils/claudeCheckSession';
+import { resolveClaudeNativeTranscriptFile } from '@/backends/claude/utils/resolveClaudeNativeSessionLogPath';
+import { resolveConfiguredClaudeConfigDir } from '@/backends/claude/utils/resolveConfiguredClaudeConfigDir';
+import { readClaudeTranscriptRecordSessionId } from '@/backends/claude/utils/readClaudeTranscriptRecordSessionId';
 import { configuration } from '@/configuration';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
 
@@ -69,39 +72,6 @@ function extractToolResultIds(entry: TranscriptEntry): string[] {
         if (id) out.push(id);
     }
     return out;
-}
-
-function resolveTranscriptPath(params: Readonly<{
-    sessionId: string | null;
-    transcriptPath: string | null;
-    workDir: string;
-    claudeConfigDir: string | null;
-}>): string {
-    const projectPath = getProjectPath(params.workDir, params.claudeConfigDir);
-    const projectRoot = resolve(projectPath);
-
-    const isWithinProjectDir = (candidatePath: string): boolean => {
-        const resolved = resolve(candidatePath);
-        const rel = relative(projectRoot, resolved);
-        if (!rel) return true;
-        if (isAbsolute(rel)) return false;
-        return !rel.startsWith('..');
-    };
-
-    const explicit = String(params.transcriptPath ?? '').trim();
-    if (explicit) {
-        const resolved = resolve(explicit);
-        if (!isWithinProjectDir(resolved)) return '';
-        return resolved;
-    }
-
-    const sessionId = String(params.sessionId ?? '').trim();
-    if (!sessionId) return '';
-    if (!/^[a-zA-Z0-9_-]+$/.test(sessionId) || sessionId.length > 200) return '';
-
-    const derived = join(projectPath, `${sessionId}.jsonl`);
-    if (!isWithinProjectDir(derived)) return '';
-    return resolve(derived);
 }
 
 async function waitForTranscriptToSettle(params: Readonly<{ transcriptPath: string }>): Promise<boolean> {
@@ -269,7 +239,14 @@ export async function repairClaudeTranscriptAfterInterrupt(params: Readonly<{
     workDir: string;
     claudeConfigDir: string | null;
 }>): Promise<void> {
-    const path = resolveTranscriptPath(params);
+    const sessionId = params.sessionId?.trim();
+    if (!sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId) || sessionId.length > 200) return;
+    const configDir = resolve(params.claudeConfigDir ?? resolveConfiguredClaudeConfigDir({ env: process.env }));
+    const path = await resolveClaudeNativeTranscriptFile({
+        sessionId,
+        candidate: resolveClaudeSessionTranscriptPath(sessionId, params.workDir, params.transcriptPath, configDir),
+        configDir,
+    });
     if (!path) return;
 
     const settled = await waitForTranscriptToSettle({ transcriptPath: path }).catch(() => false);
@@ -326,7 +303,8 @@ export async function repairClaudeTranscriptAfterInterrupt(params: Readonly<{
 
     // Claude Code rejects the whole transcript on resume ("No conversation found") unless the entry is
     // chained to the tool_use entry and carries the session identity of a real conversation entry.
-    const sessionId = toolUseEntry.sessionId ?? params.sessionId;
+    const recordedSessionId = readClaudeTranscriptRecordSessionId(toolUseEntry);
+    if (recordedSessionId && recordedSessionId !== sessionId) return;
     const appended = JSON.stringify({
         parentUuid: toolUseEntry.uuid,
         isSidechain: toolUseEntry.isSidechain ?? false,

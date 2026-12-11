@@ -63,12 +63,6 @@ describe('getProjectPath', () => {
     expect(result).toBe(join('/test/home/.claude', 'projects', '-Users-steve-projects-app-test-js'));
   });
 
-  it('keeps a Windows absolute workspace verbatim instead of grafting it onto the POSIX cwd', () => {
-    process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
-    const result = getProjectPath('C:\\Users\\me');
-    expect(result).toBe(join('/test/home/.claude', 'projects', 'C--Users-me'));
-  });
-
   it('should handle paths with both slashes and dots', () => {
     process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
     const workingDir = '/var/www/my.site.com/public';
@@ -139,6 +133,11 @@ describe('getProjectPath', () => {
     const result = getProjectPath(workingDir);
     expect(result).toContain(join('/test/home/.claude', 'projects'));
     expect(result).toContain('my-project');
+  });
+
+  it.skipIf(process.platform === 'win32')('treats a leading backslash as part of a POSIX workspace name', () => {
+    process.env.CLAUDE_CONFIG_DIR = '/test/home/.claude';
+    expect(getProjectPath('\\repo')).toBe(getProjectPath(resolve('\\repo')));
   });
 
   it('should handle empty directory path', () => {

@@ -30,6 +30,10 @@ const resumeSessionSpy = vi.hoisted(() =>
     })),
 );
 const routerPushSpy = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/domains/scope/activeServerAccountScope', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/domains/scope/activeServerAccountScope')>(),
+    getActiveServerAccountScope: () => ({ serverId: 'server-cache', accountId: 'account-cache' }),
+}));
 const canResumeSessionWithOptionsSpy = vi.hoisted(() =>
     vi.fn((_metadata: unknown, options: { machineId?: string | null } | null | undefined) => options?.machineId === 'm-target'),
 );
@@ -1419,6 +1423,40 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         expect(modalMockState.current?.spies.alert).toHaveBeenCalledTimes(1);
         expect(shownForkStrategyModalProps()).toBeNull();
 
+        await screen.unmount();
+    });
+
+    it('retries explicit Resume in the chosen machine directory and replaces the stale workspace identity', async () => {
+        resumeSessionSpy.mockResolvedValueOnce({
+            type: 'error',
+            errorCode: 'DIRECTORY_CREATE_FAILED',
+            errorMessage: 'Choose a working directory on this machine.',
+            errorDetail: { kind: 'workspace_path_platform_mismatch' },
+        } as ResumeSessionResult).mockResolvedValueOnce({ type: 'success', sessionId: 's1' });
+        const screen = await renderSessionView();
+
+        let resumePromise: Promise<boolean> | undefined;
+        await act(async () => {
+            resumePromise = emitSessionResumeRequest('s1');
+        });
+        await vi.waitFor(() => expect(modalMockState.current?.spies.show).toHaveBeenCalled());
+        const shown = modalMockState.current?.spies.show.mock.lastCall?.[0];
+        expect(shown?.props).toMatchObject({ machineId: 'm-target', selectionMode: 'directory' });
+        expect(resumeSessionSpy).toHaveBeenCalledTimes(1);
+        let resumed: boolean | undefined;
+        await act(async () => {
+            shown?.props?.onResolve('/mnt/c/Users/me/project');
+            resumed = await resumePromise;
+        });
+
+        expect(resumeSessionSpy.mock.lastCall?.[0]).toMatchObject({
+            sessionId: 's1',
+            machineId: 'm-target',
+            directory: '/mnt/c/Users/me/project',
+            preferRequestedMachineTarget: true,
+            attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+        });
+        expect(resumed).toBe(true);
         await screen.unmount();
     });
 

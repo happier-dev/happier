@@ -1,7 +1,19 @@
 import fs from 'fs/promises';
+import { isAbsolute } from 'node:path';
 
-import type { SpawnSessionResult } from '@/rpc/handlers/registerSessionHandlers';
-import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
+import { isAbsoluteWindowsFileSystemPath } from '@happier-dev/protocol';
+import { SPAWN_SESSION_ERROR_CODES, SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionResult } from '@happier-dev/protocol/spawnSession';
+
+export function readSessionDirectoryPlatformError(directory: string): Extract<SpawnSessionResult, { type: 'error' }> | null {
+  if (isAbsolute(directory) || !isAbsoluteWindowsFileSystemPath(directory)) return null;
+
+  return {
+    type: 'error',
+    errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
+    errorMessage: 'The saved workspace uses a Windows path. Choose a working directory on this machine to continue.',
+    errorDetail: { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.WORKSPACE_PATH_PLATFORM_MISMATCH },
+  };
+}
 
 export type EnsureSessionDirectoryResult =
   | { ok: true; directoryCreated: boolean }
@@ -14,6 +26,9 @@ export async function ensureSessionDirectory(opts: {
   directory: string;
   approvedNewDirectoryCreation: boolean;
 }): Promise<EnsureSessionDirectoryResult> {
+  const platformError = readSessionDirectoryPlatformError(opts.directory);
+  if (platformError) return { ok: false, response: platformError };
+
   try {
     await fs.access(opts.directory);
     return { ok: true, directoryCreated: false };

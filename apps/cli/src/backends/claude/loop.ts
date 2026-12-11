@@ -188,6 +188,12 @@ export async function loop(opts: LoopOptions): Promise<number> {
     });
     session.claudeCodeExperimentalAgentTeamsEnabled = opts.claudeCodeExperimentalAgentTeamsEnabled === true;
     session.claudeCodeIncludeInNativeHistory = opts.claudeCodeIncludeInNativeHistory;
+    try {
+        await session.prepareRecordedResumeTranscript();
+    } catch (error) {
+        session.cleanup();
+        throw error;
+    }
 
     // Seed permission mode without blocking on transcript fetches.
     // The session's metadata snapshot is already available locally, and for fresh sessions

@@ -69,14 +69,14 @@ describe('repairClaudeTranscriptAfterInterrupt', () => {
         expect(updated).toContain('Interrupted');
     });
 
-    it('batches missing tool results into one resumable entry and does not repair them twice', async () => {
+    it('repairs the original project transcript after a workspace change, exactly once', async () => {
         vi.resetModules();
         const baseDir = await mkdtemp(join(tmpdir(), 'happier-claude-repair-chained-'));
         const claudeConfigDir = join(baseDir, 'claude-config');
         const workDir = join(baseDir, 'work');
         await mkdir(claudeConfigDir, { recursive: true });
         await mkdir(workDir, { recursive: true });
-        const projectDir = getProjectPath(workDir, claudeConfigDir);
+        const projectDir = join(claudeConfigDir, 'projects', 'C--Users-me');
         await mkdir(projectDir, { recursive: true });
         const transcriptPath = join(projectDir, 'sess_1.jsonl');
 

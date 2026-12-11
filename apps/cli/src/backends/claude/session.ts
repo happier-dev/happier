@@ -31,8 +31,12 @@ import { resolveConfiguredClaudeConfigDir } from './utils/resolveConfiguredClaud
 import type { TerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { resolveSessionCriticalMetadataDrainTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { canPublishSessionResumeIdentity } from '@/session/metadata/sessionIdentityPublication';
-import { hasClaudeMaterializedSessionTranscript } from './utils/claudeCheckSession';
-import { getProjectPath } from './utils/path';
+import {
+    ClaudeResumeSessionUnavailableError,
+    hasClaudeMaterializedSessionTranscript,
+    resolveClaudeSessionTranscriptPath,
+} from './utils/claudeCheckSession';
+import { resolveRecordedClaudeResumeTranscript, resolveClaudeNativeTranscriptFile } from './utils/resolveClaudeNativeSessionLogPath';
 import { readExplicitClaudeResumeSessionIdFromArgs } from './utils/claudeResumeArgs';
 import {
     createClaudeProviderActivityLedger,
@@ -196,12 +200,12 @@ async function isProvenClaudeTranscriptPath(params: Readonly<{
 }>): Promise<boolean> {
     const transcriptPath = params.transcriptPath;
     if (!transcriptPath) return false;
-    if (readPathBasename(transcriptPath) !== `${params.sessionId}.jsonl`) {
-        return false;
-    }
-    return isClaudeNativeTranscriptPath(transcriptPath)
-        && isReachableClaudeTranscriptPath(transcriptPath)
-        && await readClaudeTranscriptProofSessionId(transcriptPath) === params.sessionId;
+    const nativePath = await resolveClaudeNativeTranscriptFile({
+        candidate: transcriptPath,
+        sessionId: params.sessionId,
+        configDir: resolveConfiguredClaudeConfigDir({ env: process.env }),
+    });
+    return nativePath !== null && await readClaudeTranscriptProofSessionId(nativePath) === params.sessionId;
 }
 
 function isClaudeNativeTranscriptPathCandidate(params: Readonly<{
@@ -218,7 +222,7 @@ function resolveNativeClaudeTranscriptPathCandidate(params: Readonly<{
     sessionId: string;
     workingDirectory: string;
 }>): string {
-    return join(getProjectPath(params.workingDirectory), `${params.sessionId}.jsonl`);
+    return resolveClaudeSessionTranscriptPath(params.sessionId, params.workingDirectory);
 }
 
 async function resolveProvenNativeClaudeTranscriptPath(params: Readonly<{
@@ -500,6 +504,20 @@ export class Session {
         // closed when its transcript is unavailable.
         this.sessionIdMustBeResumed = true;
         logger.debug(`[Session] Adopted requested Claude resume session ID from args: ${resumeSessionId}`);
+    }
+
+    async prepareRecordedResumeTranscript(): Promise<void> {
+        const sessionId = this.sessionId;
+        const metadata = this.client.getMetadataSnapshot?.();
+        if (!sessionId || !this.sessionIdMustBeResumed || this.transcriptPath || !metadata) return;
+
+        const transcriptPath = await resolveRecordedClaudeResumeTranscript({
+            sessionId,
+            metadata,
+            configDir: resolveConfiguredClaudeConfigDir({ env: process.env }),
+        });
+        if (transcriptPath === null) throw new ClaudeResumeSessionUnavailableError(sessionId);
+        if (transcriptPath) this.transcriptPath = transcriptPath;
     }
 
     /** Project the coherent resume identity for launch, replay, and startup observers. */
@@ -896,11 +914,10 @@ export class Session {
                     sessionId,
                     workingDirectory: this.path,
                 });
-        const observedTranscriptPath = nextTranscriptPath ?? nativeTranscriptPathCandidate;
-
         const prevSessionId = this.sessionId;
         const prevTranscriptPath = this.transcriptPath;
         const didSessionIdChange = prevSessionId !== sessionId;
+        const observedTranscriptPath = nextTranscriptPath ?? (didSessionIdChange ? null : prevTranscriptPath) ?? nativeTranscriptPathCandidate;
 
         this.sessionId = sessionId;
         if (didSessionIdChange) {
@@ -921,9 +938,9 @@ export class Session {
         // establish a native session that a later inactive resume can load.
         this.trackCriticalMetadataWrite(
             async () => {
-                const hookTranscriptPathIsProven = await isProvenClaudeTranscriptPath({ sessionId, transcriptPath: nextTranscriptPath });
-                const metadataTranscriptPath = hookTranscriptPathIsProven
-                    ? nextTranscriptPath
+                const observedTranscriptPathIsProven = await isProvenClaudeTranscriptPath({ sessionId, transcriptPath: observedTranscriptPath });
+                const metadataTranscriptPath = observedTranscriptPathIsProven
+                    ? observedTranscriptPath
                     : await resolveProvenNativeClaudeTranscriptPath({ sessionId, workingDirectory: this.path });
                 // A newer observation can arrive while complete-record proof is being read.
                 if (this.sessionId !== sessionId || this.transcriptPath !== observedTranscriptPath) return;

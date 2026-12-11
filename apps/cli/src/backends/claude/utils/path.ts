@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve, win32 } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 
 import { expandHomeDirPath } from '@happier-dev/cli-common/providers';
 
@@ -22,11 +22,6 @@ function resolveShortClaudeProjectId(resolvedWorkingDirectory: string): string {
 }
 
 function resolveWorkingDirectoryForClaudeProjectId(workingDirectory: string): string {
-  // A Windows absolute path (`C:\Users\me`) is relative to POSIX `resolve`, which would graft it
-  // onto the process cwd; Claude Code keeps it verbatim, so its project id is `C--Users-me`.
-  if (!isAbsolute(workingDirectory) && win32.isAbsolute(workingDirectory)) {
-    return win32.resolve(workingDirectory);
-  }
   const resolvedWorkingDirectory = resolve(workingDirectory);
   try {
     return realpathSync(resolvedWorkingDirectory);

@@ -6,7 +6,7 @@ export {
   type SessionRepositoryV1,
 } from './sessionMetadata/sessionRepositoryV1.js';
 export { lazySchema } from './lazySchema.js';
-export { normalizeLiteralFileSystemPath } from './normalizeLiteralFileSystemPath.js';
+export { isAbsoluteWindowsFileSystemPath, normalizeLiteralFileSystemPath } from './normalizeLiteralFileSystemPath.js';
 export {
   SessionPermissionResponseSchema,
   SessionPermissionResponseToOccurrenceV1Schema,
@@ -1464,6 +1464,7 @@ export {
   isConnectedServiceUxDiagnosticSpawnErrorDetail,
   isConnectedServiceResumeUnreachableSpawnErrorDetail,
   isSpawnSessionErrorDetail,
+  isWorkspacePathPlatformMismatchSpawnErrorDetail,
   normalizeSpawnSessionErrorDetail,
   type ConnectedServiceResumeUnreachableContinuityCode,
   type PendingFirstInputV1,

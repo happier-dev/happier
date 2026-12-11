@@ -270,6 +270,62 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
     );
   });
 
+  it.skipIf(process.platform === 'win32')('returns a workspace selection error before takeover and uses the selected directory on retry', async () => {
+    await withTempDir('happier-direct-claude-workspace-', async (directory) => {
+      readCredentialsMock.mockResolvedValue({
+        token: 'token-direct',
+        encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
+      });
+      fetchSessionByIdMock.mockResolvedValue({
+        id: 'sess_happy_direct',
+        metadataVersion: 1,
+        encryptionMode: 'plain',
+        metadata: JSON.stringify({
+          path: 'C:\\Users\\me\\work',
+          machineId: 'm1',
+          flavor: 'claude',
+          claudeSessionId: 'sess-claude-direct',
+          directSessionV1: {
+            v: 1,
+            providerId: 'claude',
+            machineId: 'm1',
+            remoteSessionId: 'sess-claude-direct',
+            source: { kind: 'claudeConfig' },
+            linkedAtMs: 1,
+          },
+        }),
+      });
+      const spawnSession = vi.fn(async (_options: SpawnSessionOptions): Promise<SpawnSessionResult> => ({
+        type: 'success',
+        sessionId: 'sess_happy_direct',
+      }));
+      const stopSession = vi.fn(async () => true);
+      const handlers: RpcHandlerMap = new Map();
+      registerWithActionOperations({
+        rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } },
+        spawnSession,
+        stopSession,
+      });
+      const takeover = handlers.get(RPC_METHODS.DAEMON_DIRECT_SESSION_TAKEOVER)!;
+      const request = { machineId: 'm1', sessionId: 'sess_happy_direct' };
+
+      expect(await takeover(request)).toMatchObject({
+        ok: false,
+        errorDetail: { kind: 'workspace_path_platform_mismatch' },
+      });
+      expect(spawnSession).not.toHaveBeenCalled();
+      expect(stopSession).not.toHaveBeenCalled();
+
+      expect(await takeover({ ...request, workspaceDirectory: directory })).toEqual({ ok: true });
+      expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+        directory,
+        existingSessionId: request.sessionId,
+        resume: 'sess-claude-direct',
+        attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+      }));
+    });
+  });
+
   it('takes over a direct pi session using header cwd and the configured agent dir', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-directSessions-rpc-takeover-pi-'));
     const agentDir = join(root, '.pi', 'agent');

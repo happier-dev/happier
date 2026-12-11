@@ -133,6 +133,7 @@ import {
     isConnectedServiceCredentialHealthStatusUsable,
     isConnectedServiceResumeUnreachableSpawnErrorDetail,
     isConnectedServiceUxDiagnosticSpawnErrorDetail,
+    isWorkspacePathPlatformMismatchSpawnErrorDetail,
     type ComposerAgentContinuationIntentV1,
     type SessionAgentTransitionResultV1,
 } from '@happier-dev/protocol';
@@ -325,6 +326,7 @@ import { useSessionPaneUrlSync } from '@/components/sessions/panes/url/useSessio
 import { SessionResumeProvider } from '@/components/sessions/model/SessionResumeContext';
 import { useSessionResumeRequestListener } from '@/components/sessions/model/sessionResumeRequests';
 import { canContinueFailedResumeWithHistory } from './resumeFailureRecovery';
+import { selectSessionWorkspaceForResume } from '@/components/sessions/model/selectSessionWorkspaceForResume';
 import { isContinueWithHistoryEnabled, openContinueWithHistoryFlow } from '@/components/sessions/fork/openContinueWithHistoryFlow';
 import { resolveSessionResumeMachineTarget } from './sessionResumeMachineTarget';
 import { useDirectSessionTakeover } from '@/components/sessions/model/useDirectSessionTakeover';
@@ -4813,7 +4815,6 @@ function SessionViewLoaded({
         // A recovery offer opens only after the resume attempt has settled, so the Resume
         // affordances stop spinning before the dialog asks the reader anything.
         let recoveryOffer: Readonly<{ body: string; confirmText: string; failureMessage: string }> | null = null;
-        setIsResuming(true);
         try {
             const permissionOverride = getPermissionModeOverrideForSpawn(session);
             const modelOverride = getModelOverrideForSpawn(session);
@@ -4847,7 +4848,7 @@ function SessionViewLoaded({
                 { tag: `SessionView.installables.ensure.${agentId}` },
             );
 
-            const result = await resumeSession({
+            const resumeOptions = {
                 ...base,
                 serverId: capabilityServerId,
                 ...(initialTranscriptAfterSeq !== null ? { initialTranscriptAfterSeq } : {}),
@@ -4856,7 +4857,29 @@ function SessionViewLoaded({
                     settings,
                     session: sessionRuntimeStatusSource,
                 }),
-            });
+            };
+            const attemptResume = async (selectedDirectory?: string) => {
+                setIsResuming(true);
+                try {
+                    return await resumeSession({
+                        ...resumeOptions,
+                        ...(selectedDirectory ? {
+                            directory: selectedDirectory,
+                            preferRequestedMachineTarget: true,
+                            attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
+                        } : {}),
+                    });
+                } finally {
+                    setIsResuming(false);
+                }
+            };
+            let result = await attemptResume();
+            if (!silent && result.type === 'error' && isWorkspacePathPlatformMismatchSpawnErrorDetail(result.errorDetail)) {
+                if (!areServerAccountScopesEqual(activeServerAccountScope, getActiveServerAccountScope())) return false;
+                const directory = await selectSessionWorkspaceForResume(resumeOptions.machineId, capabilityServerId);
+                if (!directory || !areServerAccountScopesEqual(activeServerAccountScope, getActiveServerAccountScope())) return false;
+                result = await attemptResume(directory);
+            }
 
             if (result.type === 'error') {
                 const message = formatResumeSessionFailureMessage(result);
@@ -4872,12 +4895,10 @@ function SessionViewLoaded({
         } catch (error) {
             maybeAlert(t('session.resumeFailed'));
             return false;
-        } finally {
-            setIsResuming(false);
         }
         if (!recoveryOffer) return false;
         return await offerReplayContinuation(recoveryOffer);
-    }, [agentId, agentSwitchingDecision, capabilityServerId, controlMachineTarget, executionRunsEnabled, navigateToSession, resumeCapabilityOptions, router, session, sessionId, settings]);
+    }, [activeServerAccountScope, agentId, agentSwitchingDecision, capabilityServerId, controlMachineTarget, executionRunsEnabled, navigateToSession, resumeCapabilityOptions, router, session, sessionId, settings]);
     handleUsageLimitRecoveryResumeNowRef.current = handleResumeSession;
 
     // The committed-but-inactive recovery. The banner offers it only once
