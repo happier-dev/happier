@@ -156,6 +156,26 @@ describe('claudeLocal --continue handling', () => {
         expect(onSessionFound).toHaveBeenCalledWith('123e4567-e89b-12d3-a456-426614174000');
     });
 
+    it('keeps a leading positional prompt away from the --resume optional value', async () => {
+        mockClaudeFindLastSession.mockReturnValue('123e4567-e89b-12d3-a456-426614174000');
+
+        await claudeLocal({
+            abort: new AbortController().signal,
+            sessionId: null,
+            path: '/tmp',
+            onSessionFound,
+            claudeArgs: ['fix the tests', '--resume']
+        });
+
+        const spawnArgs = mockSpawn.mock.calls[0][1] as string[];
+
+        // The prompt is the trailing positional, not the value `--resume` would read as a session id.
+        const resumeIndex = spawnArgs.indexOf('--resume');
+        expect(resumeIndex).toBeGreaterThanOrEqual(0);
+        expect(spawnArgs[spawnArgs.length - 1]).toBe('fix the tests');
+        expect(onSessionFound).not.toHaveBeenCalledWith('fix the tests');
+    });
+
     it('clears thinking after the final Claude fetch ends while the process stays open', async () => {
         vi.useFakeTimers();
         mockResolveClaudeCliPath.mockReturnValue('/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js');

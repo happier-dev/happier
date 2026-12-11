@@ -28,6 +28,7 @@ import { isBun } from '@/utils/runtime';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { handleResumeCommand } from '@/cli/commands/resume';
 import type { ProviderSessionArgPartitionResult } from '@/cli/providerSessionArgPartition';
+import { readRootPromptFlag } from '@/cli/commands/shared/argvFlags';
 import { partitionClaudeSessionArgs } from '@/backends/claude/cli/partitionClaudeSessionArgs';
 import { HAPPY_STARTING_MODE_UNIFIED } from '@/terminal/tmux/headlessTmuxArgs';
 import {
@@ -157,12 +158,27 @@ function shouldPromoteTmuxRemoteStartToUnifiedLocal(params: Readonly<{
 }
 
 export async function handleClaudeCliCommand(context: CommandContext): Promise<void> {
-  const args = [...context.args];
+  let args = [...context.args];
 
   // Support `happier claude ...` while keeping `happier ...` as the default Claude flow.
   const explicitClaudeSubcommand = args.length > 0 && args[0] === 'claude';
   if (explicitClaudeSubcommand) {
     args.shift();
+  }
+
+  // A root `--prompt` belongs to Happier and is the session's first prompt. After an explicit
+  // `claude` subcommand the same spelling stays vendor passthrough.
+  let initialPrompt: string | null = null;
+  if (!explicitClaudeSubcommand) {
+    const promptFlag = readRootPromptFlag(args);
+    if (!promptFlag.ok) {
+      console.error(chalk.red(promptFlag.error));
+      process.exit(1);
+    }
+    if (promptFlag.applied) {
+      initialPrompt = promptFlag.text;
+      args = promptFlag.args;
+    }
   }
 
   const strippedArgs = stripHappyInternalSettingsFlag(args);
@@ -180,6 +196,12 @@ export async function handleClaudeCliCommand(context: CommandContext): Promise<v
   }
   if (parsed.providerArgs.length > 0) {
     options.claudeArgs = [...parsed.providerArgs];
+  }
+  // The prompt leads: every launcher reads it as the positional prompt, and no flag with an
+  // optional value (`--resume`) may take it. The help and version paths below use only
+  // `parsed.providerArgs`, so they never print or probe with the prompt attached.
+  if (initialPrompt !== null) {
+    options.claudeArgs = [initialPrompt, ...(options.claudeArgs ?? [])];
   }
 
   const showHelp = parsed.helpRequested;
@@ -293,6 +315,13 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
 
   if (!explicitClaudeSubcommand) {
     const resume = readResumeFlagValue(options.claudeArgs);
+    if (resume && initialPrompt !== null) {
+      console.error(chalk.red(
+        `--prompt cannot be used with --resume <session id>: resuming "${resume.value}" reopens that session and takes no first prompt. `
+        + 'Remove --prompt, or send the message once the session is open.',
+      ));
+      process.exit(1);
+    }
     if (resume) {
       const exists = await fetchSessionById({ token: credentials.token, sessionId: resume.value }).catch(() => null);
       if (exists) {
@@ -330,6 +359,25 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
       session: null,
     });
     options.accountSettings = effectiveSnapshot.settings;
+    if (shouldPromoteTmuxRemoteStartToUnifiedLocal({
+      terminalRuntime: context.terminalRuntime,
+      startedBy: options.startedBy,
+      startingMode: options.startingMode,
+      claudeRemoteMetaDefaults: options.claudeRemoteMetaDefaults,
+    })) {
+      options.startingMode = 'local';
+    }
+    // Refuse before any provider process or connected service is started: the remote
+    // (agent-SDK) launcher only waits for messages and would drop the first prompt silently.
+    if (initialPrompt !== null && options.startingMode === 'remote'
+      && options.claudeRemoteMetaDefaults?.claudeUnifiedTerminalEnabled !== true
+    ) {
+      console.error(chalk.red(
+        '--prompt cannot be used in remote starting mode: a remote session does not deliver a first prompt. '
+        + 'Remove --prompt, or enable the Claude unified terminal in your account settings.',
+      ));
+      process.exit(1);
+    }
     if (
       startedBy !== 'daemon'
       && !process.env[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY]
@@ -356,14 +404,6 @@ ${chalk.bold.cyan(`Claude Code Options (from \`${providerHelpCommand}\`):`)}
           );
         }
       }
-    }
-    if (shouldPromoteTmuxRemoteStartToUnifiedLocal({
-      terminalRuntime: context.terminalRuntime,
-      startedBy: options.startedBy,
-      startingMode: options.startingMode,
-      claudeRemoteMetaDefaults: options.claudeRemoteMetaDefaults,
-    })) {
-      options.startingMode = 'local';
     }
     if (profileQuery) {
       const { customProfiles } = readProfilesFromAccountSettings(effectiveSnapshot.settings);

@@ -13,7 +13,7 @@ import { applyDaemonAutostartEnvForInvocation } from '@/daemon/ensureDaemon';
 import { applyEphemeralServerSelectionFromPrefixArgs } from '@/server/serverSelection';
 import packageJson from '../../package.json';
 import { fail } from '@happier-dev/cli-common/output';
-import { applyRootPromptFlag, argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
+import { argvBeforeOptionTerminator, readRootPromptFlag, type RootPromptFlagResult } from '@/cli/commands/shared/argvFlags';
 
 function applySessionInvocationEnvironment(command: string | undefined, args: string[]): void {
   const entry = Object.values(AGENTS).find((candidate) => candidate?.cliSubcommand === command);
@@ -58,6 +58,19 @@ export async function dispatchCli(params: Readonly<{
   // Check if first argument is a subcommand
   const subcommand = args[0];
 
+  // On the root default-agent path, --prompt is a Happier flag. It is validated here so a bad
+  // value fails before the tmux launcher opens a window; the flag itself stays in `args` for the
+  // agent handler (and, across a tmux launch, for this same read in the child process).
+  let rootPrompt: RootPromptFlagResult | null = null;
+  if (!commandRegistry[subcommand ?? '']) {
+    rootPrompt = readRootPromptFlag(args);
+    if (!rootPrompt.ok) {
+      console.error(fail(rootPrompt.error));
+      process.exit(1);
+      return;
+    }
+  }
+
   // Headless tmux launcher (CLI flow)
   const optionArgs = argvBeforeOptionTerminator(args);
   if (optionArgs.includes('--tmux')) {
@@ -90,19 +103,7 @@ export async function dispatchCli(params: Readonly<{
   }
   let command = subcommand;
   let sessionStart: CommandContext['sessionStart'];
-  // Set when --prompt was rewritten: the invocation environment must still read the flags
-  // the caller typed, not the prompt text that now sits first in `args`.
-  let invocationArgsBeforePromptFlag: string[] | null = null;
   if (!commandRegistry[command ?? '']) {
-    // The default-agent path: an explicit root --prompt names the initial prompt.
-    const promptFlag = applyRootPromptFlag(args);
-    if (!promptFlag.ok) {
-      console.error(fail(promptFlag.error));
-      process.exit(1);
-      return;
-    }
-    if (promptFlag.applied) invocationArgsBeforePromptFlag = args;
-    args = promptFlag.args;
     const parsed = partitionProviderSessionArgs({ args });
     if (parsed.profileQuery && !parsed.helpRequested && !parsed.versionRequested) {
       const prepared = await prepareProfileSessionStart({
@@ -112,16 +113,31 @@ export async function dispatchCli(params: Readonly<{
       });
       sessionStart = prepared.sessionStart;
       const target = prepared.backendTarget;
+      // Only the default agent's handler delivers a root --prompt; any other routed target
+      // must refuse it here rather than pass an unknown option to the vendor CLI.
+      const promptUnsupportedFor = target?.kind === 'configuredAcpBackend'
+        ? `backend "${target.backendId}"`
+        : target?.kind === 'builtInAgent'
+          && requireCatalogEntry(target.agentId).cliSubcommand !== requireCatalogEntry(DEFAULT_CATALOG_AGENT_ID).cliSubcommand
+          ? `agent "${target.agentId}"`
+          : null;
+      if (rootPrompt?.applied && promptUnsupportedFor) {
+        console.error(fail(
+          `--prompt is not supported for ${promptUnsupportedFor} selected by the launch profile. `
+          + 'Only the default agent takes a first prompt. Start it without --prompt.',
+        ));
+        process.exit(1);
+        return;
+      }
       if (target?.kind === 'configuredAcpBackend') {
         command = 'acp-catalog';
         args = ['acp-catalog', '--backend', target.backendId, ...args];
       } else if (target?.kind === 'builtInAgent') {
         command = requireCatalogEntry(target.agentId).cliSubcommand;
-        invocationArgsBeforePromptFlag = null;
       }
     }
   }
-  applySessionInvocationEnvironment(command, invocationArgsBeforePromptFlag ?? args);
+  applySessionInvocationEnvironment(command, args);
   const commandHandler = command ? commandRegistry[command] : undefined;
   if (commandHandler) {
     const startsSession = command === 'resume' || command === 'acp-catalog'

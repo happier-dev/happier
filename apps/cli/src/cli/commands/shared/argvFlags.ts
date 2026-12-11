@@ -7,34 +7,46 @@ const ROOT_PROMPT_FLAG = '--prompt';
 const ROOT_PROMPT_FLAG_PREFIX = `${ROOT_PROMPT_FLAG}=`;
 
 export type RootPromptFlagResult = Readonly<
-  | { readonly ok: true; readonly applied: boolean; readonly args: string[] }
+  | { readonly ok: true; readonly applied: boolean; readonly text: string | null; readonly args: string[] }
   | { readonly ok: false; readonly error: string }
 >;
 
+const MISSING_PROMPT_VALUE = 'Missing value for --prompt. Usage: happier --prompt "<text>"';
+
 /**
- * Rewrites the root `--prompt <text>` / `--prompt=<text>` flag into the positional
- * initial prompt the default agent already accepts. Only the text before the option
- * terminator is scanned, so `--` keeps everything after it literal. A prompt that starts
- * with `-` is refused: it would be re-read as a flag once it sits in the positional slot.
+ * Reads the root `--prompt <text>` / `--prompt=<text>` flag off the invocation. `--prompt` before
+ * the option terminator is reserved by Happier, whatever option precedes it, so a value is always
+ * required; after `--` nothing is scanned. The returned `args` no longer contain the flag and never
+ * contain the text: the consumer decides where the prompt goes. A prompt that starts with `-` is
+ * refused: it would be re-read as a flag once it sits in the positional slot.
  */
-export function applyRootPromptFlag(args: readonly string[]): RootPromptFlagResult {
-  const flagIndex = argvBeforeOptionTerminator(args).findIndex(
-    (value) => value === ROOT_PROMPT_FLAG || value.startsWith(ROOT_PROMPT_FLAG_PREFIX),
-  );
-  if (flagIndex < 0) return { ok: true, applied: false, args: [...args] };
+export function readRootPromptFlag(args: readonly string[]): RootPromptFlagResult {
+  const scanned = argvBeforeOptionTerminator(args);
+  let flagIndex = -1;
+  for (let index = 0; index < scanned.length; index += 1) {
+    if (scanned[index] === ROOT_PROMPT_FLAG || scanned[index].startsWith(ROOT_PROMPT_FLAG_PREFIX)) {
+      if (flagIndex >= 0) return { ok: false, error: '--prompt can only be given once.' };
+      flagIndex = index;
+    }
+  }
+  if (flagIndex < 0) return { ok: true, applied: false, text: null, args: [...args] };
 
   const inline = args[flagIndex].startsWith(ROOT_PROMPT_FLAG_PREFIX);
   const text = inline ? args[flagIndex].slice(ROOT_PROMPT_FLAG_PREFIX.length) : args[flagIndex + 1];
   if (text === undefined || text.trim().length === 0) {
-    return { ok: false, error: 'Missing value for --prompt. Usage: happier --prompt "<text>"' };
+    return { ok: false, error: MISSING_PROMPT_VALUE };
   }
   if (text.startsWith('-')) {
     return { ok: false, error: 'Invalid value for --prompt: the prompt cannot start with "-". Usage: happier --prompt "<text>"' };
   }
 
-  const rewritten = [...args];
-  rewritten.splice(flagIndex, inline ? 1 : 2, text);
-  return { ok: true, applied: true, args: rewritten };
+  const removedCount = inline ? 1 : 2;
+  return {
+    ok: true,
+    applied: true,
+    text,
+    args: args.filter((_, index) => index < flagIndex || index >= flagIndex + removedCount),
+  };
 }
 
 export function hasFlag(argv: readonly string[], flag: string): boolean {

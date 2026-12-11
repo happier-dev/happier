@@ -791,6 +791,36 @@ describe('claudeUnifiedTerminalLauncher', () => {
     });
   });
 
+  it('delivers a leading positional prompt first and hands only --resume to the provider', async () => {
+    setProcessTty(false);
+    const session = createSession({
+      terminalRuntime: {
+        mode: 'tmux',
+        requested: 'tmux',
+        tmuxTarget: 'happy:unified-window',
+      },
+    });
+    session.claudeArgs = ['fix the tests', '--resume'];
+    mocks.runClaudeUnifiedTerminalSession.mockImplementationOnce(async (opts: {
+      nextMessage?: () => Promise<{ message: string; mode: EnhancedMode } | null>;
+    }) => {
+      const first = await opts.nextMessage?.();
+      expect(first).toEqual(expect.objectContaining({ message: 'fix the tests' }));
+    });
+
+    await claudeUnifiedTerminalLauncher(session, {
+      initialMode: {
+        permissionMode: 'default',
+        claudeUnifiedTerminalEnabled: true,
+        claudeUnifiedTerminalHost: 'zellij',
+      },
+    });
+
+    expect(mocks.runClaudeUnifiedTerminalSession).toHaveBeenCalledWith(
+      expect.objectContaining({ claudeArgs: ['--resume'] }),
+    );
+  });
+
   it('uses tmux session metadata as the unified terminal host when runtime flags are absent', async () => {
     setProcessTty(false);
     const session = createSession({
