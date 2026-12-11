@@ -1185,6 +1185,29 @@ describe('Work and Coach widget bodies', () => {
     expect(words).not.toContain(t('usage.board.coach.emptyTitle'));
     expect(screen.findHostByTestId('failed-coach.loading')).toBeNull();
   });
+  it('keeps the previous Coach finding readable and offers Retry when Accounting times out', async () => {
+    const { contributions: _contributions, ...accounting } = slice.accounting!;
+    const evidence = { query, asOfMs: 1000, detail: { status: 'partial' as const, coach: { detail: { compactions } } } };
+    const initial = resolveUsagePageAggregation({ queries: [query], nowMs: 1000,
+      accounting: [{ query, value: accounting, status: 'available', asOfMs: 1000 }], howYouWork: [evidence],
+    }, bundledUsageModelPriceCatalog);
+    const failed = resolveUsagePageAggregation({ queries: [query], previous: initial, nowMs: 1100,
+      accounting: [{ query, status: 'error', errorCode: 'database_transaction_timeout' }], howYouWork: [evidence],
+    }, bundledUsageModelPriceCatalog).results[0]!;
+    expect(failed.coach).toMatchObject({ currentness: 'stale', asOfMs: 1000,
+      findings: [expect.objectContaining({ detectorId: 'compaction_storms', action: null, remedy: null })] });
+
+    const refresh = vi.fn(async () => {});
+    const screen = await renderScreen(<UsageCoachWidget {...props} model={{ ...model, refresh }} slice={initial.results[0]!}
+      id="usage_coach" testID="retained-coach" />);
+    const finding = 'retained-coach.finding.compaction_storms';
+    expect(screen.findByTestId(finding)).toBeTruthy();
+    await screen.update(<UsageCoachWidget {...props} model={{ ...model, refresh }} slice={failed}
+      id="usage_coach" testID="retained-coach" />);
+    expect(screen.findByTestId(finding)).toBeTruthy();
+    await screen.pressByTestIdAsync('retained-coach.coverage-action');
+    expect(refresh).toHaveBeenCalledOnce();
+  });
   it('shows admitted Sessions checked from the canonical result and recovers after retry', async () => {
     const project = (admitted: number, notRead?: number) => resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, status: 'available', value: slice.accounting!, asOfMs: 1000 }],

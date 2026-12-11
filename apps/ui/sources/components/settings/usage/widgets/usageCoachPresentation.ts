@@ -21,6 +21,8 @@ export function readUsageCoachState(slice: UsageQueryResultSlice): 'reading' | '
   const reading = settlement ? settlement.status === 'pending'
     : readUsageCoverageGaps(slice, sources).some(source => source.status === 'pending' || source.status === 'not_loaded');
   if (reading) return 'reading';
+  // The aggregation owner retains authorized findings through a transient read failure.
+  if (slice.accounting && slice.coach?.currentness === 'stale' && slice.coach.findings.length > 0) return 'ready';
   // Checks evaluated over a failed evidence read have nothing to say about the work: they were not read.
   if (isUsageReadFailed(slice, sources)) return 'failed';
   return slice.coach ? 'ready' : 'unavailable';
