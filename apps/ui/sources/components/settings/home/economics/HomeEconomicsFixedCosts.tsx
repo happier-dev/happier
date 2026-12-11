@@ -60,12 +60,17 @@ export function HomeEconomicsFixedCosts({
   const { scope } = context;
   React.useEffect(() => {
     const controller = new AbortController();
-    void readHomeEconomicsFixedCosts(scope, month.key, controller.signal).then(
-      (result) => {
+    void readHomeEconomicsFixedCosts(scope, month.key, controller.signal)
+      // A read that ends without an answer is a failed read the person can retry; one abandoned by
+      // leaving the tab or month is nobody's to show.
+      .catch((): FixedCostsRead => ({
+        kind: 'failed',
+        failure: { kind: 'unreachable', retryable: true, code: null },
+      }))
+      .then((result) => {
         if (!controller.signal.aborted)
           setRead({ monthKey: month.key, result });
-      },
-    );
+      });
     return () => controller.abort();
   }, [scope, month.key, attempt]);
   const reread = React.useCallback(

@@ -171,6 +171,32 @@ describe('HomeAdministrationEconomicsScreen', () => {
       .toEqual([{ expectedVersion: 1, rates: { ...rates, storageUsdPerGiBMonth: 4.5 } }]);
   });
 
+  it('settles a fixed-cost read abandoned by leaving the tab without an unhandled rejection (C-COR-4)', async () => {
+    const home = await addHome();
+    harness.answer(home, PERIOD_PATH, { body: JUNE });
+    const readPath = '/v1/home/economics/fixed-costs/read';
+    let release!: () => void;
+    harness.answer(home, readPath, { body: { entries: [] }, respondAfter: new Promise<void>((resolve) => { release = resolve; }) });
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => { rejections.push(reason); };
+    process.on('unhandledRejection', onRejection);
+    try {
+      const screen = await renderEconomics(home);
+      await waitForHomeGovernance(() => {
+        expect(ids(screen)).toContain('home-economics-tab:fixed');
+      });
+      await act(async () => screen.findByTestId('home-economics-tab:fixed').props.onPress());
+      await waitForHomeGovernance(() => {
+        expect(harness.requestsFor(readPath)).toHaveLength(1);
+      });
+      await act(async () => screen.findByTestId('home-economics-tab:overview').props.onPress());
+      await act(async () => { release(); await new Promise((resolve) => setTimeout(resolve, 50)); });
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onRejection);
+    }
+  });
+
   it('lets an owner add and remove the month’s fixed costs, and re-reads the statement after each (C-COR-4)', async () => {
     const home = await addHome();
     harness.answer(home, PERIOD_PATH, { body: JUNE });
