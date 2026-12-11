@@ -49,6 +49,12 @@ describe('Machine MCP event source custody', () => {
                         .toEqual(shouldServe ? expected.map(id => `${id}/setup`).sort() : []);
                     expect(registry.declarationContributes.activationTargets.find(target => target.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)
                         ?.manifest.activation?.configuration?.automationEventSources).toBe(shouldServe ? true : undefined);
+                    if (shouldServe) {
+                        await registry.activateContributionsOnDemand(events.map(({ setupAction }) => ({
+                            pluginId: setupAction.identity.pluginId, family: 'actions', localId: setupAction.identity.localId,
+                        })));
+                        expect(registry.activatedPluginIds.has(SEP3415_MCP_EVENTS_PLUGIN_ID_V1)).toBe(true);
+                    }
                     expect(attemptedConnections).toBe(0);
                 } finally {
                     await registry.dispose();

@@ -840,7 +840,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const resolveCommittedActivationSource: typeof resolveInstalledActivationSource = accountActivationSources
         ? (target) => accountActivationSources.sourcesByPluginId.get(target.pluginId) ?? null
         : (target) => target.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && machineMcpEvents && cliRoot ? {
-            kind: 'prepared', module: machineMcpEvents.module,
+            kind: 'bundled', moduleId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
+            load: async () => machineMcpEvents.module,
             sourceAuthority: { kind: 'bundled_first_party', resolvedRoot: cliRoot,
                 packagedRuntime: packagedRuntimeRoot?.packagedRuntime ?? { kind: 'source_declaration', packageName: '@happier-dev/cli' } },
         } : resolveInstalledActivationSource(target);
