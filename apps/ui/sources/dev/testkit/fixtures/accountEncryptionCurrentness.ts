@@ -17,6 +17,23 @@ export function createLegacyAccountEncryptionCurrentnessFixture(input: Readonly<
         updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } };
 }
 
+/**
+ * A legacy Account as a current Home reports it once its X-Wing recipient is signed: own-Account Artifact and
+ * Discussion keys seal to that recipient, so a fixture that writes private content on this Home needs it.
+ */
+export async function createSealingLegacyAccountEncryptionCurrentnessFixture(input: Readonly<{
+    secret: Uint8Array;
+    /** The Home's server identity, which the signed recipient binding names. */
+    homeId: string;
+    accountId: string;
+}>): Promise<AccountEncryptionCurrentnessResponse> {
+    const { makeSignedAccountResourceRecipient } = await import('../harness/accountResourceRecipient');
+    const { projection } = await makeSignedAccountResourceRecipient({
+        homeId: input.homeId, accountId: input.accountId, recoverySecret: input.secret,
+    });
+    return { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: input.secret }), ...projection };
+}
+
 /** A real data-key Account's currentness, matching the client's actual material. */
 export function createDataKeyAccountEncryptionCurrentnessFixture(input: Readonly<{
     machineKey: Uint8Array;

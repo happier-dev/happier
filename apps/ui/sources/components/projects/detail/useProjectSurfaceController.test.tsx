@@ -6,7 +6,7 @@ import { flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { AppPaneProvider, useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { registerMountedWorkspaceAction } from '@/components/appShell/workspace/workspaceActionRuntime';
@@ -143,7 +143,7 @@ describe('useProjectSurfaceController', () => {
         // A phone shows the tab as its page; the side pane never opens over it.
         expect(hook.getCurrent().pane.scopeState?.right).toMatchObject({ isOpen: false, activeTabId: 'services' });
 
-        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalled());
+        await waitForHomeGovernance(() => expect(routerReplace).toHaveBeenCalled());
         const href = routerReplace.mock.lastCall?.[0];
         expect(typeof href).toBe('string');
         const route = new URL(href, 'https://project.test');
@@ -181,7 +181,7 @@ describe('useProjectSurfaceController', () => {
         }, { wrapper: Wrapper });
 
         await act(async () => hook.getCurrent().controller.openCodeHistory({ kind: 'folder', path: '' }));
-        await vi.waitFor(() => expect(route.pathname).toBe('/projects/wr_1/changes'));
+        await waitForHomeGovernance(() => expect(route.pathname).toBe('/projects/wr_1/changes'));
         await hook.rerender();
         await flushHookEffects();
 

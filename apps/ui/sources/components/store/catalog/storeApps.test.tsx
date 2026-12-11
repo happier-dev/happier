@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it } from 'vitest';
 import { act, createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -36,7 +36,7 @@ it('preserves native All and exact-Machine pages, runtime membership and explici
     const hook = await renderHook(() => useInstalledApps(input, { presented: true }, useInstalledScope(input)));
     const reads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments');
     try {
-        await vi.waitFor(() => expect(hook.getCurrent().rows).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().rows).toHaveLength(1));
         expect(hook.getCurrent().rows[0]).toMatchObject({ kind: 'app', scope: input.scope, native: { environment: first, runtimeTargetLink: runtime } });
         expect(hook.getCurrent().coverage).toHaveProperty('partial');
         await flushHookEffects();
@@ -44,12 +44,12 @@ it('preserves native All and exact-Machine pages, runtime membership and explici
         expect(reads()[0]!.path).not.toContain('machineId');
         expect(reads()[0]!.path).not.toContain('projectSourceId');
         await act(async () => { hook.getCurrent().continuation?.(); });
-        await vi.waitFor(() => expect(hook.getCurrent().rows[0]?.native.environment.id).toBe(later.id));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().rows[0]?.native.environment.id).toBe(later.id));
         expect(reads()).toHaveLength(2);
         expect(reads()[1]!.path).toContain('cursor=later-page');
         input = { ...input, machine: { serverIdentityId: serverId, machineId: 'runtime' } };
         await hook.rerender();
-        await vi.waitFor(() => expect(hook.getCurrent().rows[0]?.native.environment.id).toBe(first.id));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().rows[0]?.native.environment.id).toBe(first.id));
         expect(reads()).toHaveLength(3);
         expect(reads()[2]!.path).toContain('machineId=runtime');
         expect(reads()[2]!.path).not.toContain('cursor=');
@@ -72,14 +72,14 @@ it('distinguishes held loading, native unavailable and confirmed empty, and does
     const input: StoreInstalledInput = { scope: account.accountLifetime.scope, machine: null, projectKey: null };
     const hook = await renderHook(() => useInstalledApps(input, { presented: true }, useInstalledScope(input)));
     try {
-        await vi.waitFor(() => expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(1));
+        await waitForHomeGovernance(() => expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(1));
         expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'loading' });
         await act(async () => { held.resolve(); });
-        await vi.waitFor(() => expect(hook.getCurrent().coverage).toMatchObject({ unavailable: { code: 'deployment_access_denied', retryable: false } }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().coverage).toMatchObject({ unavailable: { code: 'deployment_access_denied', retryable: false } }));
         await flushHookEffects();
         expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments')).toHaveLength(1);
         homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [], runtimeTargetLinks: [], coverage: 'complete', nextCursor: null } });
         await act(async () => { await hook.getCurrent().continuation?.(); });
-        await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ rows: [], coverage: 'available' }));
     } finally { await hook.unmount(); account.dispose(); }
 });

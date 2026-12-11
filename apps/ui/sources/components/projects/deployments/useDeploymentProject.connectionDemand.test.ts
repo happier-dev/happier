@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 
@@ -93,7 +93,7 @@ describe('deployment Home connection demand', () => {
         });
         let page = await open('staging');
         try {
-            await vi.waitFor(() => expect(page.getCurrent().status).toBe('ready'));
+            await waitForHomeGovernance(() => expect(page.getCurrent().status).toBe('ready'));
             expect(rendered).toContain('loading');
             expect(reads('/v1/deployments/environments')).toHaveLength(1);
             await page.unmount();
@@ -101,7 +101,7 @@ describe('deployment Home connection demand', () => {
 
             rendered.length = 0;
             page = await open('production');
-            await vi.waitFor(() => expect(reads('/v1/deployments/environments/production')).toHaveLength(1));
+            await waitForHomeGovernance(() => expect(reads('/v1/deployments/environments/production')).toHaveLength(1));
             expect(reads('/v1/deployments/environments')).toHaveLength(1);
             expect(rendered).not.toHaveLength(0);
             expect(rendered).not.toContain('loading');
@@ -127,7 +127,7 @@ describe('deployment Home connection demand', () => {
         let hook = await renderHook(() => useDeploymentInventory(account.accountLifetime, demand));
         const reads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v1/deployments/environments');
         try {
-            await vi.waitFor(() => expect(hook.getCurrent().snapshot.status).toBe('ready'));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().snapshot.status).toBe('ready'));
             const controller = hook.getCurrent().controller;
             const snapshot = hook.getCurrent().snapshot;
             expect(reads()).toHaveLength(1);
@@ -143,7 +143,7 @@ describe('deployment Home connection demand', () => {
             expect(reads(), 'passive invalidation does not fetch an unmounted collection').toHaveLength(1);
             expect(getHomeAccountChangeDemandedServerIds()).not.toContain(serverId);
             hook = await renderHook(() => useDeploymentInventory(account.accountLifetime, demand));
-            await vi.waitFor(() => expect(hook.getCurrent().snapshot.value?.items[0]?.projectSourceName).toBe(sourceName));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().snapshot.value?.items[0]?.projectSourceName).toBe(sourceName));
             expect(reads()).toHaveLength(2);
         } finally { await hook.unmount(); account.dispose(); }
     });

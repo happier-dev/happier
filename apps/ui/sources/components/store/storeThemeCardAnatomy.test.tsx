@@ -5,6 +5,7 @@ import { findAllHostTestInstances } from '@/dev/testkit/render/renderScreen';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
@@ -63,7 +64,7 @@ it('acquires only measured near-viewport packages and reuses them across scroll-
     fixture.inventory = [];
     onTestFinished(async () => { releaseNearB(); await standardCleanup(); await fixture.dispose(); });
     const initialBrowse = await renderHook(() => useRegistryItems({ kind: 'theme', sourceIds: [sourceId] }));
-    await vi.waitFor(() => expect(initialBrowse.getCurrent().items).toHaveLength(60));
+    await waitForHomeGovernance(() => expect(initialBrowse.getCurrent().items).toHaveLength(60));
     const anatomy = await renderHook(() => useStoreThemeCardAnatomy());
     let offset = 0;
     const content = { getBoundingClientRect: () => ({ left: 0, top: -offset, width: 300, height: 2000 }) };

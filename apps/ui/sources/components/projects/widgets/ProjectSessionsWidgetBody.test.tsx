@@ -135,9 +135,17 @@ describe('Project Sessions widget body', () => {
         });
         expect(screen.findByTestId('w.session:other')).toBeNull();
         expect(screen.findByTestId('w.empty')).toBeNull();
-        // The query owner fills a short candidate page through its cursor.
-        expect(screen.findHostByTestId('w.more')).toBeNull();
+        // One candidate window per demand: a page that already shows a match keeps its cursor and offers more.
+        expect(screen.findHostByTestId('w.more')).not.toBeNull();
+        expect(continuationRequested).toBe(false);
+        await screen.pressByTestIdAsync('w.more');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findHostByTestId('w.session:by-checkout')).not.toBeNull();
+        });
         expect(continuationRequested).toBe(true);
+        expect(screen.findByTestId('w.session:other')).toBeNull();
+        expect(screen.findHostByTestId('w.more')).toBeNull();
     });
 
     it('keeps a contributed Agent mark through the real compact Project roster', async () => {
@@ -151,7 +159,7 @@ describe('Project Sessions widget body', () => {
             await flushHookEffects();
             expect(screen.findHostByTestId('agent-widget.session:contributed')).not.toBeNull();
         });
-        expect(screen.tree.root.findAllByType(SessionAgentCatalogIdentityIcon).map(node => node.props.agentId)).toContain('acme.agent');
+        expect(screen.findAllByType(SessionAgentCatalogIdentityIcon).map(node => node.props.agentId)).toContain('acme.agent');
     });
 
     it('automatically renders owner rows past a page with no Project matches', async () => {
