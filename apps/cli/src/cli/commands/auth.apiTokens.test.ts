@@ -335,13 +335,13 @@ describe('trusted auth api-tokens commands', () => {
     } finally { output.restore(); restore(); await app.close(); }
   });
 
-  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
+  it.each(['legacy', 'dataKey', 'reissue', 'reissueWrongHome', 'reissueRequiresPresentAccount', 'reissueAfterRotation', 'reissueStaleRotation', 'rootOnlyAfterRotation', 'plain', 'censusModeMismatch', 'stale', 'wrongPair', 'conflict', 'evidenceLimit', 'evidenceUnavailable', 'mismatch', 'malformed', 'noEffect503', 'lostAfterCommit', 'cancelled'] as const)('enforces content-key issuance and recovery with %s credentials', async (kind) => {
     const app = fastify();
     const secret = new Uint8Array(32).fill(7);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const rotated = kind === 'reissueAfterRotation' || kind === 'reissueStaleRotation' || kind === 'rootOnlyAfterRotation';
-    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome' || rotated;
+    const reissuing = kind === 'reissue' || kind === 'reissueWrongHome' || kind === 'reissueRequiresPresentAccount' || rotated;
     const incumbent = tweetnacl.sign.keyPair.fromSeed(secret);
     const contentRoot = deriveAccountContentRootV2(secret);
     const serverIdentityId = 'srv_cli_token_home';
@@ -380,11 +380,7 @@ describe('trusted auth api-tokens commands', () => {
         return { binding, possessionSignature, historyCapsule: encodeBase64(history, 'base64url') };
       });
     }
-    let enrollmentReads = 0;
-    app.patch('/v1/account/encryption', async (request, reply) => {
-      enrollmentReads++;
-      expect(request.body).toEqual({ operation: 'prepare_pq_enrollment' });
-      if (rotated) return reply.code(409).send({ error: 'account_pq_enrollment_conflict' });
+    async function signEnrollment() {
       const accountSigningSeed = deriveAccountSigningSeedV2(secret);
       const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
       const binding: AccountPqEnrollmentBindingV1 = {
@@ -396,11 +392,19 @@ describe('trusted auth api-tokens commands', () => {
         mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(accountSigningSeed), 'base64url'),
         xWingDraft11Pk: encodeBase64(recipient.publicKey, 'base64url'),
       };
-      return { status: 'enrolled', enrollment: {
+      return {
         binding,
         incumbentSignature: encodeBase64(tweetnacl.sign.detached(createAccountPqEnrollmentSigningInput(binding), incumbent.secretKey), 'base64url'),
         possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), accountSigningSeed, randomBytes), 'base64url'),
-      } };
+      };
+    }
+    let enrollmentReads = 0;
+    app.patch('/v1/account/encryption', async (request, reply) => {
+      enrollmentReads++;
+      expect(request.body).toEqual({ operation: 'prepare_pq_enrollment' });
+      if (rotated) return reply.code(409).send({ error: 'account_pq_enrollment_conflict' });
+      if (kind === 'reissueRequiresPresentAccount') return reply.code(403).send({ error: 'present_user_required' });
+      return { status: 'enrolled', enrollment: await signEnrollment() };
     });
     let captured: { tokenId: string; encryptionAccess: unknown } | undefined;
     const controller = new AbortController();
@@ -471,6 +475,7 @@ describe('trusted auth api-tokens commands', () => {
         },
       };
     });
+    const signedXWingRecipient = kind === 'reissueRequiresPresentAccount' ? await signEnrollment() : undefined;
     app.post('/v1/account/private-labels/recipient-census', async () => ({
       contentEncryptionMode: kind === 'plain' || kind === 'censusModeMismatch' ? 'plain' : 'e2ee',
       recipients: kind === 'plain' || kind === 'censusModeMismatch' ? [] : [{
@@ -481,6 +486,7 @@ describe('trusted auth api-tokens commands', () => {
           contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey),
         },
         envelopeStatus: 'missing',
+        ...(signedXWingRecipient ? { signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk } : {}),
       }],
     }));
     // Features fetch is a network boundary; retain its actual response parser
@@ -489,7 +495,7 @@ describe('trusted auth api-tokens commands', () => {
     vi.stubGlobal('fetch', async (...args: Parameters<typeof nativeFetch>) => {
       const [input] = args;
       const url = input instanceof Request ? input.url : String(input);
-      if (url.endsWith('/v1/features')) {
+      if (url.endsWith('/v1/features') || (signedXWingRecipient && url.endsWith('/v1/features/authenticated'))) {
         return new Response(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_cli_token_home' } } }), { status: 200 });
       }
       return await nativeFetch(...args);
@@ -577,6 +583,12 @@ describe('trusted auth api-tokens commands', () => {
         expect(result).toMatchObject({ ok: false, error: { code: 'api_token_encryption_stale' } });
         expect(enrollmentReads).toBe(0);
         expect(historyReads).toBe(1);
+        expect(createCount).toBe(0);
+        return;
+      }
+      if (kind === 'reissueRequiresPresentAccount') {
+        expect(enrollmentReads).toBe(1);
+        expect(result).toMatchObject({ ok: false, error: { code: 'present_user_required' } });
         expect(createCount).toBe(0);
         return;
       }

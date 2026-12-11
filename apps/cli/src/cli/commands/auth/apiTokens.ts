@@ -19,6 +19,7 @@ class ApiTokenCommandError extends Error {
       credential_authentication_evidence_limit: 'This credential has too many authentication facts to copy safely. Re-authenticate with only the required method, then create the token again.',
       credential_authentication_evidence_unavailable: 'This signed-in credential has no current authentication evidence to authorize for unattended Team access. Re-authenticate with the required method, then create the token again.',
       not_authenticated: 'Run happier auth login for the selected Home first.',
+      present_user_required: 'Use a present-user Account sign-in for the selected Home to manage API tokens.',
       cancelled: 'The API-token operation was cancelled before creation began.',
       confirmation_declined: 'Confirmation declined. No API-token change was made.',
       private_label_unavailable: 'The Account label cannot be opened or sealed with the available Account encryption material.',
@@ -127,17 +128,25 @@ async function readInitialEnrollmentRecipient(
     { computeAccountEncryptionMigrateKeyFingerprintV1 },
     { decodeBase64 },
     { default: axios },
+    { createAuthenticationHttpStatusError },
   ] = await Promise.all([
     import('@happier-dev/protocol/crypto/accountPqEnrollment'),
     import('@happier-dev/protocol/account/encryptionKeyFingerprintV1'),
     import('@happier-dev/protocol/crypto/base64'),
     import('@/api/client/credentialAxios'),
+    import('@/api/client/httpStatusError'),
   ]);
-  const { data } = await axios.patch<unknown>(serverUrl.replace(/\/$/u, '') + '/v1/account/encryption',
+  const { status, data } = await axios.patch<unknown>(serverUrl.replace(/\/$/u, '') + '/v1/account/encryption',
     { operation: 'prepare_pq_enrollment' }, {
       headers: { Authorization: `Bearer ${credentials.token}` },
+      validateStatus: (status) => (status >= 200 && status < 300) || status === 403,
       ...(signal ? { signal } : {}),
     });
+  if (status === 403) {
+    const refusal = createAuthenticationHttpStatusError(status, 'Account encryption preparation requires sign-in', data);
+    if (refusal.code === 'present_user_required') throw new ApiTokenCommandError(refusal.code);
+    throw refusal;
+  }
   const response = AccountPqEnrollmentMutationResponseV1Schema.safeParse(data);
   if (!response.success || response.data.status !== 'enrolled') {
     throw new ApiTokenCommandError('api_token_encryption_not_ready');
