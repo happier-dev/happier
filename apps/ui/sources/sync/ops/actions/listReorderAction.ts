@@ -45,7 +45,6 @@ export async function executeListReorderAction(args: Readonly<{
             dispatched = true;
             await sync.reorderPendingMessages(pending.sessionId, ids, pending.recipient ?? undefined, { serverId: pending.scope.serverId });
         } else {
-            if (!storage.getState().todosLoaded) return { status: 'unavailable' };
             const capturedRequest = createServerFetchForActiveServer(snapshot, { credentials, signal: args.signal, isCurrent });
             const request: ServerFetch = async (path, init, options) => {
                 if (!isCurrent() || args.signal?.aborted) throw new TodoReorderError('todo_reorder_scope_changed');

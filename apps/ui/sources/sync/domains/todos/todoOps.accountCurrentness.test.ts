@@ -119,6 +119,45 @@ describe('Todo reads through Account currentness', () => {
         expect(todoReads).toBe(beforeRetiredKv);
     });
 
+    it('reorders from the plugin Tasks surface without the legacy Zen todo list having loaded', async () => {
+        const serverUrl = 'https://todo-plugin-surface.example.test';
+        const accountId = 'todo-plugin-surface-account';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        const currentness = createPlainAccountEncryptionCurrentnessFixture();
+        setSocketInitialCurrentnessBoundary((url, token) =>
+            new URL(url).origin === serverUrl && token === credentials.token ? currentness : undefined);
+        connection = await restoreServerAccountForTest({
+            serverUrl, accountId, credentials,
+            configureSocket: configureConnectedServerSocketBoundary,
+            request: async input => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/tasks' || path.startsWith('/v1/tasks/')) return Response.json({ statusCode: 404, error: 'Not Found', message: `Route GET:${path} not found` }, { status: 404 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+                if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v2/sessions/active' || path === '/v2/sessions/query') return Response.json({
+                    sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+                });
+                if (path === '/v1/machines' || path === '/v1/artifacts') return Response.json([]);
+                if (path === '/v1/friends') return Response.json({ friends: [] });
+                if (path === '/v1/kv') return Response.json({ items: [] });
+                if (path === '/v1/kv/bulk') return Response.json({ values: [] });
+                if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
+                return null;
+            },
+        });
+        await expect.poll(() => storage.getState().isDataReady).toBe(true);
+        // Only the legacy Zen todo list demands `todosLoaded`; the plugin Tasks surface never mounts it.
+        expect(storage.getState().todosLoaded).toBe(false);
+        const { executeListReorderAction } = await import('@/sync/ops/actions/listReorderAction');
+        await expect(executeListReorderAction({ actionId: 'tasks.internal.reorder',
+            input: { scope: { serverId: connection.serverId, accountId }, sourceId: 'deleted', position: { anchorId: null, placement: 'before' } } }))
+            .resolves.toMatchObject({ status: 'refused', reason: 'todo_reorder_stale' });
+    });
+
     it('refuses Todo reads and preserves prior state when an old Home lacks Account currentness', async () => {
         let currentnessUnavailable = false;
         const todoRequests: Array<{ path: string; method: string }> = [];
