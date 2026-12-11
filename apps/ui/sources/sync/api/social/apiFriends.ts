@@ -1,7 +1,14 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import { HappyError } from '@/utils/errors/errors';
 import {
     UserProfile,
@@ -87,57 +94,25 @@ export async function searchUsersPageByUsername(
 /**
  * Get a single user profile by ID
  */
-type ConditionalEntry<T> = Readonly<{ etag: string; value: T }>;
-type SocialConditionalStores = {
-    userEtags: Map<string, ConditionalEntry<UserProfile | null>>;
-    userInFlight: Map<string, Promise<UserProfile | null>>;
-    friendsEtags: Map<string, ConditionalEntry<UserProfile[]>>;
-    friendsInFlight: Map<string, Promise<UserProfile[]>>;
-};
-const socialStoresByRequest = new WeakMap<ServerFetch, SocialConditionalStores>();
-let activeSocialStores: { scopeKey: string; stores: SocialConditionalStores } | null = null;
-
-function createSocialStores(): SocialConditionalStores {
-    return {
-        userEtags: new Map(),
-        userInFlight: new Map(),
-        friendsEtags: new Map(),
-        friendsInFlight: new Map(),
-    };
-}
-
-function resolveSocialStores(customRequest?: ServerFetch): SocialConditionalStores {
-    if (customRequest) {
-        let stores = socialStoresByRequest.get(customRequest);
-        if (!stores) {
-            stores = createSocialStores();
-            socialStoresByRequest.set(customRequest, stores);
-        }
-        return stores;
-    }
-    const active = getActiveServerSnapshot();
-    const scopeKey = `${active.serverId}\0${active.serverUrl}\0${active.generation}`;
-    if (!activeSocialStores || activeSocialStores.scopeKey !== scopeKey) {
-        activeSocialStores = { scopeKey, stores: createSocialStores() };
-    }
-    return activeSocialStores.stores;
-}
-
 export async function getUserProfile(
     credentials: AuthCredentials,
     userId: string,
     opts: FriendsListOptions = {},
 ): Promise<UserProfile | null> {
     const request = opts.request ?? createServerFetchForActiveServer();
-    const stores = resolveSocialStores(opts.request);
-    const cacheKey = `${credentials.token}\0${userId}`;
-    const existing = stores.userInFlight.get(cacheKey);
-    if (existing) return await existing;
+    const path = `/v1/user/${userId}`;
+    const scope = resolveHttpConditionalScope({
+        namespace: 'user-profile',
+        token: credentials.token,
+        credentials,
+        request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, path);
 
     const run = async (): Promise<UserProfile | null> => {
-        const cached = stores.userEtags.get(cacheKey);
+        const cached = readConditionalHttpCache<UserProfile | null>(cacheKey);
         const response = await request(
-            `/v1/user/${userId}`,
+            path,
             {
                 method: 'GET',
                 headers: {
@@ -154,7 +129,7 @@ export async function getUserProfile(
 
         if (!response.ok) {
             if (response.status === 401 || response.status === 403 || response.status === 404) {
-                stores.userEtags.delete(cacheKey);
+                deleteConditionalHttpCacheEntry(cacheKey);
             }
             if (response.status === 404) {
                 return null;
@@ -179,23 +154,14 @@ export async function getUserProfile(
         }
 
         const etag = response.headers?.get?.('etag')?.trim();
-        if (etag) {
-            stores.userEtags.set(cacheKey, { etag, value: parsed.data.user });
-        } else {
-            stores.userEtags.delete(cacheKey);
-        }
+        writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data.user } : null);
         return parsed.data.user;
     };
 
-    const task = opts.retry === 'none' ? run() : backoff(run);
-    stores.userInFlight.set(cacheKey, task);
-    try {
-        return await task;
-    } finally {
-        if (stores.userInFlight.get(cacheKey) === task) {
-            stores.userInFlight.delete(cacheKey);
-        }
-    }
+    return await runCoalescedConditionalHttpRequest(
+        cacheKey,
+        () => (opts.retry === 'none' ? run() : backoff(run)),
+    );
 }
 /**
  * Exact People projection: one request for the consumed page, never one per person.
@@ -240,13 +206,16 @@ export async function getFriendsList(
     opts: FriendsListOptions = {},
 ): Promise<UserProfile[]> {
     const request = opts.request ?? createServerFetchForActiveServer();
-    const stores = resolveSocialStores(opts.request);
-    const cacheKey = credentials.token;
-    const existing = stores.friendsInFlight.get(cacheKey);
-    if (existing) return [...(await existing)];
+    const scope = resolveHttpConditionalScope({
+        namespace: 'friends',
+        token: credentials.token,
+        credentials,
+        request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, '/v1/friends');
 
     const run = async (): Promise<UserProfile[]> => {
-        const cached = stores.friendsEtags.get(cacheKey);
+        const cached = readConditionalHttpCache<UserProfile[]>(cacheKey);
         const init: RequestInit = {
             method: 'GET',
             headers: {
@@ -264,7 +233,7 @@ export async function getFriendsList(
 
         if (!response.ok) {
             if (response.status === 401 || response.status === 403 || response.status === 404) {
-                stores.friendsEtags.delete(cacheKey);
+                deleteConditionalHttpCacheEntry(cacheKey);
             }
             if (response.status === 404) {
                 return [];
@@ -289,21 +258,13 @@ export async function getFriendsList(
         }
 
         const etag = response.headers?.get?.('etag')?.trim();
-        if (etag) {
-            stores.friendsEtags.set(cacheKey, { etag, value: parsed.data.friends });
-        } else {
-            stores.friendsEtags.delete(cacheKey);
-        }
+        writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: parsed.data.friends } : null);
         return [...parsed.data.friends];
     };
 
-    const task = opts.retry === 'none' ? run() : backoff(run);
-    stores.friendsInFlight.set(cacheKey, task);
-    try {
-        return [...(await task)];
-    } finally {
-        if (stores.friendsInFlight.get(cacheKey) === task) {
-            stores.friendsInFlight.delete(cacheKey);
-        }
-    }
+    const friends = await runCoalescedConditionalHttpRequest(
+        cacheKey,
+        () => (opts.retry === 'none' ? run() : backoff(run)),
+    );
+    return [...friends];
 }

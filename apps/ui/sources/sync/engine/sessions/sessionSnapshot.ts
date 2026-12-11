@@ -82,6 +82,11 @@ import {
     type SessionListPageCompat,
     type SessionListPageSource,
 } from './sessionHttpCompat';
+import {
+    bindHttpConditionalTransportScope,
+    lendHttpConditionalTransportScope,
+    readHttpConditionalTransportScope,
+} from '@/sync/api/httpConditionalCache';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { orderRowsForSessionListHydration } from './sessionListHydrationPriority';
 import { createHydrationApplyQueue, type HydrationApplyFlushReason } from '../hydrationApplyQueue';
@@ -1533,10 +1538,21 @@ async function fetchAndApplySessionsWithOwnerContent(
     const performRequest =
         params.request
         ?? ((path: string, init: RequestInit) => serverFetch(path, init, { includeAuth: false }));
-    const request = bindAccountEncryptionObservation((path: string, init: RequestInit) => performRequest(path, {
+    const observationBinding = readAccountEncryptionObservationBinding(performRequest, credentials) ?? undefined;
+    const wrappedRequest = bindAccountEncryptionObservation((path: string, init: RequestInit) => performRequest(path, {
         ...init,
         ...(params.signal ? { signal: params.signal } : {}),
-    }), readAccountEncryptionObservationBinding(performRequest, credentials) ?? undefined);
+    }), observationBinding);
+    const request = readHttpConditionalTransportScope(performRequest)
+        ? lendHttpConditionalTransportScope(wrappedRequest, performRequest)
+        : observationBinding
+            ? bindHttpConditionalTransportScope(wrappedRequest, {
+                serverId: observationBinding.serverId,
+                endpointUrl: observationBinding.endpointUrl,
+                runtimeOrigin: observationBinding.runtimeOrigin,
+                homeCarrierEndpointId: observationBinding.homeCarrierEndpointId,
+            })
+            : wrappedRequest;
 
     const sessionListPageSize = Math.max(1, Math.min(200, Math.trunc(params.sessionListPageSize ?? 50)));
     const sessionListMaxPages = Math.max(1, Math.trunc(params.sessionListMaxPages ?? 1));
@@ -1696,6 +1712,8 @@ async function fetchAndApplySessionsWithOwnerContent(
             async () => fetchSessionListPageCompat({
                 request,
                 token: credentials.token,
+                credentials,
+                serverId: params.serverId,
                 sessionListPath: '/v2/sessions/active',
                 cursor: null,
                 limit: 500,
@@ -1724,6 +1742,8 @@ async function fetchAndApplySessionsWithOwnerContent(
             async () => fetchSessionListPageCompat({
                 request,
                 token: credentials.token,
+                credentials,
+                serverId: params.serverId,
                 source: params.source,
                 sessionListPath: params.sessionListPath ?? initialSessionListPath,
                 cursor: isAttentionContinuation ? undefined : cursor,
@@ -1802,6 +1822,8 @@ async function fetchAndApplySessionsWithOwnerContent(
             const attentionPage = await fetchSessionListPageCompat({
                 request,
                 token: credentials.token,
+                credentials,
+                serverId: params.serverId,
                 source: params.source,
                 sessionListPath: isQuerySource ? undefined : DEFAULT_SESSION_LIST_PATH,
                 cursor: null,

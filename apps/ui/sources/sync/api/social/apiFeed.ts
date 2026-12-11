@@ -4,39 +4,16 @@ import { HappyError } from '@/utils/errors/errors';
 import { FeedResponseSchema, FeedItem } from '@/sync/domains/social/feedTypes';
 import { log } from '@/log';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    runCoalescedConditionalHttpRequest,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 
 type FeedResult = { items: FeedItem[]; hasMore: boolean };
-type ConditionalFeedEntry = Readonly<{ etag: string; value: FeedResult }>;
-
-const feedConditionalByRequest = new WeakMap<ServerFetch, Map<string, ConditionalFeedEntry>>();
-const feedInFlightByRequest = new WeakMap<ServerFetch, Map<string, Promise<FeedResult>>>();
-let activeFeedCache: { scopeKey: string; etags: Map<string, ConditionalFeedEntry>; inFlight: Map<string, Promise<FeedResult>> } | null = null;
-
-function resolveFeedStores(customRequest?: ServerFetch): {
-    etags: Map<string, ConditionalFeedEntry>;
-    inFlight: Map<string, Promise<FeedResult>>;
-} {
-    if (customRequest) {
-        let etags = feedConditionalByRequest.get(customRequest);
-        if (!etags) {
-            etags = new Map();
-            feedConditionalByRequest.set(customRequest, etags);
-        }
-        let inFlight = feedInFlightByRequest.get(customRequest);
-        if (!inFlight) {
-            inFlight = new Map();
-            feedInFlightByRequest.set(customRequest, inFlight);
-        }
-        return { etags, inFlight };
-    }
-    const active = getActiveServerSnapshot();
-    const scopeKey = `${active.serverId}\0${active.serverUrl}\0${active.generation}`;
-    if (!activeFeedCache || activeFeedCache.scopeKey !== scopeKey) {
-        activeFeedCache = { scopeKey, etags: new Map(), inFlight: new Map() };
-    }
-    return { etags: activeFeedCache.etags, inFlight: activeFeedCache.inFlight };
-}
 
 /**
  * Fetch user's feed with pagination
@@ -58,18 +35,17 @@ export async function fetchFeed(
     if (options?.after) params.set('after', options.after);
 
     const url = `/v1/feed${params.toString() ? `?${params}` : ''}`;
-    const stores = resolveFeedStores(options?.request);
-    const cacheKey = `${credentials.token}\0${url}`;
-
-    const existing = stores.inFlight.get(cacheKey);
-    if (existing) {
-        const result = await existing;
-        return { items: [...result.items], hasMore: result.hasMore };
-    }
+    const scope = resolveHttpConditionalScope({
+        namespace: 'feed',
+        token: credentials.token,
+        credentials,
+        request,
+    });
+    const cacheKey = buildHttpConditionalCacheKey(scope, url);
 
     const run = async (): Promise<FeedResult> => {
         log.log(`📰 Fetching feed: ${url}`);
-        const cached = stores.etags.get(cacheKey);
+        const cached = readConditionalHttpCache<FeedResult>(cacheKey);
         const response = await request(url, {
             method: 'GET',
             headers: {
@@ -84,7 +60,7 @@ export async function fetchFeed(
 
         if (!response.ok) {
             if (response.status === 401 || response.status === 403 || response.status === 404) {
-                stores.etags.delete(cacheKey);
+                deleteConditionalHttpCacheEntry(cacheKey);
             }
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
                 let message = 'Failed to fetch feed';
@@ -118,22 +94,13 @@ export async function fetchFeed(
             hasMore: parsed.data.hasMore
         };
         const etag = response.headers?.get?.('etag')?.trim();
-        if (etag) {
-            stores.etags.set(cacheKey, { etag, value: result });
-        } else {
-            stores.etags.delete(cacheKey);
-        }
+        writeConditionalHttpCache(scope, cacheKey, etag ? { etag, value: result } : null);
         return result;
     };
 
-    const task = options?.retry === 'none' ? run() : backoff(run);
-    stores.inFlight.set(cacheKey, task);
-    try {
-        const result = await task;
-        return { items: [...result.items], hasMore: result.hasMore };
-    } finally {
-        if (stores.inFlight.get(cacheKey) === task) {
-            stores.inFlight.delete(cacheKey);
-        }
-    }
+    const result = await runCoalescedConditionalHttpRequest(
+        cacheKey,
+        () => (options?.retry === 'none' ? run() : backoff(run)),
+    );
+    return { items: [...result.items], hasMore: result.hasMore };
 }

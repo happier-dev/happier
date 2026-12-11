@@ -33,6 +33,7 @@ import { getActiveServerHomeCarrier } from '@/sync/domains/server/serverRuntime'
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { normalizeRequestBodyHeaders } from './requestBodyHeaders';
 import { bindAccountEncryptionObservation, bindCurrentAccountEncryptionObservation, captureAccountEncryptionObservationForHome, matchesAccountEncryptionObservationCredentials, type AccountEncryptionObservationBinding } from './accountEncryptionObservationBinding';
+import { bindHttpConditionalTransportScope } from '@/sync/api/httpConditionalCache';
 import { createBufferedReadLifetimeResponse, createTrackedReadLifetimeResponse, type ResponseBodyChunk } from './readLifetimeResponse';
 
 export { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -1196,6 +1197,12 @@ export function createServerFetchAtEndpoint(
         return consumeResponse ? await requestAtEndpoint(context, path, init, options, consumeResponse)
             : await requestAtEndpoint(context, path, init, options);
     }
+    bindHttpConditionalTransportScope(request, {
+        serverId,
+        endpointUrl,
+        runtimeOrigin,
+        homeCarrierEndpointId: params.homeCarrier?.endpointId ?? null,
+    });
     const observation = params.accountEncryptionObservation;
     const matchesObservation = observation && params.credentials && matchesAccountEncryptionObservationCredentials(observation, params.credentials)
         && (observation.serverId === serverId
@@ -1253,10 +1260,17 @@ export function createServerFetchForActiveServer(
             return consumeResponse ? await serverFetch(path, scopedInit, scopedOptions, consumeResponse) : await serverFetch(path, scopedInit, scopedOptions);
         } finally { cancellation?.dispose(); }
     }
-    if (!account || !isCurrent()) return request;
     const runtimeOrigin = resolveActiveServerRuntimeOrigin(snapshot);
-    const normalizedRuntimeOrigin = normalizeEndpointBase(runtimeOrigin);
     const homeCarrierEndpointId = getActiveServerHomeCarrier()?.endpointId ?? null;
+    bindHttpConditionalTransportScope(request, {
+        serverId: captured.serverId,
+        endpointUrl: snapshot.serverUrl,
+        generation: captured.generation,
+        runtimeOrigin,
+        homeCarrierEndpointId,
+    });
+    if (!account || !isCurrent()) return request;
+    const normalizedRuntimeOrigin = normalizeEndpointBase(runtimeOrigin);
     // Lend only the socket admitted on this exact active publication, resolved at read time
     // so requests captured before socket connect still borrow the admitted observation without
     // crossing Home, runtime origin, carrier, generation, or credential boundaries.

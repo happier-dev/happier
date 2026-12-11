@@ -26,6 +26,15 @@ import type { z } from 'zod/mini';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { createArtifactAccessApi } from '@/sync/api/artifacts/apiArtifacts';
+import {
+  buildHttpConditionalCacheKey,
+  deleteConditionalHttpCacheEntry,
+  invalidateConditionalHttpCacheForServerAccount,
+  readConditionalHttpCache,
+  resetHttpConditionalCacheForTests,
+  resolveHttpConditionalScope,
+  writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
   resolveArtifactDataKey,
@@ -71,15 +80,10 @@ function projectFolderFailure(status: number, body: unknown): ArtifactSharedFold
   return { ok: false, code: 'failed' };
 }
 
-type ConditionalSharedFolderEntry = Readonly<{ etag: string; value: unknown }>;
-const sharedFolderConditionalCacheByScope = new Map<string, Map<string, ConditionalSharedFolderEntry>>();
+const ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE = 'artifact-shared-folders';
 
 export function resetArtifactSharedFolderHttpCacheForTests(): void {
-  sharedFolderConditionalCacheByScope.clear();
-}
-
-function resolveSharedFolderScopeKey(scope: ServerAccountScope): string {
-  return `${scope.serverId}\0${scope.accountId}`;
+  resetHttpConditionalCacheForTests();
 }
 
 async function requestSharedFolder<T>(
@@ -90,13 +94,27 @@ async function requestSharedFolder<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<ArtifactSharedFolderResult<T>> {
-  const scopeKey = resolveSharedFolderScopeKey(scope);
   const isConditionalGet = method === 'GET' && body === undefined;
   if (!isConditionalGet) {
-    sharedFolderConditionalCacheByScope.delete(scopeKey);
+    invalidateConditionalHttpCacheForServerAccount(
+      ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
+      scope.serverId,
+      scope.accountId,
+    );
   }
   const transport = await captureActionAccountTransport(scope, signal);
-  const cached = isConditionalGet ? sharedFolderConditionalCacheByScope.get(scopeKey)?.get(path) : undefined;
+  const resolvedScope = isConditionalGet
+    ? resolveHttpConditionalScope({
+      namespace: ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
+      token: transport.credentials.token,
+      credentials: transport.credentials,
+      accountId: scope.accountId,
+      serverId: scope.serverId,
+      request: transport.request,
+    })
+    : null;
+  const cacheKey = resolvedScope ? buildHttpConditionalCacheKey(resolvedScope, path) : null;
+  const cached = cacheKey ? readConditionalHttpCache<T>(cacheKey) : undefined;
   try {
     const headers: Record<string, string> = body === undefined
       ? { Accept: 'application/json', ...(cached ? { 'If-None-Match': cached.etag } : {}) }
@@ -108,31 +126,26 @@ async function requestSharedFolder<T>(
       ...(signal ? { signal } : {}),
     });
     if (isConditionalGet && response.status === 304 && cached) {
-      return { ok: true, value: cached.value as T };
+      return { ok: true, value: cached.value };
     }
     const raw: unknown = await response.json().catch(() => null);
     if (!response.ok) {
-      if (isConditionalGet && (response.status === 401 || response.status === 403 || response.status === 404)) {
-        sharedFolderConditionalCacheByScope.get(scopeKey)?.delete(path);
+      if (cacheKey && (response.status === 401 || response.status === 403 || response.status === 404)) {
+        deleteConditionalHttpCacheEntry(cacheKey);
       }
       return projectFolderFailure(response.status, raw);
     }
     const parsed = schema.safeParse(raw);
     if (!parsed.success) return { ok: false, code: 'failed' };
-    if (isConditionalGet) {
+    if (resolvedScope && cacheKey) {
       const etag = response.headers?.get?.('etag')?.trim();
-      if (etag) {
-        let map = sharedFolderConditionalCacheByScope.get(scopeKey);
-        if (!map) {
-          map = new Map();
-          sharedFolderConditionalCacheByScope.set(scopeKey, map);
-        }
-        map.set(path, { etag, value: parsed.data });
-      } else {
-        sharedFolderConditionalCacheByScope.get(scopeKey)?.delete(path);
-      }
+      writeConditionalHttpCache(resolvedScope, cacheKey, etag ? { etag, value: parsed.data } : null);
     } else {
-      sharedFolderConditionalCacheByScope.delete(scopeKey);
+      invalidateConditionalHttpCacheForServerAccount(
+        ARTIFACT_SHARED_FOLDERS_CACHE_NAMESPACE,
+        scope.serverId,
+        scope.accountId,
+      );
     }
     return { ok: true, value: parsed.data };
   } catch {

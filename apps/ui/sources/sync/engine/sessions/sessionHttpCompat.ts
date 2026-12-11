@@ -1,4 +1,12 @@
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ServerFetchOptions } from '@/sync/http/client';
+import {
+    buildHttpConditionalCacheKey,
+    deleteConditionalHttpCacheEntry,
+    readConditionalHttpCache,
+    resolveHttpConditionalScope,
+    writeConditionalHttpCache,
+} from '@/sync/api/httpConditionalCache';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SessionListQueryResponseV1Schema, type SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { V2SessionListResponseSchema, V2SessionRecordSchema, V2SessionByIdNotFoundSchema, type V2SessionListResponse, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
@@ -378,29 +386,6 @@ export function buildSessionListQueryRequestBody(params: Readonly<{
     };
 }
 
-type ConditionalSessionListCacheEntry = Readonly<{
-    etag: string;
-    page: SessionListPageCompat;
-}>;
-const sessionListConditionalCacheByRequest = new WeakMap<SessionRequest, Map<string, ConditionalSessionListCacheEntry>>();
-
-function readConditionalSessionListCache(request: SessionRequest, key: string): ConditionalSessionListCacheEntry | undefined {
-    return sessionListConditionalCacheByRequest.get(request)?.get(key);
-}
-
-function writeConditionalSessionListCache(request: SessionRequest, key: string, entry: ConditionalSessionListCacheEntry | null): void {
-    let map = sessionListConditionalCacheByRequest.get(request);
-    if (!entry) {
-        map?.delete(key);
-        return;
-    }
-    if (!map) {
-        map = new Map();
-        sessionListConditionalCacheByRequest.set(request, map);
-    }
-    map.set(key, entry);
-}
-
 function cloneCachedSessionListPage(page: SessionListPageCompat): SessionListPageCompat {
     return { ...page, sessions: [...page.sessions] };
 }
@@ -413,6 +398,8 @@ const REQUEST_ORIGIN = {
 export async function fetchSessionListPageCompat(params: Readonly<{
     request: SessionRequest;
     token: string;
+    credentials?: AuthCredentials;
+    serverId?: string | null;
     source?: SessionListPageSource;
     sessionListPath?: string;
     cursor?: string | null;
@@ -438,9 +425,20 @@ export async function fetchSessionListPageCompat(params: Readonly<{
         }
         return url.pathname + url.search;
     })();
-    const conditionalCacheKey = !isQuery ? `${params.token}\0${requestPath}` : null;
+    const conditionalScope = !isQuery
+        ? resolveHttpConditionalScope({
+            namespace: 'session-list',
+            token: params.token,
+            credentials: params.credentials,
+            serverId: params.serverId,
+            request: params.request,
+        })
+        : null;
+    const conditionalCacheKey = conditionalScope
+        ? buildHttpConditionalCacheKey(conditionalScope, requestPath)
+        : null;
     const cachedConditional = conditionalCacheKey
-        ? readConditionalSessionListCache(params.request, conditionalCacheKey)
+        ? readConditionalHttpCache<SessionListPageCompat>(conditionalCacheKey)
         : undefined;
     const requestInit = (() => {
         if (!isQuery) {
@@ -473,7 +471,7 @@ export async function fetchSessionListPageCompat(params: Readonly<{
         async () => params.request(requestPath, requestInit, { requestOrigin: REQUEST_ORIGIN }),
     );
     if (!isQuery && v2Response.status === 304 && cachedConditional) {
-        return cloneCachedSessionListPage(cachedConditional.page);
+        return cloneCachedSessionListPage(cachedConditional.value);
     }
     const v2TelemetryFields = {
         ...(params.telemetryFields ?? {}),
@@ -523,18 +521,18 @@ export async function fetchSessionListPageCompat(params: Readonly<{
             };
         }
         const parsedPage = readOrdinarySessionListPageBody(v2Body, v2ParseFields);
-        if (conditionalCacheKey) {
+        if (conditionalScope && conditionalCacheKey) {
             const etag = v2Response.headers?.get?.('etag')?.trim();
-            writeConditionalSessionListCache(
-                params.request,
+            writeConditionalHttpCache(
+                conditionalScope,
                 conditionalCacheKey,
-                etag ? { etag, page: parsedPage } : null,
+                etag ? { etag, value: parsedPage } : null,
             );
         }
         return parsedPage;
     }
     if (conditionalCacheKey && (v2Response.status === 401 || v2Response.status === 403 || v2Response.status === 404)) {
-        writeConditionalSessionListCache(params.request, conditionalCacheKey, null);
+        deleteConditionalHttpCacheEntry(conditionalCacheKey);
     }
     throwSessionListHttpError(v2Response.status, requestPath, v2Body);
 }
