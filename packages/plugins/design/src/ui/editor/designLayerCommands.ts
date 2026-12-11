@@ -2,7 +2,7 @@ import {
   collectDesignLayerCopy,
   collectDesignLayerSubtree,
   designLayerLocation,
-  remapDesignLayerIds,
+  remapDesignLayerCopy,
   type DesignLayerEditV1,
   type DesignLayerTreeV1,
   type DesignLayerV1,
@@ -55,9 +55,9 @@ export function duplicateDesignLayers(tree: DesignLayerTreeV1, selected: readonl
   const selection = selectedDesignSubtrees(tree, selected);
   for (const id of selection.roots.reverse()) {
     const at = designLayerLocation(tree, id)!;
-    const layerTree = remapDesignLayerIds(collectDesignLayerCopy(tree, id), () => crypto.randomUUID());
-    operations.push({ op: 'insert_layers', parentId: at.parentId, index: at.index + 1, layerTree });
-    ids.unshift(layerTree.roots.at(-1)!);
+    const copy = remapDesignLayerCopy(collectDesignLayerCopy(tree, id), () => crypto.randomUUID());
+    operations.push({ op: 'insert_layers', parentId: at.parentId, index: at.index + 1, ...copy });
+    ids.unshift(copy.layerTree.roots.at(-1)!);
   }
   return { operations, ids };
 }
@@ -436,7 +436,7 @@ export function designInsertionParent(tree: DesignLayerTreeV1, id?: string): str
     && !/^h[1-6]$/u.test(layer.tag) ? id : null;
 }
 
-export function readDesignLayerClipboard(data: DataTransfer, assets: readonly string[]): DesignLayerTreeV1 | undefined {
+export function readDesignLayerClipboard(data: DataTransfer, assets: readonly string[]): ReturnType<typeof remapDesignLayerCopy> | undefined {
   const copied = data.getData(DESIGN_LAYER_CLIPBOARD_TYPE);
   if (copied) {
     const tree = DesignLayerTreeV1Schema.parse(JSON.parse(copied));
@@ -444,7 +444,7 @@ export function readDesignLayerClipboard(data: DataTransfer, assets: readonly st
     if (Object.values(tree.nodes).some(layer => layer.kind === 'element' && layer.assetId && !assetSet.has(layer.assetId))) {
       throw new Error('The copied layers use images that are outside this Design Work.');
     }
-    return remapDesignLayerIds(tree, () => crypto.randomUUID());
+    return remapDesignLayerCopy(tree, () => crypto.randomUUID());
   }
   const text = data.getData('text/plain');
   const html = data.getData('text/html') || (/^\s*(?:<\?xml[^?]*\?>\s*)?<svg[\s>]/iu.test(text) ? text : '');
@@ -453,16 +453,16 @@ export function readDesignLayerClipboard(data: DataTransfer, assets: readonly st
     if (tree.roots.some(id => {
       const node = tree.nodes[id]!;
       return node.kind === 'element' || node.text.trim();
-    })) return tree;
+    })) return { layerTree: tree };
     throw new Error('Paste a supported layer, HTML fragment, or SVG.');
   }
   if (!text) return;
   const id = crypto.randomUUID();
   const child = crypto.randomUUID();
-  return { roots: [id], nodes: {
+  return { layerTree: { roots: [id], nodes: {
     [id]: { kind: 'element', namespace: 'html', tag: 'p', attributes: {}, styles: { 'white-space': 'pre-wrap' }, children: [child] },
     [child]: { kind: 'text', text },
-  } };
+  } } };
 }
 
 /** Native events retarget shadow DOM inputs to the frame host. */

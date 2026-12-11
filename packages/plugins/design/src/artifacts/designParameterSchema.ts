@@ -1,8 +1,8 @@
 import { z } from 'zod/v4';
 import { designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 
-const parameterKey = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/u);
-const parameterLabel = { key: parameterKey, label: z.string().min(1), section: z.string().optional(), description: z.string().optional() };
+export const DesignParameterKeyV1Schema = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/u);
+const parameterLabel = { key: DesignParameterKeyV1Schema, label: z.string().min(1), section: z.string().optional(), description: z.string().optional() };
 const parameterField = { ...parameterLabel, required: z.boolean().optional() };
 
 const CSS_NAMED_COLORS = new Set([

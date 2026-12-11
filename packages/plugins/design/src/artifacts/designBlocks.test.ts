@@ -3,7 +3,8 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@h
 import { placeDesignBlock, refreshDesignBlockInstance, stampDesignBlockProvenance } from './designBlocks.js';
 import { importDesignHtml } from './designMarkup.js';
 import { DesignSystemV1Schema } from './designSystemV1.js';
-import { editDesignWorkLayers, editLayers, type DesignWorkV1 } from './designWorkV1.js';
+import { collectDesignLayerSubtree, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, editLayers,
+    type DesignWorkV1 } from './designWorkV1.js';
 import { duplicateDesignLayers } from '../ui/editor/designLayerCommands.js';
 
 const ref = { systemId: 'system', blockId: 'hero', revision: 1 };
@@ -96,6 +97,63 @@ it('DESIGN-R2: does not copy a surviving sibling text into a deleted base child 
     expect(textByTag(editedTree, 'h1')).toBe('Default v2');
     expect(textByTag(editedTree, 'p')).toBe('Custom footer');
     expect(refreshedEdited.localChangesKept).toBe(1);
+});
+
+it('keeps the surviving library sibling when a locally edited sibling is removed upstream', () => {
+    const layerTree = importDesignHtml('<section><p>A</p><p>B</p></section>');
+    const sourceRoot = layerTree.nodes[layerTree.roots[0]!]!;
+    if (sourceRoot.kind !== 'element') throw new Error('Expected block root');
+    const removed = collectDesignLayerSubtree(layerTree, sourceRoot.children[0]!);
+    const nextTree = {
+        roots: layerTree.roots,
+        nodes: { ...Object.fromEntries(Object.entries(layerTree.nodes).filter(([id]) => !Object.hasOwn(removed.nodes, id))),
+            [layerTree.roots[0]!]: { ...sourceRoot, children: sourceRoot.children.slice(1) } },
+    };
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`);
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} };
+    const editedText = Object.keys(placed.layerTree.nodes).find(id => {
+        const node = placed.layerTree.nodes[id];
+        return node?.kind === 'text' && node.text === 'A';
+    })!;
+    const edited = editLayers(frame, [{ op: 'set_text', nodeId: editedText, text: 'Local A' }], 2).frame;
+    const refreshed = refreshDesignBlockInstance(edited.layerTree, placed.layerTree.roots[0]!, { ...block, revision: 2, layerTree: nextTree }, 'system');
+    const applied = editLayers(edited, refreshed.operations, 3);
+    expect(Object.values(applied.frame.layerTree.nodes).filter(node => node.kind === 'text')).toEqual([{ kind: 'text', text: 'B' }]);
+    expect(refreshed.localChangesKept).toBe(0);
+    expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(edited.layerTree);
+});
+
+it.each([
+    ['studio', 'new-first'],
+    ['domain', 'new-first'],
+    ['studio', 'first'],
+] as const)('copies only the exact placement definition through %s duplicate of %s and undoes the copy', (path, selected) => {
+    const place = (root: string, revision: number, options: string[]) => placeDesignBlock({
+        id: 'hero', title: 'Hero', revision,
+        parameters: [{ kind: 'enum', key: 'choice', label: 'Choice', required: revision === 2, options, defaultValue: options[0] }],
+        layerTree: importDesignHtml('<p style="color:var(--param-choice)">Hello</p>'),
+    }, 'system', (_, isRoot) => isRoot ? root : `${root}-content`);
+    const older = place('first', 1, ['red', 'blue']);
+    const newer = place('new-first', 2, ['green', 'yellow']);
+    const layerTree = { roots: [...older.layerTree.roots, ...newer.layerTree.roots],
+        nodes: { ...older.layerTree.nodes, ...newer.layerTree.nodes } };
+    const parameters = [...older.parameters, ...newer.parameters];
+    const work = DesignWorkV1Schema.parse({
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree, stylesheet: '', styles: {} } },
+        viewports: [], themeModes: [], assets: [], parameters,
+    });
+    const operations = path === 'studio'
+        ? duplicateDesignLayers(layerTree, [selected]).operations
+        : [{ op: 'duplicate' as const, nodeId: selected, parentId: null }];
+    const duplicated = editDesignWorkLayers(work, 'frame', DesignLayerEditBatchV1Schema.parse(operations), 2);
+    const result = DesignWorkV1Schema.parse(duplicated.work);
+    const copiedRoot = result.frames.frame!.layerTree.roots.find(id => !layerTree.roots.includes(id))!;
+    const source = selected === 'first' ? older : newer;
+    expect(result.parameters).toEqual([...parameters, { ...source.parameters[0], key: `choice-${copiedRoot}`, token: `--param-choice-${copiedRoot}` }]);
+    expect(editDesignWorkLayers(result, 'frame', duplicated.inverse, 3).work.parameters).toEqual(parameters);
 });
 
 it('remaps placement parameter bindings, base identities, and work parameters across duplicate and refresh', () => {

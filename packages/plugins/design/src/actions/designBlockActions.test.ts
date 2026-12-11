@@ -7,6 +7,7 @@ import { designBlockActions, DESIGN_BLOCK_ACTION_IDS as ids } from './designBloc
 import { designActions } from './designActions.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { projectDesignFrameReferences, serializeDesignMarkup } from '../artifacts/designCode.js';
+import { exportDesignCode } from '../artifacts/designExport.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { editDesignWorkLayers, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
@@ -118,6 +119,44 @@ it('copies a Work subtree and its media into a System, then inserts remapped lay
     await expect(invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
         systemRef: ref('system'), blockId: 'header' })).rejects.toMatchObject({ code: 'version_mismatch' });
     expect(readWork('target')).toEqual(inserted);
+});
+
+it('saves and inserts the block’s used font faces and preserves the existing package fonts', async () => {
+    const { rows, seed, invoke, readWork } = setup();
+    const font = (marker: number) => createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, marker));
+    const used = font(1);
+    const unused = font(2);
+    const existing = font(3);
+    const usedFace = { assetId: used.assetId, family: 'Private Brand', weight: '700' };
+    const unusedFace = { assetId: unused.assetId, family: 'Unrelated' };
+    const existingFace = { assetId: existing.assetId, family: 'Existing' };
+    const source = makeWork('<p style="--sc-brand-family:Private Brand;font:700 16px var(--sc-brand-family)">Brand</p><p style="font-family:Unrelated">Other</p>');
+    source.assets = [used.assetId, unused.assetId];
+    seed('source', source, encodeDesignPackageV1({ snapshot: JSON.stringify(source), assets: [used, unused], fontFaces: [usedFace, unusedFace] }));
+    const target = makeWork('<p style="font-family:Existing">Before</p>');
+    target.assets = [existing.assetId];
+    seed('target', target, encodeDesignPackageV1({ snapshot: JSON.stringify(target), assets: [existing], fontFaces: [existingFace] }));
+
+    await invoke(ids.put, { ref: ref('system'), expectedRevision: revision, blockId: 'caption', title: 'Caption',
+        fromWork: { ref: ref('source'), frameId: 'frame', nodeId: source.frames.frame!.layerTree.roots[0]! } });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision, frameId: 'frame',
+        systemRef: ref('system'), blockId: 'caption' });
+
+    const systemRow = rows.get('system')!;
+    expect(decodeDesignSystemContent(systemRow.body, systemRow.bytes).assets).toEqual([used.assetId]);
+    const systemPackage = decodeDesignPackageV1(systemRow.bytes!);
+    expect(systemPackage.fontFaces).toEqual([usedFace]);
+    expect(systemPackage.assets.get(used.assetId)?.bytes).toEqual(used.bytes);
+    const workPackage = decodeDesignPackageV1(rows.get('target')!.bytes!);
+    expect(workPackage.fontFaces).toEqual([existingFace, usedFace]);
+    expect(workPackage.assets.get(used.assetId)?.bytes).toEqual(used.bytes);
+    expect(readWork('target').assets).toEqual([existing.assetId, used.assetId]);
+    const exported = exportDesignCode('html-css', {
+        frame: readWork('target').frames.frame!, viewport: { width: 1440, height: 900 }, tokens: {},
+        fontFaces: workPackage.fontFaces, assets: workPackage.assets,
+    }).code;
+    expect(exported).toContain('@font-face{font-family:"Private Brand";src:url("data:font/woff2;base64,');
+    expect(exported).not.toContain('Unrelated');
 });
 
 it('saves bound parameter definitions and gives each placement an independent field', async () => {

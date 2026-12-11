@@ -314,10 +314,23 @@ export function refreshDesignBlockInstance(
     if (base && preserveParameters) {
         const basePaths = nodePaths(base.tree);
         const localPaths = nodePaths(oldTree);
-        const nextPaths = nodePaths(replacement);
         const nextBySource = new Map(Object.entries(sourceIds).map(([id, sourceId]) => [sourceId, id]));
-        const claimedNextIds = new Set(nextBySource.values());
+        const claimedNextIds = new Set(Object.values(base.sourceIds).map(sourceId => nextBySource.get(sourceId)));
+        const matchedNextIds = new Map<string, string>();
         for (const [path, baseId] of basePaths) {
+            const lastSlash = path.lastIndexOf('/');
+            const parentPath = lastSlash === -1 ? null : path.slice(0, lastSlash);
+            const baseParentId = parentPath === null ? undefined : basePaths.get(parentPath);
+            const nextParentId = baseParentId === undefined ? undefined : matchedNextIds.get(baseParentId);
+            const nextParent = nextParentId === undefined ? undefined : replacement.nodes[nextParentId];
+            const positionalNextId = parentPath === null
+                ? replacement.roots[Number(path)]
+                : nextParent?.kind === 'element' ? nextParent.children[Number(path.slice(lastSlash + 1))] : undefined;
+            // A positional replacement must be unclaimed and descend from the matched parent.
+            const nextId = nextBySource.get(base.sourceIds[baseId] ?? '')
+                ?? (claimedNextIds.has(positionalNextId) ? undefined : positionalNextId);
+            if (nextId === undefined) continue;
+            matchedNextIds.set(baseId, nextId);
             const directLocal = oldTree.nodes[baseId];
             let local = directLocal;
             if (!local) {
@@ -325,16 +338,13 @@ export function refreshDesignBlockInstance(
                 // Never attribute a surviving sibling from base.tree to a deleted base node.
                 if (positionalLocalId && !Object.hasOwn(base.tree.nodes, positionalLocalId)) {
                     const candidate = oldTree.nodes[positionalLocalId];
-                    const parentPath = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : null;
-                    const baseParentId = parentPath ? basePaths.get(parentPath) : undefined;
                     if (!baseParentId || Object.hasOwn(oldTree.nodes, baseParentId)) {
                         local = candidate;
                     }
                 }
             }
             const own = base.tree.nodes[baseId]!;
-            const nextId = nextBySource.get(base.sourceIds[baseId] ?? '') ?? nextPaths.get(path);
-            const next = nextId === undefined ? undefined : replacement.nodes[nextId];
+            const next = replacement.nodes[nextId];
             if (!local || !next || (path !== '0' && own.kind === 'element' && next.kind === 'element'
                 && own.tag !== next.tag && own.attributes[parameterAttribute] !== next.attributes[parameterAttribute])) continue;
             localChangesKept += keepLocalProperties(own, local, next);

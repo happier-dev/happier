@@ -5,9 +5,10 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { collectDesignBlockLayer, designBlockParameters, detachDesignBlockInstance, placeDesignBlock, readDesignBlockProvenance, refreshDesignBlockInstance } from '../artifacts/designBlocks.js';
+import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema, type DesignLayerTreeV1 } from '../artifacts/designMarkup.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../artifacts/designMediaImport.js';
-import { encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { encodeDesignPackageV1, mergeDesignPackageMedia, mergeDesignWorkMedia, type DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { designBlockAssetIds, DesignBlockV1Schema, DesignSystemV1Schema, type DesignBlockV1 } from '../artifacts/designSystemV1.js';
 import { collectDesignLayerSubtree, editDesignWorkLayers, type DesignLayerEditV1, type DesignParameterV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { openDesignSystemSnapshot } from '../artifacts/projectDesignPrompt.js';
@@ -71,20 +72,19 @@ function readBlock(basis: SystemBasis, blockId: string): DesignBlockV1 {
 
 function requireAsset(assets: ReadonlyMap<string, DesignPackageAssetV1> | undefined, id: string) {
     const asset = assets?.get(id);
-    if (!asset) invalid('The selected block references an image that is missing from its Design package.');
+    if (!asset) invalid('The selected block references an asset that is missing from its Design package.');
     return asset;
 }
 
-function saveSystem(context: PluginAccountActionContext, basis: SystemBasis, blocks: DesignBlockV1[], added: readonly DesignPackageAssetV1[] = []) {
-    const assets = new Map(basis.media?.assets);
-    for (const asset of added) assets.set(asset.assetId, asset);
+function saveSystem(context: PluginAccountActionContext, basis: SystemBasis, blocks: DesignBlockV1[], added?: Parameters<typeof mergeDesignPackageMedia>[1]) {
+    const { assets, fontFaces } = mergeDesignPackageMedia(basis.media, added);
     const system = DesignSystemV1Schema.safeParse({ ...basis.system, blocks,
-        assets: [...new Set([...basis.system.assets, ...added.map(asset => asset.assetId)])] });
+        assets: [...new Set([...basis.system.assets, ...(added?.assets ?? []).map(asset => asset.assetId)])] });
     if (!system.success) invalid('The block references images outside the Design System.');
     const snapshot = JSON.stringify(system.data);
     if (basis.media || assets.size > 0) {
         return saveDesignPackageContent(context, basis.artifact, encodeDesignPackageV1({
-            snapshot, assets: [...assets.values()], fontFaces: basis.media?.fontFaces,
+            snapshot, assets: [...assets.values()], fontFaces,
         }));
     }
     return context.services.actions.execute('artifact.update', {
@@ -159,18 +159,22 @@ function saveEditedWork(context: PluginAccountActionContext, basis: OpenArtifact
     operations: readonly DesignLayerEditV1[]) {
     const installed = new Set(work.assets);
     const missing = new Set<string>();
-    for (const edit of operations) {
-        if (edit.op !== 'insert_layers') continue;
-        for (const id of designBlockAssetIds(edit.layerTree)) {
+    const inserted = operations.filter(edit => edit.op === 'insert_layers');
+    for (const { layerTree } of inserted) {
+        for (const id of designBlockAssetIds(layerTree)) {
             if (!installed.has(id)) missing.add(id);
         }
     }
     for (const parameter of work.parameters ?? []) {
         if (parameter.kind === 'image' && parameter.defaultAssetId && !installed.has(parameter.defaultAssetId)) missing.add(parameter.defaultAssetId);
     }
-    if (missing.size === 0) return save(context, basis, work);
+    const fontFaces = collectDesignFontFaces(system.media?.fontFaces, inserted);
+    for (const face of fontFaces) {
+        if (!installed.has(face.assetId)) missing.add(face.assetId);
+    }
+    if (missing.size === 0 && fontFaces.length === 0) return save(context, basis, work);
     const assets = [...missing].map(id => requireAsset(system.media?.assets, id));
-    const { bytes } = mergeDesignWorkMedia(work, basis.media, { assets, faces: [] });
+    const { bytes } = mergeDesignWorkMedia(work, basis.media, { assets, faces: fontFaces });
     return saveDesignPackageContent(context, basis.artifact, bytes);
 }
 
@@ -200,15 +204,18 @@ export const designBlockActions = {
         const basis = await openSystemMutation(context, input);
         const installed = new Set(basis.system.assets);
         let tree: DesignLayerTreeV1;
-        let added: DesignPackageAssetV1[] = [];
+        let added: Parameters<typeof mergeDesignPackageMedia>[1];
         let parameters = 'parameters' in input ? input.parameters : undefined;
         if ('fromWork' in input) {
             const source = await openWork(context, input.fromWork.ref);
             const frame = workFrame(source.work, input.fromWork.frameId);
             tree = collectDesignBlockLayer(frame.layerTree, input.fromWork.nodeId);
             parameters = designBlockParameters(tree, source.work.parameters);
-            added = designBlockAssetIds(tree, parameters).filter(id => !installed.has(id) || !basis.media?.assets.has(id))
+            const faces = collectDesignFontFaces(source.media?.fontFaces, [{ layerTree: tree }]);
+            const ids = new Set([...designBlockAssetIds(tree, parameters), ...faces.map(face => face.assetId)]);
+            const assets = [...ids].filter(id => !installed.has(id) || !basis.media?.assets.has(id))
                 .map(id => requireAsset(source.media?.assets, id));
+            added = { assets, faces };
         } else {
             tree = input.layerTree;
             for (const id of designBlockAssetIds(tree, parameters)) requireAsset(basis.media?.assets, id);

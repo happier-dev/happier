@@ -5,7 +5,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
-import { DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
+import { DesignParameterKeyV1Schema, DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
 import { inlineDesignCascade } from './designCode.js';
 import { designGradeId, designGradeReference, isDesignGradeId, remapDesignGradeReference } from './designReferences.js';
@@ -104,7 +104,8 @@ const addressed = { nodeId: designId };
 
 export const DesignLayerEditV1Schema = z.discriminatedUnion('op', [
     z.strictObject({ op: z.literal('insert_html'), ...position, html: z.string() }),
-    z.strictObject({ ...CanvasInsertLayersV1Schema.shape, layerTree: DesignLayerTreeV1Schema }),
+    z.strictObject({ ...CanvasInsertLayersV1Schema.shape, layerTree: DesignLayerTreeV1Schema,
+        parameterCopies: z.record(DesignParameterKeyV1Schema, DesignParameterKeyV1Schema).optional() }),
     z.strictObject({ op: z.literal('duplicate'), ...addressed, ...position }),
     z.strictObject({ op: z.literal('replace_html'), ...addressed, html: z.string() }),
     z.strictObject({ op: z.literal('set_stylesheet'), stylesheet: z.string() }),
@@ -233,6 +234,7 @@ const designBlockBaseSchema = z.strictObject({
     sourceIds: z.record(z.string(), z.string()),
 });
 const designParameterAttribute = 'data-design-param';
+const designParameterTokenPrefix = '--param-';
 
 function sanitizePlacementRootId(rootId: string) {
     return rootId.replace(/[^a-zA-Z0-9_-]/gu, '_');
@@ -246,24 +248,32 @@ function remapPlacementSuffix(value: string, oldSuffix: string, newSuffix: strin
     return value.endsWith(oldSuffix) ? `${value.slice(0, -oldSuffix.length)}${newSuffix}` : value;
 }
 
-function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string, newSuffix: string) {
+function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string, newSuffix: string, copies?: Map<string, string>) {
     if (layer.kind !== 'element' || oldSuffix === newSuffix) return;
+    const remapBinding = (binding: string, start = 0) => {
+        const replacement = remapPlacementSuffix(binding, oldSuffix, newSuffix);
+        const key = binding.slice(start);
+        if (copies && replacement !== binding && DesignParameterKeyV1Schema.safeParse(key).success) {
+            copies.set(key, replacement.slice(start));
+        }
+        return replacement;
+    };
     const param = layer.attributes[designParameterAttribute];
     if (param && param.endsWith(oldSuffix)) {
-        layer.attributes[designParameterAttribute] = remapPlacementSuffix(param, oldSuffix, newSuffix);
+        layer.attributes[designParameterAttribute] = remapBinding(param);
     }
     const styles: Record<string, string> = {};
     let changed = false;
     for (const [name, rawValue] of Object.entries(layer.styles)) {
-        const nextName = name.startsWith('--param-') && name.endsWith(oldSuffix)
-            ? remapPlacementSuffix(name, oldSuffix, newSuffix)
+        const nextName = name.startsWith(designParameterTokenPrefix) && name.endsWith(oldSuffix)
+            ? remapBinding(name, designParameterTokenPrefix.length)
             : name;
         let nextValue = rawValue;
         const matches = rawValue.matchAll(/var\((--param-[^),\s]+)/gu);
         for (const match of matches) {
             const token = match[1]!;
             if (!token.endsWith(oldSuffix)) continue;
-            const replacement = remapPlacementSuffix(token, oldSuffix, newSuffix);
+            const replacement = remapBinding(token, designParameterTokenPrefix.length);
             nextValue = replaceDesignCssValue(nextValue, `var(${token})`, `var(${replacement})`);
             if (nextValue.includes(`var(${token},`)) {
                 nextValue = nextValue.replaceAll(`var(${token},`, `var(${replacement},`);
@@ -291,6 +301,10 @@ function collectPlacementDescendantIds(tree: DesignLayerTreeV1, rootId: string):
 }
 
 export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: number) => string): DesignLayerTreeV1 {
+    return remapDesignLayerCopy(subtree, nextId).layerTree;
+}
+
+export function remapDesignLayerCopy(subtree: DesignLayerTreeV1, nextId: (index: number) => string) {
     const ids = new Map(Object.keys(subtree.nodes).map((id, index) => [id, nextId(index)]));
     let nextExtraIndex = ids.size;
     const grades = new Map<string, string>();
@@ -320,7 +334,8 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
             nodeSuffixRemaps.set(descendantId, list);
         }
     }
-    return {
+    const parameterCopies = new Map<string, string>();
+    const layerTree: DesignLayerTreeV1 = {
         roots: subtree.roots.map(id => ids.get(id)!),
         nodes: Object.fromEntries(Object.entries(subtree.nodes).map(([id, layer]) => {
             const copy = structuredClone(layer);
@@ -335,7 +350,7 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
                 const remaps = nodeSuffixRemaps.get(id);
                 if (remaps) {
                     for (const { oldSuffix, newSuffix } of remaps) {
-                        remapPlacementParametersInLayer(copy, oldSuffix, newSuffix);
+                        remapPlacementParametersInLayer(copy, oldSuffix, newSuffix, parameterCopies);
                     }
                 }
                 const placement = placements.get(id);
@@ -376,6 +391,8 @@ export function remapDesignLayerIds(subtree: DesignLayerTreeV1, nextId: (index: 
             return [ids.get(id)!, copy];
         })),
     };
+    if (parameterCopies.size === 0) return { layerTree };
+    return { layerTree, parameterCopies: Object.fromEntries(parameterCopies) };
 }
 
 function updateProperties(target: Record<string, string>, patch: Record<string, string | null>) {
@@ -559,40 +576,18 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         return { op: 'insert_layers' as const, ...source, layerTree };
     }
     const hasExplicitParametersEdit = operations.some(edit => edit.op === 'set_parameters');
-    function reconcileCopiedPlacementParameters(layers: DesignLayerTreeV1): DesignLayerEditV1 | undefined {
-        if (hasExplicitParametersEdit || !nextParameters || nextParameters.length === 0) return undefined;
+    function reconcileCopiedPlacementParameters(parameterCopies: Readonly<Record<string, string>> | undefined): DesignLayerEditV1 | undefined {
+        if (hasExplicitParametersEdit || !parameterCopies || !nextParameters?.length) return undefined;
         const existingKeys = new Set(nextParameters.map(parameter => parameter.key));
         const added: DesignParameterV1[] = [];
-        for (const [rootId, layer] of Object.entries(layers.nodes)) {
-            if (layer.kind !== 'element' || !layer.attributes[DESIGN_BLOCK_BASE_ATTRIBUTE]) continue;
-            const suffix = `-${sanitizePlacementRootId(rootId)}`;
-            const discoveredKeys = new Set<string>();
-            for (const id of collectPlacementDescendantIds(layers, rootId)) {
-                const descendant = layers.nodes[id];
-                if (!descendant || descendant.kind !== 'element') continue;
-                const param = descendant.attributes[designParameterAttribute];
-                if (param && param.endsWith(suffix)) discoveredKeys.add(param);
-                for (const [styleName, styleValue] of Object.entries(descendant.styles)) {
-                    if (styleName.startsWith('--param-') && styleName.endsWith(suffix)) {
-                        discoveredKeys.add(styleName.slice('--param-'.length));
-                    }
-                    for (const match of styleValue.matchAll(/var\((--param-[^),\s]+)/gu)) {
-                        const token = match[1]!;
-                        if (token.endsWith(suffix)) discoveredKeys.add(token.slice('--param-'.length));
-                    }
-                }
-            }
-            for (const newKey of discoveredKeys) {
-                if (existingKeys.has(newKey)) continue;
-                const baseKey = newKey.slice(0, -suffix.length);
-                const template = nextParameters.find(parameter =>
-                    parameter.key === baseKey || parameter.key.startsWith(`${baseKey}-`));
-                if (!template) continue;
-                existingKeys.add(newKey);
-                added.push('token' in template && template.token !== undefined
-                    ? { ...template, key: newKey, token: `--param-${newKey}` }
-                    : { ...template, key: newKey });
-            }
+        for (const parameter of nextParameters) {
+            if (!Object.hasOwn(parameterCopies, parameter.key)) continue;
+            const key = parameterCopies[parameter.key]!;
+            if (existingKeys.has(key)) continue;
+            existingKeys.add(key);
+            added.push('token' in parameter && parameter.token !== undefined
+                ? { ...parameter, key, token: `${designParameterTokenPrefix}${key}` }
+                : { ...parameter, key });
         }
         if (added.length === 0) return undefined;
         const previous = [...nextParameters];
@@ -600,7 +595,8 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         parametersChanged = true;
         return { op: 'set_parameters', parameters: previous };
     }
-    function insert(at: { parentId: string | null; index?: number }, layers: DesignLayerTreeV1): DesignLayerEditV1[] {
+    function insert(at: { parentId: string | null; index?: number }, layers: DesignLayerTreeV1,
+        parameterCopies?: Readonly<Record<string, string>>): DesignLayerEditV1[] {
         checkLock(at.parentId);
         const list = mutableChildren(at.parentId);
         const index = at.index ?? list.length;
@@ -616,7 +612,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
         }
         list.splice(index, 0, ...layers.roots);
         structuralChanged = true;
-        const parameterInverse = reconcileCopiedPlacementParameters(layers);
+        const parameterInverse = reconcileCopiedPlacementParameters(parameterCopies);
         const deleteInverse: DesignLayerEditV1[] = layers.roots.map(nodeId => ({ op: 'delete', nodeId }));
         return parameterInverse ? [...deleteInverse, parameterInverse] : deleteInverse;
     }
@@ -701,7 +697,7 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
                 inverse.push(insert(edit, importDesignHtml(edit.html)));
                 break;
             case 'insert_layers':
-                inverse.push(insert(edit, structuredClone(edit.layerTree)));
+                inverse.push(insert(edit, structuredClone(edit.layerTree), edit.parameterCopies));
                 break;
             case 'move': {
                 const from = location(edit.nodeId);
@@ -722,7 +718,8 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
             }
             case 'duplicate': {
                 const source = collectDesignLayerCopy(tree, edit.nodeId);
-                inverse.push(insert(edit, remapDesignLayerIds(source, () => globalThis.crypto.randomUUID())));
+                const { layerTree, parameterCopies } = remapDesignLayerCopy(source, () => globalThis.crypto.randomUUID());
+                inverse.push(insert(edit, layerTree, parameterCopies));
                 break;
             }
             case 'delete':

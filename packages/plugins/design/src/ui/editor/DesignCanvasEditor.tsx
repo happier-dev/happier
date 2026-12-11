@@ -964,11 +964,11 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       const target = currentInsertionTarget();
       if (!target) return;
       try {
-        const layerTree = readDesignLayerClipboard(event.clipboardData, work.assets);
-        if (!layerTree) return;
+        const paste = readDesignLayerClipboard(event.clipboardData, work.assets);
+        if (!paste) return;
         event.preventDefault();
-        onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, layerTree }]);
-        select(target.frameId, layerTree.roots, viewportRef.current?.id);
+        onEdit(target.frameId, [{ op: 'insert_layers', parentId: target.parentId ?? null, ...paste }]);
+        select(target.frameId, paste.layerTree.roots, viewportRef.current?.id);
       } catch (error) {
         event.preventDefault();
         props.onEditError?.(error instanceof Error ? error.message : 'These layers could not be pasted.');

@@ -74,25 +74,33 @@ export function includeDesignWorkAssetIds(work: DesignWorkV1, assetIds: Iterable
     return { ...work, assets: [...new Set([...work.assets, ...assetIds])] };
 }
 
-/** Add content-addressed media while preserving the Work snapshot and existing package members. */
-export function prepareDesignWorkMedia(
-    work: DesignWorkV1,
-    existing: Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'fontFaces'> | undefined,
-    added: Readonly<{ assets: readonly DesignPackageAssetV1[]; faces: readonly DesignPackageFontFaceV1[] }>,
+export function mergeDesignPackageMedia(
+    existing?: Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'fontFaces'>,
+    added?: Readonly<{ assets: readonly DesignPackageAssetV1[]; faces: readonly DesignPackageFontFaceV1[] }>,
 ) {
     const assets = new Map(existing?.assets);
-    for (const asset of added.assets) assets.set(asset.assetId, asset);
-    if (work.assets.some(id => !assets.has(id))) {
-        throw new PluginError({ code: 'design_invalid_snapshot', message: 'Import the missing Design assets before saving the package.' });
-    }
+    for (const asset of added?.assets ?? []) assets.set(asset.assetId, asset);
     const fontFaces = [...(existing?.fontFaces ?? [])];
     const seenFontFaces = new Set(fontFaces.map(fontFaceIdentityKey));
-    for (const face of added.faces) {
+    for (const face of added?.faces ?? []) {
         const key = fontFaceIdentityKey(face);
         if (!seenFontFaces.has(key)) {
             seenFontFaces.add(key);
             fontFaces.push(face);
         }
+    }
+    return { assets, fontFaces };
+}
+
+/** Add content-addressed media while preserving the Work snapshot and existing package members. */
+export function prepareDesignWorkMedia(
+    work: DesignWorkV1,
+    existing: Parameters<typeof mergeDesignPackageMedia>[0],
+    added: NonNullable<Parameters<typeof mergeDesignPackageMedia>[1]>,
+) {
+    const { assets, fontFaces } = mergeDesignPackageMedia(existing, added);
+    if (work.assets.some(id => !assets.has(id))) {
+        throw new PluginError({ code: 'design_invalid_snapshot', message: 'Import the missing Design assets before saving the package.' });
     }
     const assetIds = [...new Set(added.assets.map(asset => asset.assetId))];
     const snapshot = includeDesignWorkAssetIds(work, assetIds);
