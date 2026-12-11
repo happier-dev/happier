@@ -1,5 +1,5 @@
 import {
-  CommunityIndexListingV1Schema,
+  CommunityIndexListingReadV1Schema,
   CommunityIndexNotFoundV1Schema,
   CommunityIndexRestrictedV1Schema,
   HAPPIER_COMMUNITY_CATALOG_URL,
@@ -69,18 +69,22 @@ export function createStoreData(fetchFile = fetch) {
 
   async function readCommunityListing(slug, signal) {
     const itemId = slug.slice(communityPrefix.length);
-    const url = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId);
-    const response = await fetchFile(url, { cache: 'no-cache', credentials: 'omit', signal });
+    const url = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId));
+    url.searchParams.set('creatorProfile', '1');
+    const response = await fetchFile(url.href, { cache: 'no-cache', credentials: 'omit', signal });
     const body = await response.json();
     if (response.status === 403) return CommunityIndexRestrictedV1Schema.parse(body);
     if (response.status === 404) return CommunityIndexNotFoundV1Schema.parse(body);
     if (!response.ok) throw new Error(`Community listing ${response.status}`);
 
-    const { summary, markdownDescription } = CommunityIndexListingV1Schema.parse(body);
+    const { summary, markdownDescription, creatorProfile } = CommunityIndexListingReadV1Schema.parse(body);
     if (summary.sourceId !== HAPPIER_COMMUNITY_SOURCE_ID || summary.itemId !== itemId) {
       throw new Error('Community listing identity does not match the request');
     }
-    return projectCommunitySummary(summary, { about: markdownDescription });
+    return projectCommunitySummary(summary, {
+      about: markdownDescription,
+      ...(creatorProfile ? { creatorProfile } : {}),
+    });
   }
 
   async function readCommunityPayload(slug, version, signal) {

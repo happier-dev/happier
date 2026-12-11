@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { PublicProfileHttpsUrlV1Schema } from '../account/publicProfile.js';
 import { RegistryItemPayloadV1Schema, RegistryItemSummaryV1Schema } from './registryItemsV1.js';
 import { RegistryKindV1Schema } from './registrySourcesV1.js';
 
@@ -54,11 +55,28 @@ export type CommunityIndexMetadataPatchV1 = z.infer<typeof CommunityIndexMetadat
 export const CommunityIndexVersionSummaryV1Schema = z.strictObject({
   version: CommunityIndexVersionV1Schema, changelog: z.nullable(z.string()), createdAt: count,
 });
-export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject({
+const communityIndexListingV1Fields = {
   status: z.literal('live'), summary: RegistryItemSummaryV1Schema, markdownDescription: z.string(),
   galleryKeys: z.array(z.string()), cover: z.nullable(z.string()), creatorAccountId: z.nullable(z.string()),
   versions: z.array(CommunityIndexVersionSummaryV1Schema),
+};
+/** Explicit detail-read opt-in: the published creator profile is disclosure-owned by Account profiles. */
+export const CommunityIndexCreatorProfileV1Schema = z.strictObject({
+  profileUrl: PublicProfileHttpsUrlV1Schema,
+  avatarUrl: z.optional(PublicProfileHttpsUrlV1Schema),
+});
+export const CommunityIndexListingReadQueryV1Schema = z.strictObject({ creatorProfile: z.optional(z.literal('1')) });
+/** Original V1 detail representation remains closed for existing catalog clients. */
+export const CommunityIndexListingV1Schema = lazyZodSchema(() => z.strictObject(communityIndexListingV1Fields));
+export const CommunityIndexListingWithCreatorProfileV1Schema = lazyZodSchema(() => z.strictObject({
+  ...communityIndexListingV1Fields,
+  creatorProfile: CommunityIndexCreatorProfileV1Schema,
 }));
+/** The opt-in detail route also accepts the original shape from servers that do not implement the query. */
+export const CommunityIndexListingReadV1Schema = z.union([
+  CommunityIndexListingV1Schema,
+  CommunityIndexListingWithCreatorProfileV1Schema,
+]);
 export const CommunityIndexRestrictedV1Schema = z.strictObject({ status: z.literal('restricted'), reason: z.string() });
 export const CommunityIndexNotFoundV1Schema = z.strictObject({ status: z.literal('not_found') });
 export const CommunityIndexPublisherListingV1Schema = lazyZodSchema(() => z.strictObject({

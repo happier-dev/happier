@@ -9,7 +9,8 @@ import {
     CommunityIndexFollowInputV1Schema,
     CommunityIndexFollowingV1Schema,
     CommunityIndexLikeInputV1Schema,
-    CommunityIndexListingV1Schema,
+    CommunityIndexListingReadQueryV1Schema,
+    CommunityIndexListingReadV1Schema,
     CommunityIndexListingUpdateReceiptV1Schema,
     CommunityIndexMetadataPatchV1Schema,
     CommunityIndexMineV1Schema,
@@ -98,8 +99,10 @@ export function registerCommunityIndexRoutes(app: Fastify): void {
     }, async (request, reply) => sendPublicRead(reply, await readCommunityIndexCatalog(request.headers['if-none-match'])));
     app.get(listing, {
         preHandler: [publicGate],
-        schema: { params, response: { 200: CommunityIndexListingV1Schema, ...publicReadRefusals } },
-    }, async (request, reply) => sendPublicRead(reply, await readCommunityIndexListing(request.params.slug, request.headers['if-none-match'])));
+        schema: { params, querystring: CommunityIndexListingReadQueryV1Schema,
+            response: { 200: CommunityIndexListingReadV1Schema, ...publicReadRefusals } },
+    }, async (request, reply) => sendPublicRead(reply,
+        await readCommunityIndexListing(request.params.slug, request.headers['if-none-match'], request.query.creatorProfile === '1')));
     app.get(`${listing}/versions`, {
         preHandler: [publicGate],
         schema: { params, response: { 200: RegistryItemV1Schema, ...publicReadRefusals } },

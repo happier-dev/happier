@@ -584,6 +584,10 @@ function factsHTML(title, rows) {
   return `<h3>${esc(title)}</h3><dl class="group">${r.map(([k, v, mono]) => `<div class="fact"><dt>${esc(k)}</dt><dd${mono ? ' class="mono"' : ''}>${v}</dd></div>`).join('')}</dl>`;
 }
 const linkTo = (u, label) => { const s = safeUrl(u); return s ? `<a href="${s}" target="_blank" rel="noopener">${esc(label ?? shortUrl(s))}</a>` : null; };
+const publisherByline = (it, fallback) => {
+  const label = it.publisher?.name || fallback;
+  return it.creatorProfile?.profileUrl ? linkTo(it.creatorProfile.profileUrl, label) || esc(label) : esc(label);
+};
 
 // One listing, everywhere it opens: the overlay and the standalone page both render listingBody(), so no fact can live in one and not the other.
 // Order follows the app's listing (DESIGN.md, A listing): identity, one sentence, the kind's one action with its consequence, then what it
@@ -651,7 +655,7 @@ function itemHTML(it) {
   const k = KIND[it.kind], verified = verifiedLabel(it);
   const headline = DATA.discoveryCopy[it.slug] || firstSentence(it.description) || it.title;
   const meta = [
-    `<span>${esc(it.publisher?.name || 'Unknown publisher')}</span>`,
+    `<span>${publisherByline(it, 'Unknown publisher')}</span>`,
     verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : '',
     it.version ? `<span class="mono">v${esc(it.version.replace(/^v/, ''))}</span>` : '',
   ].filter(Boolean).join('');
@@ -920,7 +924,7 @@ function pageHTML(it) {
     ['Kind', esc(k.one)],
     ['Category', esc(it.category)],
     ['Source', src ? linkTo(src.url, src.title) || esc(src.title) : null],
-    ['Publisher', it.publisher?.name ? esc(it.publisher.name) : na],
+    ['Publisher', it.publisher?.name ? publisherByline(it, it.publisher.name) : na],
     ['Verification', verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : '<span class="na">Not verified by the source</span>'],
     ['Version', it.version ? esc(it.version.replace(/^v/, '')) : na, !!it.version],
     ['Licence', it.license ? esc(it.license) : na],
@@ -933,7 +937,7 @@ function pageHTML(it) {
       <div class="lp__main">
         <span class="lp__chip card-surface">${markHTML(it, 'mark--sm')}${esc(it.title)}</span>
         <h1 class="lp__title${headline.length > 72 ? ' lp__title--long' : ''}" id="lp-title" tabindex="-1">${esc(headline)}</h1>
-        <p class="lp__sub"><span>${esc(k.one)} by ${esc(it.publisher?.name || 'an unstated publisher')}</span>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}${n ? `<span class="mono tnum">${fmtN(i + 1)} of ${fmtN(n)}</span>` : ''}</p>
+        <p class="lp__sub"><span>${esc(k.one)} by ${publisherByline(it, 'an unstated publisher')}</span>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}${n ? `<span class="mono tnum">${fmtN(i + 1)} of ${fmtN(n)}</span>` : ''}</p>
         <div class="lp__actions">
           ${addAction(it.slug)}
           ${site ? `<a class="btn btn--ghost" href="${site}" target="_blank" rel="noopener">${esc(shortUrl(site).split('/')[0])} ${ICON.out}</a>` : ''}

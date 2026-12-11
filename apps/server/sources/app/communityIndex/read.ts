@@ -12,6 +12,8 @@ import {
 } from '@happier-dev/protocol/registries';
 
 import { makeHttpEntityTag, matchesHttpIfNoneMatch } from '@/app/api/utils/httpEntityTag';
+import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
+import { readPublicProfileForAccount } from '@/app/account/profile/publicProfileRead';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 
 const versionFields = {
@@ -93,7 +95,16 @@ export async function readFollowedCommunityIndexListings(followerAccountId: stri
     }));
 }
 
-export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNoneMatch) {
+async function readCommunityIndexCreatorProfile(tx: Tx, publisherAccountId: string) {
+    const profile = await readPublicProfileForAccount(publisherAccountId, process.env, publicProfileServerDependencies, tx);
+    if (profile.kind !== 'published') return undefined;
+    return {
+        profileUrl: profile.view.urls.page,
+        ...(profile.view.identity.avatarUrl ? { avatarUrl: profile.view.identity.avatarUrl } : {}),
+    };
+}
+
+export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNoneMatch, includeCreatorProfile = false) {
     return inReadSnapshot(async tx => {
         const listing = await tx.communityIndexListing.findUnique({
             where: { slug },
@@ -106,6 +117,9 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
         const unavailable = availability(listing);
         const latest = listing?.versions[0];
         if (unavailable || !listing || !latest) return unavailable ?? notFound;
+        const creatorProfile = includeCreatorProfile && listing.publisherAccountId
+            ? await readCommunityIndexCreatorProfile(tx, listing.publisherAccountId)
+            : undefined;
         return conditional({
             status: 'live' as const,
             summary: summaryForVersion(listing, latest),
@@ -113,6 +127,7 @@ export async function readCommunityIndexListing(slug: string, ifNoneMatch: IfNon
             galleryKeys: listing.galleryKeys as string[],
             cover: listing.cover,
             creatorAccountId: listing.publisherAccountId,
+            ...(creatorProfile ? { creatorProfile } : {}),
             versions: listing.versions.map(({ version, changelog, createdAt }) => ({ version, changelog, createdAt: createdAt.getTime() })),
         }, ifNoneMatch);
     });

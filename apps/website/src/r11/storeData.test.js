@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { HAPPIER_COMMUNITY_CATALOG_URL, communityIndexListingUrlV1 } from '@happier-dev/protocol/registries';
 
 import { createStoreData } from './storeData.js';
 
@@ -7,12 +8,13 @@ const CATALOG_URL = 'https://community.happier.dev/v1/community-index/catalog.js
 describe('Store listing navigation', () => {
   it('revalidates each Community visit and retains static catalog reads', async () => {
     const calls = [];
-    const listing = 'https://community.happier.dev/v1/community-index/listings/starlight';
+    const listing = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, 'starlight'));
+    listing.searchParams.set('creatorProfile', '1');
     let status = 'live';
     const store = createStoreData(async (url, init) => {
       calls.push({ url, cache: init?.cache });
       if (url === CATALOG_URL) return Response.json({ v: 1, kind: 'happier-catalog', items: [] });
-      if (url !== listing) return Response.json({ kinds: {}, sources: {}, items: [], total: 0 });
+      if (url !== listing.href) return Response.json({ kinds: {}, sources: {}, items: [], total: 0 });
       if (status === 'restricted') return Response.json({ status, reason: 'Under review' }, { status: 403 });
       if (status === 'not_found') return Response.json({ status }, { status: 404 });
       return Response.json({
@@ -32,11 +34,51 @@ describe('Store listing navigation', () => {
     expect(calls).toEqual([
       { url: '/r11/data/store/index.json', cache: undefined },
       { url: CATALOG_URL, cache: 'no-cache' },
-      { url: listing, cache: 'no-cache' },
-      { url: listing, cache: 'no-cache' },
-      { url: listing, cache: 'no-cache' },
+      { url: listing.href, cache: 'no-cache' },
+      { url: listing.href, cache: 'no-cache' },
+      { url: listing.href, cache: 'no-cache' },
       { url: CATALOG_URL, cache: 'no-cache' },
     ]);
+  });
+
+  it('opts into a disclosed creator profile while accepting older detail responses and refusing another listing', async () => {
+    const itemId = 'profiled-listing';
+    const listingUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, itemId));
+    listingUrl.searchParams.set('creatorProfile', '1');
+    let responseKind = 'disclosed';
+    const detail = (summaryItemId, creatorProfile) => ({
+      status: 'live',
+      summary: {
+        sourceId: 'builtin:happier-community', kind: 'workflow', itemId: summaryItemId,
+        title: 'Profiled listing', version: '1', publisher: { name: 'Creator profile' },
+      },
+      markdownDescription: 'A linked creator listing', galleryKeys: [], cover: null, creatorAccountId: 'creator-account',
+      versions: [{ version: '1', changelog: null, createdAt: 1 }],
+      ...(creatorProfile ? { creatorProfile } : {}),
+    });
+    const store = createStoreData(async (url) => {
+      if (url !== listingUrl.href) throw new Error(`Unexpected listing request ${url}`);
+      if (responseKind === 'wrong_identity') return Response.json(detail('different-listing'));
+      if (responseKind === 'older') return Response.json(detail(itemId));
+      return Response.json(detail(itemId, {
+        profileUrl: 'https://profiles.example.test/@creator_profile',
+        avatarUrl: 'https://files.example.test/account/creator/avatar.png',
+      }));
+    });
+
+    await expect(store.detail(`item-community-${itemId}`)).resolves.toMatchObject({
+      publisher: { name: 'Creator profile' },
+      creatorProfile: {
+        profileUrl: 'https://profiles.example.test/@creator_profile',
+        avatarUrl: 'https://files.example.test/account/creator/avatar.png',
+      },
+    });
+
+    responseKind = 'older';
+    await expect(store.detail(`item-community-${itemId}`)).resolves.not.toHaveProperty('creatorProfile');
+
+    responseKind = 'wrong_identity';
+    await expect(store.detail(`item-community-${itemId}`)).rejects.toThrow('Community listing identity does not match the request');
   });
 
   it('merges live Community catalog summaries into index and search, with clean offline fallback', async () => {

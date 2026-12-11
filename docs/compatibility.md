@@ -18014,3 +18014,19 @@ new turn checkpoints. Historical assistant-only checkpoints still identify the
 cutoff for native fork. Rewind requires the recorded prompt entry. Pi persists
 the retained branch in its own session tree so the same session resumes at the
 rewound conversation after a process restart.
+
+## Community Index creator-profile detail (unreleased 0.3)
+
+The existing `GET /v1/community-index/listings/:slug` response stays the closed
+Community Index V1 shape. A Store-detail reader may opt into the separate
+creator projection with `?creatorProfile=1`. A current Home returns that
+projection only for a creator's currently published public profile, with its
+public profile URL and, when consented, the Account avatar URL. Paused,
+withdrawn, unavailable, and avatar-hidden profiles omit the projection or
+avatar respectively.
+
+Readers must accept the unchanged base response when the selector is ignored
+by an earlier 0.3 development Home. No `verified` member is emitted: Community
+Index and Account profiles have no canonical official/verified publisher or
+listing fact. A Store surface may show `Verified` only after that fact has a
+canonical owner.

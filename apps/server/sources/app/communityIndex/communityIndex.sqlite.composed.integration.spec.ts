@@ -1,10 +1,14 @@
 import { buildWorkBoardArtifactHeaderV1, freezeWorkBoardForStoreV1 } from '@happier-dev/protocol/boards/workBoardArtifactV1';
 import { WorkBoardV1Schema } from '@happier-dev/protocol/boards/workBoardV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import sharp from 'sharp';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
+import { DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1, PublicProfilePublishBodyV1Schema } from '@happier-dev/protocol/account/publicProfilePublication';
 import { deriveArtifactStoredKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
+import { CommunityIndexListingReadV1Schema, CommunityIndexListingV1Schema, RegistryItemPayloadV1Schema } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -14,6 +18,11 @@ import { enableApiRateLimits } from '@/app/api/utils/apiRateLimitPolicy';
 import { auth } from '@/app/auth/auth';
 import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
+import { setAccountAvatar } from '@/app/account/profile/accountAvatar';
+import { publicProfileServerDependencies } from '@/app/account/profile/publicProfileDependencies';
+import { pausePublicProfile } from '@/app/account/profile/publicProfilePause';
+import { publishPublicProfile } from '@/app/account/profile/publicProfilePublish';
+import { updatePublicProfile } from '@/app/account/profile/publicProfileUpdate';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -31,10 +40,42 @@ const registerRoutes: Parameters<typeof withAuthenticatedTestApp>[0] = async app
     registerApiRoutes(app);
 };
 
+function publicProfilePublication() {
+    return PublicProfilePublishBodyV1Schema.parse({
+        policy: DEFAULT_PUBLIC_PROFILE_POLICY_V1,
+        metadata: {},
+        projectSelections: [],
+        query: normalizeUsageQuery({
+            population: 'public_eligible_personal',
+            period: { startMs: 1000, endMs: 2000 },
+            timeZoneOffsetMinutes: 0,
+        }),
+        snapshot: {
+            v: 1,
+            computedAtMs: 2000,
+            period: { startMs: 1000, endMs: 2000, timeZoneOffsetMinutes: 0 },
+            coverage: { status: 'unknown', method: 'unknown' },
+            fieldCoverage: {},
+            facts: {},
+        },
+        appearance: DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
+        layout: { v: 1, items: [] },
+    });
+}
+
+async function avatarPngBase64(): Promise<string> {
+    return (await sharp({
+        create: { width: 16, height: 16, channels: 4, background: { r: 24, g: 112, b: 224, alpha: 0.9 } },
+    }).png().toBuffer()).toString('base64');
+}
+
 describe('Community Index through the server API', () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-community-index-', initAuth: true, initEncrypt: true });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: 'happier-community-index-', initAuth: true, initEncrypt: true, initFiles: true,
+            env: { PUBLIC_URL: 'https://files.example.test' },
+        });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
@@ -58,6 +99,59 @@ describe('Community Index through the server API', () => {
                 payload: { kind: 'abuse', details: 'Listing unavailable' } });
             expect(disabledReport.statusCode).toBe(404);
             expect(disabledReport.json()).toEqual({ error: 'not_found' });
+        }, { authentication: 'real' });
+    });
+
+    it('projects a creator profile only on opted-in Store detail reads while public disclosure permits it', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true',
+            HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED: 'true',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://profiles.example.test',
+            HAPPIER_PUBLIC_PROFILE_REPORT_URL: 'mailto:operator@example.test',
+        });
+        const creator = await db.account.create({ data: {
+            publicKey: 'community-public-creator-profile', username: 'creator_profile', name: 'Creator Profile',
+        } });
+        const avatar = await setAccountAvatar({ accountId: creator.id, image: {
+            mimeType: 'image/png', dataBase64: await avatarPngBase64(),
+        } });
+        if (!avatar.ok || !avatar.response.avatar) throw new Error('Expected Account avatar upload to succeed');
+        expect(await publishPublicProfile(creator.id, publicProfilePublication(), process.env, publicProfileServerDependencies))
+            .toMatchObject({ kind: 'updated' });
+        const listing = await db.communityIndexListing.create({ data: {
+            publisherAccountId: creator.id, publisherByline: 'Creator Profile', slug: 'creator-profile-listing', kind: 'designSystem',
+            title: 'Creator profile listing', summary: '', markdownDescription: '', galleryKeys: [], tags: [], license: 'CC0-1.0',
+        } });
+        await db.communityIndexVersion.create({ data: {
+            listingId: listing.id, version: '1.0.0', payloadBytes: Buffer.from('{}'), byteSize: BigInt(2),
+        } });
+
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const path = '/v1/community-index/listings/creator-profile-listing';
+            const defaultDetail = await app.inject(path);
+            expect(defaultDetail.statusCode).toBe(200);
+            expect(CommunityIndexListingV1Schema.parse(defaultDetail.json())).not.toHaveProperty('creatorProfile');
+            expect(CommunityIndexListingReadV1Schema.parse(defaultDetail.json())).not.toHaveProperty('creatorProfile');
+
+            const disclosed = await app.inject(`${path}?creatorProfile=1`);
+            expect(disclosed.statusCode).toBe(200);
+            expect(disclosed.json()).toMatchObject({
+                creatorProfile: {
+                    profileUrl: 'https://profiles.example.test/@creator_profile',
+                    avatarUrl: avatar.response.avatar.url,
+                },
+            });
+            expect(disclosed.json().creatorProfile).not.toHaveProperty('verified');
+
+            const avatarHidden = structuredClone(DEFAULT_PUBLIC_PROFILE_POLICY_V1);
+            avatarHidden.fields.avatar = false;
+            expect(await updatePublicProfile(creator.id, { policy: avatarHidden })).toMatchObject({ kind: 'updated' });
+            const hidden = await app.inject(`${path}?creatorProfile=1`);
+            expect(hidden.json().creatorProfile).toEqual({ profileUrl: 'https://profiles.example.test/@creator_profile' });
+
+            expect(await pausePublicProfile(creator.id)).toMatchObject({ kind: 'updated' });
+            const paused = await app.inject(`${path}?creatorProfile=1`);
+            expect(paused.json()).not.toHaveProperty('creatorProfile');
         }, { authentication: 'real' });
     });
 

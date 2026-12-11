@@ -42,18 +42,27 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
         sourceId: 'builtin:happier-community', kind: 'theme', itemId: 'starlight',
         title: 'Starlight', version: '2',
     };
-    const listingUrl = communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId);
+    const listingUrl = new URL(communityIndexListingUrlV1(HAPPIER_COMMUNITY_CATALOG_URL, summary.itemId));
+    listingUrl.searchParams.set('creatorProfile', '1');
     const catalog = (items: { summary: typeof summary }[]) =>
         Response.json({ v: 1, kind: 'happier-catalog', items });
     let finishRefresh!: (response: Response) => void;
     const pending = new Promise<Response>((resolve) => { finishRefresh = resolve; });
     let initialCatalog = true;
+    let listingState: 'restricted' | 'live' = 'restricted';
     vi.stubGlobal('fetch', async (url: string) => {
         if (url === '/r11/data/store/index.json') {
             return Response.json({ kinds: {}, sources: {}, items: [], total: 0, featured: [], jobs: [], discoveryCopy: {} });
         }
-        if (url === listingUrl) {
-            return Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 });
+        if (url === listingUrl.href) {
+            if (listingState === 'restricted') return Response.json({ status: 'restricted', reason: 'Under review' }, { status: 403 });
+            return Response.json({
+                status: 'live',
+                summary: { ...summary, publisher: { name: 'Creator profile' } },
+                markdownDescription: 'A dark theme', galleryKeys: [], cover: null, creatorAccountId: 'creator-account',
+                creatorProfile: { profileUrl: 'https://profiles.example.test/@creator_profile' },
+                versions: [{ version: '2', changelog: null, createdAt: 1 }],
+            });
         }
         if (url === HAPPIER_COMMUNITY_CATALOG_URL) {
             if (!initialCatalog) return pending;
@@ -81,6 +90,11 @@ it('returns from a listing to Discover while the catalog refresh is pending and 
         expect(closedWhilePending).toBe(true);
         expect(document.querySelectorAll('[data-kinds] [data-kind="all"]')).toHaveLength(1);
         expect(allFilter?.querySelector('.n')?.textContent).toBe('0');
+
+        listingState = 'live';
+        navigateTo('#item-community-starlight');
+        await vi.waitFor(() => expect(sheet.querySelector('a[href="https://profiles.example.test/@creator_profile"]')?.textContent)
+            .toBe('Creator profile'));
     } finally {
         finishRefresh(catalog([]));
         vi.clearAllTimers();
