@@ -14,8 +14,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { nativePickImages } from '@/utils/files/nativePickImages';
 import { PictureControls } from './LookControls';
 import { DEFAULT_HOME_ATMOSPHERE, atmospherePresentation } from '@happier-dev/protocol/account/settings/accountSettings';
-import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 
 // The device's OS picker is the acquisition boundary; Actions and image ingress stay real.
 vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: vi.fn(async () => []) }));
@@ -84,22 +83,19 @@ describe('picture credit and remove interactions', () => {
             await act(async () => { account.replaceSettings(settingsParse({ actionsSettingsV1: {
                 v: 1, actions: { 'settings.invoke': { approvalRequiredSurfaces: ['ui'] } },
             } })); });
+            const confirmation = holdNativeConfirmation();
             await screen.pressByTestIdAsync('atmosphere-picture:add-your-picture');
-            // Explicit Ask uses the canonical retained approval, rather than a local confirm dialog.
-            await act(async () => {
-                await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
-            });
-            const approvalId = account.artifacts.list()[0]!.id;
-            const readApproval = () => ApprovalRequestV2Schema.parse(JSON.parse(account.artifacts.readPlainBody(approvalId)!));
-            expect(readApproval()).toMatchObject({ actionId: 'settings.invoke', status: 'open' });
+            // An explicit Ask from the person's own control is their native confirmation: declining it opens
+            // nothing, stores nothing and leaves no Inbox approval.
+            await act(async () => {});
+            expect(confirmation.presented).toHaveLength(1);
+            confirmation.settle(false);
+            await act(async () => {});
+            expect(account.artifacts.list()).toHaveLength(0);
             expect(nativePickImages).not.toHaveBeenCalled();
             expect(await pictureStore.list()).toEqual(before);
             expect(selected).not.toHaveBeenCalled();
             expect(account.settingsWrites).toEqual([]);
-            expect(await decideApprovalAsInbox(account.scope.serverId, approvalId, 'cancel')).toMatchObject({ ok: true });
-            await vi.waitFor(() => expect(readApproval()).toMatchObject({ status: 'canceled' }));
-            expect(nativePickImages).not.toHaveBeenCalled();
-            expect(await pictureStore.list()).toEqual(before);
             await screen.unmount();
         } finally { await account.dispose(); }
     });
@@ -206,8 +202,11 @@ describe('picture credit and remove interactions', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1 },
             })); });
+            const confirmation = holdNativeConfirmation();
             await act(async () => { await screen.findByTestId('atmosphere-picture-remove')!.props.onPress(); });
-            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(confirmation.presented).toHaveLength(1);
+            confirmation.settle(false);
+            await act(async () => {});
             expect(await pictureStore.get(localId)).toBeDefined();
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
                 v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] },
@@ -216,7 +215,7 @@ describe('picture credit and remove interactions', () => {
                 await screen.findByTestId('atmosphere-picture-remove')!.props.onPress();
                 await vi.waitFor(async () => expect(await pictureStore.get(localId)).toBeUndefined());
             });
-            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(confirm).not.toHaveBeenCalled();
             await screen.unmount();
         } finally { await account.dispose(); }
     });

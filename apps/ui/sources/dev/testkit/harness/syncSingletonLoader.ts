@@ -26,6 +26,9 @@ function getSyncBridgeOwner(): SyncBridgeOwner {
 /** Import after installing transport boundaries; return the canonical cache restorer for per-test cleanup. */
 export async function loadSyncSingletonForTests(): Promise<Readonly<{ dispose: () => void }>> {
     await import('@/sync/syncEngine');
+    // The front-door test boundary loads the Action executor on first use. Load it here, before the test's interaction,
+    // so that first load is not charged to the interaction's own waits.
+    await import('@/sync/ops/actions/defaultActionExecutor');
     const runtime = await import('@/sync/sync');
     const owner = getSyncBridgeOwner();
     owner.dispose?.();
