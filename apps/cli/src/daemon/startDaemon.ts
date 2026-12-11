@@ -969,6 +969,7 @@ export async function startDaemon(
     machineRpcRouteAttachments.attachMachineIsolationRoutes({ target: machineResourceTarget });
     const machineAdminAccessRoutes = createDaemonMachineAdminAccessRoutes({
       getMachineClient: () => apiMachine, target: machineResourceTarget,
+      homeIdentity: () => resolveBoundHomeServerIdentityId(),
     });
     machineRpcRouteAttachments.attachMachineAdminAccessRoutes(machineAdminAccessRoutes);
     machineRpcRouteAttachments.attachMachineVitalsRoutes({

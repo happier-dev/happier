@@ -235,9 +235,10 @@ export async function executeDaemonMachineReachabilityAction(options: MetadataRo
       const tasks = getLiveSystemTasksRunnerAdapter();
       const signal = context.signal ? AbortSignal.any([ingress.signal, context.signal]) : ingress.signal;
       const operationId = context.operationAcceptance?.operationId ?? context.actionRequestId;
+      const domainServerId = options.homeIdentity?.()?.trim() || context.serverIdentityId?.trim() || target.serverId;
       const publishTask = (task: Readonly<{ taskId: string }>, prompt?: MachineSudoPasswordPromptV1) => {
         context.operationOwnerUpdate?.update({ cancellation: prompt ? 'supported' : 'unsupported',
-          domainRef: { kind: 'machineSetup', serverId: target.serverId,
+          domainRef: { kind: 'machineSetup', serverId: domainServerId,
           machineId: target.machineId, setupTask: { id: task.taskId, taskKind: 'machine.setup.apply.v1', ...(prompt ? { prompt } : {}) } } });
       };
       let result: unknown;

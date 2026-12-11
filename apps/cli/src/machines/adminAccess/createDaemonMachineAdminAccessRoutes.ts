@@ -9,6 +9,7 @@ import { getMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAcc
 /** Compose the unprivileged native reader with its incumbent daemon-state writer. */
 export function createDaemonMachineAdminAccessRoutes(input: Readonly<{
   target: DaemonMachineAdminAccessRoutes['target'];
+  homeIdentity?: DaemonMachineAdminAccessRoutes['homeIdentity'];
   getMachineClient: () => Pick<ApiMachineClient, 'updateDaemonState'> | null;
   nativeDependencies?: MachineAdminAccessNativeDependencies;
   spawnElevation?: MachineElevationSpawn;
@@ -24,7 +25,7 @@ export function createDaemonMachineAdminAccessRoutes(input: Readonly<{
       if (outcome === 'suppressed') throw new Error('machine_admin_access_publication_unavailable');
     },
   });
-  return { observer, target: input.target, reconcile: async ({ port, inspect, installationId, emit, prompt, ...transition }) => {
+  return { observer, target: input.target, ...(input.homeIdentity ? { homeIdentity: input.homeIdentity } : {}), reconcile: async ({ port, inspect, installationId, emit, prompt, ...transition }) => {
     const host = createMachineAdminAccessHost({ installationId, ...resolveMachineEffectCli(),
       readPolicy: async () => {
         const current = await getMachineAdminAccessV1(port);

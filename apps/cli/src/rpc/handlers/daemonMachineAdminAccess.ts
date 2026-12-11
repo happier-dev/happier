@@ -18,6 +18,7 @@ import type { InteractiveSystemTaskContext } from '@happier-dev/cli-common/syste
 export type DaemonMachineAdminAccessRoutes = Readonly<{
   observer: ReturnType<typeof createMachineAdminAccessObserver>;
   target: () => Readonly<{ serverId: string; machineId: string; installationId: string; custodianAccountId: string }> | null;
+  homeIdentity?: () => string | null;
   reconcile: (input: MachineAdminAccessReconcileInput & Readonly<{
     installationId: string; port: MachineMetadataFieldPortV1;
     inspect: ReturnType<typeof createMachineAdminAccessObserver>['inspect'];
@@ -107,8 +108,9 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           });
           const tasks = getLiveSystemTasksRunnerAdapter();
           let effect: MachineElevatedResultV1 | undefined;
+          const domainServerId = options.homeIdentity?.()?.trim() || operation?.serverIdentityId?.trim() || target.serverId;
           const publishTask = (task: Readonly<{ taskId: string }>, prompt?: import('@happier-dev/protocol').MachineSudoPasswordPromptV1) => {
-            operation?.operationOwnerUpdate?.update({ domainRef: { kind: 'machineSetup', serverId: target.serverId,
+            operation?.operationOwnerUpdate?.update({ domainRef: { kind: 'machineSetup', serverId: domainServerId,
               machineId: target.machineId, setupTask: { id: task.taskId, taskKind: 'machine.setup.apply.v1', ...(prompt ? { prompt } : {}) } } });
           };
           try {
