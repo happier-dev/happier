@@ -10,6 +10,7 @@ import { signExternalActionApprovalInputV1, verifyExternalActionMachineRequestV1
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -19,6 +20,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliApprovalsArtifactStore } from './approvals/artifactStore';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
+import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { registerAccountHomeHttp, registerPlainArtifactRoutes } from './widgetApproval.testkit';
 
 it.each(['same key', 'changed key'] as const)('replays a PAT Session-target approval with %s and preserves its signed principal', async scenario => {
@@ -141,11 +143,13 @@ it.each(['same key', 'changed key'] as const)('replays a PAT Session-target appr
             result: { status: 'removed', membershipId: 'membership-1' } } });
           return;
         }
-        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false,
-          details: { reason: 'credential_changed' } });
+        expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'failed', execution: {
+          ok: false, errorCode: 'approval_stale', effectAttempted: false, details: { reason: 'credential_changed' },
+        } } });
         expect(effects).toBe(0);
-        expect(retained).toMatchObject({ status: 'approved' });
-        expect(retained).not.toHaveProperty('execution');
+        expect(retained).toMatchObject({ status: 'failed', execution: {
+          ok: false, errorCode: 'approval_stale', effectAttempted: false, details: { reason: 'credential_changed' },
+        } });
       });
     } finally { restore(); await app.close(); }
   });
@@ -257,6 +261,158 @@ it.each([
           { surface: 'cli', authority: 'present_user' });
         expect(foreignDecided, JSON.stringify(foreignDecided)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
         expect(await store.approvalsGet({ artifactId: foreignArtifactId, serverId })).toMatchObject({ status: 'open' });
+      });
+    } finally { restore(); await app.close(); }
+  });
+});
+
+it('limits PAT approval_stale incumbent-store fallback to pre-claim credential_changed and keeps post-claim settlement on the PAT carrier', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'happier-pat-approval-stale-carrier-' }, async () => {
+    const app = Fastify();
+    const home = 'http://pat-stale-carrier.test';
+    const accountId = 'stale-carrier-owner';
+    const homeId = 'srv_stale-carrier-home';
+    const serverId = configuration.activeServerId;
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(13));
+    const target = { kind: 'machine', machineId: 'source-machine' } as const;
+    const ownerCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+      provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
+      encryption: null, credentialProvenance: 'stored_session' as const };
+    const features = registerAccountHomeHttp(app, { accountId, serverId: homeId });
+    registerPlainArtifactRoutes(app, accountId);
+    const artifactUpdateHeaders: Array<Readonly<{ url: string; headers: Readonly<Record<string, string | string[] | undefined>> }>> = [];
+    app.addHook('onRequest', async request => {
+      if (request.method === 'POST' && /^\/v1\/artifacts\/(?!read$)[^/]+$/u.test(request.url)) {
+        artifactUpdateHeaders.push({ url: request.url, headers: request.headers });
+      }
+    });
+    const restore = installAxiosFastifyAdapter({ app, origin: home });
+    try {
+      await runWithServerHttpBaseUrl(home, async () => {
+        const store = createCliApprovalsArtifactStore({ credentials: ownerCredentials, serverId, serverHttpBaseUrl: home,
+          getAccountEncryptionMode: async () => 'plain' });
+        const actionId = 'providers.probe' as const;
+        const actionInput = { connectionId: 'provider', machineId: 'source-machine' };
+        const grant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: [actionId] },
+          targets: { sessions: [], machines: ['source-machine'] }, approve: false, origins: [], models: null,
+          permissionModes: null, create: null });
+        const harness = createCliActionExecutorHarness({
+          token: ownerCredentials.token, sessionId: 'cli-global',
+          credentials: ownerCredentials, serverId, serverIdentityId: homeId, serverHttpBaseUrl: home,
+          externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'source-installation',
+          resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+        }, { approvalsCreate: store.approvalsCreate, approvalsUpdate: store.approvalsUpdate });
+
+        const makeArtifact = async (requestId: string, status: 'approved' | 'executing') => {
+          const authorization = { v: 1 as const, token: `signed-pat-${requestId}`, binding: { serverIdentityId: homeId,
+            accountId, principalId: accountId, accountEncryptionMode: 'plain' as const,
+            credentialId: '00000000-0000-4000-8000-000000000003',
+            machineId: 'source-machine', custodianAccountId: accountId, installationId: 'source-installation',
+            actionId, requestId, requestEnvelopeDigest: 'c'.repeat(43), target, grant } };
+          const producer = createActionExecutor({ ...createAccountServerActionDeps({ token: ownerCredentials.token, serverId,
+            serverHttpBaseUrl: home, isCredentialCurrent: async () => true }),
+            actionAutomations: createActionAutomationHttpPortV1({ accountId, request: async (path, request) => {
+              const response = await app.inject({ method: request.method, url: path, payload: JSON.stringify(request.body),
+                headers: { 'content-type': 'application/json' } });
+              expect(response.statusCode).toBe(200);
+              return response.json();
+            } }),
+            approvalsCreate: store.approvalsCreate, readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+              actions: { [actionId]: { approvalRequiredSurfaces: Object.keys(ActionSurfaceSchema.shape) } } }) });
+          const created = await producer.execute(actionId, actionInput, {
+            surface: 'api', authority: 'account_automation', serverId, serverIdentityId: homeId,
+            defaultSessionMachineId: 'source-machine', runtimeAccountId: accountId, actionCaller: { kind: 'host' },
+            actionRequestId: requestId,
+            externalActionCredential: { accountId, principalId: accountId, credentialId: authorization.binding.credentialId, grant },
+            externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+            signExternalActionApprovalInput: ({ actionId: id, input, target: signedTarget, authorization: auth }) => signExternalActionApprovalInputV1({
+              authorizationToken: auth.token, actionId: id, input, target: signedTarget, privateKey: keys.secretKey }),
+          });
+          expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+          if (!created.ok || !created.result || typeof created.result !== 'object' || !('artifactId' in created.result)
+            || typeof created.result.artifactId !== 'string') throw new Error('approval_artifact_required');
+          const artifactId = created.result.artifactId;
+          const stored = await store.approvalsGet({ artifactId, serverId });
+          if (!stored || stored.v !== 2) throw new Error('stored_approval_required');
+          const decision = { kind: 'approve' as const, authority: 'present_user' as const,
+            decidingAccountId: accountId, decidedAtMs: stored.updatedAtMs + 1 };
+          const approvedRequest = { ...stored, status: 'approved' as const, updatedAtMs: stored.updatedAtMs + 1, decision,
+            ...(stored.automaticChecks ? { automaticChecks: { ...stored.automaticChecks, phase: 'passed' as const, humanDecision: decision } } : {}) };
+          const approvedWrite = await store.approvalsUpdate({ artifactId, serverId, expectedStatus: 'open', request: approvedRequest });
+          expect(approvedWrite, JSON.stringify(approvedWrite)).toMatchObject({ ok: true });
+          let baseRequest: typeof approvedRequest | (Omit<typeof approvedRequest, 'status'> & { status: 'executing' }) = approvedRequest;
+          if (status === 'executing') {
+            const executingRequest = { ...approvedRequest, status: 'executing' as const, updatedAtMs: approvedRequest.updatedAtMs + 1 };
+            const executingWrite = await store.approvalsUpdate({ artifactId, serverId, expectedStatus: 'approved', request: executingRequest });
+            expect(executingWrite, JSON.stringify(executingWrite)).toMatchObject({ ok: true });
+            baseRequest = executingRequest;
+          }
+          artifactUpdateHeaders.length = 0;
+          return { artifactId, baseRequest, authorization };
+        };
+
+        // 1. Pre-claim approved -> failed approval_stale (credential_changed, effectAttempted: false)
+        //    uses the owning-Account incumbent store so a revoked PAT can still settle.
+        const preClaim = await makeArtifact('pre-claim-stale', 'approved');
+        const preClaimExecution = {
+          executedAtMs: preClaim.baseRequest.updatedAtMs + 1, ok: false as const, errorCode: 'approval_stale',
+          error: 'approval_stale', effectAttempted: false as const, details: { reason: 'credential_changed' },
+        };
+        const preClaimWrite = await harness.deps.approvalsUpdate!({
+          artifactId: preClaim.artifactId, serverId, expectedStatus: 'approved',
+          context: { surface: 'api', authority: 'account_automation', externalActionExecutionAuthorization: preClaim.authorization },
+          request: { ...settleApprovalRequestReplayInputs(preClaim.baseRequest, preClaimExecution),
+            status: 'failed', updatedAtMs: preClaim.baseRequest.updatedAtMs + 1, execution: preClaimExecution },
+        });
+        expect(preClaimWrite, JSON.stringify(preClaimWrite)).toMatchObject({ ok: true });
+        const preClaimUpdates = artifactUpdateHeaders.filter(entry => entry.url === `/v1/artifacts/${preClaim.artifactId}`);
+        expect(preClaimUpdates).toHaveLength(1);
+        expect(preClaimUpdates[0]?.headers.authorization).toBe(`Bearer ${ownerCredentials.token}`);
+        expect(preClaimUpdates[0]?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBeUndefined();
+
+        // 2. Post-claim executing -> failed approval_stale (even with effectAttempted: false
+        //    and credential_changed) MUST still sign through the PAT carrier and NEVER borrow
+        //    the installed daemon Account bearer.
+        const postClaim = await makeArtifact('post-claim-stale', 'executing');
+        const postClaimExecution = {
+          executedAtMs: postClaim.baseRequest.updatedAtMs + 1, ok: false as const, errorCode: 'approval_stale',
+          error: 'approval_stale', effectAttempted: false as const, details: { reason: 'credential_changed' },
+        };
+        const postClaimWrite = await harness.deps.approvalsUpdate!({
+          artifactId: postClaim.artifactId, serverId, expectedStatus: 'executing',
+          context: { surface: 'api', authority: 'account_automation', externalActionExecutionAuthorization: postClaim.authorization },
+          request: { ...settleApprovalRequestReplayInputs(postClaim.baseRequest, postClaimExecution),
+            status: 'failed', updatedAtMs: postClaim.baseRequest.updatedAtMs + 1, execution: postClaimExecution },
+        });
+        expect(postClaimWrite, JSON.stringify(postClaimWrite)).toMatchObject({ ok: true });
+        const postClaimUpdates = artifactUpdateHeaders.filter(entry => entry.url === `/v1/artifacts/${postClaim.artifactId}`);
+        expect(postClaimUpdates.length).toBeGreaterThanOrEqual(1);
+        for (const update of postClaimUpdates) {
+          expect(update.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(postClaim.authorization.token);
+          expect(update.headers.authorization).toBeUndefined();
+        }
+
+        // 3. Pre-claim approved -> failed approval_stale without reason: 'credential_changed'
+        //    MUST also stay on the PAT carrier.
+        const nonRevocationPreClaim = await makeArtifact('pre-claim-other-stale', 'approved');
+        const nonRevocationExecution = {
+          executedAtMs: nonRevocationPreClaim.baseRequest.updatedAtMs + 1, ok: false as const, errorCode: 'approval_stale',
+          error: 'approval_stale', effectAttempted: false as const, details: { reason: 'binding_mismatch' },
+        };
+        const nonRevocationWrite = await harness.deps.approvalsUpdate!({
+          artifactId: nonRevocationPreClaim.artifactId, serverId, expectedStatus: 'approved',
+          context: { surface: 'api', authority: 'account_automation',
+            externalActionExecutionAuthorization: nonRevocationPreClaim.authorization },
+          request: { ...settleApprovalRequestReplayInputs(nonRevocationPreClaim.baseRequest, nonRevocationExecution),
+            status: 'failed', updatedAtMs: nonRevocationPreClaim.baseRequest.updatedAtMs + 1, execution: nonRevocationExecution },
+        });
+        expect(nonRevocationWrite, JSON.stringify(nonRevocationWrite)).toMatchObject({ ok: true });
+        const nonRevocationUpdates = artifactUpdateHeaders.filter(entry => entry.url === `/v1/artifacts/${nonRevocationPreClaim.artifactId}`);
+        expect(nonRevocationUpdates.length).toBeGreaterThanOrEqual(1);
+        for (const update of nonRevocationUpdates) {
+          expect(update.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]).toBe(nonRevocationPreClaim.authorization.token);
+          expect(update.headers.authorization).toBeUndefined();
+        }
       });
     } finally { restore(); await app.close(); }
   });

@@ -68,7 +68,7 @@ import { projectActionFailureCauseV1, type ActionExecuteFailure, type ActionFail
 import { ArtifactReadBatchHttpInputV1Schema, ArtifactReadHeadersBatchInputV1Schema, ArtifactTemplateAcceptedVersionInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { isBotTemplateRestrictedPatHttpPurposeRootActionIdV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
+import { isBotTemplateCopyOrUpdateActionIdV1, isBotTemplateRestrictedPatHttpPurposeRootActionIdV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentDatabaseReadAccessBindingChildV1, readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isDeploymentReadActionIdV1, isDeploymentPreparationActionIdV1,
@@ -1043,8 +1043,7 @@ export async function verifyWorkflowExternalActionRequesterAuthorization(input: 
     // A spawn- or template-reviewed Setup parent admitted only its own Machine; its reviewed child digest pins the plan.
     const spawnSetupScope: Extract<NonNullable<ExternalActionExecutionAuthorizationBindingV1['deploymentPreparationAdmission']>,
         { operation: 'setup' }> | undefined = binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-            || binding.actionId === 'template.instantiate'
-            || binding.actionId === 'template.updates.apply'
+            || isBotTemplateCopyOrUpdateActionIdV1(binding.actionId)
             ? { operation: 'setup', machineTargets: [binding.machineId], deployments: [] } : undefined;
     const scope = binding.deploymentPreparationAdmission ?? spawnSetupScope;
     const target = input.target ?? binding.target;
