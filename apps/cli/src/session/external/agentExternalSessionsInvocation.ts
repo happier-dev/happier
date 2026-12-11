@@ -1362,6 +1362,10 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const result = schema.safeParse(value);
             return result.success ? result.data : null;
         };
+    const retentionResult = nativeHistory?.retention && z.strictObject({
+        ...AgentLocalHistoryRetentionV1Schema.shape,
+        watchPaths: z.optional(z.array(z.string().check(z.refine(isCanonicalAbsoluteObservationFilePath)))),
+    });
     const withAccountSettings = (context: AgentExternalSessionsInvocation & { source: AgentExternalSessionSource }) => ({
         ...context,
         ...(params.readAccountSettings && { readAccountSettings: () => params.readAccountSettings!(context.signal) }),
@@ -1440,7 +1444,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
         ...(nativeHistory.retention && {
             retention: {
                 read: (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['retention']>['read']>[0]) =>
-                    historyOperation(request, context => nativeHistory.retention!.read(withAccountSettings(context)), parseSchema(AgentLocalHistoryRetentionV1Schema)),
+                    historyOperation(request, context => nativeHistory.retention!.read(withAccountSettings(context)), parseSchema(retentionResult!)),
                 write: (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['retention']>['write']>[0]) =>
                     historyOperation(request, context => nativeHistory.retention!.write({
                         ...withAccountSettings(context), days: request.days,

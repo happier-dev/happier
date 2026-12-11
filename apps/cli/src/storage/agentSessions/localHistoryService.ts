@@ -11,6 +11,7 @@ import {
 import type { StorageItemRefV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { configuration } from '@/configuration';
+import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
 import { ExternalSessionProviderFailureError } from '@/session/external/providerOps';
@@ -88,7 +89,14 @@ export function createLocalHistoryService(deps: Readonly<{
         })));
     }
 
-    function periodsFromRows(rows: Awaited<ReturnType<typeof readRetentionRows>>): Periods {
+    type RetentionRows = Awaited<ReturnType<typeof readRetentionRows>>;
+    function projectRetention(retention: RetentionRows[number]['retention']) {
+        if (!retention) return null;
+        const { watchPaths: _watchPaths, ...facts } = retention;
+        return { ...facts, presets: [...facts.presets], writable: false };
+    }
+
+    function periodsFromRows(rows: RetentionRows): Periods {
         const periods = new Map<string, number | null>();
         for (const { source, retention } of rows) {
             if (retention) {
@@ -99,12 +107,51 @@ export function createLocalHistoryService(deps: Readonly<{
         return periods;
     }
 
-    async function periodsForRecords(records: readonly KeptSession[], sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<Periods> {
+    async function retentionForRecords(records: readonly KeptSession[], sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<RetentionRows> {
         const referenced = new Set(records.map(localHistorySourceKey));
-        return periodsFromRows(await readRetentionRows(sources.filter(source => referenced.has(localHistorySourceKey(source.key))), signal));
+        return readRetentionRows(sources.filter(source => referenced.has(localHistorySourceKey(source.key))), signal);
     }
 
-    function withNotice<T>(previous: readonly KeptSession[], current: readonly KeptSession[], periods: Periods, value: T) {
+    const lifetime = new AbortController();
+    const watches = new Map<string, () => void>();
+    const reportWatchUnavailable = () => logger.debug('[localHistory] kept-session retention watch unavailable');
+
+    async function refreshKeptNotices() {
+        const signal = lifetime.signal;
+        if (signal.aborted) return;
+        await kept.change(async records => {
+            signal.throwIfAborted();
+            const sources = records.length ? await discover([...new Set(records.map(record => record.agentId))], signal) : [];
+            const retention = await retentionForRecords(records, sources, signal);
+            signal.throwIfAborted();
+            return withNotice(records, records, retention, undefined);
+        });
+    }
+
+    function withNotice<T>(previous: readonly KeptSession[], current: readonly KeptSession[], retentionRows: RetentionRows, value: T,
+        periods = periodsFromRows(retentionRows)) {
+        if (!lifetime.signal.aborted) {
+            const referenced = new Set(current.map(localHistorySourceKey));
+            const paths = new Set(retentionRows.flatMap(({ source, retention }) =>
+                referenced.has(localHistorySourceKey(source.key)) ? retention?.watchPaths ?? [] : []));
+            for (const [path, stop] of watches) {
+                if (paths.has(path)) continue;
+                stop();
+                watches.delete(path);
+            }
+            for (const path of paths) {
+                if (watches.has(path)) continue;
+                try {
+                    watches.set(path, startFileWatcher(path, async () => {
+                        await refreshKeptNotices().catch(() => {
+                            if (!lifetime.signal.aborted) logger.debug('[localHistory] kept-session retention refresh unavailable');
+                        });
+                    }, { recovery: 'events', onWatcherUnavailable: reportWatchUnavailable }));
+                } catch {
+                    reportWatchUnavailable();
+                }
+            }
+        }
         // A legacy aggregate identifies its origin only if there was a single kept record.
         const legacyRecord = previous.length === 1 && previous[0].noticeAtMs === undefined ? previous[0] : undefined;
         let dueAtMs: number | null = null;
@@ -127,8 +174,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 const current = records.filter(record => !isDeepStrictEqual(record, byKey.get(keptSessionKey(record))));
                 if (current.length === records.length) return { records, dueAtMs: kept.dueAtMs(), value: undefined };
                 const sources = current.length ? await discover([...new Set(current.map(record => record.agentId))], signal) : [];
-                const periods = await periodsForRecords(current, sources, signal);
-                return withNotice(records, current, periods, undefined);
+                return withNotice(records, current, await retentionForRecords(current, sources, signal), undefined);
             });
         },
         async prepareDates(sources, signal) {
@@ -161,12 +207,11 @@ export function createLocalHistoryService(deps: Readonly<{
 
     async function due(_input: unknown = undefined, signal?: AbortSignal): Promise<Readonly<{ rows: LocalHistorySessionRowV1[] }>> {
         const dateNow = now();
-        const knownDueAtMs = kept.dueAtMs();
-        if (knownDueAtMs !== null && knownDueAtMs > dateNow) return { rows: [] };
         const rows = await kept.change(async records => {
             if (records.length === 0) return { records, dueAtMs: null, value: [] };
             const sources = await discover([...new Set(records.map(record => record.agentId))], signal);
-            const periods = await periodsForRecords(records, sources, signal);
+            const retentionRows = await retentionForRecords(records, sources, signal);
+            const periods = periodsFromRows(retentionRows);
             const result: LocalHistorySessionRowV1[] = [];
             const removed = new Set<KeptSession>();
             for (const source of sources) {
@@ -199,7 +244,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = records.filter(record => !removed.has(record));
-            return withNotice(records, current, periods, result);
+            return withNotice(records, current, retentionRows, result, periods);
         });
         return { rows: rows.sort((a, b) => a.leavesAtMs! - b.leavesAtMs!) };
     }
@@ -225,7 +270,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 return {
                     source: source.key, label: source.label, storage: source.storage,
                     canKeep: Boolean(source.keep),
-                    retention: retention ? { ...retention, presets: [...retention.presets], writable: false } : null,
+                    retention: projectRetention(retention),
                     olderThanDays: null, count: input.includeTotals ? total?.count ?? 0 : null,
                     sizeBytes: input.includeTotals ? total ? total.sizeBytes : 0 : null,
                 };
@@ -275,7 +320,7 @@ export function createLocalHistoryService(deps: Readonly<{
                 }
             }
             const current = [...changes.values()];
-            return withNotice(records, current, periods, { changed, failure });
+            return withNotice(records, current, rows, { changed, failure }, periods);
         }).then(({ changed, failure }) => {
             if (failure) throw failure;
             return { changed };
@@ -287,12 +332,17 @@ export function createLocalHistoryService(deps: Readonly<{
             const keys = new Set(input.items.map(item => keptSessionKey({ ...item.source, remoteSessionId: item.remoteSessionId })));
             const current = records.filter(record => !keys.has(keptSessionKey(record)));
             const sources = current.length > 0 ? await discover([...new Set(current.map(record => record.agentId))], signal) : [];
-            const periods = await periodsForRecords(current, sources, signal);
-            return withNotice(records, current, periods, { changed: records.length - current.length });
+            return withNotice(records, current, await retentionForRecords(current, sources, signal), { changed: records.length - current.length });
         });
     }
 
-    return { inventory, status, list, due, keep, letGo };
+    return { inventory, status, list, due, keep, letGo, refreshKeptNotices,
+        dispose() {
+            lifetime.abort();
+            for (const stop of watches.values()) stop();
+            watches.clear();
+        },
+    };
 }
 
 export type LocalHistoryService = ReturnType<typeof createLocalHistoryService>;

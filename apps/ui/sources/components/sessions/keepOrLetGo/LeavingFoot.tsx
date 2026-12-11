@@ -9,6 +9,7 @@ import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/r
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { useLeavingFootDismissal, writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
@@ -79,9 +80,16 @@ function selectKeptDeparturePublications(machines: readonly Machine[]): string {
 
 function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
     const publications = useMachineListForServerSelection(serverId, selectKeptDeparturePublications);
-    const machines: [string, number][] = JSON.parse(publications);
+    const machines = React.useMemo((): [string, number][] => JSON.parse(publications), [publications]);
+    const readNextNotice = React.useCallback((now: number) => {
+        let next: number | null = null;
+        for (const [, dueAt] of machines) {
+            if (dueAt > now && (next === null || dueAt < next)) next = dueAt;
+        }
+        return next;
+    }, [machines]);
+    const now = useSessionListRuntimeDeadlineNowMs(readNextNotice, machines.length > 0);
     if (!machines.length) return null;
-    const now = Date.now();
     return (
         <React.Suspense fallback={null}>
             {machines.map(([machineId, dueAt]) => dueAt <= now && <MachineLeavingFoot key={machineId}

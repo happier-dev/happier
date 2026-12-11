@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/protocol/storage/localHistoryV1';
 
 import { useServerScopedMachine } from '@/sync/store/hooks';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { canManageMachine } from '../canManageMachine';
 import { requestMachineStorageAction, type MachineStorageReadInput, type MachineStorageResult } from './machineRpc';
 import { useMachineStorageTarget, type MachineStorageHookInput } from './useMachineStorage';
@@ -111,6 +112,8 @@ export function useLocalHistoryPage(target: ReturnType<typeof useMachineLocalHis
 }
 
 export function useLocalHistoryDue(target: ReturnType<typeof useMachineLocalHistory>, dueAt: number | null) {
-    const due = dueAt !== null && dueAt <= Date.now();
+    const readNextNotice = React.useCallback((now: number) => dueAt !== null && dueAt > now ? dueAt : null, [dueAt]);
+    const now = useSessionListRuntimeDeadlineNowMs(readNextNotice, target.enabled && dueAt !== null);
+    const due = dueAt !== null && dueAt <= now;
     return useLocalHistoryRead({ ...target, enabled: target.enabled && due }, DUE_IDENTITY, dueAt, readLocalHistoryDue);
 }

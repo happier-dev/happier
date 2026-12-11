@@ -2,9 +2,9 @@ import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/p
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
-import { LocalHistorySessionsListResultV1Schema, LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LOCAL_HISTORY_NOTICE_DAYS, LocalHistorySessionsListResultV1Schema, LocalHistoryStatusResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import type { RpcHandlerContext, RpcHandlerMap } from '@/api/rpc/types';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createStoragePolicyFixture } from '@/storage/storagePolicy.testkit';
@@ -63,7 +63,7 @@ it('discovers the Account-configured OpenCode endpoint and fails closed when its
     }
 });
 
-it('lists and snoozes while refusing unsafe native retention writes through the registered Manage routes and real Claude provider', async () => {
+it('lists and snoozes, then recomputes kept notices when real Claude native retention shortens', async () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-local-history-rpc-'));
     const claudeHome = join(root, 'claude');
     const project = join(claudeHome, 'projects', '-workspace');
@@ -80,10 +80,13 @@ it('lists and snoozes while refusing unsafe native retention writes through the 
     const { createLocalHistoryService } = await import('@/storage/agentSessions/localHistoryService');
     let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
     const published: Array<number | null> = [];
+    let accountPolicy: { mode: 'days'; days: number } | null = null;
+    const dayMs = 86_400_000;
+    let now = Date.now();
     const handlers: RpcHandlerMap = new Map();
     const routes = createDaemonStorageRoutes({ target: () => identity, readOwnSessionIds: () => new Set(), deps: async () => {
         const history = createLocalHistoryService({ machineId: identity.machineId, serverId: identity.serverId,
-            activeServerDir: root, keptSessionsFile, readCredentials: async () => null,
+            activeServerDir: root, keptSessionsFile, readCredentials: async () => null, now: () => now,
             publishKeptDueAtMs: value => { published.push(value); } });
         return { resourcesPolicy: await createStoragePolicyFixture(),
             catalog: { happyHomeDir: root, activeServerDir: root, tempRoot: join(root, 'tmp') },
@@ -93,13 +96,13 @@ it('lists and snoozes while refusing unsafe native retention writes through the 
     try {
         await mkdir(project, { recursive: true });
         await writeFile(logPath, original);
-        await writeFile(settingsPath, '{"model":"sonnet"}');
+        await writeFile(settingsPath, '{"model":"sonnet","cleanupPeriodDays":365}');
         const previous = new Date(Date.now() - 5 * 86_400_000);
         await utimes(logPath, previous, previous);
         runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.claude'], accountSettingsRecordAdapter: {
                 bindOperation: async () => ({
-                    readRecord: async () => ({ status: 'present', revision: 1, values: {} }),
+                    readRecord: async () => ({ status: 'present', revision: 1, values: { claudeSessionRetentionV1: accountPolicy } }),
                     writeRecord: async () => { throw new Error('Native retention must preserve Account settings'); },
                 }),
             } } });
@@ -108,25 +111,27 @@ it('lists and snoozes while refusing unsafe native retention writes through the 
         const native = status.sources.find(row => row.source.agentId === 'claude');
         const source = native?.source;
         expect(source).toBeDefined();
-        expect(native?.retention).toMatchObject({ currentDays: 30, writable: false });
+        expect(native?.retention).toMatchObject({ currentDays: 365, writable: false });
         const page = LocalHistorySessionsListResultV1Schema.parse(
             await handlers.get(LOCAL_HISTORY_ACTION.list)!({ ...request, source }, context()));
         expect(page.rows).toMatchObject([{ remoteSessionId, sizeBytes: Buffer.byteLength(original), kept: false }]);
         await expect(handlers.get(LOCAL_HISTORY_ACTION.keep)!({ ...request, items: [{ source, remoteSessionId }] }, context()))
             .resolves.toEqual({ changed: 1 });
-        expect((await stat(logPath)).mtimeMs).toBeGreaterThan(previous.getTime());
+        const keptAtMs = (await stat(logPath)).mtimeMs;
+        expect(keptAtMs).toBeGreaterThan(previous.getTime());
         expect(await readFile(logPath, 'utf8')).toBe(original);
         if (process.platform !== 'win32') expect((await stat(keptSessionsFile)).mode & 0o777).toBe(0o600);
-        expect(published).toEqual([expect.any(Number)]);
+        const oldNotice = Math.floor(keptAtMs + (365 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs);
+        expect(published).toEqual([oldNotice]);
         await expect(handlers.get(LOCAL_HISTORY_ACTION.status)!({ ...request, retentionPreview: { source, days: 1 } }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
         const setRetention = handlers.get(LOCAL_HISTORY_ACTION.setRetention)!;
         await expect(setRetention({ ...request, source, days: 'never' }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_review_required' });
-        await expect(setRetention({ ...request, source, days: 1, expectedCurrentDays: 30 }, context()))
+        await expect(setRetention({ ...request, source, days: 1, expectedCurrentDays: 365 }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_retention_safety_unavailable' });
-        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet' });
-        expect(published).toEqual([expect.any(Number)]);
+        expect(JSON.parse(await readFile(settingsPath, 'utf8'))).toEqual({ model: 'sonnet', cleanupPeriodDays: 365 });
+        expect(published).toEqual([oldNotice]);
         const cleanup = { ...request, agentId: 'codex', olderThanDays: 30 };
         await expect(handlers.get(LOCAL_HISTORY_ACTION.preview)!(cleanup, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
@@ -134,6 +139,22 @@ it('lists and snoozes while refusing unsafe native retention writes through the 
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_review_required' });
         await expect(handlers.get(LOCAL_HISTORY_ACTION.setCleanup)!({ ...cleanup, expectedCurrentDays: null }, context()))
             .rejects.toMatchObject({ rpcErrorCode: 'local_history_cleanup_safety_unavailable' });
+        const newNotice = Math.floor(keptAtMs + (30 - LOCAL_HISTORY_NOTICE_DAYS) * dayMs);
+        now = newNotice;
+        await writeFile(settingsPath, '{"model":"sonnet","cleanupPeriodDays":30}');
+        await expect(handlers.get(LOCAL_HISTORY_ACTION.due)!(request, context())).resolves.toMatchObject({
+            rows: [{ remoteSessionId, kept: true, leavesAtMs: Math.floor(keptAtMs + 30 * dayMs) }],
+        });
+        expect(published).toEqual([oldNotice, newNotice]);
+
+        // The global leaving notice waits for Machine metadata before querying due.
+        // Neither the native edit nor Account fan-out needs a Storage read to wake it.
+        await writeFile(settingsPath, '{"model":"sonnet","cleanupPeriodDays":365}');
+        await vi.waitFor(() => expect(published.at(-1)).toBe(oldNotice));
+        accountPolicy = { mode: 'days', days: 30 };
+        const claude = await runtime.registry.acquireAgentCatalogEntry!('claude');
+        await claude!.applyAccountSettings!([{ id: 'native', directory: claudeHome }]);
+        await vi.waitFor(() => expect(published.at(-1)).toBe(newNotice));
     } finally {
         routes.dispose();
         await runtime?.dispose();

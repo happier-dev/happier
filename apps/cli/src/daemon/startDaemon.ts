@@ -3554,9 +3554,11 @@ export async function startDaemon(
         const resourcesPolicy = machineResourcesPolicy;
         if (!resourcesPolicy) throw storagePolicyUnavailableError();
         let localHistory: Promise<ReturnType<typeof import('@/storage/agentSessions/localHistoryService').createLocalHistoryService>> | undefined;
-        const getLocalHistory = () => localHistory ??= import('@/storage/agentSessions/localHistoryService').then(({ createLocalHistoryService }) =>
-          createLocalHistoryService({
+        const getLocalHistory = () => localHistory ??= import('@/storage/agentSessions/localHistoryService').then(({ createLocalHistoryService }) => {
+          const metadata = apiMachine?.getMachineMetadataSnapshot();
+          return createLocalHistoryService({
             machineId: target.machineId, serverId: target.serverId, activeServerDir,
+            initialKeptDueAtMs: metadata?.status === 'ready' ? metadata.metadata.keptDueAtMs : undefined,
             readCredentials: async () => credentials === capturedCredentials ? capturedCredentials : null,
             projectItems: async rows => (await storageRoutes!.getService(target)).projectAgentSessionItems(rows),
             async publishKeptDueAtMs(keptDueAtMs) {
@@ -3569,7 +3571,8 @@ export async function startDaemon(
               const outcome = await apiMachine.publishKeptReviewDate(keptDueAtMs);
               if (outcome === 'suppressed') throw Object.assign(new Error('Machine publication is unavailable'), { code: 'machine_unavailable' });
             },
-          }));
+          });
+        });
         const readTrackedSessions = () => [...trackedSessionsByKey.values()].flatMap(tracked => {
           const cwd = readTrackedSessionDirectory(tracked);
           if (!tracked.happySessionId || !cwd) return [];
@@ -5117,6 +5120,9 @@ export async function startDaemon(
             const target = machineResourceTarget();
             const serverId = resolveBoundHomeServerIdentityId();
             if (!target || !serverId) return;
+            if (storageRoutes) void storageRoutes.getService(target)
+              .then(async service => (await service.localHistory?.())?.refreshKeptNotices())
+              .catch(() => logger.debug('[localHistory] kept-session startup refresh unavailable'));
             const pressure = machineVitalsHistory.alertTransitions().map(transition => ({ kind: 'pressure' as const,
               serverId, machineId: target.machineId, episode: transition.episode, since: transition.since }));
             void attemptedApiMachine.replayMachineResourceOutcomes(pressure)

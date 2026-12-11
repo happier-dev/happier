@@ -515,12 +515,17 @@ export function createStorageService(deps: StorageServiceDeps) {
             return true;
         },
     }) : undefined;
+    let localHistory: ReturnType<NonNullable<StorageServiceDeps['localHistory']>> | undefined;
+    const getLocalHistory = deps.localHistory && (() => {
+        assertActive();
+        return localHistory ??= deps.localHistory!();
+    });
     return {
         ...operations,
-        localHistory: deps.localHistory,
+        localHistory: getLocalHistory,
         async retainAgentSessionsView(signal?: AbortSignal) {
             assertActive(signal);
-            const history = await deps.localHistory?.();
+            const history = await getLocalHistory?.();
             assertActive(signal);
             return history?.inventory.retainView();
         },
@@ -676,6 +681,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         invalidate,
         dispose() { if (disposed) return; disposed = true; operations.dispose(); unsubscribe?.(); unsubscribePolicy(); unsubscribeWorktrees();
             maintenance?.stop();
+            if (localHistory) void localHistory.then(history => history.dispose(), () => {});
             for (const release of scheduledSubscriptions) release();
             if (scanOwner) void scanOwner.then(owner => owner.runner.dispose(), () => {});
             for (const controller of controllers) controller.abort(); listeners.clear(); },

@@ -302,7 +302,10 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.databaseDelete'));
     });
 
-    it('reads the native transcript only in a visible Keep card and snoozes its log', async () => {
+    it('opens review at an advanced Machine deadline and reads the native transcript only in a visible Keep card', async () => {
+        const now = Date.now();
+        const newNotice = now + 10_000;
+        const oldNotice = now + 365 * 86_400_000;
         const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
         const row: LocalHistorySessionRowV1 = {
             source, remoteSessionId: 'kept-local', title: 'Kept on this machine', project: null,
@@ -313,10 +316,10 @@ describe('MachineStorageTab', () => {
         const status: LocalHistoryStatusResultV1 = {
             sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true, olderThanDays: null, count: 1, sizeBytes: GB,
                 retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30], neverDays: 36500, writable: true } }],
-            keptDueAtMs: Date.now() - 1,
+            keptDueAtMs: newNotice,
         };
-        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
-            daemonState: { ...machine().daemonState, keptDueAtMs: status.keptDueAtMs },
+        const { screen, serverId } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            metadata: { ...machine().metadata!, keptDueAtMs: oldNotice },
         }, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
@@ -329,7 +332,21 @@ describe('MachineStorageTab', () => {
             ] };
         });
         const transcriptReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === RPC_METHODS.DAEMON_EXTERNAL_SESSION_TRANSCRIPT_PAGE);
-        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        try {
+            vi.setSystemTime(now);
+            await act(async () => {
+                await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine({
+                    metadata: { ...machine().metadata!, keptDueAtMs: newNotice },
+                })]);
+            });
+            expect(screen.findByTestId('local-history-due-review')).toBeNull();
+            expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.due)).toBe(false);
+            await act(async () => { await vi.advanceTimersByTimeAsync(newNotice - now); });
+            expect(screen.findByTestId('local-history-due-review')).not.toBeNull();
+        } finally {
+            vi.useRealTimers();
+        }
         expect(transcriptReads()).toHaveLength(0);
         await screen.pressByTestIdAsync('local-history-due-review');
         const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };

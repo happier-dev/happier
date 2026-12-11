@@ -1,4 +1,5 @@
 import { readFile, stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 import { writeAtomicTextFile } from '@happier-dev/plugin-sdk/fs';
 import type { AgentExternalSessionsResult, AgentLocalHistoryContribution } from '@happier-dev/plugin-sdk/sessions/external';
@@ -11,7 +12,7 @@ import {
 } from '../../protocol/sessionRetention.js';
 
 import { resolveClaudeSettingsFilePath, withClaudeSettingsWriteLock } from '../runtime/terminal/unified/tuiControls/settingsGuard.js';
-import { readClaudeManagedRetention } from './managedRetention.js';
+import { claudeManagedRetentionPaths, readClaudeManagedRetention } from './managedRetention.js';
 
 const CLAUDE_NEVER_CLEANUP_PERIOD_DAYS = 36500;
 const CLAUDE_RETENTION_PRESETS = [30, 90, 365, 3650] as const;
@@ -95,11 +96,15 @@ type LocalHistoryRetention = Extract<Awaited<ReturnType<LocalHistoryRetentionRea
 
 export async function readClaudeLocalHistoryRetention(target: LocalHistoryRetentionTarget): Promise<LocalHistoryRetention> {
   const managed = await readClaudeManagedRetention(target.systemDir);
+  const nativeSettings = resolve(target.configDir, 'settings.json');
+  const nativeTarget = await resolveClaudeSettingsFilePath(target.configDir).catch(() => nativeSettings);
+  const { settingsFile, dropInsDir } = claudeManagedRetentionPaths(target.systemDir);
   const facts = {
     defaultDays: CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS,
     minDays: 1,
     presets: CLAUDE_RETENTION_PRESETS,
     neverDays: CLAUDE_NEVER_CLEANUP_PERIOD_DAYS,
+    watchPaths: [...new Set([nativeSettings, resolve(nativeTarget), resolve(settingsFile), resolve(dropInsDir)])],
   };
   if (managed.status === 'present') {
     return { ...facts, ...retentionValue(readClaudeCleanupPeriodDays(managed.rawDays) ?? null),

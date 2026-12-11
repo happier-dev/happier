@@ -5,15 +5,22 @@ type ClaudeManagedRetention =
   | Readonly<{ status: 'present'; rawDays: unknown }>
   | Readonly<{ status: 'absent' | 'unreadable' }>;
 
+export function claudeManagedRetentionPaths(systemSettingsDir: string) {
+  return {
+    settingsFile: join(systemSettingsDir, 'managed-settings.json'),
+    dropInsDir: join(systemSettingsDir, 'managed-settings.d'),
+  };
+}
+
 /** Observe local administrative declarations; Claude owns remote/MDM policy precedence. */
 export async function readClaudeManagedRetention(systemSettingsDir: string): Promise<ClaudeManagedRetention> {
   try {
-    const dropInsDir = join(systemSettingsDir, 'managed-settings.d');
+    const { settingsFile, dropInsDir } = claudeManagedRetentionPaths(systemSettingsDir);
     const entries = await readdir(dropInsDir).catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
       throw error;
     });
-    const files = [join(systemSettingsDir, 'managed-settings.json'), ...entries
+    const files = [settingsFile, ...entries
       .filter((name) => !name.startsWith('.') && name.endsWith('.json')).sort().map((name) => join(dropInsDir, name))];
     let retention: ClaudeManagedRetention = { status: 'absent' };
     for (const file of files) {

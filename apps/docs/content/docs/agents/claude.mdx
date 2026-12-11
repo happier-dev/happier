@@ -286,6 +286,8 @@ This account preference applies to user-level Claude settings on connected machi
 
 Expand a machine's status to see native and profile results. Offline results are last confirmed values; a pending preference is not shown as applied. Older daemons must be updated to apply and report this setting. File errors are shown without replacing malformed settings.
 
+When Claude's local settings shorten retention, Happier brings forward review reminders for kept sessions on connected machines. Review the new dates in **Machines → Storage → Agent sessions**.
+
 Explicit launch settings, project settings, and organization policy can override these user-level settings. Happier warns when it detects a local managed retention declaration, but does not evaluate Claude's remote or MDM policy precedence; check `/status` inside Claude Code for the effective source. The setting also affects standalone Claude using the same configuration directory, and does not change retention of Happier's stored transcript.
 
 ## Idle compaction (unreleased 0.3 development)

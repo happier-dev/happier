@@ -602,6 +602,8 @@ export type AgentLocalHistoryContribution = Readonly<{
             neverDays: number | null;
             writable: boolean;
             blockedReason?: 'managed' | 'unreadable';
+            /** Native paths whose changes can invalidate this result. The host keeps these local. */
+            watchPaths?: readonly string[];
         }>>;
         write(request: AgentLocalHistoryRetentionRequest & Readonly<{ days: number | 'never'; expectedCurrentDays?: number | null }>): AgentLocalHistoryResult<Readonly<{
             currentDays: number | null;

@@ -5642,6 +5642,10 @@ Previously saved per-Agent automatic cleanup periods have no effect. The daemon
 refuses cleanup and native-retention writes, and the page hides their controls.
 Claude retention stays visible and Claude Keep moves the selected log's timestamp
 forward. Happier persists a private reminder and publishes its next due date.
+The Local History owner recomputes kept deadlines from current native retention
+on review and connection. While kept records exist, it uses the host's file
+watcher on the Agent-declared retention paths, including settings changed by
+Account policy fan-out. Only the aggregate review date reaches Machine metadata.
 The Claude settings document offers no shared conditional write. Claude can also
 sweep application data beyond the histories visible to Happier.
 OpenCode history remains browsable. Happier declines native deletion because
