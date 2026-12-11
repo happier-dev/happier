@@ -11,6 +11,7 @@ const PI_SESSION_ENTRY_CHECKPOINT_KIND = 'pi_session_entry';
 export type PiTurnEntryCheckpoint = Readonly<{
   kind: typeof PI_SESSION_ENTRY_CHECKPOINT_KIND;
   entryId: string;
+  userEntryId?: string;
 }>;
 
 export type PiNativeTurnFork = Readonly<{
@@ -24,18 +25,28 @@ function exactId(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
+export function readPiTurnCheckpoint(value: unknown): PiTurnEntryCheckpoint | null {
+  if (!isRecord(value) || value.kind !== PI_SESSION_ENTRY_CHECKPOINT_KIND || !exactId(value.entryId)) return null;
+  return {
+    kind: PI_SESSION_ENTRY_CHECKPOINT_KIND,
+    entryId: value.entryId,
+    ...(exactId(value.userEntryId) ? { userEntryId: value.userEntryId } : {}),
+  };
+}
+
 export function readPiNativeTurnFork(source: PiForkRequest['source']): PiNativeTurnFork | null {
   if (!source.target) return null;
-  const checkpoint = source.target.providerCheckpoint;
-  if (!isRecord(checkpoint) || checkpoint.kind !== PI_SESSION_ENTRY_CHECKPOINT_KIND || !exactId(checkpoint.entryId)) {
+  const checkpoint = readPiTurnCheckpoint(source.target.providerCheckpoint);
+  if (!checkpoint) {
     throw new PluginError({ code: 'agent_session_fork_unavailable', message: 'Pi requires a completed native entry checkpoint.', retryable: false });
   }
   return { providerSessionId: source.providerSessionId, entryId: checkpoint.entryId };
 }
 
 export function readPiTurnEntryCheckpoint(record: Readonly<Record<string, unknown>>, providerSessionId: string | null): PiTurnEntryCheckpoint | null {
-  if (!providerSessionId || record.nativeSessionId !== providerSessionId || !exactId(record.entryId)) return null;
-  return { kind: PI_SESSION_ENTRY_CHECKPOINT_KIND, entryId: record.entryId };
+  return providerSessionId && record.nativeSessionId === providerSessionId
+    ? readPiTurnCheckpoint({ ...record, kind: PI_SESSION_ENTRY_CHECKPOINT_KIND })
+    : null;
 }
 
 type PiTurnForkResult =
@@ -58,6 +69,13 @@ export function readPiTurnForkResult(record: unknown): PiTurnForkResult | null {
   }
 }
 
+export function hasPiOwnedExtensionCommand(data: unknown, name: string, extensionPath: string): boolean {
+  return isRecord(data) && Array.isArray(data.commands) && data.commands.some((item: unknown) => (
+    isRecord(item) && item.name === name && item.source === 'extension'
+    && isRecord(item.sourceInfo) && item.sourceInfo.path === extensionPath
+  ));
+}
+
 export async function forkPiNativeTurn(params: Readonly<{
   rpc: Pick<PiJsonStreamRpcClient, 'send'>;
   extensionPath: string;
@@ -65,12 +83,7 @@ export async function forkPiNativeTurn(params: Readonly<{
   readResult(): PiTurnForkResult | null;
 }>): Promise<string> {
   const catalog = await params.rpc.send({ type: 'get_commands' }, params.remainingMs('native turn fork command discovery'));
-  const commands = isRecord(catalog.data) ? catalog.data.commands : undefined;
-  const available = Array.isArray(commands) && commands.some((item: unknown) => (
-    isRecord(item) && item.name === PI_TURN_FORK_COMMAND && item.source === 'extension'
-    && isRecord(item.sourceInfo) && item.sourceInfo.path === params.extensionPath
-  ));
-  if (!available) {
+  if (!hasPiOwnedExtensionCommand(catalog.data, PI_TURN_FORK_COMMAND, params.extensionPath)) {
     throw new PluginError({ code: 'agent_session_fork_unavailable', message: 'Pi did not expose its native turn fork command.', retryable: false });
   }
   // Pi handles the extension command before sending its prompt acknowledgment.

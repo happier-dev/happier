@@ -74,6 +74,12 @@ import {
   type PiTurnEntryCheckpoint,
 } from './turnFork.js';
 import {
+  createPiTurnRollbackControl,
+  PI_TURN_ROLLBACK_COMMAND,
+  PI_TURN_ROLLBACK_RESULT_TYPE,
+  readPiTurnRollbackResult,
+} from './turnRollback.js';
+import {
   buildPiProviderFailureLogEvidence,
   readPiProviderFailureDiagnostic,
   readPiPromptRejectionDiagnostic,
@@ -361,7 +367,7 @@ function normalizePiAvailableCommands(value: unknown): readonly PiAvailableComma
   for (const command of commands) {
     if (!isRecord(command)) continue;
     const name = normalizeSlashCommandName(command.name);
-    if (!name || byName.has(name)) continue;
+    if (!name || name === PI_TURN_ROLLBACK_COMMAND || byName.has(name)) continue;
     const description = readString(command.description) ?? undefined;
     byName.set(name, Object.freeze({ name, ...(description ? { description } : {}) }));
   }
@@ -1349,7 +1355,7 @@ export type PiExecutionRunConversationParams = Omit<PiRuntimeOperationsParams, '
 
 export type PiConversationRuntime<TEvent extends PiRuntimeEvent = PiRuntimeEvent> = Pick<
   AgentSessionRuntime,
-  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1'
+  'send' | 'cancel' | 'updateConfiguration' | 'compact' | 'dispose' | 'runtimeDescriptorV1' | 'conversationRollback'
 > & Readonly<{
   watch(listener: (event: TEvent) => void): Readonly<{ dispose(): void }>;
 }>;
@@ -1865,12 +1871,17 @@ async function createPiConversationRuntimeOperations(
   let mcpStartupFailure: Error | null = null;
   let capabilityNoticePublication = Promise.resolve();
   let nativeTurnForkResult: ReturnType<typeof readPiTurnForkResult> = null;
+  let nativeTurnRollbackResult: ReturnType<typeof readPiTurnRollbackResult> = null;
   rpc = createPiJsonStreamRpcClient({
     handle,
     ...(happierSessionId && sessionOpenLifecycle ? { isOpeningSession: sessionOpenLifecycle.isOpening } : {}),
     onEvent(record) {
       if (record.type === PI_TURN_FORK_RESULT_TYPE) {
         if (params.nativeTurnFork) nativeTurnForkResult = readPiTurnForkResult(record);
+        return;
+      }
+      if (record.type === PI_TURN_ROLLBACK_RESULT_TYPE) {
+        nativeTurnRollbackResult = readPiTurnRollbackResult(record);
         return;
       }
       usageProjector.observeRecord(record);
@@ -2078,6 +2089,22 @@ async function createPiConversationRuntimeOperations(
   runtimeOwnsResources = true;
   return {
     ...runtime,
+    ...(happierSessionId ? { conversationRollback: createPiTurnRollbackControl({
+      rpc,
+      configPath: happierToolsExtension.configPath,
+      extensionPath: happierToolsExtension.extensionPath,
+      readSessionId: () => operations?.readSessionIdentity().sessionId ?? null,
+      takeResult() {
+        const result = nativeTurnRollbackResult;
+        nativeTurnRollbackResult = null;
+        return result;
+      },
+      onCleanupError(error) {
+        params.logger.warn('[PiRuntime] Could not retire the native rollback request', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      },
+    }) } : {}),
     async dispose() {
       try { await runtime.dispose(); }
       finally {

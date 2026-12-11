@@ -1,7 +1,7 @@
 import { hostBoundaries } from './nativeProcess.test-support.js';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
@@ -104,13 +104,75 @@ describe('Pi Agent runtime', () => {
       delivery: { kind: 'newTurn', turnId: 'first-turn' } })).resolves.toMatchObject({ status: 'admitted' });
     await boundary.emit({ type: 'agent_start' });
     await boundary.emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'First native reply' } });
-    await boundary.emit({ type: 'happier-pi-turn-boundary', nativeSessionId: 'pi-shared', entryId: 'first-reply' });
+    await boundary.emit({ type: 'happier-pi-turn-boundary', nativeSessionId: 'pi-shared', entryId: 'first-reply', userEntryId: 'first-prompt' });
     await boundary.emit({ type: 'agent_end', willRetry: false });
 
     expect(events).toContainEqual(expect.objectContaining({
       kind: 'turn-rollback-boundary', turnId: 'first-turn',
-      providerCheckpoint: { kind: 'pi_session_entry', entryId: 'first-reply' },
+      providerCheckpoint: { kind: 'pi_session_entry', entryId: 'first-reply', userEntryId: 'first-prompt' },
     }));
+  });
+
+  it('rewinds the same native Pi session through its admitted checkpoint and preserves the workspace scope', async () => {
+    const boundary = hostBoundaries(undefined, {
+      sessionId: 'native-parent', sessionFile: '/native/parent.jsonl', messageCount: 6,
+    });
+    let activeEntry = 'second-reply';
+    boundary.write.mockImplementation(async (command) => {
+      if (!command || typeof command !== 'object' || Array.isArray(command)) throw new Error('Expected Pi RPC command');
+      const args = boundary.spawn.mock.calls[0]![0].launch.args!;
+      const configIndex = args.indexOf('--happier-tools-config');
+      let data = {};
+      if (command.type === 'get_state') {
+        data = { sessionId: 'native-parent', sessionFile: '/native/parent.jsonl', messageCount: 6 };
+      }
+      if (command.type === 'get_commands') {
+        data = { commands: [{ name: 'happier-rewind-native-turn', source: 'extension',
+          sourceInfo: { path: args[configIndex - 1] } }] };
+      }
+      if (command.type === 'prompt' && command.message === '/happier-rewind-native-turn') {
+        const request = JSON.parse(readFileSync(join(dirname(args[configIndex + 1]!), 'conversation-rollback.json'), 'utf8'));
+        if (request.providerSessionId === 'native-parent' && request.userEntryId === 'second-prompt') {
+          activeEntry = 'first-reply';
+          await boundary.emit({ type: 'happier-pi-native-rewind', operationId: request.operationId, status: 'applied' });
+        }
+        data = { disposition: 'handled' };
+      }
+      await boundary.emit({ type: 'response', id: command.id, command: command.type, success: true, data });
+    });
+    const session = await createPiAgentRuntime().sessions.open({
+      kind: 'create', sessionId: 'parent', cwd: '/workspace',
+    }, boundary.context);
+    openedSessions.push(session);
+    const request = {
+      operationId: 'rewind-operation',
+      target: { kind: 'beforeTurn', turnId: 'second-turn' },
+      mode: 'conversation_only',
+      affectedTurns: [{
+        turnId: 'second-turn',
+        providerCheckpoint: { kind: 'pi_session_entry', entryId: 'second-reply', userEntryId: 'second-prompt' },
+      }],
+      providerSessionId: 'native-parent',
+      runtimeIncarnationId: 'runtime',
+    } as const;
+    expect(session.conversationRollback?.supportedModes).toEqual(['conversation_only']);
+    await expect(session.conversationRollback?.rollback({
+      ...request, mode: 'workspace_only',
+    })).resolves.toMatchObject({ status: 'unsupported' });
+    await expect(session.conversationRollback?.rollback({
+      ...request, providerSessionId: 'different-native-session',
+    })).resolves.toMatchObject({ status: 'unavailable' });
+    await expect(session.conversationRollback?.rollback({
+      ...request, affectedTurns: [{ turnId: 'second-turn', providerCheckpoint: { kind: 'pi_session_entry', entryId: 'second-reply' } }],
+    })).resolves.toMatchObject({ status: 'unavailable', diagnostic: { code: 'pi_rollback_checkpoint_missing' } });
+    expect(boundary.write.mock.calls.flat()).not.toContainEqual(expect.objectContaining({ type: 'prompt' }));
+    await expect(session.conversationRollback?.rollback(request)).resolves.toEqual({
+      status: 'applied', effects: { restoredScopes: ['conversation'] },
+    });
+    expect(activeEntry).toBe('first-reply');
+    expect(boundary.write.mock.calls.flat().filter(command => (
+      typeof command === 'object' && command && 'type' in command && command.type === 'prompt'
+    ))).toHaveLength(1);
   });
 
   it('sends admitted image bytes to Pi RPC and refuses unavailable images before writing', async () => {

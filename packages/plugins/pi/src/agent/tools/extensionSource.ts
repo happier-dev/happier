@@ -1,5 +1,6 @@
 import { buildPiMcpExtensionSource } from './mcpExtensionSource.js';
 import { buildPiNativeTurnForkCommandSource, PI_TURN_CHECKPOINT_RECORD_TYPE } from '../runtime/rpc/turnFork.js';
+import { buildPiNativeTurnRollbackCommandSource } from '../runtime/rpc/turnRollback.js';
 
 export const PI_HAPPIER_TOOLS_CONFIG_FLAG = 'happier-tools-config';
 export const PI_MCP_APPROVAL_CALL_PREFIX = 'happier:mcp-approval:';
@@ -13,6 +14,7 @@ export function buildPiHappierToolsExtensionSource(): string {
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs, { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 
 const CONFIG_FLAG = ${JSON.stringify(PI_HAPPIER_TOOLS_CONFIG_FLAG)};
@@ -256,6 +258,7 @@ function invoke(config, toolName, args, callId, signal, cwd) {
 
 ${buildPiMcpExtensionSource()}
 ${buildPiNativeTurnForkCommandSource()}
+${buildPiNativeTurnRollbackCommandSource()}
 
 export default function happierPiToolsExtension(pi) {
   pi.registerFlag(CONFIG_FLAG, { description: "Happier session tool configuration", type: "string" });
@@ -268,6 +271,7 @@ export default function happierPiToolsExtension(pi) {
     if (!config) return;
     registered = true;
     if (config.nativeTurnFork) registerNativeTurnFork(pi, config.nativeTurnFork, ctx.sessionManager);
+    registerNativeTurnRollback(pi, pi.getFlag(CONFIG_FLAG));
     const names = [];
     const mcpToolAliases = {};
     const activateTools = () => {
@@ -287,12 +291,16 @@ export default function happierPiToolsExtension(pi) {
       // assistant objects to the persisted entries used by native accounting.
       // Stop at the first older assistant, and never read the whole history.
       const pending = new Set(event.messages.filter(message => message.role === "assistant"));
+      const firstUser = event.messages.find(message => message.role === "user");
       const manager = ctx.sessionManager;
       const records = [];
       let terminalEntry;
-      for (let entry = manager.getLeafEntry(); pending.size && entry;
+      let userEntryId;
+      for (let entry = manager.getLeafEntry(); entry && (pending.size || (terminalEntry && firstUser && !userEntryId));
         entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
-        if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+        if (entry.type !== "message") continue;
+        if (firstUser && entry.message === firstUser) userEntryId = entry.id;
+        if (entry.message.role !== "assistant") continue;
         if (!pending.delete(entry.message)) break;
         terminalEntry ??= entry;
         const { usage, model, stopReason, timestamp } = entry.message;
@@ -302,7 +310,7 @@ export default function happierPiToolsExtension(pi) {
       if (terminalEntry && manager.getSessionFile()
         && (terminalEntry.message.stopReason === "stop" || terminalEntry.message.stopReason === "length")) {
         fs.writeSync(1, JSON.stringify({ type: TURN_CHECKPOINT_RECORD_TYPE,
-          nativeSessionId: manager.getSessionId(), entryId: terminalEntry.id }) + "\\n");
+          nativeSessionId: manager.getSessionId(), entryId: terminalEntry.id, userEntryId }) + "\\n");
       }
       for (const record of records.reverse()) fs.writeSync(1, JSON.stringify(record) + "\\n");
     });

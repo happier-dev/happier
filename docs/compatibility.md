@@ -17995,3 +17995,9 @@ The result can report `effects.restoredScopes` and `effects.failedScopes`.
 A conversation rewind can finish before the Agent encounters a file restore
 failure. Consumers must read the reported scopes before presenting the result.
 Files-only restores retain the transcript and its eligible rewind points.
+
+Pi records the native prompt entry alongside the terminal assistant entry in
+new turn checkpoints. Historical assistant-only checkpoints still identify the
+cutoff for native fork. Rewind requires the recorded prompt entry. Pi persists
+the retained branch in its own session tree so the same session resumes at the
+rewound conversation after a process restart.

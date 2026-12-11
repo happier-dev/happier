@@ -182,6 +182,7 @@
   "agents.AGENTS.pi.whatItDoes.0": "Pi is a bring-your-own-key terminal coding agent: it does not ship a model, it drives whichever provider you have credentials for. `happier pi` runs it in your repository with the environment your shell already has.",
   "agents.AGENTS.pi.whatItDoes.1": "That fits the way Happier works, because Happier does not hold those keys either. The agent process reads them on your computer, talks to the provider directly, and the only thing that crosses the network is an encrypted transcript going to your own devices.",
   "agents.AGENTS.pi.whatItDoes.2": "So the shape of a Pi session is: your keys, your computer, your repository, and a phone in your pocket that can read the conversation and answer it. Nothing in that list is rented from us, and the relay in the middle is one you can run yourself if you would rather not use ours.",
+  "agents.AGENTS.pi.whatItDoes.3": "In unreleased 0.3 development builds, rewind to a recorded Pi prompt to continue the same session from that point. Your workspace files stay as they are.",
   "agents.AGENTS.pi.faq.0.q": "How do I install Pi?",
   "agents.AGENTS.pi.faq.0.a": "From the `@earendil-works/pi-coding-agent` package. Happier will use a `pi` already on your PATH first and can otherwise install the package into `~/.happier/tools/providers/pi/`.",
   "agents.AGENTS.pi.faq.1.q": "Where do my API keys live?",

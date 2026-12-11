@@ -1044,6 +1044,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             'Pi is a bring-your-own-key terminal coding agent: it does not ship a model, it drives whichever provider you have credentials for. `happier pi` runs it in your repository with the environment your shell already has.',
             'That fits the way Happier works, because Happier does not hold those keys either. The agent process reads them on your computer, talks to the provider directly, and the only thing that crosses the network is an encrypted transcript going to your own devices.',
             'So the shape of a Pi session is: your keys, your computer, your repository, and a phone in your pocket that can read the conversation and answer it. Nothing in that list is rented from us, and the relay in the middle is one you can run yourself if you would rather not use ours.',
+            'In unreleased 0.3 development builds, rewind to a recorded Pi prompt to continue the same session from that point. Your workspace files stay as they are.',
         ],
         faq: [
             {

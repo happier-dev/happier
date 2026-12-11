@@ -33,6 +33,13 @@ directory. Pi starts a new session when there is no history to reopen.
 `happier pi --resume <pi-session-id>` selects a specific session and takes
 precedence if you supply both flags.
 
+## Rewind a conversation
+
+In unreleased 0.3 development builds, use **Rewind** on a completed Pi turn
+with a recorded prompt checkpoint. Pi resumes the same session from before
+that prompt and keeps the workspace files as they are. The `session.rollback`
+Action supports the `conversation_only` scope for these turns.
+
 ## Model picker
 
 In unreleased 0.3 development builds, the model picker shows labels supplied by
