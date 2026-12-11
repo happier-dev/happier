@@ -6,7 +6,7 @@ import {
 } from "@happier-dev/protocol/workflows/workflowStoredContentV1";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
 import { reserveWorkflowRunObservation } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";

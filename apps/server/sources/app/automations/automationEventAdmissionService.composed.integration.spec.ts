@@ -1,6 +1,5 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, randomUUID } from "node:crypto";
-import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
@@ -4284,13 +4283,11 @@ describe("Automation Event admission", () => {
     });
 
     it("rejoins a polled SEP-3415 Event after Home commits and the Machine loses the response", async () => {
-        const cli = new URL("../../../../cli/", import.meta.url);
-        const [{ declareMachineMcpEvents }, { createMcpClientSep3415Transport, createSep3415EventObserverManager },
-            { Client }, { Server }, { InMemoryTransport }] = await Promise.all([
-            import(/* @vite-ignore */ new URL("src/mcp/events/declaredMachineMcpEvents.ts", cli).href) as
-                Promise<typeof import("../../../../cli/src/mcp/events/declaredMachineMcpEvents")>,
-            import(/* @vite-ignore */ new URL("src/mcp/events/sep3415EventObserver.ts", cli).href) as
-                Promise<typeof import("../../../../cli/src/mcp/events/sep3415EventObserver")>,
+        const [
+            { cliRoot, declareMachineMcpEvents, createMcpClientSep3415Transport, createSep3415EventObserverManager },
+            { Client }, { Server }, { InMemoryTransport },
+        ] = await Promise.all([
+            import("../../../../cli/scripts/testkit/sep3415Events"),
             import("@modelcontextprotocol/sdk/client/index.js"),
             import("@modelcontextprotocol/sdk/server/index.js"),
             import("@modelcontextprotocol/sdk/inMemory.js"),
@@ -4299,7 +4296,7 @@ describe("Automation Event admission", () => {
         const descriptor = { name: source.eventName, delivery: ["poll"] } satisfies McpEventDefinitionV1;
         const declaration = declareMachineMcpEvents({
             sources: [{ id: source.serverId, title: "Release server", descriptors: [descriptor] }],
-            cliRoot: fileURLToPath(cli), version: PLUGIN_VERSION,
+            cliRoot, version: PLUGIN_VERSION,
             readHistoryGapTransport: () => "checkpointedPull",
             acknowledgeHistoryGap: async () => ({ kind: "noHistoryGap" }),
         });
