@@ -100,13 +100,14 @@ describe('homePlansEditorModel', () => {
     ).toMatchObject({ state: 'default', change: null });
   });
 
-  it('stages "No limit" as a value, and as nothing where the default already has no limit', () => {
+  it('stages "No limit" as a value, over an override and over a numeric default alike', () => {
     expect(
       cellAt(LITE_PINS, draftOf({ [LITE_PINS]: { kind: 'noLimit' } })).change,
     ).toEqual({ path: LITE_PINS, value: null });
+    // Pro's pins default to the organization maximum (2635068aacc), so "No limit" there is a change too.
     expect(
-      cellAt(PRO_PINS, draftOf({ [PRO_PINS]: { kind: 'noLimit' } })),
-    ).toMatchObject({ state: 'default', change: null });
+      cellAt(PRO_PINS, draftOf({ [PRO_PINS]: { kind: 'noLimit' } })).change,
+    ).toEqual({ path: PRO_PINS, value: null });
   });
 
   it('refuses only what the protocol cannot hold, and sends nothing for it', () => {

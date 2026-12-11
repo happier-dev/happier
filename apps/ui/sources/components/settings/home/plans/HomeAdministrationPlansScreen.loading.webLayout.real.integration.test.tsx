@@ -111,10 +111,16 @@ it('holds the plan switch slot on a phone while the limits load, so no section m
     expect(loading.rects.has('home-plans-loading')).toBe(true);
 
     land();
-    await settle(1200);
+    // The editor lands when its held read answers, not after a fixed delay a loaded runner can outlast.
+    await vi.waitFor(async () => {
+      await settle(50);
+      expect(host.querySelector('[data-testid="home-plans-editor"]')).not.toBeNull();
+    }, { timeout: 60_000, interval: 50 });
+    await settle(300);
     const loaded = await measureWebLayout(host, options);
-    expect(loaded.rects.has('home-plans-editor')).toBe(true);
-    expect(loaded.rects.has('home-plans-plan:pro')).toBe(true);
+    const landed = [...loaded.rects.keys()].filter((id) => id.startsWith('home-'));
+    expect(landed.includes('home-plans-editor'), landed.join(' ')).toBe(true);
+    expect(landed.includes('home-plans-plan:pro'), landed.join(' ')).toBe(true);
 
     // Every section title stands where the loading shape put it, measured from the top of the page's body (the
     // header's facts line can wrap differently once the Home names its Team plan; that is the header's own line).
