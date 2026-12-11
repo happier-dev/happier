@@ -55,6 +55,11 @@
       "types": "./dist/presentation/data/formatBytes.d.ts",
       "default": "./dist/presentation/data/formatBytes.js"
     },
+    "./presentation/spinnerStyles": {
+      "happier-source": "./src/presentation/feedback/spinnerStyles.ts",
+      "types": "./dist/presentation/feedback/spinnerStyles.d.ts",
+      "default": "./dist/presentation/feedback/spinnerStyles.js"
+    },
     "./presentation/typeScale": {
       "happier-source": "./src/presentation/text/typeScale.ts",
       "types": "./dist/presentation/text/typeScale.d.ts",

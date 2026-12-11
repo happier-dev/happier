@@ -97,6 +97,17 @@ export function loadingMarkRadiusAt(origin, since) {
 }
 
 /**
+ * A mark coming closer (owner 12-11): its origin `k` (0..1) of the way from where it stands (`from`) to its place
+ * (`to`), decelerating to a stop (quadratic out). The kernel draws it at that origin, so its radius grows on the same
+ * glyph grid rather than its raster scaling.
+ */
+export function loadingMarkApproachAt(from, to, k) {
+    const e = 1 - (1 - clamp(k)) ** 2;
+    if (e >= 1) return { cx: to.cx, cy: to.cy, R: to.R };
+    return { cx: mix(from.cx, to.cx, e), cy: mix(from.cy, to.cy, e), R: mix(from.R, to.R, e) };
+}
+
+/**
  * The Loading mark: the Happier mark drawn as the glyph planet (its light ramp on the dot lattice, its sunrise ink and
  * shading, its halo), breathing (`loadingMarkBreathS`, in step with the brand cycle) while digits drift in from around
  * it and gather into its edge, one after another, for as long as loading lasts. `seconds` is the surface's own
@@ -107,8 +118,13 @@ export function loadingMarkRadiusAt(origin, since) {
  * the mark on (the first-open opening) turn it and look at it cell by cell (`PlanetGlyphOptions.turn` and `.cells`).
  * With a `rhythm` (the small loader's pass, from its owner) a soft crest sweeps the mark from its foot to its top-right
  * corner once per loop; `readyS` (the clock time the app became ready) lets the pass in flight settle and starts no other.
+ * `options.passAtS` (owner 12-11, the first-open opening and the website intro): after ready the mark draws exactly one
+ * more pass, its crest's centre at the foot at `passAtS` on the mark's clock. `options.decodeS` sets how long its decode
+ * takes (the opening's calmer gather); default `loadingMarkDecodeS`.
  */
-export function createLoadingMarkScene(rhythm) {
+export function createLoadingMarkScene(rhythm, options) {
+    const passAtS = options?.passAtS;
+    const decodeS = options?.decodeS ?? loadingMarkDecodeS;
     const particles = new Float32Array(loadingGatheringDigits * 8);
     const cachedCycles = new Int32Array(loadingGatheringDigits).fill(-1);
     let cachedCx = NaN, cachedCy = NaN, cachedR = NaN;
@@ -140,18 +156,18 @@ export function createLoadingMarkScene(rhythm) {
             particles[at + 7] = flight.seed;
         }
         const geometry = { ...origin, R, rotate: -1.5, halo: loadingMarkHalo, light: loadingMarkLight, glow: 1 + 0.25 * breath };
-        const decoding = decodeFromS !== undefined && since < loadingMarkDecodeS;
-        const sweep = rhythm && loadingMarkSweepAt(rhythm, since, readyS === undefined ? undefined : readyS - start, origin.R);
+        const decoding = decodeFromS !== undefined && since < decodeS;
+        const sweep = rhythm && loadingMarkSweepAt(rhythm, since, readyS === undefined ? undefined : readyS - start, origin.R, passAtS === undefined ? undefined : passAtS - start);
         const planet = { kind: 'planet', geometry, mark: 1, digits: false, retypeTimeS: since, intensity: 'full' };
         if (tone) planet.tone = tone;
         if (pose?.turn) planet.turn = pose.turn;
         if (pose?.cells) planet.cells = pose.cells;
         if (sweep) planet.sweep = sweep;
-        if (decoding) planet.assemble = { startS: start, durationS: loadingMarkDecodeS, from: 'centre' };
+        if (decoding) planet.assemble = { startS: start, durationS: decodeS, from: 'centre' };
         const digits = { kind: 'traveller', particles, ink: 'sunrise', planet: true, alpha: gathering.alpha * digitOpacity, fade: true, presentationTimeS: since };
         if (tone) digits.tone = tone;
         if (!decoding) return [planet, digits];
-        const progress = since / loadingMarkDecodeS;
+        const progress = since / decodeS;
         const reach = R * 1.25;
         const front = {
             kind: 'front', shape: 'circle', origin: { x: origin.cx, y: origin.cy },
@@ -183,9 +199,15 @@ export const loadingMarkSweepSettleS = 0.35;
 /**
  * The crest `since` the mark's clock started, or none: before its first pass, and after ready once the pass in flight
  * has settled (a pass that would start after ready never does). `R` is the mark's resting radius, which sets the
- * diagonal the crest crosses.
+ * diagonal the crest crosses. With `passSince`, after ready the one pass whose centre reaches the foot then crosses at
+ * full strength (it wins over a pass still settling).
  */
-function loadingMarkSweepAt(rhythm, since, readySince, R) {
+function loadingMarkSweepAt(rhythm, since, readySince, R, passSince) {
+    if (passSince !== undefined && readySince !== undefined) {
+        const intoPass = since - (passSince - sweepReach * rhythm.crossingS);
+        if (intoPass >= 0 && intoPass < (1 + 2 * sweepReach) * rhythm.crossingS)
+            return { centre: -sweepReach + intoPass / rhythm.crossingS, amp: 1, step: Math.floor(intoPass * 1000 / sweepRetypeMs), R };
+    }
     const into = since - (loadingMarkSweepFootS - sweepReach * rhythm.crossingS);
     if (into < 0) return undefined;
     const inLoopMs = (into * 1000) % (rhythm.loopS * 1000);
@@ -635,6 +657,47 @@ const markGreyLight = { deepen: 0.65, wash: 0.24 };
 /** How far ahead of the far side the lit side takes colour, along the body's run (warm first, blue last). */
 const colourSweep = 0.7;
 const mixRgb = (a, b, k) => [Math.round(mix(a[0], b[0], k)), Math.round(mix(a[1], b[1], k)), Math.round(mix(a[2], b[2], k))];
+// Grey → colour (owner 12-11): blended in OKLab with the lightness leading and the chroma rising on the target's own hue,
+// so the middle is a pale version of the colour arriving, never the dark, brown or khaki middle an sRGB mix passes.
+/** How strongly the lightness leads: it has moved `1 − (1 − k)^lead` of the way while the hue has moved `k`. */
+const blendLightLead = 4;
+const blendFrom = [0, 0, 0], blendTo = [0, 0, 0];
+const srgbToLinear = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+const linearToSrgb = (c) => Math.round(255 * clamp(c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+function toOklab(rgb, out) {
+    const r = srgbToLinear(rgb[0]), g = srgbToLinear(rgb[1]), b = srgbToLinear(rgb[2]);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    out[0] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+    out[1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+    out[2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+    return out;
+}
+/** Blends `grey` toward `colour` by `k` (0..1) into `into` (integer sRGB): the one grey → colour path of the Loading mark. */
+export function blendTone(grey, colour, k, into) {
+    if (!(k > 0)) { into[0] = grey[0]; into[1] = grey[1]; into[2] = grey[2]; return into; }
+    if (k >= 1) { into[0] = colour[0]; into[1] = colour[1]; into[2] = colour[2]; return into; }
+    toOklab(grey, blendFrom);
+    toOklab(colour, blendTo);
+    const kL = 1 - (1 - k) ** blendLightLead;
+    const L = mix(blendFrom[0], blendTo[0], kL), A = mix(blendFrom[1], blendTo[1], k), B = mix(blendFrom[2], blendTo[2], k);
+    const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3, m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3, s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+    into[0] = linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+    into[1] = linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+    into[2] = linearToSrgb(-0.0041960017 * l - 0.7034186807 * m + 1.707614701 * s);
+    return into;
+}
+/**
+ * A glyph drawn twice while it changes ink (its grey copy fading as its colour copy rises by `k`): the grey copy's
+ * weight. In light the grey ink is the deep one, so it leaves first by the blend's lightness lead; in dark it is already
+ * light and the cross-fade stays linear.
+ */
+export function blendToneGreyWeight(theme, k) {
+    const rest = 1 - clamp(k);
+    return theme === 'light' ? rest ** blendLightLead : rest;
+}
+const blendRgb = (a, b, k) => blendTone(a, b, k, [0, 0, 0]);
 const greyPalettes = new WeakMap();
 const tonedPalettes = new WeakMap();
 /** The grey mark's palette: body from primary ink on its lit side; halo, shading rose and rim in ink too. */
@@ -670,14 +733,14 @@ function tonedPalette(theme, tone) {
     if (last?.theme === theme && last.progress === progress) return last.palette;
     const colour = PLANET_PALETTES[theme];
     const at = (position) => smooth(progress * (1 + colourSweep) - position * colourSweep);
-    const resample = (from, to) => Array.from({ length: 25 }, (_, n) => [n / 24, mixRgb(gradient(from, n / 24), gradient(to, n / 24), at(n / 24))]);
+    const resample = (from, to) => Array.from({ length: 25 }, (_, n) => [n / 24, blendRgb(gradient(from, n / 24), gradient(to, n / 24), at(n / 24))]);
     const palette = {
         ...colour,
-        background: mixRgb(grey.background, colour.background, smooth(progress)),
+        background: blendRgb(grey.background, colour.background, smooth(progress)),
         body: resample(grey.body, colour.body),
         halo: resample(grey.halo, colour.halo),
-        rose: mixRgb(grey.rose, colour.rose, at(0.5)),
-        rim: mixRgb(grey.rim, colour.rim, at(0)),
+        rose: blendRgb(grey.rose, colour.rose, at(0.5)),
+        rim: blendRgb(grey.rim, colour.rim, at(0)),
         markWash: mix(grey.markWash, markBodyWash, smooth(progress)),
     };
     tonedPalettes.set(tone.ink, { theme, progress, palette });
@@ -726,12 +789,14 @@ function planetBody(out, grid, planet, fade, palette, previous, theme, soft) {
 /** One body cell's look from a layer's `cells`: reset before each call, so an unset field keeps the layer's own. */
 const cellLook = { colour: 0, presence: 1, wash: 1 };
 const reach = (mark) => mark > 0 ? 2.4 : haloReach + 0.1;
-const shadeMixed = { rgb: [0, 0, 0], light: 0 };
+/** A cell between grey and colour: its blended shade, and the two ends it came from (for its glyph's ink). */
+const shadeMixed = { rgb: [0, 0, 0], light: 0, grey: [0, 0, 0], full: [0, 0, 0] };
+const shadeInkGrey = [0, 0, 0], shadeInkFull = [0, 0, 0];
+const cellInkGrey = [0, 0, 0], cellInkFull = [0, 0, 0];
 const shadeOut = { rgb: [0, 0, 0], lit: false, light: 0 };
 const shadeOutFull = { rgb: [0, 0, 0], lit: false, light: 0 };
 const shadeLimbOut = { rgb: [0, 0, 0], lit: false, light: 0 };
 const shadeAuxOut = { rgb: [0, 0, 0], lit: false, light: 0 };
-const shadeBackground = [0, 0, 0];
 const shadeInk = [0, 0, 0];
 const shadeDot = [0, 0, 0];
 const shadeAtPt = [0, 0];
@@ -822,9 +887,10 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         const grey = shadePlanetDot(rx, ry, i, j, sample, targetOut, minLight);
         if (!grey) return null;
         const full = shadePlanetDot(rx, ry, i, j, coloured, shadeOutFull, -2);
-        shadeMixed.rgb[0] = Math.round(mix(grey.rgb[0], full.rgb[0], colour));
-        shadeMixed.rgb[1] = Math.round(mix(grey.rgb[1], full.rgb[1], colour));
-        shadeMixed.rgb[2] = Math.round(mix(grey.rgb[2], full.rgb[2], colour));
+        const ends = shadeMixed;
+        ends.grey[0] = grey.rgb[0]; ends.grey[1] = grey.rgb[1]; ends.grey[2] = grey.rgb[2];
+        ends.full[0] = full.rgb[0]; ends.full[1] = full.rgb[1]; ends.full[2] = full.rgb[2];
+        blendTone(ends.grey, ends.full, colour, shadeMixed.rgb);
         shadeMixed.light = grey.light;
         return shadeMixed;
     };
@@ -936,7 +1002,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             }
         }
     }
-    const at = shadeAtPt, ink = shadeInk, dot = shadeDot, background = shadeBackground;
+    const at = shadeAtPt, ink = shadeInk, dot = shadeDot;
     const glyphPos = cells.glyphPos, glyphCi = cells.glyphCi, glyphCj = cells.glyphCj;
     const cellEndIdx = cells.cellEndIdx, cellEndRamp = cells.cellEndRamp;
     let glyphCount = 0;
@@ -1102,6 +1168,11 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 ? shadeMixedAt(rx, ry, i, j, shadeOut, cellMinLight)
                 : shadePlanetDot(rx, ry, i, j, sample, shadeOut, cellMinLight);
             if (!shade) continue;
+            if (shade === shadeMixed) {
+                // The cell's own two ends, kept for its glyph: its lattice dots below reuse the mixed shade.
+                cellInkGrey[0] = shadeMixed.grey[0]; cellInkGrey[1] = shadeMixed.grey[1]; cellInkGrey[2] = shadeMixed.grey[2];
+                cellInkFull[0] = shadeMixed.full[0]; cellInkFull[1] = shadeMixed.full[1]; cellInkFull[2] = shadeMixed.full[2];
+            }
             const appearance = assembly === 1 ? 1 : radial
                 // Behind a front leaving the centre: a cell resolves as the front passes it, the halo with the limb.
                 ? fadeBetween(assemblyFrontVal - Math.min(mark > 0 ? Math.hypot((x - cx) / R, fy) / markCornerMix : distance, 1)
@@ -1361,16 +1432,15 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             }
             // A mark's glyphs stand clear of its outline, so its clipped body draws the edge; the disc's sit on its limb.
             if (depth > glyphMinDepth && amount >= 0.04) {
-                if (colour > 0) {
-                    background[0] = Math.round(mix(palBg[0], colBg[0], colour));
-                    background[1] = Math.round(mix(palBg[1], colBg[1], colour));
-                    background[2] = Math.round(mix(palBg[2], colBg[2], colour));
+                if (colour > 0 && colour < 1) {
+                    // Between grey and colour the glyph takes each end's own ink, blended: an ink derived from the
+                    // blended body would turn a dull middle into a dark glyph on paper.
+                    glyphInk(cellInkGrey, theme, palBg, shadeInkGrey);
+                    glyphInk(cellInkFull, theme, colBg, shadeInkFull);
+                    blendTone(shadeInkGrey, shadeInkFull, colour, ink);
                 } else {
-                    background[0] = palBg[0];
-                    background[1] = palBg[1];
-                    background[2] = palBg[2];
+                    glyphInk(shade.rgb, theme, colour >= 1 ? colBg : palBg, ink);
                 }
-                glyphInk(shade.rgb, theme, background, ink);
                 lightArr[n] = amount;
                 baseArr[n] = base;
                 const n3 = n * 3;

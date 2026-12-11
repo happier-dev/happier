@@ -784,3 +784,126 @@ test('reused sampler dirty-rect clearing and flight caching match fresh frames a
         assert.deepEqual(reused.body.rgba, fresh.body.rgba, `body wash at t=${step.t} dpr=${step.dpr}`);
     }
 });
+
+// FO-D43/D44 (owner 12-11): an opening draws exactly one pass, and a mark that comes closer grows its radius.
+test('a single pass: after ready exactly one crest, its centre at the foot at `passAtS`, never another', async () => {
+    const { createLoadingMarkScene } = await import('./glyph-scene.mjs');
+    const passAtS = 0.52;
+    const scene = createLoadingMarkScene(slowWave, { passAtS });
+    const at = (t) => sweepOf(scene(t, undefined, 1, 0, undefined, undefined, 0));
+    assert.ok(Math.abs(at(passAtS).centre) < 1e-9, 'the crest\'s centre is at the foot at passAtS');
+    assert.equal(at(passAtS).amp, 1, 'at full strength');
+    const visible = [];
+    for (let t = 0; t < 8; t += 0.01) { const s = at(t); if (s) visible.push(t); }
+    const window = (1 + 2 * 0.19 * 1.6) * slowWave.crossingS;
+    assert.ok(visible.length > 0 && visible.at(-1) - visible[0] < window + 0.011, `one window (${visible[0]}..${visible.at(-1)})`);
+    assert.ok(visible[0] > passAtS - window / 2 - 0.02 && visible[0] < passAtS, 'it enters just before the foot');
+    // Without ready the option changes nothing: the loader still passes once per loop.
+    const plain = createLoadingMarkScene(slowWave);
+    for (let t = 0; t < 4; t += 0.05) assert.deepEqual(sweepOf(scene(t, undefined, 1, 0)), sweepOf(plain(t, undefined, 1, 0)));
+});
+
+test('a single pass after a curtain pass in flight: that pass settles as today, then the one pass crosses', async () => {
+    const { createLoadingMarkScene, loadingMarkSweepFootS, loadingMarkSweepSettleS } = await import('./glyph-scene.mjs');
+    const firstPass = loadingMarkSweepFootS - 0.19 * 1.6 * slowWave.crossingS;
+    const readyS = firstPass + 2 * slowWave.loopS + 0.3;
+    const passAtS = readyS + 1.4;
+    const scene = createLoadingMarkScene(slowWave, { passAtS });
+    const today = createLoadingMarkScene(slowWave);
+    const at = (s, t) => sweepOf(s(t, undefined, 1, 0, undefined, undefined, readyS));
+    for (let t = readyS; t < readyS + loadingMarkSweepSettleS; t += 0.02) assert.deepEqual(at(scene, t), at(today, t), `settles as today at ${t.toFixed(2)}`);
+    let crests = 0, was = false;
+    for (let t = readyS + loadingMarkSweepSettleS; t < readyS + 6; t += 0.01) {
+        const s = at(scene, t);
+        if (s && !was) crests++;
+        was = !!s;
+        if (s) assert.equal(s.amp, 1);
+    }
+    assert.equal(crests, 1, 'exactly one pass after the settle');
+});
+
+test('the decode can be given its own length, and the default is the loader\'s', async () => {
+    const { createLoadingMarkScene, loadingMarkDecodeS } = await import('./glyph-scene.mjs');
+    const decoding = (scene, t) => scene(t, undefined, 1, 0).some((layer) => layer.kind === 'front');
+    const slow = createLoadingMarkScene(undefined, { decodeS: 1.2 }), plain = createLoadingMarkScene();
+    assert.equal(decoding(plain, loadingMarkDecodeS + 0.01), false);
+    assert.equal(decoding(slow, loadingMarkDecodeS + 0.1), true);
+    assert.equal(decoding(slow, 1.21), false);
+    assert.equal(slow(0.6, undefined, 1, 0)[0].assemble.durationS, 1.2);
+});
+
+test('the approach: the mark comes from where it stands to its place, decelerating, and never overshoots', async () => {
+    const { loadingMarkApproachAt } = await import('./glyph-scene.mjs');
+    const from = { cx: 720, cy: 450, R: 77 }, to = { cx: 720, cy: 414, R: 160 };
+    assert.deepEqual(loadingMarkApproachAt(from, to, 0), from);
+    assert.deepEqual(loadingMarkApproachAt(from, to, 1), to);
+    assert.deepEqual(loadingMarkApproachAt(from, to, 1.5), to);
+    let last = from.R, lastStep = Infinity;
+    for (let k = 0.05; k <= 1.0001; k += 0.05) {
+        const { R } = loadingMarkApproachAt(from, to, k);
+        assert.ok(R >= last && R <= to.R, `grows without overshoot at ${k.toFixed(2)}`);
+        assert.ok(R - last <= lastStep + 1e-9, 'decelerating');
+        lastStep = R - last; last = R;
+    }
+});
+
+// sRGB → OKLab, the reference the blend is judged by (Björn Ottosson's matrices).
+const oklabOf = (rgb) => {
+    const lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+    const [r, g, b] = rgb.map(lin);
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+};
+test('grey to colour never passes through a darker or browner middle than its ends', async () => {
+    const { blendTone } = await import('./glyph-scene.mjs');
+    // The grey mark's body and glyph ink against the brand's colours, in both themes (deep light ink, pale dark ink).
+    const greys = [[12, 12, 12], [34, 34, 34], [166, 163, 159], [239, 239, 239]];
+    const colours = [[255, 148, 92], [242, 200, 120], [190, 120, 220], [92, 160, 255], [232, 96, 120]];
+    for (const grey of greys) for (const colour of colours) {
+        const [Lg] = oklabOf(grey), [Lc, ac, bc] = oklabOf(colour), hue = Math.atan2(bc, ac);
+        assert.deepEqual(blendTone(grey, colour, 0, [0, 0, 0]), grey);
+        assert.deepEqual(blendTone(grey, colour, 1, [0, 0, 0]), colour);
+        for (let k = 0.05; k < 1; k += 0.05) {
+            const [L, a, b] = oklabOf(blendTone(grey, colour, k, [0, 0, 0]));
+            assert.ok(L >= Math.min(Lg, Lc) - 0.005, `${grey}→${colour} at ${k.toFixed(2)}: lightness ${L.toFixed(3)} below both ends`);
+            assert.ok(L <= Math.max(Lg, Lc) + 0.005, `${grey}→${colour} at ${k.toFixed(2)}: lightness overshoots`);
+            if (Math.hypot(a, b) > 0.02) {
+                const off = Math.abs(Math.atan2(Math.sin(Math.atan2(b, a) - hue), Math.cos(Math.atan2(b, a) - hue)));
+                assert.ok(off < 0.35, `${grey}→${colour} at ${k.toFixed(2)}: hue ${off.toFixed(2)} rad off the target's`);
+            }
+        }
+        // Lightness leads: a quarter of the way in, the lightness has made most of its move.
+        const [Lq] = oklabOf(blendTone(grey, colour, 0.25, [0, 0, 0]));
+        if (Math.abs(Lc - Lg) > 0.1) assert.ok(Math.abs(Lq - Lg) > 0.55 * Math.abs(Lc - Lg), `${grey}→${colour}: lightness leads`);
+    }
+});
+
+test('a leaving character\'s grey copy fades by the same lightness lead in light, linearly in dark', async () => {
+    const { blendToneGreyWeight } = await import('./glyph-scene.mjs');
+    for (const theme of ['dark', 'light']) { assert.equal(blendToneGreyWeight(theme, 0), 1); assert.equal(blendToneGreyWeight(theme, 1), 0); }
+    for (let k = 0.1; k < 1; k += 0.1) {
+        assert.ok(Math.abs(blendToneGreyWeight('dark', k) - (1 - k)) < 1e-12);
+        assert.ok(blendToneGreyWeight('light', k) < blendToneGreyWeight('dark', k), 'in light the grey ink leaves first');
+    }
+});
+
+test('a light mark\'s cells colouring together keep their glyphs between their grey and colour ink, never darker', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const t = 1.3, ink = loadingInk.light;
+    const draw = (k) => loadingDraw(createLoadingMarkScene()(t, undefined, 1, undefined, { ink, colour: 0 }, { cells: (_fx, _fy, look) => { look.colour = k; } }).slice(0, 1), loadingMarkSize, t, 'light');
+    const inkAt = (frame) => new Map(spritesOf(frame, isRampInk).map((sprite) => [cellKey(sprite), sprite.rgb]));
+    const grey = inkAt(draw(0)), colour = inkAt(draw(1));
+    for (const k of [0.1, 0.2, 0.35, 0.5]) {
+        let checked = 0;
+        for (const [key, rgb] of inkAt(draw(k))) {
+            const g = grey.get(key), c = colour.get(key);
+            if (!g || !c) continue;
+            const [L] = oklabOf(rgb);
+            assert.ok(L >= Math.min(oklabOf(g)[0], oklabOf(c)[0]) - 0.01, `${key} at ${k}: ${rgb} darker than ${g} and ${c}`);
+            checked++;
+        }
+        assert.ok(checked > 100, `${checked} glyphs`);
+    }
+});

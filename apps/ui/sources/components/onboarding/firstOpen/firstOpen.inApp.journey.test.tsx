@@ -302,7 +302,8 @@ it.each(['paint', 'Escape', 'hide'] as const)('releases the first-open paint hol
         const built = () => effects.some(effect => effect.cancel.mock.calls.length > 0);
         expect(effects.length).toBeGreaterThan(0);
         expect(built()).toBe(false);
-        clock.mockReturnValue(1000 + 4000);
+        // The build starts at the climb; 2.15 s past it the build has settled and its scene still holds for the paint.
+        clock.mockReturnValue(1000 + openingClimbSeconds * 1000 + 2150);
         await vi.waitFor(async () => {
             await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
             expect(built()).toBe(true);

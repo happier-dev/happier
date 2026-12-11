@@ -172,6 +172,19 @@ export const loadingMarkBreathS: number;
 export const loadingMarkBreathCells: number;
 /** The Loading mark's radius `since` its clock started: `origin.R` grown by the breath. */
 export function loadingMarkRadiusAt(origin: Pick<GlyphPlanetGeometry, 'R'>, since: number): number;
+type LoadingMarkOrigin = Readonly<{ cx: number; cy: number; R: number }>;
+/** A mark coming closer: its origin `k` (0..1) of the way from `from` to `to`, decelerating (quadratic out). */
+export function loadingMarkApproachAt(from: LoadingMarkOrigin, to: LoadingMarkOrigin, k: number): { cx: number; cy: number; R: number };
+/** The Loading mark's one grey → colour blend (OKLab, lightness leading), `k` 0..1, written into `into` as integer sRGB. */
+export function blendTone<T extends number[] | Uint8ClampedArray>(grey: ArrayLike<number>, colour: ArrayLike<number>, k: number, into: T): T;
+/** A glyph cross-fading grey → colour by `k`: its grey copy's weight (in light it leaves first, in dark linearly). */
+export function blendToneGreyWeight(theme: 'dark' | 'light', k: number): number;
+export type LoadingMarkSceneOptions = Readonly<{
+    /** After ready, exactly one pass: its crest's centre at the foot at this time on the mark's clock. */
+    passAtS?: number;
+    /** How long the decode takes; default `loadingMarkDecodeS`. */
+    decodeS?: number;
+}>;
 /** How many digits gather into the Loading mark. */
 export const loadingGatheringDigits: number;
 export type LoadingGatheringFlight = Readonly<{
@@ -186,9 +199,9 @@ export function loadingGatheringFlight(index: number, cycle: number, origin?: Pi
  * `decodeFromS`, the clock time from which it decodes in over `loadingMarkDecodeS`. `tone` greys it in the theme's
  * ink while loading and carries the brand's colour into it on ready; without one it is the colour mark. With a
  * `rhythm` a soft crest sweeps it foot to top-right once per loop; `readyS` (clock time of ready) settles the pass in
- * flight and starts no other.
+ * flight and starts no other; `options.passAtS` then draws exactly one more pass, `options.decodeS` sets the decode's length.
  */
-export function createLoadingMarkScene(rhythm?: LoadingMarkRhythm): (
+export function createLoadingMarkScene(rhythm?: LoadingMarkRhythm, options?: LoadingMarkSceneOptions): (
     seconds: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, digitOpacity?: number, decodeFromS?: number,
     tone?: GlyphTone, pose?: LoadingMarkPose, readyS?: number,
 ) => readonly [PlanetGlyphLayer, ...GlyphLayer[]];

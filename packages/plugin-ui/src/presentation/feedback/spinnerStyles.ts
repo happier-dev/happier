@@ -373,3 +373,14 @@ export function dotSpinnerPass(styleId: DotSpinnerStyleId, timing: HappierSpinne
   const corner = style.dots.find((dot) => dot.col === 2 && dot.row === 0)!;
   return { loopMs: style.motionMs / rate + restMs, crossingMs: Math.max(1, peakMs(corner) - peakMs(foot)) / rate };
 }
+
+/**
+ * The Loading mark's sweep keeps the small loader's pace: its default Wave at Slow with the Short pause (owner,
+ * 2026-12-08: "we should have the slow rhythm"; Normal reads stressful on a mark this size). Fixed, not the person's
+ * loader speed setting, whose default is Normal. In seconds, as Brand's Loading mark takes it; the app's Loading
+ * moments and the website's intro both draw it.
+ */
+export const loadingMarkPassRhythm: Readonly<{ loopS: number; crossingS: number }> = (() => {
+  const pass = dotSpinnerPass('wave', { speed: 'slow', pause: 'short' });
+  return { loopS: pass.loopMs / 1000, crossingS: pass.crossingMs / 1000 };
+})();

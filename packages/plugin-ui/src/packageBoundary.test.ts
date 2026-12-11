@@ -399,6 +399,17 @@ describe('author package boundary', () => {
         expect(importedSpecifiers(source)).toEqual([]);
         continue;
       }
+      if (specifier === './presentation/spinnerStyles') {
+        // The website's intro draws the Loading mark's pass on the small loader's rhythm without React/Native.
+        expect(packageJson.exports[specifier]).toEqual({
+          'happier-source': './src/presentation/feedback/spinnerStyles.ts',
+          types: './dist/presentation/feedback/spinnerStyles.d.ts',
+          default: './dist/presentation/feedback/spinnerStyles.js',
+        });
+        const source = readFileSync(join(packageRoot, packageJson.exports[specifier]['happier-source']), 'utf8');
+        expect(importedSpecifiers(source)).toEqual([]);
+        continue;
+      }
       if (specifier === './presentation/typeScale') {
         // UI and design-lab consumers share these metrics without importing React/Native.
         expect(packageJson.exports[specifier]).toEqual({

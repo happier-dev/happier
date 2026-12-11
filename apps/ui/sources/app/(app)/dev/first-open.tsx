@@ -4,6 +4,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
 
 import { GlyphSurface, type GlyphMotion } from '@/components/atmosphere/glyph/GlyphSurface';
+import { loadingMarkInk } from '@/components/atmosphere/moments/planetMomentTimeline';
 import { createOpeningTimeline, openingSceneSeconds } from '@/components/onboarding/firstOpen/openingTimeline';
 
 /** Displays the real scene in the current viewport without consuming this device's first open. */
@@ -25,8 +26,9 @@ export default function FirstOpenDevScreen() {
             width: previewWidth,
             height: previewHeight,
         } : undefined;
-        return createOpeningTimeline({ width, height, theme: appearance, windowRect });
-    }, [width, height, appearance, desktop]);
+        // The theme's own ink, as FirstOpenScene passes it: the gather and the mark stay grey until the colour moment.
+        return createOpeningTimeline({ width, height, theme: appearance, ink: loadingMarkInk(theme), windowRect });
+    }, [width, height, appearance, desktop, theme]);
     // A held frame is the transition already past its end, so every layer samples the same clock time.
     const heldMotion = React.useMemo<GlyphMotion>(() => (held
         ? { kind: 'transition', epoch: 0, durationS: Math.min(openingSceneSeconds, Math.max(0, frameTime)) }

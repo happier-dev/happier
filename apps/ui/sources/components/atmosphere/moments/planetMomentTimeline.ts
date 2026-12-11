@@ -15,7 +15,7 @@ import {
   type LoadingMarkRhythm,
   type PlanetGlyphLayer,
 } from '@happier-dev/brand/glyph-scene';
-import { dotSpinnerPass } from '@happier-dev/plugin-ui/presentation';
+import { loadingMarkPassRhythm } from '@happier-dev/plugin-ui/presentation/spinnerStyles';
 import type { HomePane } from '../homePlanetPlacement';
 
 /**
@@ -64,13 +64,8 @@ export function loadingMarkColour(sinceReadyS: number, windowS: number = L4.RESO
   return Math.min(1, Math.max(0, sinceReadyS / windowS));
 }
 
-/**
- * The Loading mark's sweep keeps the small loader's pace: its default Wave at Slow with the Short pause (owner,
- * 2026-12-08: "we should have the slow rhythm"; Normal reads stressful on a mark this size). Fixed, not the person's
- * loader speed setting, whose default is Normal.
- */
-const slowWave = dotSpinnerPass('wave', { speed: 'slow', pause: 'short' });
-export const loadingMarkRhythm: LoadingMarkRhythm = { loopS: slowWave.loopMs / 1000, crossingS: slowWave.crossingMs / 1000 };
+/** The Loading mark's sweep keeps the small loader's Slow pace (`loadingMarkPassRhythm`, its owner). */
+export const loadingMarkRhythm: LoadingMarkRhythm = loadingMarkPassRhythm;
 
 /** What Home shows when Loading resolves: its resting planet or no planet. */
 export type PlanetMomentTarget =

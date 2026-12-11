@@ -1,9 +1,9 @@
-import { createLoadingMarkScene, glyphFrame, glyphRampFirstTile, type GlyphLayer, type LoadingMarkInk } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, glyphFrame, glyphRampFirstTile, loadingMarkDecodeS, loadingMarkRadius, type GlyphLayer, type LoadingMarkInk } from '@happier-dev/brand/glyph-scene';
 import { welcomePlanetPose } from '@happier-dev/brand/planet-placement';
 import { describe, expect, it } from 'vitest';
 import { visualAt } from '@/components/ui/motion/stepMotion/stepMotionChoreography';
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
-import { createOpeningPlanet, createOpeningTimeline, openingClimbSeconds, openingContinueSeconds, openingSceneSeconds } from './openingTimeline';
+import { createOpeningPlanet, createOpeningTimeline, openingClimbSeconds, openingSceneSeconds } from './openingTimeline';
 import { loadingMarkRhythm } from '@/components/atmosphere/moments/planetMomentTimeline';
 
 const ink: LoadingMarkInk = { primary: [239, 239, 239], secondary: [166, 163, 159], tertiary: [142, 138, 134], canvas: [20, 18, 18] };
@@ -23,31 +23,34 @@ describe('first-open scene timing', () => {
         expect(climb(stepMotionTiming.openingS)).toBe(1);
     });
 
-    it('decodes the Loading mark in exactly as the loader does: its first frames are the loader\'s', () => {
+    // FO-D44 (owner 12-11): the mark forms grey and comes closer from where the launch curtain shows it while grey
+    // characters fly in, reaches full size as the last one lands (1.4 s), the one pass crosses it, then it goes down and
+    // the whole mark takes its colours together as it starts to fall.
+    const lastLandingS = 1.4;
+    const turnS = 1.89;
+    const colourFromS = turnS + 0.1;
+    const geometryOf = (layers: readonly GlyphLayer[]) => { const body = bodyOf(layers); return body?.kind === 'planet' ? body.geometry : undefined; };
+
+    it('comes closer from the launch curtain\'s size and place: its first frame is the curtain\'s mark, full size as the last flyer lands', () => {
         for (const [width, height] of [[1440, 900], [390, 844]]) {
             const sample = createOpeningTimeline({ width, height, theme: 'dark', ink, planet: false });
-            const origin = bodyOf(sample(0))!;
-            if (origin.kind !== 'planet') throw new Error('no mark');
-            const loader = createLoadingMarkScene();
             const view = { w: width, h: height };
-            for (let time = 0; time <= 0.8; time += 0.05) {
-                const opening = draw(markLayers(sample(time)), time, view);
-                const reference = draw(loader(time, origin.geometry, 1, 0, { ink, colour: 0 }), time, view);
-                if (time < 0.5) {
-                    // Before the first flyer lands, pixel for pixel: the same body, front, gathering glyphs and grey.
-                    expect(opening.sprites).toEqual(reference.sprites);
-                    expect(opening.body?.rgba).toEqual(reference.body?.rgba);
-                } else {
-                    // Then the same glyphs where the loader draws them, colour spreading from each landing.
-                    expect(opening.sprites.at).toEqual(reference.sprites.at);
-                    expect(opening.sprites.glyph).toEqual(reference.sprites.glyph);
-                }
-            }
+            const curtain = { cx: width / 2, cy: height / 2, R: loadingMarkRadius };
+            const loader = createLoadingMarkScene(loadingMarkRhythm, { decodeS: loadingMarkDecodeS * 1.4 / 0.98 });
+            expect(draw(markLayers(sample(0)), 0, view).sprites).toEqual(draw(loader(0, curtain, 1, 0, { ink, colour: 0 }, undefined, 0), 0, view).sprites);
             expect(sample(0.3).some(layer => layer.kind === 'front')).toBe(true);
+            const rs = [0, 0.35, 0.7, 1.05, lastLandingS - 0.01].map(time => geometryOf(sample(time))!.R);
+            rs.forEach((r, n) => { if (n > 0) expect(r).toBeGreaterThan(rs[n - 1]); });
+            const landed = geometryOf(sample(lastLandingS))!, later = geometryOf(sample(1.7))!;
+            expect(landed.cy).toBeCloseTo(later.cy, 6);
+            expect(landed.cy).not.toBeCloseTo(curtain.cy, 0);
+            // The decode takes the calmer gather's length (0.8 s stretched to 1.14 s).
+            expect(sample(1.1).some(layer => layer.kind === 'front')).toBe(true);
+            expect(sample(1.2).some(layer => layer.kind === 'front')).toBe(false);
         }
     });
 
-    it('continues the launch curtain\'s very mark on a slow boot, growing it into place without a second decode', () => {
+    it('carries the curtain\'s very mark on a slow boot by the same approach, and both boots then draw the same pass', () => {
         const curtain = { cx: 720, cy: 450, R: 77 };
         const sinceS = 2.4;
         const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false, continueFrom: { sinceS, origin: curtain } });
@@ -55,49 +58,80 @@ describe('first-open scene timing', () => {
         // Its first frame is the curtain's own frame: same place, size, clock, grey and sweep, on the same window grid.
         expect(draw(markLayers(sample(0)), sinceS).sprites).toEqual(draw(loader(sinceS, curtain, 1, 0, { ink, colour: 0 }), sinceS).sprites);
         expect(sample(0.1).some(layer => layer.kind === 'front')).toBe(false);
-        // It grows into the place a fast boot's mark stands, and both boots then draw the same mark.
         const fast = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false });
-        const grown = bodyOf(sample(openingContinueSeconds)), fresh = bodyOf(fast(openingContinueSeconds));
-        if (grown?.kind !== 'planet' || fresh?.kind !== 'planet') throw new Error('no mark');
-        expect(grown.geometry.cx).toBeCloseTo(fresh.geometry.cx, 6);
-        expect(grown.geometry.cy).toBeCloseTo(fresh.geometry.cy, 6);
-        // Each breathes on its own clock, and both stand at the opening mark's size as the flyers land.
-        const landedR = (layers: readonly GlyphLayer[]) => { const body = bodyOf(layers); return body?.kind === 'planet' ? body.geometry.R : NaN; };
-        expect(landedR(sample(0.75))).toBeCloseTo(landedR(fast(0.75)), 6);
+        for (const time of [lastLandingS, 1.6, 1.8]) {
+            expect(geometryOf(sample(time))!.cx).toBeCloseTo(geometryOf(fast(time))!.cx, 6);
+            expect(geometryOf(sample(time))!.cy).toBeCloseTo(geometryOf(fast(time))!.cy, 6);
+        }
+        // From the curtain's pass settling on, the slow boot's crest is the fast boot's crest, frame for frame.
+        for (let time = 0.4; time < 2.6; time += 0.02) {
+            const a = (bodyOf(sample(time)) as { sweep?: { centre: number; amp: number } } | undefined)?.sweep;
+            const b = (bodyOf(fast(time)) as { sweep?: { centre: number; amp: number } } | undefined)?.sweep;
+            expect(!!a, `${time.toFixed(2)} s`).toBe(!!b);
+            if (a && b) { expect(a.centre).toBeCloseTo(b.centre, 9); expect(a.amp).toBe(b.amp); }
+        }
     });
 
-    it('colours the grey mark where the flyers land, then turns and dissolves it cell by cell as the planet descends', () => {
+    it('lets the light cross the full-size mark exactly once, its crest\'s centre at the foot as the last flyer lands', () => {
+        const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink, planet: false });
+        const crestAt = (time: number) => (bodyOf(sample(time)) as { sweep?: { centre: number; amp: number } } | undefined)?.sweep;
+        // (The last flyer lands within a millisecond of 1.4 s; the crest crosses a diagonal in 0.587 s.)
+        expect(Math.abs(crestAt(lastLandingS)!.centre)).toBeLessThan(0.002);
+        let passes = 0, was = false;
+        for (let time = 0; time < openingSceneSeconds; time += 0.01) {
+            const crest = crestAt(time);
+            if (crest && !was) passes++;
+            was = !!crest;
+        }
+        expect(passes).toBe(1);
+    });
+
+    it('gathers grey: every flyer and loose character before the descent is in the mark\'s own grey', () => {
+        for (const theme of ['dark', 'light'] as const) {
+            const sample = createOpeningTimeline({ width: 1440, height: 900, theme, ink, planet: false });
+            for (const time of [0.2, 0.6, 1.0, 1.4, 1.8]) {
+                const loose = sample(time).filter(layer => layer.kind === 'traveller' && !layer.planet);
+                expect(loose.length).toBeGreaterThan(0);
+                for (const layer of loose) {
+                    if (layer.kind !== 'traveller') continue;
+                    expect(layer.tone, `${theme} ${time} s`).toEqual({ ink, colour: 0 });
+                }
+            }
+        }
+    });
+
+    it('keeps the mark grey through the pass and the turn, then colours every cell together as it starts to fall', () => {
         const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'dark', ink });
-        const loader = createLoadingMarkScene();
-        const body = bodyOf(sample(0));
-        if (body?.kind !== 'planet') throw new Error('no mark');
-        const greyAt = (time: number) => draw(loader(time, body.geometry, 1, 0, { ink, colour: 0 }).slice(0, 1), time);
-        const rampInk = (frame: ReturnType<typeof draw>) => new Map(Array.from(frame.sprites.glyph, (glyph, n) =>
-            [`${frame.sprites.at[2 * n]}:${frame.sprites.at[2 * n + 1]}`, glyph >= glyphRampFirstTile && glyph < glyphRampFirstTile + 10
-                ? Array.from(frame.sprites.rgba.subarray(4 * n, 4 * n + 3)).join() : null] as const).filter(([, rgb]) => rgb));
-        const colouredShare = (time: number) => {
-            const grey = rampInk(greyAt(time)), now = rampInk(draw(sample(time).slice(0, 1), time));
-            let differing = 0;
-            for (const [key, rgb] of now) if (grey.get(key) !== rgb) differing++;
-            return differing / now.size;
+        const colourAt = (time: number) => {
+            const body = bodyOf(sample(time));
+            if (body?.kind !== 'planet') throw new Error('no mark');
+            expect(body.tone).toEqual({ ink, colour: 0 });
+            if (!body.cells) return 0;
+            const samples = [[-0.6, -0.4], [0, 0], [0.5, 0.6]].map(([fx, fy]) => {
+                const look = { colour: 0, presence: 1, wash: 1 };
+                body.cells!(fx, fy, look);
+                return look.colour;
+            });
+            expect(new Set(samples).size, 'every cell at the same progress').toBe(1);
+            return samples[0];
         };
-        expect(colouredShare(0.45)).toBe(0);
-        const spreading = colouredShare(0.7);
-        expect(spreading).toBeGreaterThan(0.05);
-        expect(spreading).toBeLessThan(0.9);
-        expect(colouredShare(1.15)).toBeGreaterThan(spreading);
+        for (const time of [0.5, lastLandingS, 1.7, turnS, colourFromS]) expect(colourAt(time)).toBe(0);
+        const mid = colourAt(colourFromS + 0.125);
+        expect(mid).toBeGreaterThan(0.3);
+        expect(mid).toBeLessThan(0.7);
+        expect(colourAt(colourFromS + 0.25)).toBe(1);
         // Then it turns about its centre and leaves cell by cell, gone when the last cell departs.
         const cells = (time: number) => draw(sample(time).filter(layer => layer.kind === 'planet' && layer.mark === 1), time).sprites.glyph
             .filter(glyph => glyph >= glyphRampFirstTile && glyph < glyphRampFirstTile + 10).length;
         // (It also widens as it falls, so count against the cells it would hold whole at its size then.)
-        const whole = cells(1.15);
-        expect(cells(1.7)).toBeLessThan(whole * 0.7);
-        expect(cells(1.85)).toBeGreaterThan(0);
-        expect(bodyOf(sample(1.5))?.kind === 'planet' && bodyOf(sample(1.5))?.turn).toBeGreaterThan(0);
-        expect(bodyOf(sample(1.93))).toBeUndefined();
+        const whole = cells(turnS - 0.07);
+        expect(cells(turnS + 0.48)).toBeLessThan(whole * 0.7);
+        expect(cells(turnS + 0.63)).toBeGreaterThan(0);
+        expect(bodyOf(sample(turnS + 0.28))?.kind === 'planet' && bodyOf(sample(turnS + 0.28))?.turn).toBeGreaterThan(0);
+        expect(bodyOf(sample(turnS + 0.71))).toBeUndefined();
         // It rides the falling planet's frame.
-        const falling = sample(1.6).find(layer => layer.kind === 'planet' && layer.mark !== 1);
-        const riding = bodyOf(sample(1.6));
+        const falling = sample(turnS + 0.38).find(layer => layer.kind === 'planet' && layer.mark !== 1);
+        const riding = bodyOf(sample(turnS + 0.38));
         if (falling?.kind !== 'planet' || riding?.kind !== 'planet') throw new Error('no planet');
         expect(riding.geometry.cx).toBeCloseTo(falling.geometry.cx, 6);
         expect(riding.geometry.cy).toBeCloseTo(falling.geometry.cy, 6);
@@ -107,7 +141,7 @@ describe('first-open scene timing', () => {
         const windowRect = { x: 70, y: 60, width: 1300, height: 760 };
         const sample = createOpeningTimeline({ width: 1440, height: 900, theme: 'light', windowRect });
         const pose = welcomePlanetPose('welcome', windowRect, { phone: false });
-        expect(sample(3.17).find(layer => layer.kind === 'planet' && layer.mark !== 1)?.geometry).toMatchObject({
+        expect(sample(openingSceneSeconds).find(layer => layer.kind === 'planet' && layer.mark !== 1)?.geometry).toMatchObject({
             cx: pose.cx + windowRect.x,
             cy: pose.cy + windowRect.y,
             R: pose.R,
@@ -157,7 +191,7 @@ describe('first-open scene timing', () => {
         const reading = loose(1.0);
         expect(reading.filter(layer => (layer.alpha ?? 1) < 1).reduce((sum, layer) => sum + layer.particles.length / 8, 0))
             .toBeGreaterThan(100);
-        const planet = sample(2.0).find(layer => layer.kind === 'planet' && layer.mark !== 1)!;
+        const planet = sample(2.67).find(layer => layer.kind === 'planet' && layer.mark !== 1)!;
         const { cx, cy, R } = planet.geometry;
         const haloAt = (time: number) => loose(time).filter(layer => Array.isArray(layer.ink)).reduce((sum, layer) => {
             let around = 0;
@@ -166,7 +200,7 @@ describe('first-open scene timing', () => {
             }
             return sum + around;
         }, 0);
-        expect(haloAt(2.0)).toBeGreaterThan(50);
+        expect(haloAt(2.67)).toBeGreaterThan(50);
         expect(haloAt(openingClimbSeconds + 0.7)).toBe(0);
     });
 });
