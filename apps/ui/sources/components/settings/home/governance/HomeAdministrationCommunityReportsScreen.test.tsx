@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
 import {
+  readPresentationNotice,
+  retirePresentationNotice,
+} from '@/components/sessions/presentation/presentationNotices';
+import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
@@ -195,9 +199,11 @@ beforeEach(async () => {
   modalState.prompts = [];
   modalState.promptResult = 'Copies the claimed template';
   routerPush.mockReset();
+  retirePresentationNotice();
 });
 
 afterEach(() => {
+  retirePresentationNotice();
   standardCleanup();
 });
 
@@ -380,6 +386,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
 
   it('starts an ordinary read-only session with the report fenced as untrusted input', async () => {
     const home = await addHome();
+    await harness.setActionPolicy(home, 'session.authoring.open', 'ui', 'allowed');
     const screen = await renderReports(home);
     await openReport(screen, 'report-spam');
 
@@ -406,5 +413,22 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     expect(draft?.input).toContain('<report-identity>report-spam</report-identity>');
     // Nothing is decided by starting the session.
     expect(harness.requestsFor(RESTRICT_PATH)).toHaveLength(0);
+  });
+
+  it('routes triage through the existing Session-authoring Action', async () => {
+    const home = await addHome();
+    await harness.setActionPolicy(home, 'session.authoring.open', 'ui', 'off');
+    const screen = await renderReports(home);
+    await openReport(screen, 'report-spam');
+
+    await screen.pressByTestIdAsync('home-community-report-triage');
+
+    await waitForHomeGovernance(() =>
+      expect(readPresentationNotice()).toMatchObject({
+        key: 'session-authoring-open',
+        severity: 'error',
+      }),
+    );
+    expect(routerPush).not.toHaveBeenCalled();
   });
 });

@@ -100,6 +100,27 @@ describe('source Session authoring Action', () => {
         expect(navigate).not.toHaveBeenCalled();
     });
 
+    it('uses ordinary page navigation when no embedded presentation is provided', async () => {
+        const { openSessionAuthoringSeed } = await import('./openSessionAuthoringSeed');
+
+        const opened = await openSessionAuthoringSeed({
+            seed: { prompt: 'Investigate this report' },
+            scope,
+            isCurrent: () => true,
+        });
+
+        expect(opened.kind).toBe('opened');
+        if (opened.kind !== 'opened') throw new Error('Seeded authoring draft did not open');
+        expect(navigation.push).toHaveBeenLastCalledWith({
+            pathname: '/new',
+            params: expect.objectContaining({
+                draftId: opened.draftId,
+                draftServerId: scope.serverId,
+                draftAccountId: scope.accountId,
+            }),
+        });
+    });
+
     it('admits embedded presentation once and refuses a disabled open without seeding or navigation', async () => {
         const { openSessionAuthoringSeed } = await import('./openSessionAuthoringSeed');
         const navigate = vi.fn();

@@ -81,7 +81,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
             isCurrent: () => params.isCurrent() && params.presentation?.isCurrent?.() !== false,
             admitOrigin: origin => admitProjectAuthoringOrigin(origin, params.scope),
             navigateToNewSession: ({ dataId, draftId, worktree, spawnServerId, machineId, directory }) => {
-                if (params.presentation) {
+                if (params.presentation?.navigateToNewSession) {
                     params.presentation.navigateToNewSession({ dataId, draftId, worktree, spawnServerId, machineId, directory });
                     return;
                 }

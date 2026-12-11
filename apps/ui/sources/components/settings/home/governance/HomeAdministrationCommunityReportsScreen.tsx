@@ -7,7 +7,6 @@ import {
   type DetailsPaneContent,
 } from '@/components/appShell/panes/details/DetailsPaneHost';
 import { confirmForCapturedAccount } from '@/components/settings/apiTokens/confirmForCapturedAccount';
-import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -34,6 +33,10 @@ import { HomeAdministrationSection } from './HomeAdministrationSection';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeAdministrationActivityPath } from './homeAdministrationRoutes';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
+import {
+  communityReportKindLabel,
+  openCommunityReportTriage,
+} from './communityReportTriage';
 
 type ReportKind = CommunityIndexReportV1['kind'];
 type DecisionOperation = CommunityIndexModerationDecision['operation'];
@@ -45,21 +48,6 @@ const REPORTS_CHUNK_SIZE = 12;
 /** Legal notices and the creators' answers to them have their own clock, so they lead the queue. */
 function isNotice(kind: ReportKind): boolean {
   return kind === 'copyright_dmca' || kind === 'appeal_counter_notice';
-}
-
-function reportKindLabel(kind: ReportKind): string {
-  switch (kind) {
-    case 'abuse':
-      return t('homeGovernance.communityReports.kindAbuse');
-    case 'malware':
-      return t('homeGovernance.communityReports.kindMalware');
-    case 'impersonation':
-      return t('homeGovernance.communityReports.kindImpersonation');
-    case 'copyright_dmca':
-      return t('homeGovernance.communityReports.kindCopyright');
-    case 'appeal_counter_notice':
-      return t('homeGovernance.communityReports.kindAppeal');
-  }
 }
 
 function decisionLabel(operation: DecisionOperation): string {
@@ -88,7 +76,7 @@ const CommunityReportRow = React.memo(function CommunityReportRow(
       testID={`home-community-reports-row:${report.id}`}
       title={report.slug}
       subtitle={[
-        reportKindLabel(report.kind),
+        communityReportKindLabel(report.kind),
         report.status === 'triaged'
           ? t('homeGovernance.communityReports.triaged')
           : null,
@@ -201,32 +189,18 @@ function CommunityReportPane(
     [context, onChanged, report.id, report.slug],
   );
 
-  const triage = React.useCallback(async () => {
-    const target = context.captureDestructiveTarget?.() ?? null;
-    if (!target) return;
-    const outcome = await openOrdinaryNewSessionSeed({
-      seed: {
-        prompt: `${t('homeGovernance.communityReports.triagePrompt', {
-          listing: report.slug,
-          kind: reportKindLabel(report.kind),
-          details: report.details,
-        })}\n\n<report-identity>${report.id}</report-identity>`,
-        permissionMode: 'read-only',
-      },
-      scope: target.scope,
-      isCurrent: () => target.isCurrent(),
-    });
-    if (outcome.kind !== 'opened') {
-      await Modal.alertAsync(t('common.error'), t('errors.unknownError'));
-    }
-  }, [context, report.details, report.id, report.kind, report.slug]);
+  const triage = React.useCallback(() => {
+    const lifetime = context.credentialLifetime;
+    if (!lifetime) return;
+    void openCommunityReportTriage(report, lifetime);
+  }, [context.credentialLifetime, report]);
 
   const busy = pending !== null;
   return (
     <>
       <ItemGroup testID="home-community-report-pane">
         <Item
-          title={reportKindLabel(report.kind)}
+          title={communityReportKindLabel(report.kind)}
           subtitle={report.details}
           subtitleLines={0}
           showChevron={false}
@@ -492,7 +466,7 @@ function CommunityReportsQueue(
             header: {
               title: openReport.slug,
               subtitle: [
-                reportKindLabel(openReport.kind),
+                communityReportKindLabel(openReport.kind),
                 formatRelativeTimeShort(openReport.createdAt, Date.now()),
               ].join(' · '),
             },
