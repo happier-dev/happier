@@ -7,10 +7,14 @@ const fsState = vi.hoisted(() => ({
   rmDelayMs: 0,
   rmInFlight: 0,
   rmMaxInFlight: 0,
+  rmDelayForPath: null as null | ((path: string) => number),
+  rmFailure: null as null | ((path: string) => { delayMs: number; error: Error } | null),
   reset() {
     this.rmDelayMs = 0;
     this.rmInFlight = 0;
     this.rmMaxInFlight = 0;
+    this.rmDelayForPath = null;
+    this.rmFailure = null;
   },
 }));
 
@@ -20,11 +24,19 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return {
     ...actual,
     rm: vi.fn(async (...args: Parameters<typeof actual.rm>) => {
-      if (fsState.rmDelayMs > 0) {
+      const targetPath = String(args[0]);
+      const failure = fsState.rmFailure?.(targetPath) ?? null;
+      const delayMs = failure ? failure.delayMs : (fsState.rmDelayForPath?.(targetPath) ?? fsState.rmDelayMs);
+      if (failure || delayMs > 0) {
         fsState.rmInFlight += 1;
         fsState.rmMaxInFlight = Math.max(fsState.rmMaxInFlight, fsState.rmInFlight);
         try {
-          await sleep(fsState.rmDelayMs);
+          if (delayMs > 0) {
+            await sleep(delayMs);
+          }
+          if (failure) {
+            throw failure.error;
+          }
           return await actual.rm(...args);
         } finally {
           fsState.rmInFlight -= 1;
@@ -49,6 +61,10 @@ import { executeExternalSessionCandidateQuery, reconcileExternalSessionCandidate
 
 const tempDirs: string[] = [];
 afterEach(async () => {
+  const deadline = Date.now() + 250;
+  while (fsState.rmInFlight > 0 && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
   fsState.reset();
   accountCredentials.current = null;
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
@@ -210,6 +226,165 @@ describe("W87 Pass #5 Session Sequential-to-Parallel Cost Contracts", () => {
     fsState.rmDelayMs = 20;
     await store.rollbackUnacknowledgedCaptureExtension({ operationId: "op-rollback-1" });
     expect(fsState.rmMaxInFlight).toBeGreaterThanOrEqual(4);
+  });
+
+  it("W7 operationPrivateStaging: settles every in-flight tail payload removal before releasing staging lock and rethrows first error in input order", async () => {
+    accountCredentials.current = { token: accountToken("w87-staging-test"), encryption: null };
+    const root = await mkdtemp(join(tmpdir(), "w87-staging-fail-tail-"));
+    tempDirs.push(root);
+    const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir: root });
+    const capturedSource = Object.freeze({
+      sourceIdentity: "source-1",
+      sourceGeneration: "generation-1",
+      revision: "revision-1",
+      boundary: "boundary-1",
+    });
+    const sameSourceRead = Object.freeze({
+      availability: "reachable" as const,
+      sourceIdentity: "source-1",
+      sourceGeneration: "generation-1",
+      revision: "revision-1",
+      relationshipToCapture: "same" as const,
+      eof: true,
+    });
+    await store.beginOperation({
+      operationId: "op-rollback-fail-tail",
+      representation: "content",
+      capturedSource,
+    });
+    await store.appendPageGroup({
+      operationId: "op-rollback-fail-tail",
+      captureIndex: 0,
+      groupId: "acknowledged-prefix",
+      items: [{ id: "prefix" }],
+      sourceRead: sameSourceRead,
+    });
+    await store.completeCapture({ operationId: "op-rollback-fail-tail" });
+    await store.acknowledgeReplayGroup({
+      operationId: "op-rollback-fail-tail",
+      captureIndex: 0,
+      groupId: "acknowledged-prefix",
+      acceptedThroughServerSeq: 1,
+    });
+    const extension = await store.reopenAcknowledgedCapture({ operationId: "op-rollback-fail-tail" });
+    for (let i = 0; i < 4; i += 1) {
+      await store.appendPageGroup({
+        operationId: "op-rollback-fail-tail",
+        captureIndex: extension.nextCaptureIndex + i,
+        groupId: `discarded-ext-${i}`,
+        items: [{ id: `ext-${i}` }],
+        sourceRead: {
+          ...sameSourceRead,
+          revision: `revision-${i + 2}`,
+          relationshipToCapture: "appended" as const,
+          eof: i === 3,
+        },
+      });
+    }
+
+    fsState.reset();
+    fsState.rmDelayMs = 45;
+    fsState.rmFailure = (targetPath) => {
+      if (targetPath.endsWith("page-000000000002.json")) {
+        return { delayMs: 5, error: new Error("injected_second_tail_rm_failure") };
+      }
+      if (targetPath.endsWith("page-000000000001.json")) {
+        return { delayMs: 25, error: new Error("injected_first_tail_rm_failure") };
+      }
+      return null;
+    };
+
+    let caughtError: unknown = null;
+    let inFlightAtReject = -1;
+    try {
+      await store.rollbackUnacknowledgedCaptureExtension({ operationId: "op-rollback-fail-tail" });
+    } catch (error) {
+      caughtError = error;
+      inFlightAtReject = fsState.rmInFlight;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    expect((caughtError as Error).message).toBe("injected_first_tail_rm_failure");
+    expect(inFlightAtReject).toBe(0);
+    expect(fsState.rmMaxInFlight).toBeGreaterThanOrEqual(4);
+  });
+
+  it("W7 operationPrivateStaging: settles every in-flight unadmitted group metadata removal before releasing staging lock", async () => {
+    accountCredentials.current = { token: accountToken("w87-staging-test"), encryption: null };
+    const root = await mkdtemp(join(tmpdir(), "w87-staging-fail-meta-"));
+    tempDirs.push(root);
+    const store = createExternalSessionOperationPrivateStagingStore({ activeServerDir: root });
+    const capturedSource = Object.freeze({
+      sourceIdentity: "source-1",
+      sourceGeneration: "generation-1",
+      revision: "revision-1",
+      boundary: "boundary-1",
+    });
+    const sameSourceRead = Object.freeze({
+      availability: "reachable" as const,
+      sourceIdentity: "source-1",
+      sourceGeneration: "generation-1",
+      revision: "revision-1",
+      relationshipToCapture: "same" as const,
+      eof: true,
+    });
+    await store.beginOperation({
+      operationId: "op-rollback-fail-meta",
+      representation: "content",
+      capturedSource,
+    });
+    await store.appendPageGroup({
+      operationId: "op-rollback-fail-meta",
+      captureIndex: 0,
+      groupId: "acknowledged-prefix",
+      items: [{ id: "prefix" }],
+      sourceRead: sameSourceRead,
+    });
+    await store.completeCapture({ operationId: "op-rollback-fail-meta" });
+    await store.acknowledgeReplayGroup({
+      operationId: "op-rollback-fail-meta",
+      captureIndex: 0,
+      groupId: "acknowledged-prefix",
+      acceptedThroughServerSeq: 1,
+    });
+    const extension = await store.reopenAcknowledgedCapture({ operationId: "op-rollback-fail-meta" });
+    for (let i = 0; i < 4; i += 1) {
+      await store.appendPageGroup({
+        operationId: "op-rollback-fail-meta",
+        captureIndex: extension.nextCaptureIndex + i,
+        groupId: `discarded-ext-${i}`,
+        items: [{ id: `ext-${i}` }],
+        sourceRead: {
+          ...sameSourceRead,
+          revision: `revision-${i + 2}`,
+          relationshipToCapture: "appended" as const,
+          eof: i === 3,
+        },
+      });
+    }
+
+    fsState.reset();
+    fsState.rmDelayForPath = (targetPath) => (/group-\d+\.json$/.test(targetPath) ? 45 : 0);
+    fsState.rmFailure = (targetPath) => {
+      if (targetPath.endsWith("group-000000000001.json")) {
+        return { delayMs: 5, error: new Error("injected_group_meta_rm_failure") };
+      }
+      return null;
+    };
+
+    let caughtError: unknown = null;
+    let inFlightAtReject = -1;
+    try {
+      await store.rollbackUnacknowledgedCaptureExtension({ operationId: "op-rollback-fail-meta" });
+    } catch (error) {
+      caughtError = error;
+      inFlightAtReject = fsState.rmInFlight;
+    }
+
+    expect(caughtError).toBeInstanceOf(Error);
+    expect((caughtError as Error).message).toBe("injected_group_meta_rm_failure");
+    expect(inFlightAtReject).toBe(0);
+    expect(fsState.rmMaxInFlight).toBeGreaterThanOrEqual(3);
   });
 
   it("W8 candidateQuery: overlaps stale candidate index retirement across multiple agents/sources while preserving admitted indexes", async () => {

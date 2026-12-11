@@ -369,6 +369,78 @@ describe("W87 Pass #5 Daemon Sequential-to-Parallel Cost Contracts", () => {
     expect(availableFamilies).toEqual(["network", "console", "pageError", "pageInfo"]);
   });
 
+  it("W4 cdpEventSource: emits page.info strictly before storage.keyInventory when title probe is slower than storage probe while keeping probes overlapped and honoring dirty follow-ups", async () => {
+    let evalInFlight = 0;
+    let evalMaxInFlight = 0;
+    let storageProbeCount = 0;
+    const events: Array<{ kind: string; title?: string; keys?: readonly string[] }> = [];
+    let notifyCdpEvent: ((notification: { method: string; params?: Record<string, unknown> }) => void) | null = null;
+
+    const transport = {
+      dispatchPageCommand: vi.fn(async (cmd: { method: string; params?: { expression?: string } }) => {
+        if (cmd.method.endsWith(".enable")) {
+          return {};
+        }
+        if (cmd.method === "Runtime.evaluate") {
+          evalInFlight += 1;
+          evalMaxInFlight = Math.max(evalMaxInFlight, evalInFlight);
+          try {
+            if (cmd.params?.expression === "document.title") {
+              await new Promise((r) => setTimeout(r, 35));
+              return { result: { value: "Slow Title" } };
+            }
+            storageProbeCount += 1;
+            const probeNum = storageProbeCount;
+            await new Promise((r) => setTimeout(r, 5));
+            if (probeNum === 1) {
+              // Trigger a DOMStorage change while startup title probe is still in flight
+              setTimeout(() => {
+                notifyCdpEvent?.({ method: "DOMStorage.domStorageItemUpdated", params: {} });
+              }, 5);
+              return { result: { value: [{ storageType: "localStorage", keys: ["k1"] }] } };
+            }
+            return { result: { value: [{ storageType: "localStorage", keys: ["k1", "k2"] }] } };
+          } finally {
+            evalInFlight -= 1;
+          }
+        }
+        return {};
+      }),
+      subscribeCdpEvents: vi.fn((listener: (notification: { method: string; params?: Record<string, unknown> }) => void) => {
+        notifyCdpEvent = listener;
+        return () => {
+          notifyCdpEvent = null;
+        };
+      }),
+    };
+
+    const source = createSidecarCdpDiagnosticsEventSource({
+      sourceId: "src-order",
+      pageHandle: { targetId: "t-order" },
+      transport,
+      now: () => 1000,
+    });
+    const sub = source.start({
+      onCdpEvent: (e) => events.push(e.event as { kind: string; title?: string; keys?: readonly string[] }),
+      onUnavailable: vi.fn(),
+    });
+    await vi.waitFor(() => {
+      const storageEvents = events.filter((e) => e.kind === "storage.keyInventory");
+      expect(events.some((e) => e.kind === "page.info")).toBe(true);
+      expect(storageEvents.length).toBeGreaterThanOrEqual(2);
+    }, { timeout: 2000 });
+    sub.stop();
+
+    expect(evalMaxInFlight).toBeGreaterThanOrEqual(2);
+    const pageInfoIdx = events.findIndex((e) => e.kind === "page.info");
+    const firstStorageIdx = events.findIndex((e) => e.kind === "storage.keyInventory");
+    expect(pageInfoIdx).toBeGreaterThanOrEqual(0);
+    expect(firstStorageIdx).toBeGreaterThan(pageInfoIdx);
+    const storageEvents = events.filter((e) => e.kind === "storage.keyInventory");
+    expect(storageEvents[0]?.keys).toEqual(["k1"]);
+    expect(storageEvents[1]?.keys).toEqual(["k1", "k2"]);
+  });
+
   it.skipIf(process.platform === "win32")("W5 effectIntent: deduplicates shared ancestor lstat calls across workspace roots and overlaps unique ancestor lstats", async () => {
     const root = await mkdtemp(join(tmpdir(), "w87-effect-intent-"));
     tempDirs.push(root);

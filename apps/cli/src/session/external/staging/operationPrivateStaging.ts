@@ -600,6 +600,16 @@ function resolveGroupRowPath(operationDirectory: string, captureIndex: number): 
 
 const GROUP_ROW_FILE_NAME_PATTERN = /^group-(\d+)\.json$/;
 
+async function settleAllOrThrowFirst(promises: readonly Promise<unknown>[]): Promise<void> {
+    if (promises.length === 0) return;
+    const results = await Promise.allSettled(promises);
+    for (const result of results) {
+        if (result.status === 'rejected') {
+            throw result.reason;
+        }
+    }
+}
+
 /**
  * Once a rollback has atomically contracted its header, rows at or above the
  * admitted group count are only unadmitted metadata. Their page and prepared
@@ -626,7 +636,7 @@ async function removeUnadmittedGroupRowMetadata(
         }
         namesToRemove.push(entry.name);
     }
-    await Promise.all(namesToRemove.map((name) => rm(join(operationDirectory, name), { force: true })));
+    await settleAllOrThrowFirst(namesToRemove.map((name) => rm(join(operationDirectory, name), { force: true })));
 }
 
 async function tightenPrivateDirectory(path: string): Promise<void> {
@@ -1966,7 +1976,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                         }),
                     }];
                 });
-                await Promise.all(predecessorUpdates.map(({ manifestPath, nextManifest }) => (
+                await settleAllOrThrowFirst(predecessorUpdates.map(({ manifestPath, nextManifest }) => (
                     atomicWrite(manifestPath, nextManifest)
                 )));
             });
@@ -2185,7 +2195,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                 // large payload shapes are gone. A crash before the atomic
                 // header write can therefore overcharge briefly, but it can
                 // never leave an uncounted private payload behind.
-                await Promise.all(groups.slice(acknowledgedPrefixLength).flatMap((group) => [
+                await settleAllOrThrowFirst(groups.slice(acknowledgedPrefixLength).flatMap((group) => [
                     rm(
                         resolvePageGroupPath(paths.operationDirectory, group.captureIndex),
                         { force: true },
@@ -2364,7 +2374,7 @@ export function createExternalSessionOperationPrivateStagingStore(input: Readonl
                             }),
                         }];
                     });
-                    await Promise.all(siblingUpdates.map(({ manifestPath, nextManifest }) => (
+                    await settleAllOrThrowFirst(siblingUpdates.map(({ manifestPath, nextManifest }) => (
                         atomicWrite(manifestPath, nextManifest)
                     )));
                 }

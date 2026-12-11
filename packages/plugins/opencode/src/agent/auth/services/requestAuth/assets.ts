@@ -100,18 +100,31 @@ export function buildOpenCodeV2ConnectedAuthConfigPart(input: Readonly<{
   };
 }
 
+async function settleAllOrThrowFirst<T>(promises: readonly Promise<T>[]): Promise<T[]> {
+  if (promises.length === 0) return [];
+  const results = await Promise.allSettled(promises);
+  const values: T[] = [];
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+    values.push(result.value);
+  }
+  return values;
+}
+
 export async function retireCompetingOpenCodeAuthAssets(
   rootDir: string,
   configHome: string,
 ): Promise<void> {
   const pluginDir = resolveOpenCodeRequestAuthPluginDir(configHome);
-  await Promise.all([
+  await settleAllOrThrowFirst([
     (async () => {
       const entries = await readdir(pluginDir, { withFileTypes: true }).catch((error: unknown) => {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
         throw error;
       });
-      await Promise.all(entries
+      await settleAllOrThrowFirst(entries
         .filter((entry) => (
           entry.isFile()
           && (
@@ -140,11 +153,11 @@ export async function ensureOpenCodeRequestAuthPluginAssets(
   const clientSource = buildConnectedAccountRequestAuthClientSource({
     capabilityPathEnv: CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV,
   });
-  const written = await Promise.all(activeProviders.map(async ({ provider, purpose }) => {
+  const written = await settleAllOrThrowFirst(activeProviders.map(async ({ provider, purpose }) => {
     const path = resolveOpenCodeRequestAuthPluginPath(configHome, provider);
     const v2Path = resolveOpenCodeRequestAuthV2PluginSourcePath(configHome, provider);
     await mkdir(resolveOpenCodeRequestAuthV2PluginDir(configHome, provider), { recursive: true });
-    await Promise.all([
+    await settleAllOrThrowFirst([
       writeAtomicTextFileIfChanged({
         path,
         contents: buildOpenCodeRequestAuthPluginSource({

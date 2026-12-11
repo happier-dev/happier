@@ -294,6 +294,46 @@ export function createSidecarCdpDiagnosticsEventSource(
             let titleInFlight = false;
             let titleDirty = false;
             const active = () => !stopped && (!input.isEnabled || input.isEnabled());
+            type StorageProbeOutcome =
+                | Readonly<{ ok: true; inventories: unknown }>
+                | Readonly<{ ok: false; error: unknown }>;
+            type TitleProbeOutcome =
+                | Readonly<{ ok: true; title: unknown }>
+                | Readonly<{ ok: false; error: unknown }>;
+            const probeStorage = async (): Promise<StorageProbeOutcome> => {
+                try {
+                    // Read names only. Values and cookies never enter this metadata collector.
+                    const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(), method: 'Runtime.evaluate',
+                        params: { expression: `['localStorage','sessionStorage'].map(storageType => {
+                            try { const storage = window[storageType];
+                                return { storageType, keys: Array.from({ length: storage.length }, (_, i) => storage.key(i)) }; }
+                            catch { return { storageType, unavailable: true }; }
+                        })`, returnByValue: true } }));
+                    return { ok: true, inventories: record(result?.result)?.value };
+                } catch (error) {
+                    return { ok: false, error };
+                }
+            };
+            const emitStorageProbe = (outcome: StorageProbeOutcome) => {
+                if (!active()) return;
+                if (!outcome.ok) {
+                    input.onError?.(outcome.error);
+                    subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
+                    return;
+                }
+                let reported = false;
+                if (Array.isArray(outcome.inventories)) for (const raw of outcome.inventories) {
+                    const inventory = record(raw);
+                    if (!inventory || (inventory.storageType !== 'localStorage' && inventory.storageType !== 'sessionStorage')
+                        || !Array.isArray(inventory.keys)) continue;
+                    const keys = inventory.keys.filter((key): key is string => typeof key === 'string');
+                    subscriber.onCdpEvent({ capturedAtMs: now(), event: {
+                        kind: 'storage.keyInventory', storageType: inventory.storageType, keys,
+                    } });
+                    reported = true;
+                }
+                if (!reported) subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
+            };
             const publishStorage = async () => {
                 if (!active() || !storageEnabled) return;
                 if (storageInFlight) {
@@ -305,37 +345,29 @@ export function createSidecarCdpDiagnosticsEventSource(
                     do {
                         storageDirty = false;
                         if (!active() || !storageEnabled) return;
-                        try {
-                            // Read names only. Values and cookies never enter this metadata collector.
-                            const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(), method: 'Runtime.evaluate',
-                                params: { expression: `['localStorage','sessionStorage'].map(storageType => {
-                                    try { const storage = window[storageType];
-                                        return { storageType, keys: Array.from({ length: storage.length }, (_, i) => storage.key(i)) }; }
-                                    catch { return { storageType, unavailable: true }; }
-                                })`, returnByValue: true } }));
-                            if (!active()) return;
-                            const inventories = record(result?.result)?.value;
-                            let reported = false;
-                            if (Array.isArray(inventories)) for (const raw of inventories) {
-                                const inventory = record(raw);
-                                if (!inventory || (inventory.storageType !== 'localStorage' && inventory.storageType !== 'sessionStorage')
-                                    || !Array.isArray(inventory.keys)) continue;
-                                const keys = inventory.keys.filter((key): key is string => typeof key === 'string');
-                                subscriber.onCdpEvent({ capturedAtMs: now(), event: {
-                                    kind: 'storage.keyInventory', storageType: inventory.storageType, keys,
-                                } });
-                                reported = true;
-                            }
-                            if (!reported) subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
-                        } catch (error) {
-                            if (active()) {
-                                input.onError?.(error);
-                                subscriber.onUnavailable({ capturedAtMs: now(), family: 'storage', reason: 'collector_unavailable' });
-                            }
-                        }
+                        emitStorageProbe(await probeStorage());
                     } while (storageDirty && active() && storageEnabled);
                 } finally {
                     storageInFlight = false;
+                }
+            };
+            const probeTitle = async (): Promise<TitleProbeOutcome> => {
+                try {
+                    const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(),
+                        method: 'Runtime.evaluate', params: { expression: 'document.title', returnByValue: true } }));
+                    return { ok: true, title: record(result?.result)?.value };
+                } catch (error) {
+                    return { ok: false, error };
+                }
+            };
+            const emitTitleProbe = (outcome: TitleProbeOutcome) => {
+                if (!active()) return;
+                if (!outcome.ok) {
+                    input.onError?.(outcome.error);
+                    return;
+                }
+                if (typeof outcome.title === 'string') {
+                    subscriber.onCdpEvent({ capturedAtMs: now(), event: { kind: 'page.info', title: outcome.title } });
                 }
             };
             const publishTitle = async () => {
@@ -349,14 +381,7 @@ export function createSidecarCdpDiagnosticsEventSource(
                     do {
                         titleDirty = false;
                         if (!active()) return;
-                        try {
-                            const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(),
-                                method: 'Runtime.evaluate', params: { expression: 'document.title', returnByValue: true } }));
-                            const title = record(result?.result)?.value;
-                            if (active() && typeof title === 'string') subscriber.onCdpEvent({ capturedAtMs: now(), event: { kind: 'page.info', title } });
-                        } catch (error) {
-                            if (active()) input.onError?.(error);
-                        }
+                        emitTitleProbe(await probeTitle());
                     } while (titleDirty && active());
                 } finally {
                     titleInFlight = false;
@@ -399,7 +424,47 @@ export function createSidecarCdpDiagnosticsEventSource(
                         for (const family of families) subscriber.onUnavailable({ capturedAtMs: now(), family, reason: 'collector_unavailable' });
                     }
                 }
-                await Promise.all([publishTitle(), publishStorage()]);
+                let startedTitle = false;
+                let startedStorage = false;
+                try {
+                    let titlePromise: Promise<TitleProbeOutcome> | null = null;
+                    let storagePromise: Promise<StorageProbeOutcome> | null = null;
+                    if (active()) {
+                        if (titleInFlight) {
+                            titleDirty = true;
+                        } else {
+                            titleInFlight = true;
+                            titleDirty = false;
+                            startedTitle = true;
+                            titlePromise = probeTitle();
+                        }
+                    }
+                    if (active() && storageEnabled) {
+                        if (storageInFlight) {
+                            storageDirty = true;
+                        } else {
+                            storageInFlight = true;
+                            storageDirty = false;
+                            startedStorage = true;
+                            storagePromise = probeStorage();
+                        }
+                    }
+                    const [titleOutcome, storageOutcome] = await Promise.all([
+                        titlePromise,
+                        storagePromise,
+                    ]);
+                    if (titleOutcome) emitTitleProbe(titleOutcome);
+                    if (storageOutcome) emitStorageProbe(storageOutcome);
+                } finally {
+                    if (startedTitle) titleInFlight = false;
+                    if (startedStorage) storageInFlight = false;
+                }
+                if (startedTitle && titleDirty && active()) {
+                    await publishTitle();
+                }
+                if (startedStorage && storageDirty && active() && storageEnabled) {
+                    await publishStorage();
+                }
             })();
             return {
                 stop() {
