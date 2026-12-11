@@ -353,10 +353,10 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const deploysData = Boolean(privateSharePatch && source.runtimeTargetLink?.id);
   const deploysConsumer = Boolean(destinationDetail?.runtimeTargetLink?.id);
   const sourceRevLabel = sourceContent?.definition.kind === 'stored'
-    ? deploymentRevisionLabelV1({ kind: 'stored', composeDigest: sourceContent.definition.composeDigest })
+    ? deploymentRevisionLabelV1({ kind: 'stored', contentRevision: source.environment.revision, composeDigest: sourceContent.definition.composeDigest })
     : `#${source.environment.revision}`;
   const destinationRevLabel = destinationDetail?.content?.definition.kind === 'stored'
-    ? deploymentRevisionLabelV1({ kind: 'stored', composeDigest: destinationDetail.content.definition.composeDigest })
+    ? deploymentRevisionLabelV1({ kind: 'stored', contentRevision: destinationRevision ?? 0, composeDigest: destinationDetail.content.definition.composeDigest })
     : destinationRevision !== null ? `#${destinationRevision}` : null;
 
   const sourceMachine = sourceMachineLabel ?? sourceMachineId;
@@ -366,9 +366,10 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   // D3: resolve every binding through `deploymentBindingSourceTitle` with the Saved Secret catalog.
   const bindingLines = React.useMemo<readonly TechnicalDetailsLine[]>(() => [
-    { label: t('projects.deployments.settingsSections.privateSharingService'), value: `${data.service}:${containerPort}` },
-    { label: t('projects.deployments.settingsSections.privateSharingKey'), value: effectiveExportKey },
+    { key: 'service', label: t('projects.deployments.settingsSections.privateSharingService'), value: `${data.service}:${containerPort}` },
+    { key: 'exportKey', label: t('projects.deployments.settingsSections.privateSharingKey'), value: effectiveExportKey },
     ...consumerBindings.map((binding) => ({
+      key: `binding:${binding.name}`,
       label: binding.name,
       value: deploymentBindingSourceTitle(binding, environmentName, secretName),
     })),
@@ -392,7 +393,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
               : t('projects.deployments.databaseConnectReviewLeadAppOnly', { app: destinationName })}
           </Text>
           <WorkflowStartRefusal refusal={workflow.refusal} testID="project-deployments.connect.refused" />
-          <Text variant="meta" emphasis="semibold" style={styles.sectionHeading}>
+          <Text variant="meta" emphasis="semiBold" style={styles.sectionHeading}>
             {t('projects.deployments.review.updateWhatTitle')}
           </Text>
           <View style={styles.factsSheet}>
@@ -558,15 +559,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   factsSheet: {
     borderWidth: 1,
-    borderColor: theme.colors.divider,
+    borderColor: theme.colors.border.default,
     borderRadius: theme.space.s10,
-    backgroundColor: theme.colors.surface,
+    backgroundColor: theme.colors.surface.base,
     overflow: 'hidden',
   },
   factRow: {
     paddingHorizontal: theme.space.s12,
     paddingVertical: theme.space.s10,
     borderBottomWidth: 1,
-    borderBottomColor: theme.colors.divider,
+    borderBottomColor: theme.colors.border.default,
   },
 }));
