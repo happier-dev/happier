@@ -3,7 +3,22 @@ import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/dat
 import type { AnalyticsFunnelDefinitionV1, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 
 type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];
-type FunnelEdit = Pick<Parameters<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input.parse>[0], 'steps' | 'name' | 'delete'> & { funnelId: string };
+type FunnelWrite = ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.funnelSet.input.parse>;
+type FunnelEdit = Pick<FunnelWrite, 'steps' | 'name' | 'delete'> & { funnelId: string };
+
+export function resolveFunnelPatch(
+    { expectedRevision, funnelId, steps: suppliedSteps, name, delete: remove, funnels: suppliedFunnels }:
+        Omit<FunnelWrite, 'serverId' | 'environmentId'>,
+    definition: AnalyticsFunnelDefinitionV1 | null,
+) {
+    const funnels = suppliedFunnels ?? (funnelId ? editFunnelList(definition, { funnelId, steps: suppliedSteps, name, delete: remove }) : undefined);
+    if (funnels && new Set(funnels.map(funnel => funnel.id)).size !== funnels.length) {
+        throw new PluginError({ code: 'duplicate_funnel_id' });
+    }
+    const steps = funnels?.[0]?.steps ?? suppliedSteps;
+    if (!steps) throw new PluginError({ code: 'funnel_steps_required' });
+    return { expectedRevision, steps, ...(funnels ? { funnels } : {}) };
+}
 
 export function selectFunnel(funnels: readonly Funnel[], funnelId?: string): Funnel | undefined {
     return funnelId === undefined ? funnels[0] : funnels.find(funnel => funnel.id === funnelId);

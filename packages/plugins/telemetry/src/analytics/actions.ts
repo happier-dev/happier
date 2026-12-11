@@ -5,7 +5,7 @@ import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground } from '../background.js';
 import type { CaptureSourceAdmission } from '../actions.js';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/plugin-sdk/database';
-import { editFunnelList, selectFunnel } from './funnels.js';
+import { resolveFunnelPatch, selectFunnel } from './funnels.js';
 import { analyticsReadActionIds, type AnalyticsReadActionId } from './actionIds.js';
 
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
@@ -139,7 +139,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     { path: 'delete', title: 'Delete this funnel', widget: 'boolean' },
                     { path: 'funnels', title: 'Replace all funnels', widget: 'json' }],
                 async (input, context) => {
-                    const { serverId, environmentId, expectedRevision, funnelId } = input;
+                    const { serverId, environmentId, funnelId } = input;
                     const environmentRead = context.services.actions.execute('deployments.environments.get',
                         { serverId, environmentId }, { signal: context.signal });
                     const existingRead = !input.funnels && funnelId
@@ -154,15 +154,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     if (!('ok' in current) || !current.ok) throw new PluginError({ code: 'ok' in current ? current.error : 'approval_required' });
                     const { environment } = current;
                     const existing = await existingRead;
-                    const funnels = existing && funnelId
-                        ? editFunnelList(existing.funnel, { ...input, funnelId })
-                        : input.funnels;
-                    if (funnels && new Set(funnels.map(funnel => funnel.id)).size !== funnels.length) {
-                        throw new PluginError({ code: 'duplicate_funnel_id' });
-                    }
-                    const steps = funnels?.[0]?.steps ?? input.steps;
-                    if (!steps) throw new PluginError({ code: 'funnel_steps_required' });
-                    const patch = { telemetryFunnel: { expectedRevision, steps, ...(funnels ? { funnels } : {}) } };
+                    const patch = { telemetryFunnel: resolveFunnelPatch(input, existing?.funnel ?? null) };
                     type EnvironmentPatch = NonNullable<PluginActionInputById['deployments.environments.update']['patch']>;
                     const update = {
                         serverId, environmentId, expectedRevision: environment.revision,

@@ -9,7 +9,8 @@ import { DeploymentEnvironmentHeaderV1Schema, DeploymentEnvironmentPrincipalsV1S
 import type { DeploymentEnvironmentCreateAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { applyDeploymentTelemetryFunnelPatchV1, resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
     DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDatabaseReadAccessSetupV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -38,7 +39,7 @@ import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
-import { createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
+import { createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
     setEnvironmentCopyRestoreSealInTx } from './environmentSecretGrantRepository';
@@ -684,6 +685,16 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (!loaded.ok) return loaded;
     if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
+    const hostedFunnel = input.hostedTelemetryFunnel;
+    if (hostedFunnel) {
+        if (contentWriter !== 'environment' || loaded.row.controllerMachineId !== null
+            || !canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication)) {
+            return deploymentFailure('deployment_access_denied');
+        }
+        if (!isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))) {
+            return deploymentFailure('deployment_conflict');
+        }
+    }
     if (input.cloudflareWorkerBuilds) {
         const native = executionBinding?.deploymentNativeAdmission;
         if (executionBinding?.accountId !== actorAccountId || executionBinding.actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
@@ -828,7 +839,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (!principalsChanged && deployerMode === loaded.row.deployerMode && !dataEditorsChanged
         && dataEditorMode === loaded.row.dataEditorMode && dataAgentAccess === loaded.row.dataAgentAccess
         && buildMachineId === loaded.row.buildMachineId && edgeMachineId === loaded.row.edgeMachineId && protection === loaded.row.protection
-        && !input.preparedBindings && (!pending || isDeepStrictEqual(pending.captures, loaded.row.referencedSavedSecretRevisions))
+        && !hostedFunnel && !input.preparedBindings && (!pending || isDeepStrictEqual(pending.captures, loaded.row.referencedSavedSecretRevisions))
         && isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))) {
         return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision };
     }
@@ -850,8 +861,20 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         // Zero grant rows cannot establish that for opaque or unprepared content.
         if (content.content === null || content.content.bindings.length !== 0) return deploymentFailure('client_required');
     }
+    let reference = deploymentContentReference(input);
+    if (hostedFunnel) {
+        if (content.content === null) return deploymentFailure('deployment_content_unavailable');
+        const telemetryFunnel = applyDeploymentTelemetryFunnelPatchV1(content.content.telemetryFunnel, hostedFunnel);
+        if (!telemetryFunnel) return deploymentFailure('deployment_conflict');
+        const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission, reference, {
+            expectedBodyVersion: reference.contentBodyVersion,
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...content.content, telemetryFunnel }) }),
+        }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], publicationAccountIds, true);
+        if (!updated.ok) return updated;
+        reference = updated.reference;
+    }
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: input.expectedRevision },
-        data: { ...deploymentContentReference(input),
+        data: { ...reference,
             ...(pending ? { referencedSavedSecretRevisions: pending.captures } : {}),
             ...(input.patch?.buildMachineId !== undefined ? { buildMachineId: input.patch.buildMachineId } : {}),
             ...(ingress !== undefined ? { edgeMachineId } : {}),

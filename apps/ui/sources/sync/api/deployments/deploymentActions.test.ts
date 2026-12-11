@@ -1101,6 +1101,25 @@ describe('deployment record Actions retain receiving-daemon preparation', () => 
         expect(reads).toBe(1);
     });
 
+    it('saves a hosted funnel through Home when the Environment has no controller', async () => {
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.environment.controllerMachineId = null;
+        const path = `/v1/deployments/environments/${detail.environment.id}`;
+        homes.answer(serverId, `GET ${path}`, { body: { ok: true, environment: detail.environment, targetLinks: [] } });
+        const funnel = { expectedRevision: 0, steps: [{ event: 'checkout' }, { event: 'purchase' }] };
+        homes.answer(serverId, `PATCH ${path}`, { select: body => {
+            expect(body).toMatchObject({ environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+                ...content, hostedTelemetryFunnel: funnel });
+            expect(body).not.toHaveProperty('patch');
+            return { body: { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 } };
+        } });
+        expect(await createUiDeploymentActionDeps(requireAccount()).deploymentAction!('deployments.environments.update', {
+            serverId, environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+            ...content, patch: { telemetryFunnel: funnel },
+        }, uiHost)).toMatchObject({ ok: true, revision: detail.environment.revision + 1 });
+        expect(homes.requestsFor('/v1/actions/deployments.environments.update')).toHaveLength(0);
+    });
+
     it('rejects a foreign Home before controller discovery or record transport', async () => {
         const input = { serverId: 'foreign', projectSourceId: 'source', requestKey: 'foreign-create',
             protection: 'nonProduction' as const, purpose: 'standard' as const, deployerMode: 'managers' as const,

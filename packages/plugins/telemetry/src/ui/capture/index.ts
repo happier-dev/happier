@@ -13,6 +13,7 @@ export {
 } from './CapturedRequest.js';
 export { captureSummaryFailed } from './model.js';
 export { telemetryComparisonReasons, type TelemetryComparisonReasonKey } from '../comparisonReasons.js';
+export { resolveFunnelPatch } from '../../analytics/funnels.js';
 export { regressionCompareResultSchema } from '../../regressionSchemas.js';
 export { compareProductRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } from '../../regressionComparison.js';
 export { countCapturedQueryExecutions } from '../../analysis/requests.js';

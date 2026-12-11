@@ -47,8 +47,9 @@ import {
   TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1,
 } from '@happier-dev/database-protocol';
 import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema, type TelemetryKeyFlowMeasureV1 } from '@happier-dev/plugin-sdk/database';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
-import { compareProductRegression, productAnalyticsBreakdownLimit, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression } from '@happier-dev/plugins-telemetry/capture-views';
+import { compareProductRegression, productAnalyticsBreakdownLimit, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression, resolveFunnelPatch } from '@happier-dev/plugins-telemetry/capture-views';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HostedAnalyticsQueryResultV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
@@ -657,10 +658,12 @@ export function createHostedAnalyticsReads(
     environmentId: string;
     /** Decrypted local funnel definition from the opened Environment Artifact (`null` when none is saved yet). */
     telemetryFunnel?: TelemetryAnalyticsResult<'funnelRead'>['definition'];
+    servingDeploymentId?: string | null | undefined;
   }>,
   options?: Readonly<{
     queryHostedAnalytics?: HostedAnalyticsQuery;
     readReceipts?: TelemetryReceiptsRead;
+    writeFunnel?: (patch: ReturnType<typeof resolveFunnelPatch>, signal?: AbortSignal) => Promise<void>;
     /** The server answered that Hosted Analytics is not configured there, or not part of the owner's plan. */
     onUnavailable?: () => void;
   }>,
@@ -723,7 +726,7 @@ export function createHostedAnalyticsReads(
       const address = { serverId: environment.scope.serverId, environmentId: environment.environmentId };
       const execute = scopedHomeActionExecutor(environment.scope);
       const resolved = await resolveDeploymentRegression({
-        invokedAtMs, windowMs,
+        invokedAtMs, windowMs, servingDeploymentId: environment.servingDeploymentId,
         readPage: cursor => readProductDeploymentReceiptPage(readReceipts, {
           ...address, state: 'succeeded', orderBy: 'settledAt', ...(cursor ? { cursor } : {}),
         }, signal),
@@ -762,6 +765,16 @@ export function createHostedAnalyticsReads(
       input: TelemetryAnalyticsInput<K>,
       signal?: AbortSignal,
     ): Promise<TelemetryAnalyticsResult<K>> {
+      if (kind === 'funnelSet' && options?.writeFunnel) {
+        try {
+          const patch = resolveFunnelPatch(input as TelemetryAnalyticsInput<'funnelSet'>, environment.telemetryFunnel ?? null);
+          await options.writeFunnel(patch, signal);
+          return { ok: true } as TelemetryAnalyticsResult<K>;
+        } catch (error) {
+          if (isPluginError(error)) throw new HappyError(error.code, false, { code: error.code, cause: error });
+          throw error;
+        }
+      }
       const operation = HOSTED_ANALYTICS_OPERATIONS[kind];
       if (!operation) throw new HappyError('telemetry_unavailable', false, { code: 'telemetry_unavailable' });
       if (kind === 'funnelRead' && environment.telemetryFunnel !== undefined) {

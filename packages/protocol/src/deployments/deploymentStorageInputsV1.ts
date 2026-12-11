@@ -7,7 +7,7 @@ import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifact
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { MachineSecretGrantV1Schema } from './machineSecretGrantV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema } from './deploymentBindingPatchV1.js';
-import { DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
+import { DeploymentTelemetryFunnelPatchV1Schema, DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
 
 /** Private prepared installation envelopes accompany the single public binding intent. */
 export const DeploymentBindingsSetStorageInputV1Schema = z.extend(DeploymentBindingsPreparedInputV1Schema, {
@@ -30,6 +30,7 @@ export type DeploymentBindingsSetStorageInputV1 = z.infer<typeof DeploymentBindi
 export const DeploymentEnvironmentUpdateStorageInputV1Schema = lazyZodSchema(() => z.safeExtend(DeploymentEnvironmentUpdateInputV1Schema, {
     referencedSavedSecretRevisions: z.optional(DeploymentBindingSavedSecretRevisionsV1Schema.check(z.minLength(1))),
     patch: z.optional(z.omit(DeploymentEnvironmentUpdatePatchV1Schema, deploymentEnvironmentPrivateContentPatchFieldsV1)),
+    hostedTelemetryFunnel: z.optional(DeploymentTelemetryFunnelPatchV1Schema),
     authoredInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
     preparedBindings: z.optional(z.strictObject({
         grants: z.array(MachineSecretGrantV1Schema),
@@ -38,5 +39,10 @@ export const DeploymentEnvironmentUpdateStorageInputV1Schema = lazyZodSchema(() 
 }).check(z.refine(input => input.cloudflareWorkerBuilds === undefined
     || input.mode === undefined && input.authoredInputDigest === undefined && input.preparedBindings === undefined
         && input.referencedSavedSecretRevisions === undefined,
-{ message: 'A Worker Builds selection uses the existing Environment content reference.' })));
+{ message: 'A Worker Builds selection uses the existing Environment content reference.' })).check(z.refine(input =>
+    input.hostedTelemetryFunnel === undefined || (input.patch === undefined && input.mode === undefined
+        && input.previewWatcher === undefined && input.defaultsFor === undefined && input.creationDefaults === undefined
+        && input.cloudflareWorkerBuilds === undefined && input.referencedSavedSecretRevisions === undefined
+        && input.authoredInputDigest === undefined && input.preparedBindings === undefined),
+{ message: 'A hosted funnel update changes only the funnel.' })));
 export type DeploymentEnvironmentUpdateStorageInputV1 = z.infer<typeof DeploymentEnvironmentUpdateStorageInputV1Schema>;

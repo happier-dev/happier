@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
+import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
@@ -18,6 +20,7 @@ import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plu
 
 import { createHostedAnalyticsService } from './hostedAnalyticsService';
 import { deleteDeploymentEnvironmentInTx } from './deploymentDispositionService';
+import { createHostedDeploymentStoredContentInTx } from './deploymentStoredContent';
 
 const serverId = `srv_${'a'.repeat(32)}`;
 const endpoint = '/v1/hosted/analytics/events';
@@ -96,7 +99,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let onInsert: (() => Promise<void>) | undefined;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initFiles: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-analytics-', initAuth: true, initEncrypt: true, initFiles: false });
     });
     beforeEach(() => {
         harness.resetEnv(env);
@@ -973,6 +976,43 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(await db.simpleCache.count({ where })).toBe(0);
         expect(writes).toHaveLength(1);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it('saves and reads a named funnel on a hosted Environment with no controller or collector', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', plan: 'pro',
+            publicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: Buffer.from(contentPublicKey),
+            contentPublicKeySig: Buffer.from(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey })),
+        } });
+        const f = await fixture(false, owner.id);
+        const reference = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, f.ownerId,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
+                name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
+            }, 'Production'));
+        const environment = await db.deploymentEnvironment.update({ where: { id: f.environmentId },
+            data: { ...reference, controllerMachineId: null } });
+        const headers = { authorization: `Bearer ${f.token}` };
+        const steps = [{ event: 'pageview' }, { event: 'purchase' }];
+        const funnel = { id: 'checkout', name: 'Checkout', steps };
+        const payload = { serverId, environmentId: f.environmentId, ...reference, expectedRevision: environment.revision,
+            hostedTelemetryFunnel: { expectedRevision: 0, steps, funnels: [funnel] } };
+        const update = () => app.inject({ method: 'PATCH', url: `/v1/deployments/environments/${f.environmentId}`, headers, payload });
+        const outsider = await fixture(false);
+        const refused = await app.inject({ method: 'PATCH', url: `/v1/deployments/environments/${f.environmentId}`,
+            headers: { authorization: `Bearer ${outsider.token}` }, payload });
+        expect(refused.json()).toMatchObject({ ok: false });
+        const saved = await update();
+        expect(saved.statusCode, saved.body).toBe(200);
+        expect(saved.json()).toMatchObject({ ok: true, revision: environment.revision + 1 });
+        expect((await update()).json()).toMatchObject({ ok: false, error: 'deployment_conflict' });
+        const result = await app.inject({ method: 'POST', url: '/v1/hosted/analytics/query', headers, payload: {
+            operation: 'funnel', input: { serverId, environmentId: f.environmentId, since: 0, until: Date.now(), funnelId: 'checkout' },
+        } });
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json()).toMatchObject({ ok: true, result: { definition: { revision: 1 }, funnels: [funnel] } });
     });
 
     it('runs a funnel with caller-supplied steps without opening private Environment content', async () => {

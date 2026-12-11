@@ -2256,9 +2256,10 @@ describe('Environment Telemetry capability views', () => {
     const receipt = await addReceipt('deploy-repeat', now - 45_000, 'a'.repeat(40));
     const original = await addReceipt('deploy-first', releaseStart, 'a'.repeat(40));
     const previous = await addReceipt('deploy-previous', now - 600_000, 'b'.repeat(40));
+    const nonServing = await addReceipt('deploy-non-serving', now - 20_000, 'c'.repeat(40));
     account.dispose();
     homes.answer(serverId, `/v1/deployments/environments/${hostedDetail.environment.id}/deployments`, {
-      body: { ok: true, items: [receipt, original, previous], nextCursor: null },
+      body: { ok: true, items: [nonServing, receipt, original, previous], nextCursor: null },
     });
     const screen = await renderScreen(
       <AppPresentationPlatformProvider>
@@ -2269,6 +2270,7 @@ describe('Environment Telemetry capability views', () => {
               lifetime={{ ...lifetime, scope }}
               environmentName="Production"
               active
+              hostedServingDeploymentId={receipt.id}
               eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
               onChanged={() => {}}
             />
@@ -2297,7 +2299,7 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => {
         invokeTestInstanceHandler(chart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'trend chart');
       });
-      await screen.pressByTestIdAsync(`${testId}.trend.tag.${receipt.id}`);
+      await screen.pressByTestIdAsync(`${testId}.trend.tag.${nonServing.id}`);
       await waitForHomeGovernance(() => {
         expect(screen.findByTestId(`${testId}.impact-line`)).not.toBeNull();
         expect(screen.getTextContent()).toContain(`${previous.id} → ${receipt.id}`);
@@ -2480,6 +2482,19 @@ describe('Environment Telemetry capability views', () => {
     } finally {
       await screen.unmount();
     }
+
+    const writeFunnel = vi.fn(async () => {});
+    const editableReads = createHostedAnalyticsReads(
+      { scope, serverIdentityId: serverId, environmentId: 'env-e2ee', telemetryFunnel },
+      { writeFunnel },
+    );
+    await expect(editableReads.analytics('funnelSet', {
+      expectedRevision: 3, funnelId: 'onboarding', name: 'Updated onboarding',
+    })).resolves.toEqual({ ok: true });
+    expect(writeFunnel).toHaveBeenCalledWith({
+      expectedRevision: 3, steps: telemetryFunnel.steps,
+      funnels: [{ ...telemetryFunnel.funnels[0], name: 'Updated onboarding' }, telemetryFunnel.funnels[1]],
+    }, undefined);
 
     // Direct reads contract: named funnel selection, funnel_not_found, and zero-request empty funnel.
     const queryHostedAnalytics = vi.fn(async (req: { operation: string; input: unknown }) => ({

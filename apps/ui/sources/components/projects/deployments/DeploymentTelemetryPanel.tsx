@@ -158,6 +158,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
           detail={detail}
           lifetime={lifetime}
           onUnavailable={markHostedUnavailable}
+          onChanged={props.onChanged}
           active={props.active ?? true}
           environmentName={props.environmentName}
           hostedServingDeploymentId={props.hostedServingDeploymentId}
@@ -229,6 +230,7 @@ function HostedProductAnalyticsPanel(
     hostedServingDeploymentId?: string | null;
     eventsEndpoint: ProductEventsEndpoint;
     onUnavailable: () => void;
+    onChanged: () => void;
   }>,
 ) {
   const { detail, lifetime, active, onUnavailable } = props;
@@ -244,14 +246,24 @@ function HostedProductAnalyticsPanel(
         serverIdentityId: environment.serverIdentityId ?? lifetime.scope.serverId,
         environmentId: environment.id,
         telemetryFunnel: detail.content?.telemetryFunnel ?? null,
+        servingDeploymentId: props.hostedServingDeploymentId,
       },
       {
         queryHostedAnalytics: transportOverride.queryHostedAnalytics,
         readReceipts: transportOverride.readReceipts,
         onUnavailable,
+        writeFunnel: async (telemetryFunnel, signal) => {
+          const result = await createDeploymentActions(lifetime, environment.projectSourceId)
+            .updateEnvironment(environment, { telemetryFunnel }, { signal });
+          if (!result.ok) throw new HappyError(result.error, false, { code: result.error,
+            details: 'details' in result ? result.details : result,
+            ...('failureCause' in result ? { failureCause: result.failureCause } : {}) });
+          props.onChanged();
+        },
       },
     ),
-    [detail.content?.telemetryFunnel, environment.id, environment.serverIdentityId, lifetime.scope, onUnavailable, transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
+    [detail.content?.telemetryFunnel, environment, lifetime, onUnavailable, props.hostedServingDeploymentId, props.onChanged,
+      transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
@@ -278,7 +290,7 @@ function HostedProductAnalyticsPanel(
             servingDeploymentId={props.hostedServingDeploymentId}
             collectorReadiness={null}
             endpoint={props.eventsEndpoint}
-            canEditFunnel={false}
+            canEditFunnel={environment.capabilities.manage}
           />
         </CoreCollectionScope>
       </View>

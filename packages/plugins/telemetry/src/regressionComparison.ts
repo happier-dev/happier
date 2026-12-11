@@ -34,10 +34,15 @@ export async function resolveDeploymentRegression(input: {
     readSourceLabel: ReadSourceLabel;
     invokedAtMs: number;
     windowMs: number;
+    servingDeploymentId?: string | null | undefined;
 }): Promise<ResolvedDeploymentRegression | (ReturnType<typeof inconclusiveRegression> & Partial<ResolvedDeploymentRegression['basis']>)> {
-    const { readPage, readSourceLabel, invokedAtMs, windowMs } = input;
+    const { readPage, readSourceLabel, invokedAtMs, windowMs, servingDeploymentId } = input;
+    if (servingDeploymentId === null) return inconclusiveRegression('previous_deployment_required');
     const history = successfulDeployments(readPage);
-    const first = await history.next();
+    let first = await history.next();
+    while (!first.done && servingDeploymentId !== undefined && first.value.id !== servingDeploymentId) {
+        first = await history.next();
+    }
     if (first.done) return inconclusiveRegression('previous_deployment_required');
     const live = first.value;
     let source: Awaited<ReturnType<ReadSourceLabel>>;
@@ -94,7 +99,7 @@ export function compareWindows(
 
 type Trend = Awaited<ReturnType<AnalyticsStore['queryTrend']>>;
 type Breakdown = Awaited<ReturnType<AnalyticsStore['queryBreakdown']>>;
-type Funnel = Awaited<ReturnType<AnalyticsStore['queryFunnel']>>;
+type Funnel = Pick<Awaited<ReturnType<AnalyticsStore['queryFunnel']>>, 'steps'>;
 type ProductWindow = {
     trend: Pick<Trend, 'totalEvents' | 'uniqueActors'>;
     breakdowns: Record<'path' | 'referrer' | 'event' | 'browser' | 'device', Breakdown | null>;

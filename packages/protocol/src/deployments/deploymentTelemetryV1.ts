@@ -38,6 +38,20 @@ export const DeploymentTelemetryFunnelV1Schema = lazyZodSchema(() => z.strictObj
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
 }));
 
+export function applyDeploymentTelemetryFunnelPatchV1(
+    current: z.infer<typeof DeploymentTelemetryFunnelV1Schema> | null | undefined,
+    patch: z.infer<typeof DeploymentTelemetryFunnelPatchV1Schema>,
+): z.infer<typeof DeploymentTelemetryFunnelV1Schema> | null {
+    const revision = current?.revision ?? 0;
+    if (revision !== patch.expectedRevision) return null;
+    let { funnels } = patch;
+    if (!funnels && current?.funnels?.length) {
+        const [primary, ...otherFunnels] = current.funnels;
+        if (primary) funnels = [{ ...primary, steps: patch.steps }, ...otherFunnels];
+    }
+    return { revision: revision + 1, steps: funnels?.[0]?.steps ?? patch.steps, ...(funnels ? { funnels } : {}) };
+}
+
 export function resolveDeploymentTelemetryFunnelsV1(
     funnel: z.infer<typeof DeploymentTelemetryFunnelV1Schema> | null | undefined,
 ): DeploymentTelemetryNamedFunnelV1[] {

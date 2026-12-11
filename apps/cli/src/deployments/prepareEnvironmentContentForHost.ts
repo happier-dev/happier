@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { omitDeploymentEnvironmentPrivateContentPatchV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentContentPatchV1';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { applyDeploymentTelemetryFunnelPatchV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { ActionExecutorContext, DeploymentActionIdV1, DeploymentEnvironmentCreateInputV1,
     DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -141,19 +142,10 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                 let desiredTelemetryFunnel = previous.content.telemetryFunnel;
                 const funnelPatch = request.input.patch?.telemetryFunnel;
                 if (funnelPatch) {
-                    const revision = desiredTelemetryFunnel?.revision ?? 0;
-                    if (!currentReference || revision !== funnelPatch.expectedRevision)
+                    const updated = currentReference && applyDeploymentTelemetryFunnelPatchV1(desiredTelemetryFunnel, funnelPatch);
+                    if (!updated)
                         return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
-                    let { funnels } = funnelPatch;
-                    if (!funnels && desiredTelemetryFunnel?.funnels?.length) {
-                        const [primary, ...otherFunnels] = desiredTelemetryFunnel.funnels;
-                        funnels = [{ ...primary, steps: funnelPatch.steps }, ...otherFunnels];
-                    }
-                    desiredTelemetryFunnel = {
-                        revision: revision + 1,
-                        steps: funnels?.[0]?.steps ?? funnelPatch.steps,
-                        ...(funnels ? { funnels } : {}),
-                    };
+                    desiredTelemetryFunnel = updated;
                     candidate = { ...candidate, content: { ...candidate.content, telemetryFunnel: desiredTelemetryFunnel } };
                     preparedContent = { input: request.input, owner: loaded.environment.owner };
                 }
