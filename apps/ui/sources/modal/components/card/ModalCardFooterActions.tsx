@@ -54,8 +54,8 @@ export function ModalCardFooterActions(props: Readonly<{
     ? <FooterActionHeight><RoundButton {...props.cancel} display="ghost" title={props.cancel.title ?? t('common.cancel')} /></FooterActionHeight>
     : null;
   // One element per action, so a phone sheet still counts and orders them (primary on top of a pair).
-  const actions = React.Children.toArray([back, props.children])
-    .map((action, index) => <FooterActionHeight key={React.isValidElement(action) && action.key !== null ? action.key : index}>{action}</FooterActionHeight>);
+  const actions = footerActions([back, props.children])
+    .map(({ key, action }) => <FooterActionHeight key={key}>{action}</FooterActionHeight>);
   const noteLink = props.noteAction ? <TextLinkButton testID={props.noteAction.testID} size="meta" label={props.noteAction.label}
     onPress={props.noteAction.onPress} /> : null;
   const status = props.status ? <Text testID={props.statusTestID} variant="meta" numberOfLines={2}
@@ -103,6 +103,19 @@ export function ModalCardFooterActions(props: Readonly<{
     note={leadSlot ?? status ?? noteAction ?? note}>
     {actions}
   </HappierModalCardFooterActions>;
+}
+
+/**
+ * The footer's actions one by one: a Fragment a consumer groups actions in is no action of its own, so grouped and
+ * separately supplied actions count, order and shrink identically (`toArray` alone leaves a Fragment as one item).
+ */
+function footerActions(node: React.ReactNode, keyPrefix = ''): ReadonlyArray<Readonly<{ key: string; action: React.ReactNode }>> {
+  return React.Children.toArray(node).flatMap((child, index) => {
+    const key = `${keyPrefix}${React.isValidElement(child) && child.key !== null ? child.key : index}`;
+    return React.isValidElement<{ children?: React.ReactNode }>(child) && child.type === React.Fragment
+      ? footerActions(child.props.children, `${key}/`)
+      : [{ key, action: child }];
+  });
 }
 
 /**

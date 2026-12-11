@@ -144,6 +144,28 @@ describe('ModalCardFooterActions', () => {
     await phone.unmount();
   });
 
+  // UISYS-FOOTER-FRAGMENT-1211: the footer counts and orders actions per action. A consumer that groups two in a Fragment
+  // (Connect review: Back + Connect) gets the same footer as one that supplies them separately: on a phone sheet the pair
+  // stacks with the primary on top, instead of the Fragment counting as one action and leaving Back above Connect.
+  it('treats actions grouped in a Fragment as individual actions, ordering a phone pair primary first', async () => {
+    const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+    const back = <RoundButton key="back" display="secondary" title="Back" onPress={() => {}} />;
+    const connect = <RoundButton key="connect" title="Connect" onPress={() => {}} />;
+    const order = async (children: React.ReactNode) => {
+      const screen = await renderScreen(<SheetDismissProvider isBottomSheet onDismiss={() => {}}>
+        <ModalCardFooterActions>{children}</ModalCardFooterActions>
+      </SheetDismissProvider>);
+      const text = screen.getTextContent();
+      await screen.unmount();
+      return [text.indexOf('Connect'), text.indexOf('Back')];
+    };
+    const [connectAt, backAt] = await order(<>{back}{connect}</>);
+    expect(connectAt).toBeGreaterThanOrEqual(0);
+    expect(connectAt).toBeLessThan(backAt);
+    expect(await order(<>{null}<>{back}{false}</>{connect}</>)).toEqual([connectAt, backAt]);
+    expect(await order([back, connect])).toEqual([connectAt, backAt]);
+  });
+
   it('settles the lead before paint when the loaded account widens the primary', async () => {
     const { Text, View } = await import('react-native');
     const { act } = await import('react');
