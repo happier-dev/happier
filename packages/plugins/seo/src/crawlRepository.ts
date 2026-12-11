@@ -163,13 +163,45 @@ export async function persistMachineCrawl(db: DaemonDatabase, siteId: string, re
     }, { signal });
 }
 
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+function normalizeJsonValue(value: unknown): JsonValue {
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+    if (Array.isArray(value)) {
+        const out = new Array<JsonValue>(value.length);
+        for (let i = 0; i < value.length; i += 1) {
+            const item = value[i];
+            out[i] = item === undefined || typeof item === 'function' || typeof item === 'symbol'
+                ? null
+                : normalizeJsonValue(item);
+        }
+        return out;
+    }
+    if (typeof value === 'object') {
+        if ('toJSON' in value && typeof (value as { toJSON?: unknown }).toJSON === 'function') {
+            return normalizeJsonValue((value as { toJSON: () => unknown }).toJSON());
+        }
+        const out: { [key: string]: JsonValue } = {};
+        for (const [key, entry] of Object.entries(value)) {
+            if (entry === undefined || typeof entry === 'function' || typeof entry === 'symbol') continue;
+            out[key] = normalizeJsonValue(entry);
+        }
+        return out;
+    }
+    return null;
+}
+
 export function cloudCrawlRows(record: CrawlRecord): GrowthRow[] {
     const { crawlId, header, summary, pages, links } = record;
     const rows: GrowthRow[] = [growthRowSchema.parse({ kind: 'crawl', id: crawlId, value: { header, summary } })];
-    for (const page of pages) rows.push(growthRowSchema.parse({
-        kind: 'crawlPage', id: JSON.stringify([crawlId, page.url]),
-        value: { crawlId, page: JSON.parse(JSON.stringify(page)) as unknown },
-    }));
+    for (const page of pages) {
+        rows.push({
+            kind: 'crawlPage',
+            id: JSON.stringify([crawlId, page.url]),
+            value: { crawlId, page: normalizeJsonValue(page) },
+        });
+    }
     for (const [sourceUrl, targets] of links) for (const targetUrl of targets) {
         rows.push({ kind: 'crawlLink', id: JSON.stringify([crawlId, sourceUrl, targetUrl]), value: { crawlId, sourceUrl, targetUrl } });
     }

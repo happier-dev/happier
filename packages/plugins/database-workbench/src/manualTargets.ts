@@ -44,7 +44,8 @@ function targetKey(target: DatabaseManualTargetV1): string {
 
 export async function migrateManualDatabaseTargets(options: Readonly<{
     storage: Pick<StorageScopeService, 'list' | 'get' | 'delete'> & Partial<Pick<StorageService['daemon'], 'getMany'>>;
-    collection: Pick<PluginAccountCollectionForDefinition<typeof databaseConnections>, 'get' | 'put'>;
+    collection: Pick<PluginAccountCollectionForDefinition<typeof databaseConnections>, 'get' | 'put'>
+        & Partial<Pick<PluginAccountCollectionForDefinition<typeof databaseConnections>, 'batch'>>;
     identity: DatabaseManualIdentity;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ migrated: number }>> {
@@ -100,16 +101,40 @@ export async function migrateManualDatabaseTargets(options: Readonly<{
             });
         }
         if (eligible.length > 0) {
-            await Promise.all(eligible.map(async ({ key, connectionId, value }) => {
+            let batchCommitted = false;
+            if (eligible.length > 1 && typeof collection.batch === 'function') {
                 try {
-                    await collection.put(value, { expectedRevision: 'absent', signal });
+                    await collection.batch(
+                        eligible.map(({ value }) => ({ kind: 'put' as const, value, expectedRevision: 'absent' as const })),
+                        { signal },
+                    );
+                    batchCommitted = true;
                 } catch (error) {
                     if (!isPluginError(error) || error.code !== 'plugin_collection_conflict') throw error;
-                    const retained = await collection.get(connectionId, { signal });
-                    if (!isDeepStrictEqual(retained?.value, value)) throw error;
                 }
-                await storage.delete(key, { signal });
-            }));
+            }
+            if (batchCommitted) {
+                const deleteOutcomes = await Promise.allSettled(
+                    eligible.map(({ key }) => storage.delete(key, { signal })),
+                );
+                for (const outcome of deleteOutcomes) {
+                    if (outcome.status === 'rejected') throw outcome.reason;
+                }
+            } else {
+                const outcomes = await Promise.allSettled(eligible.map(async ({ key, connectionId, value }) => {
+                    try {
+                        await collection.put(value, { expectedRevision: 'absent', signal });
+                    } catch (error) {
+                        if (!isPluginError(error) || error.code !== 'plugin_collection_conflict') throw error;
+                        const retained = await collection.get(connectionId, { signal });
+                        if (!isDeepStrictEqual(retained?.value, value)) throw error;
+                    }
+                    await storage.delete(key, { signal });
+                }));
+                for (const outcome of outcomes) {
+                    if (outcome.status === 'rejected') throw outcome.reason;
+                }
+            }
             migrated += eligible.length;
         }
         cursor = page.nextCursor;

@@ -345,20 +345,28 @@ async function prepareConditionalChecks(input: ChecksInput, dependencies: Github
         readGithubConditionalWitness(dependencies.client, { url: statusUrl }),
       ]);
     }
-    for (const first of [{ url: checkRunsUrl, response: checkRunsFirst }, { url: statusUrl, response: statusFirst }]) {
-      let url = first.url;
-      let response = first.response;
-      while (true) {
-        const etag = readTriageResponseHeaderV1(response.headers, 'etag');
-        if (response.status !== 200 || !etag) { cache.delete(key); return undefined; }
-        witnesses.push(url, etag);
-        const next = readValidatedGithubFollowUpPage(response.headers, url, input.repositoryId);
-        if (next.kind === 'invalid') { cache.delete(key); return undefined; }
-        if (next.kind === 'ended') break;
-        url = next.url;
-        dependencies.signal.throwIfAborted();
-        response = await readGithubConditionalWitness(dependencies.client, { url });
-      }
+    const streamOutcomes = await Promise.allSettled(
+      [{ url: checkRunsUrl, response: checkRunsFirst }, { url: statusUrl, response: statusFirst }].map(async (first) => {
+        const streamWitnesses: string[] = [];
+        let url = first.url;
+        let response = first.response;
+        while (true) {
+          const etag = readTriageResponseHeaderV1(response.headers, 'etag');
+          if (response.status !== 200 || !etag) return null;
+          streamWitnesses.push(url, etag);
+          const next = readValidatedGithubFollowUpPage(response.headers, url, input.repositoryId);
+          if (next.kind === 'invalid') return null;
+          if (next.kind === 'ended') return streamWitnesses;
+          url = next.url;
+          dependencies.signal.throwIfAborted();
+          response = await readGithubConditionalWitness(dependencies.client, { url });
+        }
+      }),
+    );
+    for (const outcome of streamOutcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      if (outcome.value === null) { cache.delete(key); return undefined; }
+      for (const entry of outcome.value) witnesses.push(entry);
     }
   } catch {
     dependencies.signal.throwIfAborted();

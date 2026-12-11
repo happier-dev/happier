@@ -89,11 +89,32 @@ export async function gitWorktreeRemoveArchivedClean(input: Readonly<{
             }
           }
           let mergedByPatchId = false;
-          for (const baseRef of candidateBaseRefs) {
-            const patchIdResult = await detectPatchIdMergedInBase({ cwd: path, baseRef, signal });
-            if (patchIdResult.mergedByPatchId) {
-              mergedByPatchId = true;
-              break;
+          if (candidateBaseRefs.length === 1) {
+            const patchIdResult = await detectPatchIdMergedInBase({ cwd: path, baseRef: candidateBaseRefs[0]!, signal });
+            mergedByPatchId = patchIdResult.mergedByPatchId;
+          } else if (candidateBaseRefs.length > 1) {
+            const matchController = new AbortController();
+            const probeSignal = signal ? AbortSignal.any([signal, matchController.signal]) : matchController.signal;
+            const outcomes = await Promise.allSettled(
+              candidateBaseRefs.map(async (baseRef) => {
+                const patchIdResult = await detectPatchIdMergedInBase({ cwd: path, baseRef, signal: probeSignal });
+                if (patchIdResult.mergedByPatchId) {
+                  matchController.abort();
+                  return true;
+                }
+                return false;
+              }),
+            );
+            for (const outcome of outcomes) {
+              if (outcome.status === 'fulfilled' && outcome.value) {
+                mergedByPatchId = true;
+                break;
+              }
+            }
+            if (!mergedByPatchId) {
+              for (const outcome of outcomes) {
+                if (outcome.status === 'rejected') throw outcome.reason;
+              }
             }
           }
           if (!mergedByPatchId) return retained('unpublished_commits');

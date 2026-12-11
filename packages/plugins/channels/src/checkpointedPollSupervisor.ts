@@ -195,17 +195,23 @@ async function readCurrentConnections(
       return result;
     }
     const candidates = [...rowIds];
-    for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-      const page = await collection.query({
+    const chunks: string[][] = [];
+    for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      chunks.push(candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+    }
+    if (!context.signal.aborted && chunks.length > 0) {
+      const outcomes = await Promise.allSettled(chunks.map((chunk) => collection.query({
         index: CHANNEL_STATE_INDEX_ID.byKind,
-        prefixes: candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)
-          .map(rowId => [CHANNEL_STATE_RECORD_KIND.connection, rowId]),
+        prefixes: chunk.map(rowId => [CHANNEL_STATE_RECORD_KIND.connection, rowId]),
         order: 'asc',
         limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-      }, { signal: context.signal });
-      for (const row of page.rows) {
-        const connection = projectConnectionSchedule(row);
-        if (connection !== undefined) result.push(connection);
+      }, { signal: context.signal })));
+      for (const outcome of outcomes) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+        for (const row of outcome.value.rows) {
+          const connection = projectConnectionSchedule(row);
+          if (connection !== undefined) result.push(connection);
+        }
       }
     }
     return result;

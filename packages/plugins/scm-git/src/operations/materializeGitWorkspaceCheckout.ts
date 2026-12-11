@@ -610,11 +610,15 @@ async function inspectGitWorktreeBranchRegistration(input: Readonly<{
     // Git refuses to add into a path it still lists as a deleted worktree, whichever branch
     // that earlier worktree carried, and `--force` is the documented override.
     const canonicalTarget = await canonicalizeMissingTarget(input.targetPath);
-    for (const worktree of registered) {
-        if (await pathExists(worktree.path)) continue;
-        if (await canonicalizeMissingTarget(worktree.path) === canonicalTarget) {
-            return { existingPath: null, missingAtTarget: true };
-        }
+    const probeOutcomes = await Promise.allSettled(
+        registered.map(async (worktree) => {
+            if (await pathExists(worktree.path)) return false;
+            return (await canonicalizeMissingTarget(worktree.path)) === canonicalTarget;
+        }),
+    );
+    for (const outcome of probeOutcomes) {
+        if (outcome.status === 'rejected') throw outcome.reason;
+        if (outcome.value) return { existingPath: null, missingAtTarget: true };
     }
     return { existingPath: null, missingAtTarget: false };
 }

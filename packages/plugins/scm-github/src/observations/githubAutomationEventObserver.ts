@@ -577,32 +577,54 @@ async function reconcileCheckpointRows(input: Readonly<{
       if (retirementKeys.length > 0) {
         input.context.signal.throwIfAborted();
         if (!(await input.isCurrent())) return { complete: false };
-        const deleteOutcomes = await Promise.allSettled(retirementKeys.map(async (key) => {
-          input.context.signal.throwIfAborted();
+        const targets: Array<NonNullable<ReturnType<typeof candidatesByKey.get>>> = [];
+        for (const key of retirementKeys) {
           const candidate = candidatesByKey.get(key);
-          if (candidate === undefined) return 'missing' as const;
+          if (candidate === undefined) return Object.freeze({ complete: false });
+          targets.push(candidate);
+        }
+        let batchHandled = false;
+        if (targets.length > 1 && typeof collection.batch === 'function') {
           try {
-            await collection.delete(candidate.row.rowId, {
-              expectedRevision: candidate.row.revision,
-              signal: input.context.signal,
-            });
-            return 'deleted' as const;
+            await collection.batch(
+              targets.map((candidate) => ({
+                kind: 'delete' as const,
+                rowId: candidate.row.rowId,
+                expectedRevision: candidate.row.revision,
+              })),
+              { signal: input.context.signal },
+            );
+            batchHandled = true;
           } catch (error) {
             input.context.signal.throwIfAborted();
-            // A source attempt or another observer may have won this row. Its
-            // next ordinary source scan will decide whether any successor remains
-            // stale; this path never turns CAS loss into deletion authority.
-            if (isCollectionCurrentnessConflict(error)) {
-              return 'conflict' as const;
-            }
-            throw error;
+            if (!isCollectionCurrentnessConflict(error)) throw error;
           }
-        }));
-        input.context.signal.throwIfAborted();
-        for (const outcome of deleteOutcomes) {
-          if (outcome.status === 'rejected') throw outcome.reason;
-          if (outcome.value === 'missing') return Object.freeze({ complete: false });
-          if (outcome.value === 'conflict') complete = false;
+        }
+        if (!batchHandled) {
+          const deleteOutcomes = await Promise.allSettled(targets.map(async (candidate) => {
+            input.context.signal.throwIfAborted();
+            try {
+              await collection.delete(candidate.row.rowId, {
+                expectedRevision: candidate.row.revision,
+                signal: input.context.signal,
+              });
+              return 'deleted' as const;
+            } catch (error) {
+              input.context.signal.throwIfAborted();
+              // A source attempt or another observer may have won this row. Its
+              // next ordinary source scan will decide whether any successor remains
+              // stale; this path never turns CAS loss into deletion authority.
+              if (isCollectionCurrentnessConflict(error)) {
+                return 'conflict' as const;
+              }
+              throw error;
+            }
+          }));
+          input.context.signal.throwIfAborted();
+          for (const outcome of deleteOutcomes) {
+            if (outcome.status === 'rejected') throw outcome.reason;
+            if (outcome.value === 'conflict') complete = false;
+          }
         }
       }
     }

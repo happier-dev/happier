@@ -184,17 +184,42 @@ async function load(
   const preferredPaths = new Set(preferred.map(file => file.filePath));
   const nonPreferred = files.filter(file => !preferredPaths.has(file.filePath));
 
-  // 1. Check preferred filename matches first
-  for (const file of preferred) {
-    const transcript = await readGeminiTranscript(file.filePath, signal, undefined, { captureWitnesses }).catch(error => {
-      if (error instanceof UnsupportedGeminiTranscript && error.sessionId !== remoteSessionId) {
-        unknownIdentity ||= error.sessionId === undefined;
-        return null;
+  const probeTranscriptBatch = async (batch: readonly (typeof files)[number][]) => {
+    const settled = await Promise.allSettled(
+      batch.map(async (file) => {
+        try {
+          const transcript = await readGeminiTranscript(file.filePath, signal, undefined, { captureWitnesses });
+          return { kind: 'transcript' as const, file, transcript };
+        } catch (error) {
+          if (error instanceof UnsupportedGeminiTranscript && error.sessionId !== remoteSessionId) {
+            return { kind: 'unsupported' as const, unknownId: error.sessionId === undefined };
+          }
+          throw error;
+        }
+      }),
+    );
+    for (const outcome of settled) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      if (outcome.value.kind === 'unsupported') {
+        unknownIdentity ||= outcome.value.unknownId;
+        continue;
       }
-      throw error;
-    });
-    if (transcript?.sessionId !== remoteSessionId) continue;
-    return { source: resolved, transcript, filePath: file.filePath, generation: transcript.fileMeta.generation };
+      if (outcome.value.transcript.sessionId === remoteSessionId) {
+        return {
+          source: resolved,
+          transcript: outcome.value.transcript,
+          filePath: outcome.value.file.filePath,
+          generation: outcome.value.transcript.fileMeta.generation,
+        };
+      }
+    }
+    return null;
+  };
+
+  // 1. Check preferred filename matches first (in concurrent bounded batches)
+  for (let start = 0; start < preferred.length; start += CONCURRENCY_LIMIT) {
+    const match = await probeTranscriptBatch(preferred.slice(start, start + CONCURRENCY_LIMIT));
+    if (match) return match;
   }
 
   // 2. For non-preferred files, prefilter via bounded 16KB head reads with concurrency-16
@@ -202,20 +227,16 @@ async function load(
   for (let start = 0; start < nonPreferred.length; start += CONCURRENCY_LIMIT) {
     const batch = nonPreferred.slice(start, start + CONCURRENCY_LIMIT);
     const headIds = await mapWithConcurrency(batch, CONCURRENCY_LIMIT, file => readGeminiChatSessionFileSessionId(file.filePath), { signal: signal });
+    const candidates: (typeof files)[number][] = [];
     for (let i = 0; i < batch.length; i += 1) {
-      const file = batch[i]!;
       const headId = headIds[i];
       // Skip full replay when head read cleanly proved a different sessionId
       if (headId !== null && headId !== remoteSessionId) continue;
-      const transcript = await readGeminiTranscript(file.filePath, signal, undefined, { captureWitnesses }).catch(error => {
-        if (error instanceof UnsupportedGeminiTranscript && error.sessionId !== remoteSessionId) {
-          unknownIdentity ||= error.sessionId === undefined;
-          return null;
-        }
-        throw error;
-      });
-      if (transcript?.sessionId !== remoteSessionId) continue;
-      return { source: resolved, transcript, filePath: file.filePath, generation: transcript.fileMeta.generation };
+      candidates.push(batch[i]!);
+    }
+    if (candidates.length > 0) {
+      const match = await probeTranscriptBatch(candidates);
+      if (match) return match;
     }
   }
   if (unknownIdentity) throw new UnsupportedGeminiTranscript('Gemini history contains an unreadable native identity');

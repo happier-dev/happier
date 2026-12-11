@@ -93,10 +93,9 @@ export async function listQwenFiles(source: QwenSource, signal: AbortSignal): Pr
   const perProject = await mapWithConcurrency(projectDirs, QWEN_IO_CONCURRENCY, async projectName => {
     signal.throwIfAborted();
     const chats = join(projectsPath, projectName, 'chats');
-    const found: QwenFile[] = [];
-    for (const archived of [false, true]) {
+    const branchOutcomes = await Promise.allSettled(([false, true] as const).map(async (archived) => {
       const dir = archived ? join(chats, 'archive') : chats;
-      if (!await checkDirectory(dir)) continue;
+      if (!await checkDirectory(dir)) return [] as QwenFile[];
       const canonicalDir = await realpath(dir);
       if (!isCanonicalAbsolutePathInsideRoot(source.runtimeDir, canonicalDir)) throw new QwenSourceError('source_invalid', 'Qwen transcript leaves its source root.');
       const entries = await readdir(canonicalDir, { withFileTypes: true });
@@ -109,7 +108,7 @@ export async function listQwenFiles(source: QwenSource, signal: AbortSignal): Pr
         jsonlNames.push(entry.name);
       }
       const dirRel = relative(source.runtimeDir, canonicalDir);
-      const stated = await mapWithConcurrency(jsonlNames, QWEN_IO_CONCURRENCY, async name => {
+      return await mapWithConcurrency(jsonlNames, QWEN_IO_CONCURRENCY, async name => {
         signal.throwIfAborted();
         const filePath = join(canonicalDir, name);
         const info = await lstat(filePath);
@@ -117,7 +116,11 @@ export async function listQwenFiles(source: QwenSource, signal: AbortSignal): Pr
         const relPath = dirRel ? `${dirRel}${sep}${name}` : name;
         return { path: filePath, relativePath: relPath, sessionId: name.slice(0, -6), archived, updatedAtMs: Math.trunc(info.mtimeMs) } satisfies QwenFile;
       });
-      found.push(...stated);
+    }));
+    const found: QwenFile[] = [];
+    for (const outcome of branchOutcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      for (const file of outcome.value) found.push(file);
     }
     return found;
   });

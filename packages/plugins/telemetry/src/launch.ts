@@ -105,16 +105,28 @@ export async function bindLocalCapture(input: LocalPartition & {
  let receiver:Awaited<ReturnType<typeof acquireReceiver>>|undefined,released:Promise<void>|undefined;
  const failures:{name:string;code:string}[]=[];
  function release():Promise<void>{
-  released??=(async()=>{input.signal.removeEventListener('abort',onAbort);await Promise.all([...proxies.map(proxy=>proxy.release()),receiver?.release()]);})();return released;
+  released??=(async()=>{input.signal.removeEventListener('abort',onAbort);await Promise.allSettled([...proxies.map(proxy=>proxy.release()),...(receiver?[receiver.release()]:[])]);})();return released;
  }
  function onAbort(){void release();}
  const unavailable=(name:string,error:unknown)=>failures.push({name,code:error!==null&&typeof error==='object'&&'code'in error&&typeof error.code==='string'?error.code:'action_failed'});
  if(input.enabled&&!input.signal.aborted){
-  for(const offer of input.urls){try{
-   const proxy=await acquireProxy(input.runtime,context,offer);proxies.push(proxy);
-   replacements[offer.name]=offer.original.slice(0,offer.hostSpan.start)+`127.0.0.1:${proxy.port}`+offer.original.slice(offer.hostSpan.end);
-  }catch(error){unavailable(offer.name,error);}}
-  if(input.otlpPort!==undefined){try{receiver=await acquireReceiver(input.runtime,context,input.otlpPort,input.findingSubjects,input.onWorktreeTracesCommitted);}catch(error){unavailable('otlp',error);}}
+  const proxySettled=Promise.allSettled(input.urls.map(offer=>acquireProxy(input.runtime,context,offer)));
+  const receiverSettled=input.otlpPort!==undefined
+   ?Promise.allSettled([acquireReceiver(input.runtime,context,input.otlpPort,input.findingSubjects,input.onWorktreeTracesCommitted)]).then(([outcome])=>outcome)
+   :Promise.resolve(undefined);
+  const proxyOutcomes=await proxySettled;
+  const receiverOutcome=await receiverSettled;
+  for(let index=0;index<input.urls.length;index+=1){
+   const offer=input.urls[index]!,outcome=proxyOutcomes[index]!;
+   if(outcome.status==='fulfilled'){
+    proxies.push(outcome.value);
+    replacements[offer.name]=offer.original.slice(0,offer.hostSpan.start)+`127.0.0.1:${outcome.value.port}`+offer.original.slice(offer.hostSpan.end);
+   }else{unavailable(offer.name,outcome.reason);}
+  }
+  if(receiverOutcome){
+   if(receiverOutcome.status==='fulfilled')receiver=receiverOutcome.value;
+   else unavailable('otlp',receiverOutcome.reason);
+  }
   input.signal.addEventListener('abort',onAbort,{once:true});if(input.signal.aborted)await release();
  }
  return {replacements:input.signal.aborted?{}:replacements,endpoint:input.signal.aborted?undefined:receiver?.endpoint,failures,

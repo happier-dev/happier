@@ -61,16 +61,22 @@ export async function selectSessionPullRequestRelations(
       }
     } else if (uniqueConnectionIds.size >= 2) {
       const candidates = [...uniqueConnectionIds];
-      for (let start = 0; start < candidates.length && !context.signal.aborted; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-        const chunk = candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
-        const page = await collection.query({
+      const chunks: string[][] = [];
+      for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+        chunks.push(candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+      }
+      if (!context.signal.aborted && chunks.length > 0) {
+        const outcomes = await Promise.allSettled(chunks.map((chunk) => collection.query({
           index: CHANNEL_STATE_INDEX_ID.byKind,
           prefixes: chunk.map((id) => [CHANNEL_STATE_RECORD_KIND.connection, id]),
           order: 'asc',
           limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-        }, { signal: context.signal });
-        for (const witness of page.rows) {
-          rowsById.set(witness.rowId, witness as StateRow);
+        }, { signal: context.signal })));
+        for (const outcome of outcomes) {
+          if (outcome.status === 'rejected') throw outcome.reason;
+          for (const witness of outcome.value.rows) {
+            rowsById.set(witness.rowId, witness as StateRow);
+          }
         }
       }
     }

@@ -248,20 +248,32 @@ export async function findSession(store: KiloStore, id: string, signal: AbortSig
   }
   const rootPath = join(store.root, 'session');
   let sessionRoot: string;
-  let projects: string[];
+  let projectEntries: Array<{ name: string; isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean; isFIFO(): boolean; isSocket(): boolean; isCharacterDevice(): boolean; isBlockDevice(): boolean }>;
   try {
     sessionRoot = await confinedPath(store, rootPath);
-    projects = (await readdir(sessionRoot)).sort();
+    projectEntries = await readdir(sessionRoot, { withFileTypes: true });
   } catch (error) { if (record(error) && error.code === 'ENOENT') throw new KiloStoreError('unsupported'); throw error; }
-  const validProjects = projects.filter(project => isId(project));
+  const validProjects: Array<{ name: string; confirmedDir: boolean }> = [];
+  for (const entry of projectEntries) {
+    if (!isId(entry.name)) continue;
+    if (entry.isSymbolicLink()) throw new KiloStoreError('source_invalid');
+    if (entry.isDirectory()) {
+      validProjects.push({ name: entry.name, confirmedDir: true });
+    } else if (!entry.isFile() && !entry.isFIFO() && !entry.isSocket() && !entry.isCharacterDevice() && !entry.isBlockDevice()) {
+      validProjects.push({ name: entry.name, confirmedDir: false });
+    }
+  }
+  validProjects.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
   const fileName = `${id}.json`;
   const probes = await mapWithConcurrency(validProjects, KILO_IO_CONCURRENCY, async (project) => {
-    const projectDir = await confinedChildDir(sessionRoot, project);
+    const projectDir = project.confirmedDir
+      ? join(sessionRoot, project.name)
+      : await confinedChildDir(sessionRoot, project.name);
     const candidate = join(projectDir, fileName);
     try {
       const info = await lstat(candidate);
       if (info.isSymbolicLink() || !info.isFile()) throw new KiloStoreError('source_invalid');
-      return { projectDir, fileName, fullPath: join(rootPath, project, fileName) };
+      return { projectDir, fileName, fullPath: join(rootPath, project.name, fileName) };
     } catch (error) {
       if (record(error) && error.code === 'ENOENT') return null;
       throw error;
@@ -276,31 +288,38 @@ export async function findSession(store: KiloStore, id: string, signal: AbortSig
 
 export async function observationFiles(store: KiloStore, signal: AbortSignal): Promise<string[]> {
   if (store.databasePath) return [store.databasePath, `${store.databasePath}-wal`];
-  const files: string[] = [];
-  async function walkDir(confinedDir: string, logicalDir: string): Promise<void> {
-    signal.throwIfAborted();
-    const entries = await readdir(confinedDir, { withFileTypes: true });
-    const subdirs: Array<{ confined: string; logical: string }> = [];
-    for (const entry of entries) {
+  const families = ['session', 'message', 'part'] as const;
+  const familyOutcomes = await Promise.allSettled(families.map(async (family) => {
+    const familyFiles: string[] = [];
+    async function walkDir(confinedDir: string, logicalDir: string): Promise<void> {
       signal.throwIfAborted();
-      const childLogical = join(logicalDir, entry.name);
-      if (entry.isSymbolicLink()) throw new KiloStoreError('source_invalid');
-      if (entry.isDirectory()) {
-        subdirs.push({ confined: join(confinedDir, entry.name), logical: childLogical });
-      } else if (entry.isFile() && entry.name.endsWith('.json')) {
-        files.push(childLogical);
+      const entries = await readdir(confinedDir, { withFileTypes: true });
+      const subdirs: Array<{ confined: string; logical: string }> = [];
+      for (const entry of entries) {
+        signal.throwIfAborted();
+        const childLogical = join(logicalDir, entry.name);
+        if (entry.isSymbolicLink()) throw new KiloStoreError('source_invalid');
+        if (entry.isDirectory()) {
+          subdirs.push({ confined: join(confinedDir, entry.name), logical: childLogical });
+        } else if (entry.isFile() && entry.name.endsWith('.json')) {
+          familyFiles.push(childLogical);
+        }
+      }
+      if (subdirs.length > 0) {
+        await mapWithConcurrency(subdirs, KILO_IO_CONCURRENCY, sub => walkDir(sub.confined, sub.logical), { signal: signal });
       }
     }
-    if (subdirs.length > 0) {
-      await mapWithConcurrency(subdirs, KILO_IO_CONCURRENCY, sub => walkDir(sub.confined, sub.logical), { signal: signal });
-    }
-  }
-  for (const family of ['session', 'message', 'part']) {
     const logical = join(store.root, family);
     try {
       const physical = await confinedPath(store, logical);
       await walkDir(physical, logical);
     } catch (error) { if (!record(error) || error.code !== 'ENOENT') throw error; }
+    return familyFiles;
+  }));
+  const files: string[] = [];
+  for (const outcome of familyOutcomes) {
+    if (outcome.status === 'rejected') throw outcome.reason;
+    for (const file of outcome.value) files.push(file);
   }
   return files.sort();
 }

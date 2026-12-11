@@ -20,11 +20,17 @@ type StartupConfiguration = Readonly<{
 
 async function isWarm(root: string, markerPath: string, version: string): Promise<boolean> {
   if (await readFile(markerPath, 'utf8').catch(() => null) !== `${version}\n`) return false;
-  const files = await readdir(root);
-  for (const file of files) {
-    if (!/^state_\d+\.sqlite$/u.test(file)) continue;
-    const fileState = await stat(join(root, file)).catch(() => null);
-    if (fileState?.isFile() && fileState.size > 0) return true;
+  const entries = await readdir(root, { withFileTypes: true });
+  const candidates: string[] = [];
+  for (const entry of entries) {
+    if (!/^state_\d+\.sqlite$/u.test(entry.name)) continue;
+    if (entry.isDirectory()) continue;
+    candidates.push(entry.name);
+  }
+  if (candidates.length === 0) return false;
+  const stats = await Promise.allSettled(candidates.map((file) => stat(join(root, file)).catch(() => null)));
+  for (const outcome of stats) {
+    if (outcome.status === 'fulfilled' && outcome.value?.isFile() && outcome.value.size > 0) return true;
   }
   return false;
 }

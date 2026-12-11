@@ -220,24 +220,35 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
     params.mcpProjection.requiredHappierConfigurationPresent
       ? { status: 'failed', error: new Error('required Happier MCP server command is missing') }
       : { status: 'not_required' };
-  for (const registration of registrations) {
-    try {
-      const registrationStatus = await params.client.mcpAdd({
-        directory: params.directory,
-        name: registration.projectedName,
-        config: registration.config,
-      });
-      if (registrationStatus.status !== 'connected') {
-        const detail = 'error' in registrationStatus ? `: ${registrationStatus.error}` : '';
-        throw new Error(
-          `OpenCode MCP server "${registration.originalName}" returned status "${registrationStatus.status}"${detail}`,
-        );
+  const registerWave = async (wave: readonly OpenCodeMcpRegistration[]): Promise<void> => {
+    if (wave.length === 0) return;
+    const outcomes = await Promise.allSettled(
+      wave.map(async (registration) => {
+        const registrationStatus = await params.client.mcpAdd({
+          directory: params.directory,
+          name: registration.projectedName,
+          config: registration.config,
+        });
+        if (registrationStatus.status !== 'connected') {
+          const detail = 'error' in registrationStatus ? `: ${registrationStatus.error}` : '';
+          throw new Error(
+            `OpenCode MCP server "${registration.originalName}" returned status "${registrationStatus.status}"${detail}`,
+          );
+        }
+        return { directory: params.directory, name: registration.projectedName } satisfies OpenCodeRegisteredMcpServer;
+      }),
+    );
+    for (let index = 0; index < wave.length; index += 1) {
+      const registration = wave[index]!;
+      const outcome = outcomes[index]!;
+      if (outcome.status === 'fulfilled') {
+        registeredServers.push(outcome.value);
+        if (registration.originalName === 'happier') {
+          requiredHappier = { status: 'ready' };
+        }
+        continue;
       }
-      registeredServers.push({ directory: params.directory, name: registration.projectedName });
-      if (registration.originalName === 'happier') {
-        requiredHappier = { status: 'ready' };
-      }
-    } catch (error) {
+      const error: unknown = outcome.reason;
       if (isOpenCodeServerUnsupportedOperation(error, 'mcp_registration')) {
         const reason = error instanceof Error
           ? error.message
@@ -270,6 +281,16 @@ export async function registerOpenCodeMcpServers(params: Readonly<{
         },
       );
     }
+  };
+  // Preserve required Happier readiness ordering relative to preceding optional
+  // registrations while overlapping independent optional server registrations.
+  const requiredIndex = registrations.findIndex((registration) => registration.originalName === 'happier');
+  if (requiredIndex < 0) {
+    await registerWave(registrations);
+  } else {
+    await registerWave(registrations.slice(0, requiredIndex));
+    await registerWave([registrations[requiredIndex]!]);
+    await registerWave(registrations.slice(requiredIndex + 1));
   }
   return Object.freeze({
     requiredHappier: Object.freeze(requiredHappier),
@@ -310,7 +331,7 @@ export async function disconnectOpenCodeMcpServers(params: Readonly<{
   registration: Promise<OpenCodeMcpRegistrationResult>;
 }>): Promise<void> {
   const result = await params.registration;
-  await Promise.all(result.registeredServers.map(async (server) => {
+  await Promise.allSettled(result.registeredServers.map(async (server) => {
     try {
       await params.client.mcpRemove(server);
     } catch (error) {
