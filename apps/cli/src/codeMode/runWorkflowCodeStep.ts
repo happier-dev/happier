@@ -7,6 +7,7 @@ import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliR
 import { buildMissingJavaScriptRuntimeMessage } from '@/packagedRuntime/js/buildMissingJavaScriptRuntimeMessage';
 import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolveJavaScriptRuntimeExecutable';
 import { taskkillWindowsProcessTree } from '@/subprocess/supervision/taskkillWindowsProcessTree';
+import { logger } from '@/ui/logger';
 import { isBun } from '@/utils/runtime';
 import type { WorkspaceChildProcess, WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import {
@@ -78,6 +79,7 @@ export type RunWorkflowCodeStepParams = Readonly<{
 type WorkerOutboundMessage =
   | { type: 'tool_request'; id: number; operation: ScriptToolOperation; input: Record<string, unknown> }
   | { type: 'result'; serialized: string }
+  | { type: 'exit'; exitCode: number }
   | { type: 'error'; code: string; message: string; failureCause?: ActionFailureCauseV1 };
 
 type WorkerInboundMessage =
@@ -138,11 +140,16 @@ function validateStructuredOutput(serialized: string):
   return { ok: true, output: record as WorkflowCodeStepOutput };
 }
 
+function reportWorkerCleanupFailure(error: unknown): void {
+  logger.warn('[workflows] Code worker cleanup failed; preserving step outcome', error);
+}
+
 function forceKillChildProcessGroup(child: ChildProcess): void {
   const pid = child.pid;
   if (!pid) return;
   if (process.platform === 'win32') {
-    void taskkillWindowsProcessTree({ pid, force: true, tree: true }).catch(() => {
+    void taskkillWindowsProcessTree({ pid, force: true, tree: true }).catch((error: unknown) => {
+      reportWorkerCleanupFailure(error);
       try {
         child.kill('SIGKILL');
       } catch {
@@ -153,7 +160,8 @@ function forceKillChildProcessGroup(child: ChildProcess): void {
   }
   try {
     process.kill(-pid, 'SIGKILL');
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') reportWorkerCleanupFailure(error);
     try {
       child.kill('SIGKILL');
     } catch {
@@ -363,6 +371,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
   return await new Promise<WorkflowCodeStepResult>((resolve) => {
     let settled = false;
+    let completionScheduled = false;
     let terminationReason: 'timeout' | 'cancelled' | null = null;
     let pendingOutcome: WorkflowCodeStepResult | null = null;
     let escalationTimer: NodeJS.Timeout | null = null;
@@ -418,15 +427,19 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       if (localChild?.connected) {
         try {
           localChild.disconnect();
-        } catch {
-          // Already disconnected.
+        } catch (error) {
+          reportWorkerCleanupFailure(error);
         }
       }
-      if (managedChild && !managedChild.stdin.destroyed) {
-        try {
-          managedChild.stdin.end();
-        } catch {
-          // Already closed.
+      // The worker is done. Descendants can still hold its inherited descriptors.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      if (localChild) {
+        forceKillChildProcessGroup(localChild);
+      } else if (managedChild) {
+        managedChild.stdin.destroy();
+        if (terminationReason === null) {
+          void managedChild.terminateTree().catch(reportWorkerCleanupFailure);
         }
       }
     };
@@ -434,8 +447,12 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     const finish = (result: WorkflowCodeStepResult) => {
       if (settled) return;
       settled = true;
-      cleanup();
       resolve(result);
+      try {
+        cleanup();
+      } catch (error) {
+        reportWorkerCleanupFailure(error);
+      }
     };
 
     const settleTerminated = () => {
@@ -468,7 +485,8 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       stepController.abort(new Error(message));
       sendToChild({ type: 'abort', reason: message });
       if (managedChild) {
-        void managedChild.terminateTree().catch(() => {
+        void managedChild.terminateTree().catch((error: unknown) => {
+          reportWorkerCleanupFailure(error);
           try {
             managedChild.kill('SIGKILL');
           } catch {
@@ -497,6 +515,30 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       abortAndKill('timeout', `Code step timed out after ${timeoutMs}ms.`);
     }, timeoutMs);
     timeoutTimer.unref?.();
+
+    const completeWorker = (exitCode: number | null, exitSignal: NodeJS.Signals | null) => {
+      if (settled || completionScheduled) return;
+      completionScheduled = true;
+      clearTimeout(timeoutTimer);
+      params.signal?.removeEventListener('abort', onExternalAbort);
+      // Give queued IPC and output one turn to drain. Pipe EOF can belong to a descendant.
+      setImmediate(() => {
+        if (settleTerminated()) return;
+        if (pendingOutcome) {
+          finish({ ...pendingOutcome, logs: getLogs() });
+          return;
+        }
+        finish({
+          ok: false,
+          errorCode: 'code_step_process_exited',
+          error: `Code step process exited unexpectedly (${exitSignal ? `signal ${exitSignal}` : `code ${exitCode ?? 'unknown'}`}).`,
+          ...(typeof exitCode === 'number' ? { exitCode } : {}),
+          ...(exitSignal ? { exitSignal } : {}),
+          calls: broker.calls,
+          logs: getLogs(),
+        });
+      });
+    };
 
     const handleWorkerMessage = (rawMessage: unknown) => {
       if (!rawMessage || typeof rawMessage !== 'object') return;
@@ -533,22 +575,24 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
 
       if (message.type === 'result') {
         const validated = validateStructuredOutput(message.serialized);
-        if (!validated.ok) {
-          pendingOutcome = {
-            ok: false,
-            errorCode: 'invalid_code_step_output',
-            error: validated.error,
-            calls: broker.calls,
-            logs: getLogs(),
-          };
-          return;
-        }
-        pendingOutcome = {
+        pendingOutcome = validated.ok ? {
           ok: true,
           output: validated.output,
           calls: broker.calls,
           logs: getLogs(),
+        } : {
+          ok: false,
+          errorCode: 'invalid_code_step_output',
+          error: validated.error,
+          calls: broker.calls,
+          logs: getLogs(),
         };
+        completeWorker(null, null);
+        return;
+      }
+
+      if (message.type === 'exit') {
+        completeWorker(message.exitCode, null);
         return;
       }
 
@@ -561,6 +605,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
           calls: broker.calls,
           logs: getLogs(),
         };
+        completeWorker(null, null);
       }
     };
 
@@ -593,6 +638,10 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
     }
 
     child.once('error', (error) => {
+      if (completionScheduled || settled) {
+        reportWorkerCleanupFailure(error);
+        return;
+      }
       finish({
         ok: false,
         errorCode: 'code_step_spawn_failed',
@@ -602,36 +651,7 @@ export async function runWorkflowCodeStep(params: RunWorkflowCodeStepParams): Pr
       });
     });
 
-    child.once('exit', () => {
-      if (terminationReason === null) return;
-      if (localChild) {
-        forceKillChildProcessGroup(localChild);
-        localChild.stdout?.destroy();
-        localChild.stderr?.destroy();
-      } else if (managedChild) {
-        void managedChild.terminateTree().catch(() => undefined);
-        managedChild.stdout.destroy();
-        managedChild.stderr.destroy();
-      }
-      settleTerminated();
-    });
-
-    child.once('close', (exitCode, exitSignal) => {
-      if (settleTerminated()) return;
-      if (pendingOutcome) {
-        finish({ ...pendingOutcome, logs: getLogs() });
-        return;
-      }
-      finish({
-        ok: false,
-        errorCode: 'code_step_process_exited',
-        error: `Code step process exited unexpectedly (${exitSignal ? `signal ${exitSignal}` : `code ${exitCode ?? 'unknown'}`}).`,
-        ...(typeof exitCode === 'number' ? { exitCode } : {}),
-        ...(exitSignal ? { exitSignal } : {}),
-        calls: broker.calls,
-        logs: getLogs(),
-      });
-    });
+    child.once('exit', completeWorker);
 
     sendToChild({
       type: 'start',

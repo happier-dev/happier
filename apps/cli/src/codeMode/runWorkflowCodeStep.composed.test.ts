@@ -385,6 +385,42 @@ describe('runWorkflowCodeStep', () => {
     }
   });
 
+  it.each(['machine', 'sandbox'] as const)('settles a %s worker while a descendant retains stdio', async (placement) => {
+    const { spawn } = await import('node:child_process');
+    const workspaceSource = {
+      kind: 'target' as const,
+      resolveExecutable: async () => process.execPath,
+      spawn: (request: { command: string; args: readonly string[] }) => {
+        const child = spawn(request.command, [...request.args], { stdio: ['pipe', 'pipe', 'pipe'] });
+        return Object.assign(child, { terminateTree: async () => { child.kill('SIGKILL'); } });
+      },
+    };
+    const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
+    const run = (completion: string) => runWorkflowCodeStep({
+      code: `
+        const { spawn } = await import('node:child_process');
+        spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
+        console.log('worker completed');
+        ${completion}
+      `,
+      placement,
+      ...(placement === 'sandbox' ? { workspaceSource } : {}),
+      connection,
+      timeoutMs: 1_000,
+    });
+
+    await expect(run('return { produced: true };')).resolves.toMatchObject({
+      ok: true,
+      output: { produced: true },
+      logs: 'worker completed\n',
+    });
+    await expect(run('process.exit(7);')).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'code_step_process_exited',
+      exitCode: 7,
+    });
+  });
+
   it('D1-R10: settles cancellation promptly without hanging when a descendant process holds stdio open', async () => {
     const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
     const controller = new AbortController();

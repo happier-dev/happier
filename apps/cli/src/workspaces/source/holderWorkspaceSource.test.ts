@@ -111,6 +111,30 @@ describe.skipIf(process.platform !== 'linux' || !holderExecutable || !helperExec
         await expect(source.resolveExecutable('definitely-not-a-command-happier', {})).resolves.toBeNull();
     }, 60_000);
 
+    it('preserves the Code worker exit code when a descendant holds its output open in the target', async () => {
+        const { runWorkflowCodeStep } = await import('@/codeMode/runWorkflowCodeStep');
+        const workspaceSource = createHolderWorkspaceSource({
+            id: 'target:code-worker',
+            rootPath: root,
+            holder,
+            helperPath: helperExecutable!,
+        });
+        const result = await runWorkflowCodeStep({
+            code: `
+                const { spawn } = await import('node:child_process');
+                spawn(process.execPath, ['-e', 'setTimeout(() => {}, 4000)'], { stdio: ['ignore', 'inherit', 'inherit'] });
+                process.exit(7);
+            `,
+            placement: 'sandbox',
+            cwd: root,
+            workspaceSource,
+            runtimeExecutable: process.execPath,
+            connection: { execute: vi.fn(), close: vi.fn() },
+            timeoutMs: 1_000,
+        });
+        expect(result).toMatchObject({ ok: false, errorCode: 'code_step_process_exited', exitCode: 7 });
+    }, 60_000);
+
     it('addresses the target workspace by the Session\'s own path when the guest keeps it elsewhere', async () => {
         // The Session's path on this Machine (what the app addresses) vs the same workspace inside the target.
         const sessionPath = '/host/sessions/ws';

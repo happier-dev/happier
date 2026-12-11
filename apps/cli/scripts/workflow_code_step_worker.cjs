@@ -14,12 +14,14 @@
  */
 
 const { Console } = require('node:console');
+const { writeSync } = require('node:fs');
 
 const useStdioIpc = process.argv.includes('--stdio-ipc') || typeof process.send !== 'function';
 const scriptConsole = new Console({ stdout: process.stderr, stderr: process.stderr });
 const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor;
 const pending = new Map();
 let nextId = 1;
+let sentOutcome = false;
 const abortController = new AbortController();
 
 function sendMessage(payload, cb) {
@@ -45,6 +47,7 @@ class WorkerScriptToolRefusal extends Error {
 
 function sendAndExit(payload) {
   sendMessage(payload, () => {
+    sentOutcome = true;
     process.exit(0);
   });
 }
@@ -189,6 +192,15 @@ function handleInboundMessage(msg) {
 }
 
 if (useStdioIpc) {
+  // A workspace holder reports stream close after draining the output pipes.
+  process.once('exit', (exitCode) => {
+    if (sentOutcome) return;
+    try {
+      writeSync(process.stdout.fd, JSON.stringify({ type: 'exit', exitCode }) + '\n');
+    } catch {
+      // The parent can still observe process exit if the output pipe already closed.
+    }
+  });
   let buffer = '';
   process.stdin.setEncoding('utf8');
   process.stdin.on('data', (chunk) => {
