@@ -1,6 +1,7 @@
 import { readMarkdownSpecialCodeSources, type MarkdownContainerBlock } from '../streaming/readMarkdownContainerBlock';
 import type { MarkdownSpan } from '@/components/markdown/parseMarkdown';
 import { parseMarkdownSpans } from '../parseMarkdownSpans';
+import { normalizeInlineCodeText } from '../parseMarkdownSpansCore';
 import { readInlineCodeWorkspaceFileReference, type MarkdownLinkNormalizationOptions } from '../enriched/enrichedMarkdownLinkHandling';
 import { parseMarkdownTableSources } from '@/components/markdown/parseMarkdownBlock';
 import { parseMarkdownSyntax } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
@@ -96,14 +97,9 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
             const from = marks[0]?.to ?? node.from;
             const to = marks[marks.length - 1]?.from ?? node.to;
             const rawCode = source.slice(from, to);
-            let text = rawCode.replace(/\n/g, ' ');
-            let start = from;
-            if (text.startsWith(' ') && text.endsWith(' ') && /\S/.test(text)) {
-                text = text.slice(1, -1);
-                start++;
-            }
+            const { text, leadingPadding } = normalizeInlineCodeText(rawCode);
             const target = url === undefined && options?.workspaceFileLinks ? readInlineCodeWorkspaceFileReference(rawCode) : url;
-            append(text, base + start, [...styles, 'code'], target);
+            append(text, base + from + leadingPadding, [...styles, 'code'], target);
             return;
         }
         if (node.name === 'StrongEmphasis') styles = [...styles, 'bold'];

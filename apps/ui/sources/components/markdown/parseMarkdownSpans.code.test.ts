@@ -18,3 +18,24 @@ it('preserves emphasis and source offsets around a multi-backtick snippet', () =
     ]);
     expect(offsets).toEqual([source.indexOf('Run'), source.indexOf('git'), source.indexOf(' here')]);
 });
+
+it('keeps literal backticks when a single-backtick span ends inside a longer run', () => {
+    expect(parseMarkdownSpans('`a```b``', false)).toEqual([
+        { text: 'a', url: null, styles: ['code'] },
+        { text: '`', url: null, styles: [] },
+        { text: 'b', url: null, styles: ['code'] },
+        { text: '`', url: null, styles: [] },
+    ]);
+});
+
+it.each([
+    ['`` `x` ``', '`x`', 3],
+    ['``  x  ``', ' x ', 3],
+    ['``   ``', '   ', 2],
+])('preserves the displayed spaces and source offset in %s', (source, text, start) => {
+    const offsets: number[] = [];
+    expect(parseMarkdownSpans(source, false, {}, (_span, offset) => offsets.push(offset))).toEqual([
+        { text, url: null, styles: ['code'] },
+    ]);
+    expect(offsets).toEqual([start]);
+});
