@@ -23,7 +23,9 @@ let restoreStorage = () => {};
 async function seedSession(metadata: Partial<NonNullable<Session['metadata']>>, serverId?: string,
   resolvedMachineId?: string) {
   const { storage } = await import('@/sync/domains/state/storage');
-  const session = createSessionFixture({ id: 'session-1', serverId,
+  // A loaded Session of the same Home is that Home's owner row and wins (readExactSessionOwnerTarget). The
+  // stale copy this fixture seeds is therefore an unqualified one, which the Home-scoped resolved row outranks.
+  const session = createSessionFixture({ id: 'session-1', serverId: resolvedMachineId ? undefined : serverId,
     metadata: { path: '/tmp/linked', host: 'tester.local', ...metadata } });
   const resolved = resolvedMachineId ? createSessionFixture({ ...session,
     metadata: { ...session.metadata, host: 'tester.local', machineId: resolvedMachineId, path: '/tmp/reachable' } }) : session;
