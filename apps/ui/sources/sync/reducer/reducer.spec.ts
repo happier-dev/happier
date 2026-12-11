@@ -354,7 +354,7 @@ describe('reducer', () => {
             });
         });
 
-        it('preserves reported context occupancy when turn-end acp-prompt-usage arrives without context_used_tokens', () => {
+        it.each(['acp-prompt-usage', 'acp-session-update-usage'])('preserves reported context occupancy after aggregate %s', (key) => {
             const state = createReducer();
 
             const usageUpdate = normalizeRawMessage('agy-usage-update-1', null, 1000, {
@@ -374,30 +374,30 @@ describe('reducer', () => {
                     },
                 },
             });
-            const promptUsage = normalizeRawMessage('agy-prompt-usage-1', null, 2000, {
+            const aggregateUsage = normalizeRawMessage('agy-turn-usage-1', null, 2000, {
                 role: 'agent',
                 content: {
                     type: 'acp',
                     provider: 'agy',
                     data: {
                         type: 'token_count',
-                        key: 'acp-prompt-usage',
+                        key,
                         tokens: {
                             total: 4_710_000,
                             input: 66_690,
                             output: 18_172,
                             cache_read: 4_625_138,
                         },
-                        id: 'agy-prompt-usage-1',
+                        id: 'agy-turn-usage-1',
                     },
                 },
             });
 
             expect(usageUpdate).not.toBeNull();
-            expect(promptUsage).not.toBeNull();
+            expect(aggregateUsage).not.toBeNull();
 
             reducer(state, [usageUpdate!]);
-            const result = reducer(state, [promptUsage!]);
+            const result = reducer(state, [aggregateUsage!]);
 
             expect(result.usage).toEqual({
                 inputTokens: 66_690,

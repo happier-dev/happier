@@ -93,8 +93,12 @@ delegation retain their existing semantics.
 The session-control compatibility reader derives an implicit Plan request from
 legacy permission metadata only when the advertised or static options actually
 contain that mode. Explicit requested modes retain their pending state even when
-discovery is unavailable. ACP usage notifications remain the authority for live
-context counts; a mode descriptor or model name cannot supply usage telemetry.
+discovery is unavailable.
+
+In development, Antigravity's composer reports active context from ACP
+`usage_update` occupancy. The transcript reducer keeps that reading when ACP
+sends turn totals in the prompt response or in a session update. Those totals
+remain available as token usage.
 
 ### ACP startup failures (development source)
 

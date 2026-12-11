@@ -116,7 +116,6 @@
 
 import { Message, ToolCall, type PeerMessageSender } from "../domains/messages/messageTypes";
 import { AgentEvent, NormalizedMessage, UsageData } from "../typesRaw";
-import { isTurnAggregateUsageData } from "../typesRaw/tokenCountUsage";
 import { createTracer, traceMessages, TracerState } from "./reducerTracer";
 import { AgentState } from "../domains/state/storageTypes";
 import { MessageMeta } from "../domains/messages/messageMetaTypes";
@@ -698,18 +697,15 @@ function processUsageData(state: ReducerState, usage: UsageData, timestamp: numb
         const reportedContextUsedTokens = readContextUsedTokensFromUsage(usage);
         const preserveContextSize =
             reportedContextUsedTokens === null &&
-            (reportedContextWindowTokens !== null || isTurnAggregateUsageData(usage));
+            (reportedContextWindowTokens !== null || usage.context_usage_scope === 'turn_aggregate');
         const contextWindowTokens = reportedContextWindowTokens ?? state.latestUsage?.contextWindowTokens ?? null;
         const derivedContextSize = (usage.cache_creation_input_tokens || 0) + (usage.cache_read_input_tokens || 0) + usage.input_tokens;
         const contextSize =
             reportedContextUsedTokens ??
             (preserveContextSize ? state.latestUsage?.contextSize ?? 0 : derivedContextSize);
         const contextSizeIsReported =
-            reportedContextUsedTokens !== null
-                ? true
-                : preserveContextSize
-                    ? state.latestUsage?.contextSizeIsReported === true
-                    : false;
+            reportedContextUsedTokens !== null ||
+            (preserveContextSize && state.latestUsage?.contextSizeIsReported === true);
         state.latestUsage = {
             inputTokens: usage.input_tokens,
             outputTokens: usage.output_tokens,
