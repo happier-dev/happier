@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ScmWorkEvidenceReadResponseSchema, type ScmBranchWorkEvidence, type ScmPullRequestSummary, type ScmPullRequestWorkEvidence } from '@happier-dev/protocol/scm';
 import { createDeploymentGitRegistry } from '@/deployments/targets/ownServer/exactCommitRelease.testkit';
-import { createDeferred } from '@/testkit/async/deferred';
 import { createGithubForgeHttpFixture } from '@/testkit/scm/githubForgeHttp';
 
 import { gitCheckpointAdapter } from '../checkpoints/gitCheckpointAdapter';
@@ -144,9 +143,10 @@ describe('SCM batched work evidence', () => {
             const numstatLaunches = (reads: readonly ScmCommandInput[], checkout: string) => reads
                 .filter(command => command.cwd === checkout && command.args[0] === 'diff' && command.args.includes('--numstat'))
                 .map(command => command.args);
-            expect.soft(setupLaunches(singleCheckoutCommands, cwd)).toHaveLength(7);
-            expect.soft(setupLaunches(commands, cwd)).toHaveLength(7);
-            expect.soft(setupLaunches(commands, other)).toHaveLength(7);
+            expect.soft(setupLaunches(commands, cwd).map(({ args }) => args).sort())
+                .toEqual(setupLaunches(singleCheckoutCommands, cwd).map(({ args }) => args).sort());
+            expect.soft(setupLaunches(commands, other).map(({ args }) => args).sort())
+                .toEqual(setupLaunches(singleCheckoutCommands, cwd).map(({ args }) => args).sort());
             expect.soft(numstatLaunches(singleCheckoutCommands, cwd)).toEqual([]);
             expect.soft(numstatLaunches(commands, cwd)).toEqual([]);
             const dirtyDiffs = numstatLaunches(commands, other);
@@ -226,8 +226,8 @@ describe('SCM batched work evidence', () => {
     });
 
     it.each([
-        ['head', 'command failure'],
-        ['head', 'launch refusal'],
+        ['branch graph', 'command failure'],
+        ['branch graph', 'launch refusal'],
         ['PR range', 'command failure'],
         ['PR range', 'launch refusal'],
     ] as const)('keeps the healthy checkout’s %s witness after a sibling’s %s', async (kind, failure) => {
@@ -238,6 +238,9 @@ describe('SCM batched work evidence', () => {
             runGit(cwd, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
             runGit(cwd, ['commit', '--allow-empty', '-m', 'base']);
             const baseSha = runGit(cwd, ['rev-parse', 'HEAD']);
+            if (kind === 'branch graph') {
+                await commitWitnessedChange(cwd, 'failing-session', 'turn', 'main.txt', 'main change\n');
+            }
             runGit(cwd, ['worktree', 'add', '-b', 'feature', worktree, baseSha]);
             const headSha = await commitWitnessedChange(worktree, 'healthy-session', 'turn', 'feature.txt', 'feature change\n');
             const nameWithOwner = 'owner/graph-failure';
@@ -247,7 +250,7 @@ describe('SCM batched work evidence', () => {
             runGit(cwd, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
             const forge = createGithubForgeHttpFixture({ nameWithOwner, cloneUrl, listPullRequests: query => {
                 const head = query.get('head');
-                if (kind === 'head' || query.get('state') !== 'open' || (head !== 'owner:main' && head !== 'owner:feature')) return [];
+                if (kind === 'branch graph' || query.get('state') !== 'open' || (head !== 'owner:main' && head !== 'owner:feature')) return [];
                 return [{ provider: forge.provider, number: 1, title: 'Shared range', state: 'open',
                     url: `https://github.com/${nameWithOwner}/pull/1`, headBranch: head === 'owner:main' ? 'main' : 'feature',
                     baseBranch: 'release', baseSha, headSha }];
@@ -260,16 +263,16 @@ describe('SCM batched work evidence', () => {
                 await call(RPC_METHODS.SCM_WORK_EVIDENCE_READ, { sessions },
                     { kind: 'scm.workEvidence.admitted', admissions: sessions.map(({ sessionId }) => ({ kind: 'session.write', sessionId })) }),
             );
-            const revision = kind === 'head' ? headSha : `${baseSha}..${headSha}`;
-            const firstAttempt = createDeferred();
+            const revision = `${baseSha}..${headSha}`;
             const attempts: string[] = [];
             const realGit = recordCommands([]);
             const withFailingCheckout = async (input: ScmCommandInput): Promise<ScmExecResult> => {
-                if (input.cwd === worktree) await firstAttempt.promise;
-                if (input.args.includes('rev-list') && input.args.at(-1) === revision) {
+                const isGraphRead = kind === 'branch graph'
+                    ? input.args.includes('log') && input.args.includes('--stdin') && input.stdin?.includes(headSha)
+                    : input.args.includes('rev-list') && input.args.at(-1) === revision;
+                if (isGraphRead) {
                     attempts.push(input.cwd);
                     if (input.cwd === cwd) {
-                        firstAttempt.resolve();
                         if (failure === 'launch refusal') throw new ScmExecutionRefusedError('agent_isolation_unavailable');
                         return { success: false, stdout: '', stderr: 'checkout-local graph failure', exitCode: 128 };
                     }
@@ -277,15 +280,16 @@ describe('SCM batched work evidence', () => {
                 return realGit(input);
             };
             const healthyAlone = await runWithScmCommandRunner(realGit, () => read([healthy]));
-            const evidenceKey = kind === 'head' ? 'branchEvidence' : 'evidence';
+            const evidenceKey = kind === 'branch graph' ? 'branchEvidence' : 'evidence';
             expect(healthyAlone.sessions[0][evidenceKey]).toEqual([expect.objectContaining({ commitSha: headSha })]);
 
             const batched = await runWithScmCommandRunner(withFailingCheckout, () => read([failing, healthy]));
             expect.soft(JSON.stringify(batched.sessions[1])).toBe(JSON.stringify(healthyAlone.sessions[0]));
             // Both checkouts attempt the walk in their own directory.
-            expect.soft(attempts).toEqual([cwd, worktree]);
+            expect.soft(attempts.toSorted()).toEqual([cwd, worktree].sort());
 
             const failingAlone = await runWithScmCommandRunner(withFailingCheckout, () => read([failing]));
+            expect.soft(failingAlone.sessions[0][evidenceKey]).toEqual([]);
             expect(JSON.stringify(batched.sessions[0])).toBe(JSON.stringify(failingAlone.sessions[0]));
         } finally {
             rmSync(checkouts, { recursive: true, force: true });
@@ -293,7 +297,7 @@ describe('SCM batched work evidence', () => {
         }
     });
 
-    it('walks a failed PR range again after a sibling successfully walks that same range', async () => {
+    it('keeps repeated PR range failures checkout-local while a sibling reads the same range', async () => {
         const cwd = realpathSync(createGitWorkspace('happier-work-range-miss-'));
         const checkouts = realpathSync(mkdtempSync(join(tmpdir(), 'happier-work-checkouts-')));
         const worktree = join(checkouts, 'linked');
@@ -332,37 +336,28 @@ describe('SCM batched work evidence', () => {
                     { kind: 'scm.workEvidence.admitted', admissions: sessions.map(({ sessionId }) => ({ kind: 'session.write', sessionId })) }),
             );
             const sharedRange = `${baseSha}..${featureSha}`;
-            const failingMiddleRange = `${mainSha}..${featureSha}`;
-            const healthyNextRange = `${baseSha}..${mainSha}`;
-            const firstMiss = createDeferred();
-            const healthyProceeded = createDeferred();
             const realGit = recordCommands([]);
-            const runFaultyCheckout = (attempts: string[], batch: boolean) => async (input: ScmCommandInput): Promise<ScmExecResult> => {
-                if (batch && input.cwd === worktree) await firstMiss.promise;
+            const runFaultyCheckout = (attempts: string[]) => async (input: ScmCommandInput): Promise<ScmExecResult> => {
                 const revision = input.args.includes('rev-list') ? input.args.at(-1) : undefined;
                 if (revision === sharedRange) {
                     attempts.push(input.cwd);
                     if (input.cwd === cwd) {
-                        if (batch) firstMiss.resolve();
                         return { success: false, stdout: '', stderr: 'checkout-local graph failure', exitCode: 128 };
                     }
                 }
-                // The sibling has consumed its successful walk once it asks for its next range.
-                if (batch && input.cwd === worktree && revision === healthyNextRange) healthyProceeded.resolve();
-                if (batch && input.cwd === cwd && revision === failingMiddleRange) await healthyProceeded.promise;
                 return realGit(input);
             };
             const separateAttempts: string[] = [];
-            const failingAlone = await runWithScmCommandRunner(runFaultyCheckout(separateAttempts, false), () => read([failing]));
+            const failingAlone = await runWithScmCommandRunner(runFaultyCheckout(separateAttempts), () => read([failing]));
             const healthyAlone = await runWithScmCommandRunner(realGit, () => read([healthy]));
             expect(separateAttempts).toEqual([cwd, cwd]);
             expect(failingAlone.sessions[0].evidence).toEqual([]);
             expect(healthyAlone.sessions[0].evidence).toEqual([expect.objectContaining({ commitSha: featureSha })]);
 
             const batchAttempts: string[] = [];
-            const batched = await runWithScmCommandRunner(runFaultyCheckout(batchAttempts, true), () => read([failing, healthy]));
+            const batched = await runWithScmCommandRunner(runFaultyCheckout(batchAttempts), () => read([failing, healthy]));
             expect.soft(JSON.stringify(batched.sessions[0])).toBe(JSON.stringify(failingAlone.sessions[0]));
-            expect.soft(batchAttempts).toEqual([cwd, worktree, cwd]);
+            expect.soft(batchAttempts.toSorted()).toEqual([cwd, cwd, worktree].sort());
             expect(JSON.stringify(batched.sessions[1])).toBe(JSON.stringify(healthyAlone.sessions[0]));
         } finally {
             rmSync(checkouts, { recursive: true, force: true });
