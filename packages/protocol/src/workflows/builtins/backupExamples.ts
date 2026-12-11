@@ -87,11 +87,13 @@ export function createRestoreDrillWorkflowV1(): WorkflowDefinitionV1 {
             input: { ...restore, dataCheck: { kind: 'object', fields: query }, mode: literal('confirm'), prepareOperationId: result('prepareRestore', ['operationId']) } },
         ] },
       ] },
-      // Resolve current service generations after restore. A volume activation may
-      // replace them; cleanup must consume the same inventory owner as Start.
-      { kind: 'action', id: 'cleanupServices', name: 'Read the retained drill services after the check', runWhen: 'always',
+    ],
+    // Resolve current service generations after restore. A volume activation may
+    // replace them; cleanup must consume the same inventory owner as Start.
+    alwaysAtEnd: [
+      { kind: 'action', id: 'cleanupServices', name: 'Read the retained drill services after the check',
         actionId: 'machines.services.list', input: services },
-      { kind: 'loop', id: 'stopDrill', name: 'Stop the isolated Environment and retain its data', runWhen: 'always', repetition: {
+      { kind: 'loop', id: 'stopDrill', name: 'Stop the isolated Environment and retain its data', repetition: {
         kind: 'items', items: result('cleanupServices', ['services']), execution: 'sequential', failurePolicy: 'collect_outcomes',
       }, body: [{ kind: 'action', id: 'stopService', name: 'Stop this drill service', actionId: 'machines.services.control', input: control('stop') }] },
     ], finalOutput: result('drill'),

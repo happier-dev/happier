@@ -992,30 +992,9 @@ export const WORKFLOW_STARTERS = [
     "label": "Check this recovery point",
     "note": "Read the isolated Environment services → Start the retained drill services → Verify the exact source snapshot → Prepare restore into the isolated Environment → Restore this recovery point",
     "depth": 1
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Read the retained drill services after the check",
-    "note": "Happier Action",
-    "depth": 0
-   },
-   {
-    "k": "loop",
-    "g": "pulse",
-    "label": "Stop the isolated Environment and retain its data",
-    "note": "for each item",
-    "depth": 0
-   },
-   {
-    "k": "action",
-    "g": "terminal",
-    "label": "Stop this drill service",
-    "note": "Happier Action",
-    "depth": 1
    }
   ],
-  "steps": 3
+  "steps": 1
  },
  {
   "key": "daily-health-digest",

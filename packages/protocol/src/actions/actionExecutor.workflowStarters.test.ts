@@ -83,8 +83,6 @@ describe('workflow authoring starters through Actions', () => {
       expect(example.definition.inputs.map(input => input.name)).toEqual(['readinessScope', 'backupAutomationIds']);
     } else if (key === 'restore-drill') {
       expect(example.definition.blocks[0]).toMatchObject({ kind: 'parallel', failurePolicy: 'fail_stop' });
-      expect(example.definition.blocks.at(-1)).toMatchObject({ kind: 'loop', runWhen: 'always',
-        body: [{ kind: 'action', actionId: 'machines.services.control', input: { operation: { kind: 'literal', value: 'stop' } } }] });
       expect(example.definition.inputs.map(field => field.name)).toEqual(expect.arrayContaining([
         'backupTarget', 'restoreSource', 'drillTarget', 'restoreDestination', 'verificationLevel', 'dataCheck',
       ]));
@@ -124,8 +122,15 @@ describe('workflow authoring starters through Actions', () => {
     const read = await executor.execute('workflow.definition.get', { definitionId }, context);
     expect(read).toMatchObject({ ok: true });
     if (!read.ok) throw new Error('The saved starter must be readable');
-    expect(WorkflowDefinitionGetResultV1Schema.parse(read.result).definition.blocks)
-      .toMatchObject(example.definition.blocks);
+    const saved = WorkflowDefinitionGetResultV1Schema.parse(read.result).definition;
+    expect(saved.blocks).toMatchObject(example.definition.blocks);
+    if (key === 'restore-drill') expect(saved.alwaysAtEnd).toMatchObject([
+      { kind: 'action', id: 'cleanupServices', actionId: 'machines.services.list' },
+      { kind: 'loop', repetition: { kind: 'items', items: {
+        kind: 'result', producer: { blockId: 'cleanupServices', scope: { kind: 'current' } }, path: ['services'],
+      } }, body: [{ kind: 'action', actionId: 'machines.services.control',
+        input: { operation: { kind: 'literal', value: 'stop' } } }] },
+    ]);
   });
 
   it('lists supported Ops starters and resolves drift as an unsaved read-only Action', async () => {
