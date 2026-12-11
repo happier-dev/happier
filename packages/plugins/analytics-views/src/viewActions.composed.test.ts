@@ -14,7 +14,7 @@ import { WidgetInstanceActionInputSchemasV1 } from '../../../protocol/src/widget
 import { composeWidgetGroupContextV1 } from '../../../protocol/src/widgets/widgetActionInputResolverV1.js';
 import { resolveConfiguredWidgetInputs } from '../../../protocol/src/widgets/widgetInputAdmissionV1.js';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../../../protocol/src/deployments/deploymentActionIdsV1.js';
-import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
+import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_DETAIL_RESOURCE_ID, ANALYTICS_VIEW_DOCUMENT_ID, ANALYTICS_VIEW_WIDGET_ID, ANALYTICS_VIEWS_PLUGIN_ID } from './actionIds.js';
 import { createRegisteredWorkbenchFixture, definitionRead, sourceRefusalCode } from './databaseWorkbench.testkit.js';
 import { plugin as registeredPlugin } from './manifest.js';
 import { ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 } from './viewContract.js';
@@ -95,6 +95,33 @@ describe('hosted view edits through the Artifact transaction', () => {
 });
 
 describe('analytics view through declared Actions and the WorkBoard owner', () => {
+    it('opens the hosted checkout-conversion detail as a period chart', async () => {
+        const kit = await createPluginTestkit({ manifest: registeredPlugin.manifest, module: registeredPlugin });
+        const resource = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
+        if (!resource) throw new Error('The saved-view detail is unavailable');
+        const bucketMs = 60_000;
+        const window = { serverId: 'home', environmentId: 'prod', since: 0, until: bucketMs, bucketMs };
+        const checkout = { kind: 'product-analytics', query: { operation: 'funnel', input: {
+            ...window, steps: [{ event: 'checkout_started' }, { event: 'purchase' }],
+        } } } as const;
+        try {
+            const result = await resource.read(createTestResourceInvocationContext({
+                context: { kind: 'surface', mountInstanceKey: 'checkout', launchInput: { artifactId } },
+                readAction: async () => ({ ok: true, result: {
+                    title: 'Checkout', source: checkout, measure: 'conversionFromStart',
+                    chart: { style: 'line', rows: [{ key: new Date(window.since).toISOString(), value: 0.4, partial: false }], hasMore: false },
+                } }),
+            }));
+            const detail = JSON.parse(String(result));
+            expect(detail).toMatchObject({ detail: { dimensions: ['period'], period: { from: 0, to: bucketMs } } });
+            expect(detail.document.root.children).toEqual(expect.arrayContaining([expect.objectContaining({
+                kind: 'chart', data: { kind: 'value', value: { rows: [expect.objectContaining({ value: 0.4 })] } },
+            })]));
+        } finally {
+            await kit.dispose();
+        }
+    });
+
     it('saves a database chart and displays its current period through the authorized source', async () => {
         const plugin = registeredPlugin;
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });

@@ -91,6 +91,11 @@ function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart
 }
 
 type ProductChart = Extract<Awaited<ReturnType<typeof readProductAnalyticsChart>>, { chart: AnalyticsViewChart }>;
+const productMeasureLabels = {
+    events: 'Events',
+    uniqueActors: 'Unique visitors',
+    conversionFromStart: 'Conversion rate',
+} satisfies Record<ProductChart['measure'], string>;
 
 function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResourceRuntime {
     const readResource: PluginDynamicResourceRuntime['read'] = async ({ context, readAction: read, signal }) => {
@@ -125,11 +130,11 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 { kind: 'text', text: value.title },
                 { kind: 'text', text: 'Source: Product Analytics' },
                 ...openView,
-            ], measure === 'events' ? 'Events' : 'Unique visitors', chart);
+            ], productMeasureLabels[measure], chart);
             if (!detailPage) return JSON.stringify(document);
             const { query } = source;
             return resourceContent(document, {
-                sourceKind: source.kind, dimensions: query.operation === 'trend' ? ['period'] : [query.input.dimension.kind],
+                sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
                 period: { from: query.input.since, to: query.input.until },
             });
         }
