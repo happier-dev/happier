@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
+import { useWindowWidthAndFontScale } from '@/utils/platform/useWindowHeight';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_TYPE_SCALE, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -66,7 +67,7 @@ function ProjectSetupAuthoredLineBody(props: Readonly<{ serverId: string; sessio
   const origin = React.useMemo(() => session ? readProjectSessionAuthoringOrigin(readSessionOwnerMetadataView(session)) : null, [session]);
   const changesOrigin = React.useMemo(() => origin ? { ...origin, page: 'changes' as const } : null, [origin]);
   const changes = useProjectAuthoringReturn(changesOrigin);
-  const { width, fontScale } = useWindowDimensions();
+  const { width, fontScale } = useWindowWidthAndFontScale();
   const compact = props.compact || isMobileLayoutWidth(width);
   const sessionName = session ? getSessionName(session) : '';
   const text = session ? t('projects.authoring.lastSession', { session: sessionName, time: formatAsOfTime(session.updatedAt) }) : '';

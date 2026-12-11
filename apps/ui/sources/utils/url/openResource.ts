@@ -25,6 +25,24 @@ import { artifactResourceRoute, automationResourceRoute } from './resourceRoute'
 const execute = createFrontDoorActionExecute();
 let chatLinkSequence = 0;
 
+const RESOURCE_LINK_PATTERN_CACHE_LIMIT = 64;
+const resourceLinkPatternCache = new Map<string, RegExp>();
+
+function getCachedResourceLinkPattern(pattern: string): RegExp {
+  const existing = resourceLinkPatternCache.get(pattern);
+  if (existing) {
+    existing.lastIndex = 0;
+    return existing;
+  }
+  const compiled = new RegExp(pattern);
+  if (resourceLinkPatternCache.size >= RESOURCE_LINK_PATTERN_CACHE_LIMIT) {
+    const oldestKey = resourceLinkPatternCache.keys().next().value;
+    if (oldestKey !== undefined) resourceLinkPatternCache.delete(oldestKey);
+  }
+  resourceLinkPatternCache.set(pattern, compiled);
+  return compiled;
+}
+
 export type OpenResourceContext = Readonly<{
   sessionId?: string;
   serverId?: string;
@@ -84,7 +102,7 @@ async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind
     .filter(placement => placement.binding.targetKind === targetKind)
     .flatMap(placement => (placement.resourceLinks ?? []).flatMap(link => {
       if (kind !== undefined && link.kind !== kind) return [];
-      const match = new RegExp(link.urlPattern).exec(url);
+      const match = getCachedResourceLinkPattern(link.urlPattern).exec(url);
       return match?.[0] === url ? [{ pluginId: placement.pluginId, ...link }] : [];
     }));
   // A Session handler wins. A Session scope's catalog holds only that Session's handlers, so an app handler

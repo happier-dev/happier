@@ -24,6 +24,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 
 type WindowKindChoice = 'off' | 'daily' | 'weekly';
 
@@ -49,13 +50,7 @@ const DEFAULT_START_TIME = '02:00';
 const DEFAULT_END_TIME = '04:00';
 
 function resolveLocalTimeZone(): string {
-  try {
-    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (resolved && resolved.trim().length > 0) return resolved;
-  } catch {
-    // Fall back to UTC when runtime Intl does not expose a time zone.
-  }
-  return 'UTC';
+  return readCachedDeviceTimeZone() ?? 'UTC';
 }
 
 function readWindowKind(window: MaintenanceWindowV1 | null): WindowKindChoice {

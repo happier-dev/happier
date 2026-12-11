@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Dimensions, Platform, Pressable, StyleSheet as RNStyleSheet, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { Dimensions, Platform, Pressable, StyleSheet as RNStyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
     useAnimatedReaction,
@@ -126,7 +127,7 @@ const SessionSwitcherScrim = React.memo(function SessionSwitcherScrim(props: Rea
     onClose: () => void;
 }>): React.ReactElement {
     const { open } = props;
-    const { height: windowHeight } = useWindowDimensions();
+    const windowHeight = useWindowHeight();
     const scrimStyle = useAnimatedStyle(() => ({ opacity: open.value }), [open]);
     const containerStyle = React.useMemo(
         () => [styles.scrim, { height: windowHeight }, scrimStyle],

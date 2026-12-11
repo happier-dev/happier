@@ -8,10 +8,12 @@ let cachedDateTimeFormatCtor: typeof Intl.DateTimeFormat | undefined;
 let cachedNumberFormatCtor: typeof Intl.NumberFormat | undefined;
 let frozenDateTimeByOptions = new WeakMap<object, Map<string, Intl.DateTimeFormat>>();
 let frozenNumberByOptions = new WeakMap<object, Map<string, Intl.NumberFormat>>();
+let cachedDefaultTimeZoneFormatter: Intl.DateTimeFormat | undefined;
 
 function clearDateTimeCache(): void {
     dateTimeFormatterCache.clear();
     frozenDateTimeByOptions = new WeakMap();
+    cachedDefaultTimeZoneFormatter = undefined;
 }
 
 function clearNumberCache(): void {
@@ -276,6 +278,22 @@ const OTHER_YEAR_CALENDAR_DATE_OPTIONS: Intl.DateTimeFormatOptions = Object.free
     month: 'short',
     year: 'numeric',
 });
+
+/**
+ * Read the device's current IANA time zone reusing one constructor-identity-guarded
+ * `Intl.DateTimeFormat` instance (Hermes-safe when `Intl.DateTimeFormat` is absent or swapped).
+ */
+export function readCachedDeviceTimeZone(): string | null {
+    const DateTimeFormatCtor = readDateTimeFormatCtor();
+    if (!DateTimeFormatCtor) return null;
+    try {
+        cachedDefaultTimeZoneFormatter ??= new DateTimeFormatCtor();
+        const zone = cachedDefaultTimeZoneFormatter.resolvedOptions().timeZone;
+        return typeof zone === 'string' && zone.trim().length > 0 ? zone : null;
+    } catch {
+        return null;
+    }
+}
 
 /** A calendar day as "Oct 18"; the year appears only when it is not the current one ("Jan 3, 2027"). */
 export function formatCalendarDate(

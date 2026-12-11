@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 
 import type { CustomModalInjectedProps } from '@/modal/types';
 
@@ -7,7 +7,7 @@ import { BotsPopoverContent } from './BotsPopoverContent';
 
 /** The same roster as the rail's popover, as a bottom sheet where there is no rail (phones, narrow windows). */
 export function BotsRosterSheet(props: CustomModalInjectedProps) {
-  const { height } = useWindowDimensions();
+  const height = useWindowHeight();
   return (
     <BotsPopoverContent
       close={props.onClose}

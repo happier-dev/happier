@@ -38,12 +38,25 @@ export function translateAgentCloudLabel(behavior: Pick<AgentUiBehavior, 'cloudT
     };
 }
 
+const CLOUD_FIELD_PATTERN_CACHE_LIMIT = 64;
+const cloudFieldPatternCache = new Map<string, RegExp | null>();
+
 export function matchesCloudFieldPattern(value: string, pattern: string, ignoreCase = false): boolean {
-    try {
-        return new RegExp(pattern, ignoreCase ? 'iu' : 'u').test(value);
-    } catch {
-        return false;
+    const key = `${ignoreCase ? '1' : '0'}:${pattern}`;
+    let compiled = cloudFieldPatternCache.get(key);
+    if (compiled === undefined) {
+        try {
+            compiled = new RegExp(pattern, ignoreCase ? 'iu' : 'u');
+        } catch {
+            compiled = null;
+        }
+        if (cloudFieldPatternCache.size >= CLOUD_FIELD_PATTERN_CACHE_LIMIT) {
+            const oldestKey = cloudFieldPatternCache.keys().next().value;
+            if (oldestKey !== undefined) cloudFieldPatternCache.delete(oldestKey);
+        }
+        cloudFieldPatternCache.set(key, compiled);
     }
+    return compiled !== null && compiled.test(value);
 }
 
 export function readAgentCloudHeader(

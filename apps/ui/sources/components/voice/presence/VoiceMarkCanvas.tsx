@@ -33,6 +33,9 @@ export const VoiceMarkCanvas = React.memo(function VoiceMarkCanvas(props: VoiceM
             paint.dispose?.();
         }
     }, { width, height }), [energy, flow, from, gather, height, leave, morph, offsetX, offsetY, pose, to, width]);
+    React.useEffect(() => () => {
+        picture.value?.dispose?.();
+    }, [picture]);
     const canvasStyle = React.useMemo(
         () => ({ position: 'absolute' as const, left: offsetX, top: offsetY, width, height }),
         [height, offsetX, offsetY, width],

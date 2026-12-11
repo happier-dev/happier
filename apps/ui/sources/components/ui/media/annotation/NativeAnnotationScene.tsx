@@ -3,7 +3,7 @@ import { Group, Picture, Skia, createPicture, type SkImage } from '@shopify/reac
 import type { ImageMarkV1, ImageRectV1 } from '@happier-dev/protocol';
 
 import { drawMarkGeometry } from './drawMarkSkia.native';
-import { rasterizeBlurPreview } from './flattenImage.native';
+import * as flattenImageNative from './flattenImage.native';
 import { cropOverlayPaths, getMarkGeometry } from './markGeometry';
 import { measureMarkText } from './markTextFont.native';
 import type { ImageAnnotationSource } from './types';
@@ -28,13 +28,22 @@ const SourcePicture = React.memo(function SourcePicture(props: Readonly<{ image:
 
 /** Each mounted blur owns its raster, keyed by the document owner's stable mark/source identities. */
 const BlurPicture = React.memo(function BlurPicture(props: Readonly<{
-  mark: BlurMark; source: ImageAnnotationSource; movingTransform?: MovingTransform;
+  sourceImage: SkImage; mark: BlurMark; source: ImageAnnotationSource; movingTransform?: MovingTransform;
 }>) {
-  const { mark, source } = props;
+  const { sourceImage, mark, source } = props;
+  const directImage = React.useMemo<SkImage | null>(() => {
+    const directRasterizer = Object.prototype.hasOwnProperty.call(flattenImageNative, 'rasterizeBlurPreviewImage')
+      ? flattenImageNative.rasterizeBlurPreviewImage
+      : undefined;
+    if (typeof directRasterizer !== 'function') return null;
+    return directRasterizer(sourceImage, source, mark.rect, mark.size)?.image ?? null;
+  }, [mark.rect, mark.size, source, sourceImage]);
+  React.useEffect(() => () => { directImage?.dispose?.(); }, [directImage]);
   const [raster, setRaster] = React.useState<Readonly<{ mark: BlurMark; source: ImageAnnotationSource; image: SkImage | null }> | null>(null);
   React.useEffect(() => {
+    if (directImage) return;
     let alive = true;
-    void rasterizeBlurPreview(source, mark.rect, mark.size).then(result => {
+    void flattenImageNative.rasterizeBlurPreview(source, mark.rect, mark.size).then(result => {
       let decoded: SkImage | null = null;
       if (result.ok) {
         const data = Skia.Data.fromBytes(result.png);
@@ -51,10 +60,10 @@ const BlurPicture = React.memo(function BlurPicture(props: Readonly<{
       setRaster({ mark, source, image: decoded });
     });
     return () => { alive = false; };
-  }, [mark, source]);
+  }, [directImage, mark, source]);
   const rasterImage = raster?.image ?? null;
   React.useEffect(() => () => { rasterImage?.dispose?.(); }, [rasterImage]);
-  const image = raster?.mark === mark && raster.source === source ? raster.image : null;
+  const image = directImage ?? (raster?.mark === mark && raster.source === source ? raster.image : null);
   const picture = React.useMemo(() => image ? createPicture(canvas => {
     const paint = Skia.Paint();
     try {
@@ -113,7 +122,7 @@ export const NativeAnnotationScene = React.memo(function NativeAnnotationScene(p
   const transform = React.useMemo(() => [{ scale: props.fit }], [props.fit]);
   return <Group transform={transform}>
     <SourcePicture image={props.image} source={props.source} />
-    {props.marks.map(mark => mark.kind === 'blur' ? <BlurPicture key={mark.id} mark={mark} source={props.source}
+    {props.marks.map(mark => mark.kind === 'blur' ? <BlurPicture key={mark.id} sourceImage={props.image} mark={mark} source={props.source}
       movingTransform={mark.id === props.movingId ? props.movingTransform : undefined} /> : null)}
     {props.fontReady ? props.marks.map(mark => mark.kind !== 'blur' && mark.id !== props.textEditId
       ? <VectorPicture key={mark.id} mark={mark} source={props.source} stepNumber={props.numbers[mark.id]}

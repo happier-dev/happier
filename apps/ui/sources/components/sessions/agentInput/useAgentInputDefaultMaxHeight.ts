@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, useWindowDimensions } from 'react-native';
+import { Platform } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 
 import { computeAgentInputDefaultMaxHeight } from './inputMaxHeight';
 
@@ -9,7 +10,7 @@ import { computeAgentInputDefaultMaxHeight } from './inputMaxHeight';
  * owner, so a long prompt wraps, clips and scrolls identically in both.
  */
 export function useAgentInputDefaultMaxHeight(): number {
-    const { height: screenHeight } = useWindowDimensions();
+    const screenHeight = useWindowHeight();
     return React.useMemo(
         () => computeAgentInputDefaultMaxHeight({ platform: Platform.OS, screenHeight, keyboardHeight: 0 }),
         [screenHeight],

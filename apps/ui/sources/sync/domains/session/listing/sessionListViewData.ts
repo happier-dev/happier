@@ -107,12 +107,20 @@ type ServerScopeMeta = Readonly<{
 
 const EMPTY_SESSION_LIST_VIEW_DATA: SessionListViewItem[] = [];
 
-let cachedLocaleCollator: Intl.Collator | null | undefined;
+let cachedLocaleCollatorCtor: typeof Intl.Collator | undefined;
+let cachedLocaleCollator: Intl.Collator | null = null;
 function compareLocaleStrings(a: string, b: string): number {
-    if (cachedLocaleCollator === undefined) {
-        cachedLocaleCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
-            ? new Intl.Collator()
-            : null;
+    const CollatorCtor = typeof Intl !== 'undefined' ? Intl.Collator : undefined;
+    if (typeof CollatorCtor !== 'function') {
+        if (cachedLocaleCollatorCtor !== undefined) {
+            cachedLocaleCollatorCtor = undefined;
+            cachedLocaleCollator = null;
+        }
+        return a.localeCompare(b);
+    }
+    if (cachedLocaleCollatorCtor !== CollatorCtor) {
+        cachedLocaleCollatorCtor = CollatorCtor;
+        cachedLocaleCollator = new CollatorCtor();
     }
     return cachedLocaleCollator ? cachedLocaleCollator.compare(a, b) : a.localeCompare(b);
 }

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { DiffViewer } from '@/components/ui/code/diff/DiffViewer';
 import { useSetting, useWorkspaceReviewCommentsDrafts } from '@/sync/domains/state/storage';
 import { resolveInlineDiffVirtualization } from '@/components/ui/code/diff/resolveInlineDiffVirtualization';
@@ -47,7 +48,6 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
     const reviewScope = useWorkspaceScopeForSession(sessionId, serverId);
     const normalizedFilePath = typeof filePath === 'string' && filePath.trim().length > 0 ? filePath : null;
     const { lineThreshold: virtualizationLineThreshold, byteThreshold: virtualizationByteThreshold } = useInlineDiffVirtualizationThresholds();
-    const { height: windowHeight } = useWindowDimensions();
 
     const presentationStyleOverride = React.useMemo<'unified' | undefined>(() => {
         const hasOld = typeof oldText === 'string' && oldText.length > 0;
@@ -58,7 +58,6 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
         return undefined;
     }, [newText, oldText]);
 
-    const maxVirtualizedHeight = resolveInlineDiffVirtualizedMaxHeight(windowHeight);
     const virtualized = React.useMemo(() => {
         return resolveInlineDiffVirtualization({
             unifiedDiff,
@@ -68,7 +67,13 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
             byteThreshold: virtualizationByteThreshold,
         });
     }, [newText, oldText, unifiedDiff, virtualizationByteThreshold, virtualizationLineThreshold]);
+    const windowHeight = useWindowHeight(virtualized);
+    const maxVirtualizedHeight = virtualized ? resolveInlineDiffVirtualizedMaxHeight(windowHeight) : 0;
     const viewport = useInlineDiffViewportStyle(virtualized, maxVirtualizedHeight);
+    const containerStyle = React.useMemo(
+        () => (viewport ? [style, viewport] : style),
+        [style, viewport],
+    );
     const reviewCommentsEnabled =
         reviewCommentsFeatureEnabled === true &&
         Boolean(reviewScope) &&
@@ -93,7 +98,7 @@ export const ToolDiffView = React.memo<ToolDiffViewProps>(({
     });
 
     return (
-        <View style={[style, viewport]}>
+        <View style={containerStyle}>
             <DiffViewer
                 findActive={find.active}
                 findRangesByLineId={findProps?.findRangesByLineId}

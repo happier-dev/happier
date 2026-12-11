@@ -12,6 +12,7 @@ import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
 import type { AttentionDeviceOverridesV1 } from '@/sync/domains/settings/attentionDeviceOverridesV1';
 import { t } from '@/text';
+import { readCachedDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import type { AttentionDeliveryPolicyV1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import {
     isNightlyQuietHoursWindowSet,
@@ -34,11 +35,7 @@ type NotificationQuietHoursSectionProps = Readonly<{
 }>;
 
 function readDeviceTimezone(): string {
-    try {
-        return Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    } catch {
-        return '';
-    }
+    return readCachedDeviceTimeZone() ?? '';
 }
 
 /**

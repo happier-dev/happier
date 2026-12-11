@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform, ScrollView, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
+import { Platform, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { useWindowWidthAndFontScale } from '@/utils/platform/useWindowHeight';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierArtifactRevisionList, useHappierTextPresentation, type HappierArtifactRevisionListProps } from '@happier-dev/plugin-ui/presentation';
 
@@ -184,7 +185,7 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
     const listColors = React.useMemo(() => ({ secondary: theme.colors.text.secondary, tertiary: theme.colors.text.tertiary, divider: theme.colors.border.subtle }),
         [theme.colors.border.subtle, theme.colors.text.secondary, theme.colors.text.tertiary]);
     const captionInset = React.useMemo(() => ({ paddingTop: (CAPTION_TOP_PX ?? 0) + ITEM_ROW_WITH_SUBTITLE_PADDING_VERTICAL_PX[rowDensity] }), [rowDensity]);
-    const { width, fontScale } = useWindowDimensions();
+    const { width, fontScale } = useWindowWidthAndFontScale();
     const [bodyWidth, setBodyWidth] = React.useState<number | null>(null);
     const measureBody = React.useCallback((event: LayoutChangeEvent) => {
         setBodyWidth(event.nativeEvent.layout.width);

@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { useWindowDimensions, type ViewStyle } from 'react-native';
+import type { ViewStyle } from 'react-native';
 
-import { resolveInlineDiffVirtualization } from '../resolveInlineDiffVirtualization';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
+
+import { resolveInlineDiffRowVirtualization } from '../resolveInlineDiffVirtualization';
 import { resolveInlineDiffVirtualizedMaxHeight } from '../resolveInlineDiffVirtualizedMaxHeight';
 import { resolveInlineDiffVirtualizedViewportStyle } from '../resolveInlineDiffVirtualizedViewportStyle';
 import { useInlineDiffVirtualizationThresholds } from '../useInlineDiffVirtualizationThresholds';
@@ -13,18 +15,16 @@ import { useInlineDiffVirtualizationThresholds } from '../useInlineDiffVirtualiz
  */
 export function useProseViewport(rows: readonly Readonly<{ text: string }>[]): ViewStyle | null {
   const { lineThreshold, byteThreshold } = useInlineDiffVirtualizationThresholds();
-  const { height: windowHeight } = useWindowDimensions();
   const virtualized = React.useMemo(
     () =>
-      resolveInlineDiffVirtualization({
-        unifiedDiff: rows.map((row) => row.text).join('\n'),
-        oldText: null,
-        newText: null,
+      resolveInlineDiffRowVirtualization({
+        rows,
         lineThreshold,
         byteThreshold,
       }),
     [byteThreshold, lineThreshold, rows],
   );
+  const windowHeight = useWindowHeight(virtualized);
   return React.useMemo(
     () => (virtualized
       ? resolveInlineDiffVirtualizedViewportStyle(resolveInlineDiffVirtualizedMaxHeight(windowHeight))

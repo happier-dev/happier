@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { HappierThemeSurfaceScope } from '@happier-dev/plugin-ui/presentation';
-import { Keyboard, StyleSheet as RNStyleSheet, Pressable, View, useWindowDimensions } from 'react-native';
+import { Keyboard, StyleSheet as RNStyleSheet, Pressable, View } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useSharedValue, withTiming } from 'react-native-reanimated';
 
@@ -98,7 +99,7 @@ const UNIVERSAL_SEARCH_SCRIM_RAMP_HEIGHT = 128;
 export function UniversalSearchNativeHost(props: UniversalSearchNativeHostProps): React.ReactElement {
     const testID = props.testID ?? 'universal-search-native-host';
     const insets = useSafeAreaInsets();
-    const { height: windowHeight } = useWindowDimensions();
+    const windowHeight = useWindowHeight();
     const keyboardHeight = useKeyboardHeight();
     const reducedMotion = useReducedMotionPreference();
     // Seeded settled under Reduced Motion: the scrim carries the entrance, and a preference that

@@ -21,12 +21,20 @@ import type {
     SessionOrganizationPin,
 } from '@happier-dev/protocol/sessions/organization/pins';
 
-let cachedOrgCollator: Intl.Collator | null | undefined;
+let cachedOrgCollatorCtor: typeof Intl.Collator | undefined;
+let cachedOrgCollator: Intl.Collator | null = null;
 function compareLocaleStrings(a: string, b: string): number {
-    if (cachedOrgCollator === undefined) {
-        cachedOrgCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
-            ? new Intl.Collator()
-            : null;
+    const CollatorCtor = typeof Intl !== 'undefined' ? Intl.Collator : undefined;
+    if (typeof CollatorCtor !== 'function') {
+        if (cachedOrgCollatorCtor !== undefined) {
+            cachedOrgCollatorCtor = undefined;
+            cachedOrgCollator = null;
+        }
+        return a.localeCompare(b);
+    }
+    if (cachedOrgCollatorCtor !== CollatorCtor) {
+        cachedOrgCollatorCtor = CollatorCtor;
+        cachedOrgCollator = new CollatorCtor();
     }
     return cachedOrgCollator ? cachedOrgCollator.compare(a, b) : a.localeCompare(b);
 }

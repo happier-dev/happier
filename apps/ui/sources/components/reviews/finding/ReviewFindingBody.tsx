@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions, type StyleProp, type TextStyle } from 'react-native';
+import { View, type StyleProp, type TextStyle } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HappierReviewFindingBody } from '@happier-dev/plugin-ui';
@@ -106,7 +107,7 @@ const seenBeforeMatchKeyExtractor = (match: Readonly<{ reviewId: string; comment
 
 function ReviewFindingSeenBeforeHistory(props: ReviewFindingSeenBefore & Readonly<{ rowId: string }>) {
   const { history, rowId, href } = props;
-  const { height } = useWindowDimensions();
+  const height = useWindowHeight();
   const matches = history.data?.matches.length ?? 0;
   const listStyle = React.useMemo(
     () => ({ height: Math.min(height, matches * PAGE_ROW_TOUCH_MIN_HEIGHT_PX) }),

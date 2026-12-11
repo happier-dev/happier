@@ -1,14 +1,16 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import type { LanguageIntelligenceDiagnostic } from '@happier-dev/protocol/machines/languageIntelligence';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { FileIcon } from '@/components/ui/media/FileIcon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
 
 import type {
@@ -35,37 +37,189 @@ export type CodeProblemsListProps = Readonly<{
   asked?: boolean;
 }>;
 
+type CodeProblemListRow =
+  | Readonly<{ kind: 'section'; key: string; serverLabel: string }>
+  | Readonly<{ kind: 'file'; key: string; path: string; fileName: string; count: number }>
+  | Readonly<{
+      kind: 'problem';
+      key: string;
+      filePath: string;
+      item: LanguageIntelligenceDiagnostic;
+    }>;
+
+const keyExtractor = (row: CodeProblemListRow): string => row.key;
+
+const CodeProblemItemRow = React.memo(function CodeProblemItemRow(props: Readonly<{
+  filePath: string;
+  item: LanguageIntelligenceDiagnostic;
+  selected: boolean;
+  severityColor: string;
+  onOpen: (item: LanguageIntelligenceDiagnostic) => void;
+}>) {
+  const { filePath, item, selected, severityColor, onOpen } = props;
+  const handlePress = React.useCallback(() => {
+    onOpen(item);
+  }, [item, onOpen]);
+  const resolveStyle = React.useCallback(
+    ({ hovered, pressed }: Readonly<{ hovered: boolean; pressed: boolean }>) => [
+      styles.row,
+      selected || pressed
+        ? styles.rowSelected
+        : hovered
+          ? styles.rowHovered
+          : null,
+    ],
+    [selected],
+  );
+  return (
+    <HappierPressable
+      accessibilityRole="button"
+      testID={`code-problem-${filePath}:${item.range.start.line + 1}`}
+      selected={selected}
+      onPress={handlePress}
+      style={resolveStyle}
+    >
+      <View style={styles.glyph}>
+        <Icon
+          name={item.severity === 'error' ? 'x-circle' : 'warning-circle'}
+          size={14}
+          color={severityColor}
+        />
+      </View>
+      <Text variant="body" style={styles.message}>
+        {item.message}
+        <Text
+          variant="meta"
+          style={styles.position}
+        >{`  ${item.range.start.line + 1}:${item.range.start.character + 1}`}</Text>
+      </Text>
+    </HappierPressable>
+  );
+});
+
+const CodeProblemFileRow = React.memo(function CodeProblemFileRow(props: Readonly<{
+  path: string;
+  fileName: string;
+  count: number;
+}>) {
+  return (
+    <View style={styles.fileRow}>
+      <FileIcon fileName={props.path} size={14} appearance="line" />
+      <Text variant="label" numberOfLines={1} style={styles.fileName}>
+        {props.fileName}
+      </Text>
+      <Text variant="meta" style={styles.count}>
+        {props.count}
+      </Text>
+    </View>
+  );
+});
+
+const CodeProblemSectionRow = React.memo(function CodeProblemSectionRow(props: Readonly<{
+  serverLabel: string;
+}>) {
+  return (
+    <Text variant="label" emphasis="medium" style={styles.section}>
+      {props.serverLabel}
+    </Text>
+  );
+});
+
 /**
  * The problems in files you have open (LS1 L2, LS4): by server when more than one speaks, then by
  * file, `glyph · message · line:col`; one Ask at the foot. "No problems" only from a confirmed answer.
- * The list scrolls inside the panel and the Ask stays at its foot, so a long list never hides it.
+ * The list virtualizes through VirtualizedList so large project-wide diagnostic sets stay bounded by
+ * the viewport and the Ask stays at its foot.
  */
-export function CodeProblemsList(
+export const CodeProblemsList = React.memo(function CodeProblemsList(
   props: CodeProblemsListProps,
 ): React.ReactElement {
   const { theme } = useUnistyles();
-  const severityColor = (
-    severity: LanguageIntelligenceDiagnostic['severity'],
-  ) =>
-    severity === 'error'
-      ? theme.colors.state.danger.foreground
-      : severity === 'warning'
-        ? theme.colors.state.warning.foreground
-        : theme.colors.text.tertiary;
+  const handleOpen = useEventCallback(props.onOpen);
   const sectioned = props.groups.length > 1;
   const project = props.scope === 'project';
   const empty = props.count === 0 && props.state === 'ready' && !props.partial;
-  return (
-    <View style={styles.container} testID="code-problems">
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+
+  const scopeTabs = React.useMemo(
+    () => [
+      { id: 'open' as const, label: t('files.pane.intelligence.openFiles') },
+      { id: 'project' as const, label: t('files.pane.intelligence.wholeProject') },
+    ],
+    [],
+  );
+
+  const rows = React.useMemo<readonly CodeProblemListRow[]>(() => {
+    const flat: CodeProblemListRow[] = [];
+    for (const group of props.groups) {
+      if (sectioned) {
+        flat.push({
+          kind: 'section',
+          key: `section:${group.serverId}`,
+          serverLabel: group.serverLabel,
+        });
+      }
+      for (const file of group.files) {
+        const lastSlash = file.path.lastIndexOf('/');
+        const fileName = lastSlash >= 0 ? file.path.slice(lastSlash + 1) : file.path;
+        flat.push({
+          kind: 'file',
+          key: `file:${group.serverId}:${file.path}`,
+          path: file.path,
+          fileName,
+          count: file.items.length,
+        });
+        for (let index = 0; index < file.items.length; index += 1) {
+          const item = file.items[index]!;
+          flat.push({
+            kind: 'problem',
+            key: `problem:${group.serverId}:${file.path}:${item.range.start.line}:${item.range.start.character}:${index}`,
+            filePath: file.path,
+            item,
+          });
+        }
+      }
+    }
+    return flat;
+  }, [props.groups, sectioned]);
+
+  const dangerColor = theme.colors.state.danger.foreground;
+  const warningColor = theme.colors.state.warning.foreground;
+  const infoColor = theme.colors.text.tertiary;
+
+  const renderItem = React.useCallback(
+    ({ item: row }: { item: CodeProblemListRow }) => {
+      if (row.kind === 'section') {
+        return <CodeProblemSectionRow serverLabel={row.serverLabel} />;
+      }
+      if (row.kind === 'file') {
+        return <CodeProblemFileRow path={row.path} fileName={row.fileName} count={row.count} />;
+      }
+      const severityColor = row.item.severity === 'error'
+        ? dangerColor
+        : row.item.severity === 'warning'
+          ? warningColor
+          : infoColor;
+      return (
+        <CodeProblemItemRow
+          filePath={row.filePath}
+          item={row.item}
+          selected={props.selected === row.item}
+          severityColor={severityColor}
+          onOpen={handleOpen}
+        />
+      );
+    },
+    [dangerColor, handleOpen, infoColor, props.selected, warningColor],
+  );
+
+  const listHeader = React.useMemo(
+    () => (
+      <>
         {props.onScopeChange ? (
           <View style={styles.state}>
             <SegmentedTabBar
               compact
-              tabs={[
-                { id: 'open', label: t('files.pane.intelligence.openFiles') },
-                { id: 'project', label: t('files.pane.intelligence.wholeProject') },
-              ]}
+              tabs={scopeTabs}
               activeTabId={props.scope ?? 'open'}
               onSelectTab={props.onScopeChange}
               testIDPrefix="code-problems-scope"
@@ -89,13 +243,13 @@ export function CodeProblemsList(
                 display="secondary"
                 title={props.projectChecking ? t('common.cancel') : t('files.pane.intelligence.checkWholeProject')}
                 onPress={props.projectChecking ? props.onCancelProject : props.onCheckProject}
-                testID={props.projectChecking ? 'code-project-problems-cancel' : 'code-project-problems-check'}
+                testID={props.projectChecking ? 'code-problems-cancel-project' : 'code-problems-check-project'}
               />
             </View>
           </View>
         ) : null}
-        {props.state === 'unavailable' && project ? (
-          <View style={styles.state}>
+        {props.state === 'unavailable' ? (
+          <View style={styles.state} testID="code-problems-unavailable">
             <Text variant="body" style={styles.stateText}>{t('files.pane.intelligence.projectProblemsUnavailable')}</Text>
           </View>
         ) : props.state === 'idle' && !project ? (
@@ -134,68 +288,35 @@ export function CodeProblemsList(
         {props.partial && props.state === 'ready' ? (
           <Text variant="meta" style={styles.caption}>{t('files.pane.intelligence.projectProblemsPartial')}</Text>
         ) : null}
-        {props.groups.map((group) => (
-          <View key={group.serverId}>
-            {sectioned ? (
-              <Text variant="label" emphasis="medium" style={styles.section}>
-                {group.serverLabel}
-              </Text>
-            ) : null}
-            {group.files.map((file) => (
-              <View key={file.path}>
-                <View style={styles.fileRow}>
-                  <FileIcon fileName={file.path} size={14} appearance="line" />
-                  <Text variant="label" numberOfLines={1} style={styles.fileName}>
-                    {file.path.split('/').at(-1) ?? file.path}
-                  </Text>
-                  <Text variant="meta" style={styles.count}>
-                    {file.items.length}
-                  </Text>
-                </View>
-                {file.items.map((item, index) => {
-                  const selected = props.selected === item;
-                  return (
-                    <HappierPressable
-                      key={`${item.range.start.line}:${item.range.start.character}:${index}`}
-                      accessibilityRole="button"
-                      testID={`code-problem-${file.path}:${item.range.start.line + 1}`}
-                      selected={selected}
-                      onPress={() => props.onOpen(item)}
-                      style={({ hovered, pressed }) => [
-                        styles.row,
-                        selected || pressed
-                          ? styles.rowSelected
-                          : hovered
-                            ? styles.rowHovered
-                            : null,
-                      ]}
-                    >
-                      <View style={styles.glyph}>
-                        <Icon
-                          name={
-                            item.severity === 'error'
-                              ? 'x-circle'
-                              : 'warning-circle'
-                          }
-                          size={14}
-                          color={severityColor(item.severity)}
-                        />
-                      </View>
-                      <Text variant="body" style={styles.message}>
-                        {item.message}
-                        <Text
-                          variant="meta"
-                          style={styles.position}
-                        >{`  ${item.range.start.line + 1}:${item.range.start.character + 1}`}</Text>
-                      </Text>
-                    </HappierPressable>
-                  );
-                })}
-              </View>
-            ))}
-          </View>
-        ))}
-      </ScrollView>
+      </>
+    ),
+    [
+      empty,
+      project,
+      props.onCancelProject,
+      props.onCheck,
+      props.onCheckProject,
+      props.onScopeChange,
+      props.partial,
+      props.progress,
+      props.projectChecking,
+      props.scope,
+      props.state,
+      scopeTabs,
+    ],
+  );
+
+  return (
+    <View style={styles.container} testID="code-problems">
+      <VirtualizedList
+        data={rows}
+        keyExtractor={keyExtractor}
+        renderItem={renderItem}
+        extraData={props.selected}
+        ListHeaderComponent={listHeader}
+        style={styles.scroll}
+        contentContainerStyle={styles.scrollContent}
+      />
       {props.asked ? (
         <View style={styles.footer} testID="code-problems-asked">
           <Icon
@@ -229,7 +350,7 @@ export function CodeProblemsList(
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   container: {

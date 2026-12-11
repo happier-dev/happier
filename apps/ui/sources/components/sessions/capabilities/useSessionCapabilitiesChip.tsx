@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import type { Metadata } from '@happier-dev/session-core/state';
 
@@ -84,7 +84,7 @@ function SessionCapabilitiesSheet(
     props.store.getSnapshot,
   );
   const router = useRouter();
-  const { height } = useWindowDimensions();
+  const height = useWindowHeight();
   const sheetMaxHeight = Math.min(
     props.maxHeight,
     Math.round(height * SESSION_CAPABILITIES_POPOVER_HEIGHT_RATIO),

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
@@ -26,10 +27,10 @@ export type SelectionListScreenProps = Omit<SelectionListProps,
 export function SelectionListScreen(props: SelectionListScreenProps): React.ReactElement {
     const { theme } = useUnistyles();
     const paintColor = useHappierMaterialColorResolver();
-    const window = useWindowDimensions();
+    const windowHeight = useWindowHeight();
     const insets = useSafeAreaInsets();
     const { testID = 'selection-list-screen', ...listProps } = props;
-    const maxHeight = Math.max(0, window.height - insets.top - insets.bottom);
+    const maxHeight = Math.max(0, windowHeight - insets.top - insets.bottom);
 
     return (
         <View testID={testID} style={[styles.root, { paddingTop: insets.top, paddingBottom: insets.bottom, backgroundColor: paintColor(theme.colors.surface.base, 'transparent') }]}>

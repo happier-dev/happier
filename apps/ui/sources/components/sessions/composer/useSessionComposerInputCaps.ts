@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useWindowDimensions } from 'react-native';
+import { useWindowHeight } from '@/utils/platform/useWindowHeight';
 
 import {
   computeExistingSessionComposerInputMaxHeight,
@@ -82,7 +82,7 @@ export function useSessionComposerInputCaps(
     expansion: SessionComposerInputExpansionState;
   }>,
 ) {
-  const { height: windowHeight } = useWindowDimensions();
+  const windowHeight = useWindowHeight();
   const availablePanelHeight =
     useComposerAvailablePanelHeight() ?? windowHeight;
   const keyboardHeight = useComposerKeyboardHeight();
