@@ -472,7 +472,8 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-thread')?.textContent).toContain('Agreed.');
         const historyReads = () => executeAction.mock.calls.filter(([id]) => id === 'discussion.read').length;
         expect(historyReads()).toBe(2);
-        const formatMessageTime = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+        // Message times format through the cached Intl formatter (designIntlCache); each format reads the prototype's `format`.
+        const formatMessageTime = vi.spyOn(Intl.DateTimeFormat.prototype, 'format', 'get');
         onTestFinished(() => { formatMessageTime.mockRestore(); });
         const composer = host.querySelector<HTMLInputElement>('.dce-thread input')!;
         await act(async () => {
@@ -538,7 +539,7 @@ describe('hosted Design editor mounted observation', () => {
         const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.previewList) return { previews: [{ artifactId: 'preview-1' }, { artifactId: 'older-preview' }] };
-            if (id === 'artifact.public_link.list') return { publicShares: [share] };
+            if (id === 'artifact.public_link.list') return { publicShares: (input as { artifactId: string }).artifactId === 'preview-1' ? [share] : [] };
             if (id === 'artifact.public_link.comments.list') return { discussionId: 'review', nextBeforeSeq: null, comments };
             if (id === 'account.profile.get') return { id: 'self', name: 'Mika Tanaka' };
             if (id === 'artifact.public_link.comments.reply') {
@@ -570,7 +571,11 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.dataset.status ?? '').toBe('');
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.previewList, { ref: { serverId: 'home', artifactId: 'work' } }, expect.anything());
         expect(executeAction).toHaveBeenCalledWith('artifact.public_link.comments.list', { artifactId: 'preview-1', shareId: 'share-1' }, expect.anything());
-        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.list')).toEqual([['artifact.public_link.list', { artifactId: 'preview-1' }, expect.anything()]]);
+        // Every preview of the Work is read, so a rotated link's comments still reach the list as the earlier version's.
+        expect(executeAction.mock.calls.filter(([id]) => id === 'artifact.public_link.list')).toEqual([
+            ['artifact.public_link.list', { artifactId: 'preview-1' }, expect.anything()],
+            ['artifact.public_link.list', { artifactId: 'older-preview' }, expect.anything()],
+        ]);
         expect(host.querySelector('.dce-cms')?.textContent).toContain('Guest (unverified)');
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
         expect(pin).not.toBeNull();

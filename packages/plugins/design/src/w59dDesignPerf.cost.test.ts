@@ -15,27 +15,6 @@ import { DESIGN_COLLECTION_MIGRATIONS } from './collectionMigrations.js';
 
 afterEach(() => vi.restoreAllMocks());
 
-function createConcurrencyTracker() {
-    let inFlight = 0;
-    let maxInFlight = 0;
-    const wait = () => new Promise<void>((resolve) => setImmediate(resolve));
-    return {
-        get maxInFlight() {
-            return maxInFlight;
-        },
-        async track<T>(fn: () => Promise<T>): Promise<T> {
-            inFlight += 1;
-            if (inFlight > maxInFlight) maxInFlight = inFlight;
-            try {
-                await wait();
-                return await fn();
-            } finally {
-                inFlight -= 1;
-            }
-        },
-    };
-}
-
 describe('W59-D Design performance cost contracts', () => {
     it('refreshDesignBlockInstance avoids O(N^2) base tree re-walks and JSON.stringify slot comparisons', () => {
         const count = 40;
@@ -125,8 +104,9 @@ describe('W59-D Design performance cost contracts', () => {
         expect(refreshMapSets).toBeLessThan(1200);
     });
 
-    it('previewList reads preview-source collection rows with bounded concurrency while preserving newest-first order', async () => {
-        const tracker = createConcurrencyTracker();
+    it('previewList reads preview-source rows through one Collection query without a per-row get, newest first', async () => {
+        let getCalls = 0;
+        let queryCalls = 0;
         const items = Array.from({ length: 12 }, (_, index) => ({
             artifactId: `preview-${index}`,
             updatedAt: 1000 + index * 10,
@@ -154,11 +134,15 @@ describe('W59-D Design performance cost contracts', () => {
             account: {
                 kv: { async get() { return null; } },
                 collection: () => ({
-                    async get(id: string) {
-                        return tracker.track(async () => {
-                            const value = associations.get(id);
-                            return value ? { revision: 1, value } : null;
-                        });
+                    async get() {
+                        getCalls += 1;
+                        return null;
+                    },
+                    async query(request: { order: 'asc' | 'desc'; limit?: number }) {
+                        queryCalls += 1;
+                        const rows = [...associations.values()].map((value) => ({ revision: 1, value }));
+                        if (request.order === 'desc') rows.reverse();
+                        return { rows: request.limit === undefined ? rows : rows.slice(0, request.limit) };
                     },
                 }),
             },
@@ -175,9 +159,9 @@ describe('W59-D Design performance cost contracts', () => {
             expect(result.previews.map((p) => p.artifactId)).toEqual([
                 'preview-10', 'preview-8', 'preview-6', 'preview-4', 'preview-2', 'preview-0',
             ]);
-            // On HEAD: serial loop gives maxInFlight = 1; after: bounded concurrency = 6.
-            expect(tracker.maxInFlight).toBeGreaterThanOrEqual(4);
-            expect(tracker.maxInFlight).toBeLessThanOrEqual(6);
+            // One query reads every association; the per-row get (the old N+1) is never issued.
+            expect(queryCalls).toBe(1);
+            expect(getCalls).toBe(0);
         } finally {
             await kit.dispose();
         }
