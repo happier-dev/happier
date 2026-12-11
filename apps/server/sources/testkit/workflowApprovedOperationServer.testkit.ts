@@ -217,6 +217,9 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         } });
         const machines = await Promise.all((input.installedMachine ? ['installed'] : ['parent', 'first', 'second']).map(async name => {
             const installed = input.installedMachine;
+            const machineToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+            const signInId = (await auth.verifyToken(machineToken))?.signIn?.id;
+            if (!signInId) throw new Error('Workflow Machine fixture requires a Sign-in');
             const keys = installed ? { publicKey: decodeBase64(installed.installation.publicKey, 'base64url'),
                 secretKey: decodeBase64(installed.installation.privateKey, 'base64url') } : tweetnacl.sign.keyPair();
             const contentKey = input.e2ee ? tweetnacl.randomBytes(32) : null;
@@ -231,15 +234,15 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                     : Uint8Array.from(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER)), active: true,
                 operationProtocolCapabilitiesRevision: 1,
                 operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
-                installationId: installed?.installation.installationId ?? randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey) } });
-            return { id: machine.id, installationId: machine.installationId!, keys, contentKey };
+                installationId: installed?.installation.installationId ?? randomUUID(), installationPublicKey: Uint8Array.from(keys.publicKey),
+                signInId } });
+            return { id: machine.id, installationId: machine.installationId!, keys, contentKey, token: machineToken };
         }));
+        const installedToken = input.installedMachine ? (machines[0]?.token ?? null) : null;
         const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         if (deploymentTeam) await db.machineGrant.createMany({ data: machines.map(machine => ({ principalKind: 'team',
             machineId: machine.id, teamId: deploymentTeam.id, accessLevel: 'view' as const, createdByAccountId: account.id,
         })) });
-        const installedToken = input.installedMachine
-            ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : null;
         const currentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
             where: { id: account.id }, select: automationAccountCurrentnessSelect }));
         const homeId = await getOrCreateServerIdentityId();
@@ -266,7 +269,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 if (!machine || !(server instanceof Server)) throw new Error('Workflow Machine socket unavailable');
                 const socket = io(baseUrl, { path: '/v1/updates', transports: ['websocket'], autoConnect: false, reconnection: false,
                     auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
-                        ...buildMachineScopedSocketAuth({ token, machineId, installationId: machine.installationId,
+                        ...buildMachineScopedSocketAuth({ token: machine.token, machineId, installationId: machine.installationId,
                             installationPublicKey: Buffer.from(machine.keys.publicKey).toString('base64url'),
                             installationProof: signMachineInstallationProof({ privateKey: machine.keys.secretKey,
                                 payload: { version: 1, installationId: machine.installationId, machineId, accountId: account.id } }) }) } });
