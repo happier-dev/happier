@@ -9,7 +9,6 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
-import { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS } from '../../../../../packages/plugins/elevenlabs/src/protocol/voice/index';
 import { createConnectedPurposeCatalogHttpBoundary } from '@/dev/testkit/harness/connectedAccountCatalogBoundary';
 import { XAI_REALTIME_DEFAULT_SETTINGS } from '../../../../../packages/plugins/xai/src/protocol/voice/settings';
 import {
@@ -52,6 +51,8 @@ const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { normalizeAccountSettingsForLocalStorage } = await import('@/sync/domains/settings/accountSettingsNormalization');
 const { resolveSettingsSecretsKeySet } = await import('@/sync/encryption/resolveSettingsSecretsKeySet');
 const { createBuiltinVoiceAdapterAssembly } = await import('@/dev/testkit/harness/builtinVoiceAdapters');
+const { answerElevenLabsProviderApi, createElevenLabsByoSettings } = await import('@/dev/testkit/harness/elevenLabsVoiceRuntime');
+const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
 const { getVoiceAdapterRegistry, registerVoiceAdapters } = await import('@/voice/session/voiceAdapterRegistry');
 const { resetVoiceSessionRuntimeStateForTests } = await import('@/voice/session/voiceSessionStore');
 const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
@@ -122,29 +123,39 @@ async function withNativeBridge(
     ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(historyOwner.ownerMetadata),
     agentState: null, dataEncryptionKey: null, encryptionMode: 'plain',
   }) });
+  // A saved API key binds no connected Account; the Home still serves its empty purpose catalog.
+  const purposes = createConnectedPurposeCatalogHttpBoundary();
+  const homeRequest = createSessionReadBatchFetchBoundary(async (url, init) => {
+    const purposeResponse = await purposes.handle(url, init);
+    if (purposeResponse) return purposeResponse;
+    if (new URL(String(url)).pathname === '/v1/sessions' && init?.method === 'POST') {
+      return sessionHttp.createSessionFromPost('bridge-history', init);
+    }
+    const sessionResponse = sessionHttp.handle(url, init);
+    if (sessionResponse) return sessionResponse;
+    if (new URL(String(url)).pathname === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-a' }));
+    const preparation = answerVoiceRealtimePreparationHttpRequest(url, storage.getState().settings);
+    if (preparation) return preparation;
+    const path = new URL(String(url)).pathname;
+    if (path === '/health') return Response.json({ status: 'ok' });
+    return new Response('{}', { status: 404 });
+  });
   const account = await restoreServerAccountForTest({
-    serverUrl: 'https://native-bridge.example.test', credentialScope: 'restored-home', activation: 'switch',
-    request: createSessionReadBatchFetchBoundary(async (url, init) => {
-      if (new URL(String(url)).pathname === '/v1/sessions' && init?.method === 'POST') {
-        return sessionHttp.createSessionFromPost('bridge-history', init);
-      }
-      const sessionResponse = sessionHttp.handle(url, init);
-      if (sessionResponse) return sessionResponse;
-      if (new URL(String(url)).pathname === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: 'account-a' }));
-      const preparation = answerVoiceRealtimePreparationHttpRequest(url, storage.getState().settings);
-      if (preparation) return preparation;
-      const path = new URL(String(url)).pathname;
-      if (path === '/health') return Response.json({ status: 'ok' });
-      if (path === '/v1/voice/token') return Response.json({ allowed: true, token: 'bridge-hosted-token', leaseId: 'bridge-lease', bindingNonce: 'bridge-nonce', expiresAtMs: Date.now() + 60_000 });
-      if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
-      return new Response('{}', { status: 404 });
-    }),
+    serverUrl: 'https://native-bridge.example.test', credentialScope: 'restored-home', activation: 'switch', request: homeRequest,
   });
   await sync.awaitBootstrapForegroundAcquisition();
-  const voice = writeVoiceProviderSettingsConfig(previousState.settings.voice, entry.providerId, ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS);
-  storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
-    voice: { ...voice, providerId: entry.providerId },
-  }, storage.getState().settings));
+  // The generated ElevenLabs runtime is bring-your-own: hosted conversation is authorized only for the Happier entry.
+  // Only the ElevenLabs API edge is answered; every other request reaches the Account's own Home.
+  const restoreRuntimeFetch = pushRuntimeFetchOverlay(next => async (input, init) => await answerElevenLabsProviderApi(input, init) ?? await next(input, init));
+  const settingsScope = storage.getState().settingsScope;
+  if (!settingsScope) throw new Error('Native fixture requires its admitted Account settings scope');
+  const secretKeys = await resolveSettingsSecretsKeySet({ credentials: account.credentials, scope: settingsScope });
+  if (!secretKeys) throw new Error('Native fixture requires device-local secret custody');
+  storage.getState().applySettingsLocal(normalizeAccountSettingsForLocalStorage({
+    raw: await createElevenLabsByoSettings({ hydrated: storage.getState().settings, settingsVersion: 1 }),
+    mode: 'plain', settingsSecretsKey: secretKeys.writeKey, settingsSecretsReadKeys: secretKeys.readKeys,
+    localSettings: storage.getState().settings,
+  }));
   storage.setState({ sessions: {
     ...previousState.sessions, 'bridge-history': createSessionFixture({ id: 'bridge-history', serverId: account.home.id, encryptionMode: 'plain', active: false, metadata: { path: '/voice', host: 'test', ...buildVoiceTranscriptHistorySessionMetadata() } }),
   } });
@@ -178,6 +189,7 @@ async function withNativeBridge(
     await resetVoiceSessionRuntimeStateForTests();
     voiceConversationRuntimeMachine.reset();
     registerVoiceAdapters(previousAdapters);
+    restoreRuntimeFetch();
     await account.dispose();
     storage.setState(previousState, true);
     vi.restoreAllMocks();

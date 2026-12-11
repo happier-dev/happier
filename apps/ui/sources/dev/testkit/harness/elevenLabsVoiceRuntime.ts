@@ -13,6 +13,7 @@ type ElevenLabsVoiceRuntimeScope = Readonly<{
 }>;
 
 const ELEVENLABS_QA_AGENT_ID = 'qa-elevenlabs-agent';
+const ELEVENLABS_QA_SECRET_ID = 'qa-elevenlabs-secret';
 const ELEVENLABS_QA_API_KEY = 'qa-elevenlabs-api-key';
 const ELEVENLABS_API_ORIGIN = 'https://api.elevenlabs.io';
 
@@ -46,30 +47,25 @@ export async function answerElevenLabsProviderApi(input: RequestInfo | URL, init
 }
 
 /**
- * The Home's stored Settings for a bring-your-own ElevenLabs Account: the saved API key
- * selected through the canonical Account credential owner, plus the agent id.
+ * Account Settings selecting the saved ElevenLabs API key (through the canonical Account
+ * credential owner) and the agent id, on the supported bring-your-own path.
  */
-export async function createElevenLabsByoServerSettings(input: Readonly<{
-    serverId: string; accountId: string; hydrated: import('@/sync/domains/settings/settings').Settings; settingsVersion: number;
+export async function createElevenLabsByoSettings(input: Readonly<{
+    hydrated: import('@/sync/domains/settings/settings').Settings; settingsVersion: number;
 }>) {
     const [{ BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES }, { ELEVENLABS_VOICE_PROVIDER_DEFAULT_SETTINGS },
         { applySettings }, { voiceSettingsParse, writeVoiceProviderSettingsConfig },
-        { normalizeVoiceSettingsLocalDelta, normalizeVoiceSettingsServerDelta }, { saveAndUseAccountVoiceCredential },
-        { normalizeAccountSettingsForServerStorage }, { resolveDeviceLocalSettingsSecretsKey }] = await Promise.all([
+        { normalizeVoiceSettingsLocalDelta }, { saveAndUseAccountVoiceCredential }] = await Promise.all([
         import('@/voice/registry/generatedBundledVoiceRuntimeEntries'),
         import('../../../../../../packages/plugins/elevenlabs/src/protocol/voice/index'),
         import('@/sync/domains/settings/settings'),
         import('@/sync/domains/settings/voiceSettings'),
         import('@/sync/domains/settings/voiceSettingsPersistence'),
         import('@/voice/credentials/accountVoiceCredential'),
-        import('@/sync/domains/settings/accountSettingsNormalization'),
-        import('@/auth/storage/deviceLocalSecretKey'),
     ]);
     const entry = BUNDLED_FIRST_PARTY_VOICE_CONVERSATION_RUNTIME_ENTRIES.find(value => value.pluginId === 'happier.voice.elevenlabs');
     const credentialSlot = entry?.declaration.credentials?.slot;
     if (!entry || !credentialSlot) throw new Error('Missing generated ElevenLabs credential contribution');
-    const settingsSecretsKey = await resolveDeviceLocalSettingsSecretsKey({ serverId: input.serverId, accountId: input.accountId });
-    if (!settingsSecretsKey) throw new Error('ElevenLabs fixture could not initialize device-local secret custody');
     const { hydrated } = input;
     const byoSettings = applySettings(hydrated, normalizeVoiceSettingsLocalDelta({ voice: voiceSettingsParse({
         ...writeVoiceProviderSettingsConfig(hydrated.voice, entry.providerId, {
@@ -77,15 +73,31 @@ export async function createElevenLabsByoServerSettings(input: Readonly<{
         }),
         providerId: entry.providerId,
     }) }, hydrated));
-    const credentialSettings = saveAndUseAccountVoiceCredential({
+    // The Account stores that one saved key; a later fixture over the same persisted Account keeps it rather than saving it again.
+    if (byoSettings.secrets.some(secret => secret.id === ELEVENLABS_QA_SECRET_ID)) return byoSettings;
+    return saveAndUseAccountVoiceCredential({
         settings: byoSettings,
         contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
         credentialSlotId: credentialSlot.id, currentDeclaration: entry.declaration,
         expectedSettingsVersion: input.settingsVersion, value: ELEVENLABS_QA_API_KEY,
-        generateId: () => 'qa-elevenlabs-secret', now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,
+        generateId: () => ELEVENLABS_QA_SECRET_ID, now: 1, expectedSecretId: null, expectedSecretUpdatedAt: null,
     }).settings;
+}
+
+/** The Home's stored form of those Settings. */
+export async function createElevenLabsByoServerSettings(input: Readonly<{
+    serverId: string; accountId: string; hydrated: import('@/sync/domains/settings/settings').Settings; settingsVersion: number;
+}>) {
+    const [{ normalizeVoiceSettingsServerDelta }, { normalizeAccountSettingsForServerStorage },
+        { resolveDeviceLocalSettingsSecretsKey }] = await Promise.all([
+        import('@/sync/domains/settings/voiceSettingsPersistence'),
+        import('@/sync/domains/settings/accountSettingsNormalization'),
+        import('@/auth/storage/deviceLocalSecretKey'),
+    ]);
+    const settingsSecretsKey = await resolveDeviceLocalSettingsSecretsKey({ serverId: input.serverId, accountId: input.accountId });
+    if (!settingsSecretsKey) throw new Error('ElevenLabs fixture could not initialize device-local secret custody');
     return normalizeAccountSettingsForServerStorage({
-        raw: credentialSettings, mode: 'plain', settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta,
+        raw: await createElevenLabsByoSettings(input), mode: 'plain', settingsSecretsKey, normalizeServerRaw: normalizeVoiceSettingsServerDelta,
     }).value;
 }
 
