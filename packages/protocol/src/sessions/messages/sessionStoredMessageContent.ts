@@ -23,22 +23,29 @@ export const StrictSessionStoredMessageContentEnvelopeSchema = lazyZodSchema(() 
   }),
 ]));
 
-export const SessionStoredMessageContentSchema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value) => {
-  // Backwards compatibility: older clients/servers stored message content as a bare ciphertext string.
-  if (typeof value === 'string') {
-    const ciphertext = value.trim();
-    return ciphertext ? { t: 'encrypted', c: ciphertext } : value;
-  }
-  // Backwards compatibility: some call sites used `{ ciphertext: string }`.
-  if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const record = value as Record<string, unknown>;
-    if (typeof record.ciphertext === 'string') {
-      const ciphertext = record.ciphertext.trim();
-      return ciphertext ? { t: 'encrypted', c: ciphertext } : value;
-    }
-  }
-  return value;
-}), SessionStoredMessageContentEnvelopeSchema));
+export const SessionStoredMessageContentSchema = lazyZodSchema(() => z.codec(
+  z.unknown(),
+  SessionStoredMessageContentEnvelopeSchema,
+  {
+    decode: (value) => {
+      // Backwards compatibility: older clients/servers stored message content as a bare ciphertext string.
+      if (typeof value === 'string') {
+        const ciphertext = value.trim();
+        return (ciphertext ? { t: 'encrypted', c: ciphertext } : value) as z.output<typeof SessionStoredMessageContentEnvelopeSchema>;
+      }
+      // Backwards compatibility: some call sites used `{ ciphertext: string }`.
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const record = value as Record<string, unknown>;
+        if (typeof record.ciphertext === 'string') {
+          const ciphertext = record.ciphertext.trim();
+          return (ciphertext ? { t: 'encrypted', c: ciphertext } : value) as z.output<typeof SessionStoredMessageContentEnvelopeSchema>;
+        }
+      }
+      return value as z.output<typeof SessionStoredMessageContentEnvelopeSchema>;
+    },
+    encode: (value) => value,
+  },
+));
 
 const INVALID_KEY = Symbol("invalid-json-key");
 

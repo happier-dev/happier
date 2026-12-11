@@ -453,7 +453,8 @@ export const SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH = 2_000;
 
 export const CONNECTED_SERVICE_BINDING_UNSUPPORTED = 'connected_service_binding_unsupported';
 
-export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeLegacyRuntimeIssueV1), z.readonly(z.object({
+export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
+  const output = z.readonly(z.object({
     v: z.literal(1),
     scope: z.literal('primary_session'),
     status: z.literal('failed'),
@@ -469,7 +470,12 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => (<I extends z.cor
     temporaryThrottle: z.optional(SessionRuntimeTemporaryThrottleDetailsV1Schema),
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
     agentProcessExitAfterSwitch: z.optional(SessionRuntimeAgentProcessExitAfterSwitchDetailsV1Schema),
-  }))));
+  }));
+  return z.codec(z.unknown(), output, {
+    decode: value => normalizeLegacyRuntimeIssueV1(value) as z.output<typeof output>,
+    encode: value => value,
+  });
+});
 export type SessionRuntimeIssueV1 = z.infer<typeof SessionRuntimeIssueV1Schema>;
 
 function readDataField(value: unknown, key: string): unknown {

@@ -29,7 +29,8 @@ export const SessionTurnRollbackV1Schema = lazyZodSchema(() => z.readonly(z.loos
   })));
 export type SessionTurnRollbackV1 = z.infer<typeof SessionTurnRollbackV1Schema>;
 
-export const SessionTurnV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform(normalizeLegacySessionTurnAgentIdentity), z.readonly(z.looseObject({
+export const SessionTurnV1Schema = lazyZodSchema(() => {
+  const output = z.readonly(z.looseObject({
     turnId: SessionTurnIdentifierV1Schema,
     agentId: z.optional(SessionTurnAgentIdV1Schema),
     agentTurnId: z.optional(SessionTurnIdentifierV1Schema),
@@ -45,7 +46,12 @@ export const SessionTurnV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodTy
     transcriptAnchors: z.optional(SessionTurnTranscriptAnchorsV1Schema),
     rollback: z.optional(SessionTurnRollbackV1Schema),
     lastMutationId: z.optional(SessionTurnIdentifierV1Schema),
-  }))));
+  }));
+  return z.codec(z.unknown(), output, {
+    decode: value => normalizeLegacySessionTurnAgentIdentity(value) as z.output<typeof output>,
+    encode: value => value,
+  });
+});
 export type SessionTurnV1 = z.infer<typeof SessionTurnV1Schema>;
 
 export const SessionTurnsProjectionV1Schema = lazyZodSchema(() => z.readonly(z.looseObject({

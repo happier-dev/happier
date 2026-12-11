@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { SessionViewerProjectionV1Schema } from '../personal/viewer.js';
-import { DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, PersonalFollowOnceV1Schema, matchesPersonalFollowOnceOccurrenceV1, projectPersonalFollowCustodyV1 } from './accountFollow.js';
+import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1, PersonalFollowOnceV1Schema, matchesPersonalFollowOnceOccurrenceV1, projectPersonalFollowCustodyV1 } from './accountFollow.js';
 import { resolveSessionFollowActionRequest } from './actionTransport.js';
 import { SetSessionAutoFollowPreferencesRequestSchema } from './api.js';
 import type { FollowPolicyV1 } from './sessionFollowPolicyV1.js';
 
 describe('personal Follow one-shot occurrence', () => {
+  it('encodes and decodes SessionAutoFollowPreferencesV1Schema bidirectionally for Fastify response serialization', () => {
+    const parsed = SessionAutoFollowPreferencesV1Schema.parse({ defaultRules: DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1 });
+    expect(parsed).toEqual(DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1);
+    expect(z.encode(SessionAutoFollowPreferencesV1Schema, parsed)).toEqual(DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1);
+  });
   it('keeps stored delivery and policy authority closed while dropping unrelated retired viewer presentation', () => {
     const viewer = {
       latestFailureSeq: null,

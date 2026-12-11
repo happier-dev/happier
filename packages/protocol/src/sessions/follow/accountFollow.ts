@@ -296,14 +296,22 @@ export const SessionAutoFollowPreferencesV1Schema = lazyZodSchema(() => {
     runReportPolicy: z.optional(FollowPolicyV1Schema),
     discussionReceivePolicy: z.optional(FollowPolicyV1Schema),
   };
-  return z.pipe(z.union([
-    z.strictObject({ defaultRules: SessionFollowDefaultRulesV1Schema, ...creationPolicyFields }),
-    z.strictObject({ ...SessionFollowDefaultRulesV1Schema.shape, ...creationPolicyFields }),
-  ]), z.transform(value => {
-    if (!('defaultRules' in value)) return value;
-    const { defaultRules, ...policies } = value;
-    return { ...defaultRules, ...policies };
-  }));
+  const flatSchema = z.strictObject({ ...SessionFollowDefaultRulesV1Schema.shape, ...creationPolicyFields });
+  return z.codec(
+    z.union([
+      z.strictObject({ defaultRules: SessionFollowDefaultRulesV1Schema, ...creationPolicyFields }),
+      flatSchema,
+    ]),
+    flatSchema,
+    {
+      decode: value => {
+        if (!('defaultRules' in value)) return value;
+        const { defaultRules, ...policies } = value;
+        return { ...defaultRules, ...policies };
+      },
+      encode: value => value,
+    },
+  );
 });
 export type SessionAutoFollowPreferencesV1 = z.infer<typeof SessionAutoFollowPreferencesV1Schema>;
 

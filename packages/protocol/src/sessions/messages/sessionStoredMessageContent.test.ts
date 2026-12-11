@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { z } from 'zod/mini';
 
 import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from './sessionStoredMessageContent.js';
 
@@ -37,5 +38,12 @@ describe('SessionStoredMessageContentSchema', () => {
     expect(StrictSessionStoredMessageContentEnvelopeSchema.safeParse({ t: 'plain' }).success).toBe(false);
     expect(StrictSessionStoredMessageContentEnvelopeSchema.safeParse({ t: 'plain', v: undefined }).success).toBe(false);
     expect(StrictSessionStoredMessageContentEnvelopeSchema.safeParse({ t: 'plain', v: null }).success).toBe(true);
+  });
+
+  it('encodes bidirectionally for Fastify Zod v4 response serialization', () => {
+    expect(z.encode(SessionStoredMessageContentSchema, { t: 'encrypted', c: 'aGVsbG8=' }))
+      .toEqual({ t: 'encrypted', c: 'aGVsbG8=' });
+    expect(z.encode(SessionStoredMessageContentSchema, { t: 'plain', v: { type: 'user', text: 'hi' } }))
+      .toEqual({ t: 'plain', v: { type: 'user', text: 'hi' } });
   });
 });
