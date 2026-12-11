@@ -37,8 +37,39 @@ function render(node: React.ReactNode) {
     return { container, button, render: () => act(async () => root.render(node)), unmount: () => act(async () => root.unmount()) };
 }
 const flush = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+const homeSessions = {
+    sessions: [{ id: 'browser', serverId: 'home', title: 'Browser', active: true, presence: null, updatedAt: 1 }],
+    nextCursor: null,
+};
 
 describe('Design system sources and the run', () => {
+    it('binds a website reference from Home to a Session on the same Home', async () => {
+        const reads: unknown[] = [];
+        const row = (id: string, serverId: string) => ({ id, serverId, title: id, active: true, presence: null, updatedAt: 1 });
+        const executeAction: ExecuteDesignAction = async (id, input, options) => {
+            if (id === 'session.list') {
+                expect(input).toEqual({});
+                return { sessions: [row('foreign', 'other-home'), row('browser', 'home')], nextCursor: null };
+            }
+            if (id === DESIGN_ACTION_IDS.extract) {
+                reads.push({ input, address: options.sessionAddress });
+                return { evidence: siteEvidence };
+            }
+            if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
+            throw new Error(id);
+        };
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
+            phone={true} initialReferences={[websiteReference(new URL('https://ledgerline.app'))]}
+            onClose={() => undefined} onBlended={() => undefined} />);
+        try {
+            await view.render();
+            await flush();
+            await act(async () => view.button('Extract').click());
+            expect(reads).toEqual([{ input: { kind: 'website', url: 'https://ledgerline.app/', viewId: expect.any(String), sessionId: 'browser' },
+                address: { serverId: 'home', sessionId: 'browser' } }]);
+        } finally { await view.unmount(); }
+    });
+
     it('sends Website and Window to the selected Session in this Project', async () => {
         const project = { serverId: 'home', projectKey: 'checkout' };
         const captures: unknown[] = [];
@@ -58,7 +89,7 @@ describe('Design system sources and the run', () => {
         const website = websiteReference(new URL('https://ledgerline.app'));
         const window = { id: 'window', kind: 'window', name: 'App window', detail: 'Window',
             input: { kind: 'window', machineId: 'project-machine', displayId: 'display', pid: 1, windowId: 1 } } as const;
-        const view = render(<DesignSystemCreate {...{ project }} executeAction={executeAction} signal={new AbortController().signal} phone={false}
+        const view = render(<DesignSystemCreate serverId="home" project={project} executeAction={executeAction} signal={new AbortController().signal} phone={false}
             initialReferences={[website, window]} onClose={() => undefined} onBlended={() => undefined} />);
         try {
             await view.render();
@@ -89,7 +120,7 @@ describe('Design system sources and the run', () => {
         const kit = await createPluginTestkit({ manifest, module: { activate }, services: { sessions: sessions as SessionsService } });
         const onBlended = vi.fn();
         const executeAction = (actionId: string, input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(actionId, input);
-        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal}
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal}
             phone={false} onClose={() => undefined} onBlended={onBlended} />);
         try {
             await view.render();
@@ -140,6 +171,7 @@ describe('Design system sources and the run', () => {
         const onBlended = vi.fn();
         const executeAction = async (actionId: string, input: unknown) => {
             calls.push({ actionId, input });
+            if (actionId === 'session.list') return homeSessions;
             if (actionId === DESIGN_ACTION_IDS.extract) {
                 if ((input as { kind: string }).kind === 'website') throw new Error('ledgerline.app asked for sign-in at phone width.');
                 return { evidenceRef: repoEvidence.id, completeness: repoEvidence.completeness, evidence: repoEvidence };
@@ -147,7 +179,7 @@ describe('Design system sources and the run', () => {
             if (actionId === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             throw new Error(actionId);
         };
-        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal} projectName="happier-web" phone={false}
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal} projectName="happier-web" phone={false}
             initialReferences={[repoReference('happier-web'), website]} onClose={() => undefined} onBlended={onBlended} />);
         await view.render();
         await act(async () => view.button('Extract & blend').click());
@@ -182,6 +214,7 @@ describe('Design system sources and the run', () => {
         const blended = vi.fn();
         const blendInputs: unknown[] = [];
         const executeAction: ExecuteDesignAction = async (id, input) => {
+            if (id === 'session.list') return homeSessions;
             if (id === DESIGN_ACTION_IDS.blend) { blendInputs.push(input); return blendDesignSystem(input as never); }
             if (id !== DESIGN_ACTION_IDS.extract || !input || typeof input !== 'object' || Array.isArray(input) || typeof input.kind !== 'string') throw new Error(id);
             const kind = input.kind;
@@ -193,7 +226,7 @@ describe('Design system sources and the run', () => {
             }
             return { evidenceRef: evidence[kind]!.id, evidence: evidence[kind]!, completeness: evidence[kind]!.completeness };
         };
-        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal} phone={false}
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal} phone={false}
             initialReferences={references} onClose={() => undefined} onBlended={blended} />);
         try {
             await view.render();
@@ -222,7 +255,7 @@ describe('Design system sources and the run', () => {
             reads.push({ signal, result });
             return result.promise;
         };
-        const view = render(<DesignSystemCreate executeAction={executeAction} signal={new AbortController().signal} phone={false}
+        const view = render(<DesignSystemCreate serverId="home" executeAction={executeAction} signal={new AbortController().signal} phone={false}
             initialReferences={[repoReference('happier-web')]} onClose={() => undefined} onBlended={() => undefined} />);
         try {
             await view.render();

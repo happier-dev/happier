@@ -102,6 +102,7 @@ export async function pinnedRegistryInput(execute: ExecuteDesignAction, item: De
 export type DesignSystemCreateProps = Readonly<{
     executeAction: ExecuteDesignAction;
     signal: AbortSignal;
+    serverId: string;
     projectName?: string;
     project?: QualifiedProjectKeyV1;
     checkout?: DesignCheckout;
@@ -241,7 +242,7 @@ type SourceRun = {
 };
 
 export function DesignSystemCreate(props: DesignSystemCreateProps) {
-    const { executeAction, signal, phone } = props;
+    const { executeAction, signal, phone, project, serverId } = props;
     const [references, setReferences] = useState<readonly DesignReference[]>(props.initialReferences ?? []);
     const [open, setOpen] = useState<DesignSourceKind | null>(props.initialReferences?.length ? null : 'website');
     const [over, setOver] = useState(false);
@@ -254,29 +255,29 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
     const [sourceSessions, setSourceSessions] = useState<readonly SourceSession[]>();
     const [sessionError, setSessionError] = useState<string>();
     const [selectedSessionId, setSelectedSessionId] = useState('');
-    const needsSession = !!props.project && references.some(reference => reference.kind === 'website' || reference.kind === 'window');
+    const needsSession = references.some(reference => reference.kind === 'website' || reference.kind === 'window');
+    const sessionScopeLabel = project ? 'in this Project' : 'on this Home';
     const chosenSession = (sourceSessions?.length === 1 ? sourceSessions[0]
         : sourceSessions?.find(session => session.address.sessionId === selectedSessionId))?.address;
 
     useEffect(() => {
-        if (!needsSession || !props.project || sourceSessions) return;
-        const project = props.project;
+        if (!needsSession || sourceSessions) return;
         const controller = new AbortController();
         const active = AbortSignal.any([signal, controller.signal]);
         void (async () => {
             try {
-                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', { project }, { signal: active }));
+                const result = SessionListActionResultV1Schema.parse(await executeAction('session.list', project ? { project } : {}, { signal: active }));
                 if (active.aborted) return;
                 setSessionError(undefined);
                 setSourceSessions('view' in result ? [] : result.sessions.flatMap(row =>
-                    'serverId' in row && row.serverId === project.serverId
-                        ? [{ address: { serverId: project.serverId, sessionId: row.id }, title: row.title ?? row.id }] : []));
+                    'serverId' in row && row.serverId === serverId
+                        ? [{ address: { serverId: row.serverId, sessionId: row.id }, title: row.title ?? row.id }] : []));
             } catch (error) {
-                if (!active.aborted) setSessionError(errorMessage(error, 'Could not list Sessions in this Project.'));
+                if (!active.aborted) setSessionError(errorMessage(error, `Could not list Sessions ${sessionScopeLabel}.`));
             }
         })();
         return () => controller.abort();
-    }, [executeAction, needsSession, props.project, signal, sourceSessions]);
+    }, [executeAction, needsSession, project, serverId, sessionScopeLabel, signal, sourceSessions]);
 
     useEffect(() => () => run.current?.controller.abort(), []);
 
@@ -519,8 +520,8 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
                     </div>
                     {open ? <Drawer key={open} kind={open} props={props} onAdd={add} onFiles={acceptFiles} /> : null}
                     {needsSession ? (
-                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">Finding Project Sessions…</p>
-                            : sourceSessions.length === 0 ? <p role="status">Open a Session in this Project to read the website or window.</p>
+                        sessionError ? <p role="alert">{sessionError}</p> : !sourceSessions ? <p role="status">Finding Sessions {sessionScopeLabel}…</p>
+                            : sourceSessions.length === 0 ? <p role="status">Open a Session {sessionScopeLabel} to read the website or window.</p>
                             : <label>Source Session <select aria-label="Source Session" value={chosenSession?.sessionId ?? ''} onChange={event => setSelectedSessionId(event.target.value)}>
                                 {!chosenSession ? <option value="">Choose a Session</option> : null}
                                 {sourceSessions.map(session => <option key={session.address.sessionId} value={session.address.sessionId}>{session.title}</option>)}

@@ -285,6 +285,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
         <DesignSystemCreate
           executeAction={executeAction}
           signal={signal}
+          serverId={serverId}
           projectName={projectName}
           phone={phone}
           {...(project ? { project: { serverId, projectKey: project.projectKey } } : {})}

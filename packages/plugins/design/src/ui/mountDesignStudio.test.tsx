@@ -695,6 +695,26 @@ it.each([
   expect(executeAction.mock.calls.some(([id]) => id === 'projects.sources.read')).toBe(false);
 });
 
+it('keeps Home website extraction from starting without a source Session', async () => {
+  const { root, executeAction } = await mountStudio({
+    subPath: 'systems/create',
+    workAction: async (id) => {
+      if (id === 'session.list') return { sessions: [], nextCursor: null };
+      throw new Error(id);
+    },
+  });
+  const paste = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { files: [], getData: () => 'https://ledgerline.app/' },
+  });
+  await act(async () => root.querySelector('[role="dialog"]')!.dispatchEvent(paste));
+  const extract = button(root, 'Extract');
+  expect(extract.disabled).toBe(true);
+  expect(root.querySelector('[role="dialog"] [role="status"]')?.textContent).toMatch(/open a session/i);
+  await act(async () => extract.click());
+  expect(executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.extract)).toBe(false);
+});
+
 it('runs a Project registry flow with the tab’s Project facts and reads its Project Source once', async () => {
   const { root, executeAction } = await mountStudio({
     subPath: 'project/registry-add',
