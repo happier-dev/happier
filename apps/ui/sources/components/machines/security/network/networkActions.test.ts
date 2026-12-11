@@ -7,6 +7,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequ
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createHostResourceFollowSocketBoundary, type HostResourceFollowPage } from '@/dev/testkit/harness/hostResourceFollowSocketBoundary';
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createMachineFixture, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
@@ -16,7 +17,10 @@ import type { MachineNetworkModel } from './useMachineNetwork';
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
-installDisconnectedServerSocketBoundary();
+// The services list follows its Resource over an ephemeral Home socket; the receiving daemon's half is the shared testkit.
+let readFollowBaseline: () => HostResourceFollowPage = () => { throw new Error('No Resource is being followed'); };
+const follow = createHostResourceFollowSocketBoundary({ readBaseline: () => readFollowBaseline() });
+installDisconnectedServerSocketBoundary(follow.configure);
 const { inspectMachineNetwork, configureMachineNetwork } = await import('./networkActions');
 const { useMachineNetwork } = await import('./useMachineNetwork');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -81,7 +85,6 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     });
     let services = { kind: 'snapshot' as const, services: [row] };
     let reads = 0;
-    let deliver: (() => void) | undefined;
     const content = () => {
       const bytes = Buffer.from(JSON.stringify(services));
       return { contentType: 'application/json', bytesBase64: bytes.toString('base64'),
@@ -89,6 +92,7 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     };
     // Substitute only the Home HTTP Resource wire; Action admission, Resource
     // demand/delivery and the service/Network hooks remain production code.
+    readFollowBaseline = content;
     const actionId = 'machines.services.list';
     const path = `/v1/actions/${actionId}`;
     homes.answer(serverId, `${path}/execution-authorization`, { select: body => {
@@ -107,23 +111,6 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       if (continuation?.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
         reads++;
         result = { ok: true, resource: continuation.params.resource, ...content() };
-      } else if (continuation?.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
-        result = { ok: true, subscriptionId: continuation.params.subscriptionId, digest: content().digest };
-      } else if (continuation?.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE) {
-        result = { ok: true, closed: true };
-      } else if (continuation) {
-        result = await new Promise(resolve => {
-          const finish = (value: unknown) => {
-            request.signal?.removeEventListener('abort', abort);
-            deliver = undefined;
-            resolve(value);
-          };
-          const abort = () => finish({ ok: true, status: 'idle' });
-          deliver = () => finish({ ok: true, status: 'event', event: { version: 1, kind: 'invalidated',
-            subscriptionId: continuation.params.subscriptionId, digest: content().digest } });
-          request.signal?.addEventListener('abort', abort, { once: true });
-          if (request.signal?.aborted) abort();
-        });
       }
       return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result } } };
     } });
@@ -146,8 +133,8 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       expect(requests).toHaveLength(1);
       services = { ...services, services: [{ ...row, configuration: { ports: [{ target: 8080, published: '49154',
         bindAddress: '0.0.0.0', protocol: 'tcp' }] } }] };
-      await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
-      await act(async () => { deliver?.(); });
+      await vi.waitFor(() => expect(follow.opened).toBeGreaterThan(0));
+      await act(async () => { follow.invalidate(content().digest); });
       await vi.waitFor(() => expect(hook.getCurrent()).toHaveProperty('services.rows', services.services));
       expect(reads).toBe(2);
       expect(requests).toHaveLength(1);
