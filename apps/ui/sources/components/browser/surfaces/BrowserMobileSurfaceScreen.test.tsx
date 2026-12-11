@@ -67,8 +67,11 @@ const sessionRuntimeState = vi.hoisted(() => {
   };
 });
 
+// The stub holds the raw pane scope state; a selecting caller (as the real hook does) receives its own slice.
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
-    useAppPaneScope: () => paneStub.current,
+    useAppPaneScope: (_scopeId: string, selector?: (scope: unknown) => unknown) => selector
+        ? { ...paneStub.current!, scopeState: selector(paneStub.current!.scopeState) }
+        : paneStub.current,
 }));
 
 // Supply the signed-in Home at its HTTP/storage boundary; mounted Action admission stays real.
@@ -80,12 +83,15 @@ vi.mock('@/components/sessions/browser/sessionBrowserContextRuntime', () => ({
     useSessionBrowserContextRuntimeContext: () => sessionRuntimeState.runtime,
 }));
 
-vi.mock('@/components/browser/surfaces/BrowserSurfaceHost', () => ({
-    BrowserSurfaceHost: (props: Record<string, unknown>) => (
-        React.createElement('BrowserSurfaceHostMock', { ...props })
-    ),
-    mergeBrowserSurfaceProductModels: (a: unknown, b: unknown) => a ?? b,
-}));
+vi.mock('@/components/browser/surfaces/BrowserSurfaceHost', async () => {
+    // A mounted page takes its tab group's header actions (the real shell does), which folds the one-tab strip into the page.
+    const { useClaimedStackHeaderActionsEntry } = await import('@/components/navigation/stackHeaderActionsStore');
+    function BrowserSurfaceHost(props: Record<string, unknown>) {
+        useClaimedStackHeaderActionsEntry();
+        return React.createElement('BrowserSurfaceHostMock', { ...props });
+    }
+    return { BrowserSurfaceHost, mergeBrowserSurfaceProductModels: (a: unknown, b: unknown) => a ?? b };
+});
 
 // The screen's import graph is large; loading it at file scope keeps that cost out of the first test's timeout.
 const { BrowserMobileSurfaceScreen } = await import('./BrowserMobileSurfaceScreen');
@@ -140,7 +146,7 @@ function basePane(): AppPaneScopeApi {
 function paneWithBrowserView(): AppPaneScopeApi {
     const tab = createBrowserViewDetailsTab({ target, scope: 'mobile' });
     const details = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab, openAs: 'pinned' });
-    return { ...basePane(), scopeState: { details: buildDetailsWorkspaceStateView(details) } } as AppPaneScopeApi;
+    return { ...basePane(), scopeState: { details } } as unknown as AppPaneScopeApi;
 }
 
 describe('BrowserMobileSurfaceScreen (scoped workspace)', () => {
@@ -167,7 +173,7 @@ describe('BrowserMobileSurfaceScreen (scoped workspace)', () => {
     it('mounts the engine with the launchpad new-tab page when there are no open tabs', async () => {
         paneStub.current = {
             ...basePane(),
-            scopeState: { details: buildDetailsWorkspaceStateView(createEmptyPaneDetailsState()) },
+            scopeState: { details: createEmptyPaneDetailsState() },
         } as AppPaneScopeApi;
 
         const screen = await renderScreen(
@@ -218,21 +224,21 @@ describe('BrowserMobileSurfaceScreen (scoped workspace)', () => {
         expect(screen.findByTestId('session-mobile-browser-new-tab')).toBeNull();
         const host = screen.root.findAllByType('BrowserSurfaceHostMock')[0];
         host?.props.onCloseTab();
-        expect(pane.closeDetailsTab).toHaveBeenCalledWith(pane.scopeState!.details.tabs[0]!.key);
+        expect(pane.closeDetailsTab).toHaveBeenCalledWith(buildDetailsWorkspaceStateView(pane.scopeState!.details as unknown as Parameters<typeof buildDetailsWorkspaceStateView>[0]).tabs[0]!.key);
         host?.props.onOpenNewTab();
         expect(pane.openDetailsTab).toHaveBeenCalledWith(expect.objectContaining({ key: expect.any(String) }), { intent: 'pinned' });
 
-        // The launchpad keeps its large header (lab Lp).
-        paneStub.current = { ...basePane(), scopeState: { details: buildDetailsWorkspaceStateView(createEmptyPaneDetailsState()) } } as AppPaneScopeApi;
+        // A phone never draws the large header over the Browser, launchpad included (labs Kp, Ap).
+        paneStub.current = { ...basePane(), scopeState: { details: createEmptyPaneDetailsState() } } as unknown as AppPaneScopeApi;
         const launchpad = await renderScreen(render());
-        expect(launchpad.root.findAllByType('HeaderProbe')[0]?.props.immersive).toBe(false);
+        expect(launchpad.root.findAllByType('HeaderProbe')[0]?.props.immersive).toBe(true);
     });
 
     it('tells its pane header where the previews come from (session-tabs lab Wp)', async () => {
         paneStub.current = {
             ...basePane(),
-            scopeState: { details: buildDetailsWorkspaceStateView(createEmptyPaneDetailsState()) },
-        } as AppPaneScopeApi;
+            scopeState: { details: createEmptyPaneDetailsState() },
+        } as unknown as AppPaneScopeApi;
         const slot = await import('@/components/appShell/panes/paneHeaderSlot');
         function HeaderLineProbe(): React.ReactElement {
             const published = slot.usePublishedPaneHeaderContent('browser');
