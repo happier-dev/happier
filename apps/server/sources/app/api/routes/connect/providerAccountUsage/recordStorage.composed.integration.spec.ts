@@ -440,7 +440,7 @@ describe("provider account usage record storage (integration)", () => {
             content: sealProviderAccountUsagePageProjectionV1({ accountMode: 'plain', projection: buildProviderAccountUsagePageProjectionV1({
                 recordId: first.recordId, range, history: { entries: [], nextCursor: null },
             }) }) };
-        await db.providerAccountUsageRecord.update({ where: { accountId_recordId: params }, data: { metadata: { pageProjection: empty } } });
+        expect(await writeProviderAccountUsagePageProjection({ accountId: account.id, value: empty }, db)).toEqual(empty);
         const emptyRead = (endAtMs: number) => readProviderAccountUsagePageProjection({ ...params,
             projection: { ...demand, range: { ...range, endAtMs } },
             heldProjection: { ...held, observationCount: 0, frontier: null } }, db);

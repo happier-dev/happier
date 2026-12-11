@@ -15,7 +15,7 @@ import { ProviderAccountUsageDaySummaryBatchFrameV1Schema } from '@happier-dev/p
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol/connect/account-usage-primitives";
 import { buildProviderAccountUsagePageProjectionV1, packProviderAccountUsagePageProjectionV1, PROVIDER_ACCOUNT_USAGE_PAGE_ENCODING } from "@happier-dev/protocol/connect/providerAccountUsagePageProjection";
 import { createProviderAccountUsageRecordKey, createUsageSnapshot } from "../providerAccountUsageTestkit";
-import { readProviderAccountUsageHistory } from "../providerAccountUsage/recordStorage";
+import { readProviderAccountUsageHistory, type RawProviderAccountUsageRecordRow } from "../providerAccountUsage/recordStorage";
 import { writeProviderAccountUsageRecordWithPolicy } from "../providerAccountUsage/routeWritePolicy";
 import { mutateQualifiedConnectedServiceCredential } from "./credentialRepository";
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -139,6 +139,19 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
             }, { ...options, ...(isolationLevel ? { isolationLevel } : {}) })) as typeof db.$transaction;
         try { return await run(); }
         finally { db.$transaction = original; }
+    }
+
+    function afterObservationRead(tx: Tx, observe: (rows: readonly RawProviderAccountUsageRecordRow[]) => Promise<void>) {
+        const query = tx.$queryRaw.bind(tx);
+        tx.$queryRaw = (async (...args: Parameters<Tx['$queryRaw']>) => {
+            const statement = args[0];
+            if ('sql' in statement && statement.sql.includes('AS "hasLegacyPageProjection"')) {
+                const rows = await query<RawProviderAccountUsageRecordRow[]>(...args);
+                await observe(rows);
+                return rows;
+            }
+            return await query(...args);
+        }) as Tx['$queryRaw'];
     }
 
     it('reads a quota batch in one snapshot and one set query while preserving missing and cross-account results', async () => {
@@ -648,10 +661,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
             let observed = false;
             try {
                 const response = await observeTransactions(tx => {
-                    const find = tx.providerAccountUsageRecord.findUnique.bind(tx.providerAccountUsageRecord);
-                    tx.providerAccountUsageRecord.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                        const row = await find(args);
-                        if (!observed && row && "snapshot" in row) {
+                    afterObservationRead(tx, async rows => {
+                        if (!observed && rows.length === 1) {
                             observed = true;
                             await commitOrBlock(tx, async () => {
                                 const second = await app.inject({ method: "POST", url: route, headers, payload: { ...payload,
@@ -660,8 +671,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                                 expect(second.statusCode, second.body).toBe(200);
                             }, pending);
                         }
-                        return row;
-                    }) as unknown as typeof tx.providerAccountUsageRecord.findUnique;
+                    });
                 }, () => app.inject({ method: "POST", url: route, headers, payload: { ...payload,
                     snapshot: { ...payload.snapshot, subscription: { ...subscription, observedAtMs: subscription.observedAtMs + 1000 } } } }));
                 expect(response.statusCode, response.body).toBe(200);
@@ -692,18 +702,15 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
         await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
             try {
                 const response = await observeTransactions(tx => {
-                    const find = tx.providerAccountUsageRecord.findUnique.bind(tx.providerAccountUsageRecord);
-                    tx.providerAccountUsageRecord.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                        const row = await find(args);
-                        if (!observed && !row) {
+                    afterObservationRead(tx, async rows => {
+                        if (!observed && rows.length === 0) {
                             observed = true;
                             await commitOrBlock(tx, async () => {
                                 const second = await app.inject({ method: "POST", url: route, headers, payload: { ...payload, ...secondSource } });
                                 expect(second.statusCode, second.body).toBe(200);
                             }, pending);
                         }
-                        return row;
-                    }) as unknown as typeof tx.providerAccountUsageRecord.findUnique;
+                    });
                 }, () => app.inject({ method: "POST", url: route, headers, payload }));
                 expect(response.statusCode, response.body).toBe(200);
                 await Promise.all(pending);
@@ -858,10 +865,8 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
             const seeded = await app.inject({ method: "POST", url: route, headers, payload });
             expect(seeded.statusCode, seeded.body).toBe(200);
             const response = await observeTransactions(tx => {
-                const find = tx.providerAccountUsageRecord.findUnique.bind(tx.providerAccountUsageRecord);
-                tx.providerAccountUsageRecord.findUnique = (async (args: Parameters<typeof find>[0]) => {
-                    const row = await find(args);
-                    if (!insideCompetitor && competing < 6 && row && "snapshot" in row) {
+                afterObservationRead(tx, async rows => {
+                    if (!insideCompetitor && competing < 6 && rows.length === 1) {
                         competing++;
                         insideCompetitor = true;
                         try {
@@ -874,8 +879,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
                             })).toBe("written");
                         } finally { insideCompetitor = false; }
                     }
-                    return row;
-                }) as unknown as typeof tx.providerAccountUsageRecord.findUnique;
+                });
             }, () => app.inject({ method: "POST", url: route, headers, payload: { ...payload, snapshot: target, fetchedAt: target.fetchedAtMs } }));
             expect(response.statusCode, response.body).toBe(200);
             expect(competing).toBe(6);
