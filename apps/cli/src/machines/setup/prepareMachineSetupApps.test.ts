@@ -454,7 +454,91 @@ it('refuses with a typed cause and never substitutes its own set when admitted a
     await expect(prepareMachineSetupApps({ ...baseInput, appChildren: wrongProject }, plan, context, host))
         .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
 
+    // 6. Mutated deployerMode / deployerPrincipals on deployments.templates.instantiate must be refused.
+    const baseChild = makeChild(0, 0, newAppItem);
+    const mutatedDeployer = [makeChild(0, 0, newAppItem, {
+        environment: { ...baseChild.input.environment, deployerMode: 'selected' as const,
+            deployerPrincipals: [{ kind: 'account' as const, accountId: 'outsider' }] },
+    })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: mutatedDeployer }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 7. Mutated protection on deployments.templates.instantiate must be refused.
+    const mutatedProtection = [makeChild(0, 0, newAppItem, {
+        environment: { ...baseChild.input.environment, protection: 'production' as const },
+    })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: mutatedProtection }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 8. Mutated request keys (environment.requestKey and deploy.requestKey) must be refused.
+    const mutatedEnvRequestKey = [makeChild(0, 0, newAppItem, {
+        environment: { ...baseChild.input.environment, requestKey: 'tampered-environment-key' },
+    })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: mutatedEnvRequestKey }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+    const mutatedDeployRequestKey = [makeChild(0, 0, newAppItem, {
+        deploy: { requestKey: 'tampered-deploy-key' },
+    })];
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: mutatedDeployRequestKey }, plan, context, host))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
+    // 9. Missing host.installationId must refuse instead of skipping target comparison.
+    const { installationId: _omitted, ...hostWithoutInstallation } = host;
+    await expect(prepareMachineSetupApps({ ...baseInput, appChildren: [baseChild] }, plan, context, hostWithoutInstallation))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+
     expect(preparedCalls).toBe(0);
+});
+
+it('refuses mutated deployments.deploy and machines.agents.install appChildren before any preparation side reads', async () => {
+    const emptyDesired = await getMachineSetupDesiredV1({
+        read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
+        compareAndSwap: async () => { throw new Error('Plan cannot write desired setup'); },
+    });
+    const context = { surface: 'ui' as const, authority: 'present_user' as const, runtimeAccountId: 'requester' };
+
+    // 1. Mutated deployments.deploy child must be refused with machine_setup_app_plan_changed before reading artifacts/environments.
+    const composeInput = MachineSetupLocalPlanInputV1Schema.parse({
+        homeId: 'home', machineId: 'target', mode: 'effects',
+        sources: [{ kind: 'direct', setup: { items: [{ kind: 'app', authoredKey: 'stored-app', definition: {
+            name: 'Stored App', project: { kind: 'existing', projectSourceId: 'project' }, bindings: [],
+            definition: { from: 'compose', document: 'services: {}', profiles: [], services: [] },
+        } }] } }],
+    });
+    const composePlan = await prepareMachineSetupPlanV1({ input: composeInput, current: emptyDesired });
+    if ('errorCode' in composePlan) throw new Error(JSON.stringify(composePlan));
+    let readArtifactCalls = 0;
+    let deploymentActionCalls = 0;
+    const composeHost: MachineSetupAppPreparationHost = {
+        installationId: 'inst-receiver-1',
+        readArtifact: async () => { readArtifactCalls += 1; return null; },
+        deploymentAction: async () => { deploymentActionCalls += 1; return null; },
+    };
+    await expect(prepareMachineSetupApps({
+        ...composeInput,
+        appChildren: [{ sourceIndex: 0, itemIndex: 0, actionId: 'deployments.deploy', input: {
+            serverId: 'home', environmentId: 'environment', expectedRevision: 1, requestKey: 'tampered-deploy',
+            targetLinkId: 'target-link', expectedTargetLinkRevision: 1, contentArtifactId: 'receipt',
+            contentHeaderVersion: 1, contentBodyVersion: 1, whenBusy: 'supersede',
+        } }],
+    }, composePlan, context, composeHost)).resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
+    expect(readArtifactCalls).toBe(0);
+    expect(deploymentActionCalls).toBe(0);
+
+    // 2. Mutated field on machines.agents.install child must be refused with machine_setup_app_plan_changed.
+    const agentInput = MachineSetupLocalPlanInputV1Schema.parse({
+        homeId: 'home', machineId: 'target', mode: 'effects',
+        sources: [{ kind: 'direct', setup: { items: [{ kind: 'agent', agentId: 'catalog/agent' }] } }],
+    });
+    const agentPlan = await prepareMachineSetupPlanV1({ input: agentInput, current: emptyDesired });
+    if ('errorCode' in agentPlan) throw new Error(JSON.stringify(agentPlan));
+    await expect(prepareMachineSetupApps({
+        ...agentInput,
+        appChildren: [{ sourceIndex: 0, itemIndex: 0, actionId: 'machines.agents.install', input: {
+            machineId: 'target', agentId: 'catalog/agent', intent: 'install', waitForTerminal: false, consent: { vendorRecipe: true },
+        } }],
+    }, agentPlan, context, { installationId: 'inst-receiver-1' }))
+        .resolves.toMatchObject({ ok: false, errorCode: 'machine_setup_app_plan_changed' });
 });
 
 it('admits first saved-preset Plan appChildren when requester differs from installed Account and refuses cross-person operands', async () => {
