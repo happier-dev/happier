@@ -48,6 +48,7 @@ import {
 } from '@happier-dev/database-protocol';
 import { DatabaseFindingDismissResultV1ProtocolSchema, DatabaseFindingReadResultV1ProtocolSchema, type TelemetryKeyFlowMeasureV1 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
+import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { compareProductRegression, productAnalyticsBreakdownLimit, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression, resolveFunnelPatch } from '@happier-dev/plugins-telemetry/capture-views';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -105,7 +106,7 @@ const TELEMETRY_ANALYTICS_ACTION_IDS = {
 export type TelemetryAnalyticsRead = keyof typeof TELEMETRY_ANALYTICS_ACTION_IDS;
 /** One analytics Action's operand without the Environment address the reads add, and its parsed result. */
 export type TelemetryAnalyticsInput<K extends TelemetryAnalyticsRead> =
-  Omit<ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['input']['parse']>, 'serverId' | 'environmentId'>;
+  Omit<ProtocolSchemaInput<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['input']>, 'serverId' | 'environmentId'>;
 export type TelemetryAnalyticsResult<K extends TelemetryAnalyticsRead> =
   ReturnType<(typeof TELEMETRY_ANALYTICS_SCHEMAS_V1)[K]['result']['parse']>;
 

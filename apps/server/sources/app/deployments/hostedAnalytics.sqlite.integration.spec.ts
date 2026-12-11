@@ -1004,6 +1004,12 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const refused = await app.inject({ method: 'PATCH', url: `/v1/deployments/environments/${f.environmentId}`,
             headers: { authorization: `Bearer ${outsider.token}` }, payload });
         expect(refused.json()).toMatchObject({ ok: false });
+        const duplicate = await app.inject({ method: 'PATCH', url: `/v1/deployments/environments/${f.environmentId}`, headers,
+            payload: { ...payload, hostedTelemetryFunnel: { ...payload.hostedTelemetryFunnel,
+                funnels: [funnel, { ...funnel, name: 'Another checkout' }],
+            } } });
+        expect(duplicate.statusCode, duplicate.body).toBe(400);
+        expect(duplicate.json()).toMatchObject({ ok: false, error: 'deployment_invalid' });
         const saved = await update();
         expect(saved.statusCode, saved.body).toBe(200);
         expect(saved.json()).toMatchObject({ ok: true, revision: environment.revision + 1 });

@@ -27,10 +27,14 @@ export const DeploymentTelemetryNamedFunnelV1Schema = lazyZodSchema(() => z.stri
 }));
 export type DeploymentTelemetryNamedFunnelV1 = z.infer<typeof DeploymentTelemetryNamedFunnelV1Schema>;
 
+export function hasUniqueDeploymentTelemetryFunnelIdsV1(funnels: readonly DeploymentTelemetryNamedFunnelV1[]): boolean {
+    return new Set(funnels.map(funnel => funnel.id)).size === funnels.length;
+}
+
 export const DeploymentTelemetryFunnelPatchV1Schema = lazyZodSchema(() => z.strictObject({
     expectedRevision: z.number().check(z.int(), z.nonnegative()),
     steps: DeploymentTelemetryFunnelStepsV1Schema,
-    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
+    funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema).check(z.refine(hasUniqueDeploymentTelemetryFunnelIdsV1))),
 }));
 export const DeploymentTelemetryFunnelV1Schema = lazyZodSchema(() => z.strictObject({
     revision: DeploymentRevisionV1Schema,

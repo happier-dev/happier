@@ -3,7 +3,7 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '../plugins/data/daemonDatabaseLimitsV1.js';
 import { DeploymentTelemetryFunnelStepsV1Schema, DeploymentTelemetryFunnelV1Schema, DeploymentTelemetryNamedFunnelV1Schema } from './deploymentTelemetryV1.js';
 
-export { resolveDeploymentTelemetryFunnelsV1 } from './deploymentTelemetryV1.js';
+export { hasUniqueDeploymentTelemetryFunnelIdsV1, resolveDeploymentTelemetryFunnelsV1 } from './deploymentTelemetryV1.js';
 
 const text = z.string().check(z.minLength(1));
 const integer = z.number().check(z.int(), z.nonnegative());
