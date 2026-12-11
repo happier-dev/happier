@@ -207,8 +207,13 @@ export async function createSqliteMaintenanceWorkerClient(
     let disconnectPromise: Promise<void> | null = null;
 
     const failAllPending = (error: Error): void => {
-        for (const [id, entry] of pending) {
-            pending.delete(id);
+        if (pending.size === 0) return;
+        const entries = Array.from(pending.values());
+        pending.clear();
+        if (!exited) {
+            worker.unref();
+        }
+        for (const entry of entries) {
             entry.reject(error);
         }
     };
@@ -241,6 +246,9 @@ export async function createSqliteMaintenanceWorkerClient(
                 const entry = pending.get(msg.id);
                 if (!entry) return;
                 pending.delete(msg.id);
+                if (pending.size === 0 && !exited) {
+                    worker.unref();
+                }
                 if (msg.ok) {
                     entry.resolve(msg);
                 } else {
@@ -279,10 +287,16 @@ export async function createSqliteMaintenanceWorkerClient(
         const id = nextId++;
         return new Promise((resolve, reject) => {
             pending.set(id, { resolve, reject });
+            if (pending.size === 1) {
+                worker.ref();
+            }
             try {
                 worker.postMessage(sql === undefined ? { id, op } : { id, op, sql });
             } catch (error) {
                 pending.delete(id);
+                if (pending.size === 0 && !exited) {
+                    worker.unref();
+                }
                 reject(error instanceof Error ? error : new Error(String(error)));
             }
         });

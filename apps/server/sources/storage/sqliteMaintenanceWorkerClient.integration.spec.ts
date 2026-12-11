@@ -1,11 +1,19 @@
-import { statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { applySqliteRuntimePragmas, createDbSqliteMaintenanceClient, db } from "@/storage/db";
 import { checkpointSqliteWal, maintainSqliteWal, reclaimSqliteFreePages } from "@/storage/sqliteWalCheckpoint";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+
+const workerClientModuleUrl = pathToFileURL(
+    resolve(dirname(fileURLToPath(import.meta.url)), "./sqliteMaintenanceWorkerClient.ts"),
+).href;
 
 function walSizeBytes(dbPath: string): number {
     try {
@@ -22,6 +30,89 @@ describe("storage/sqliteMaintenanceWorkerClient (integration)", () => {
         if (harness) {
             await harness.close();
             harness = null;
+        }
+    });
+
+    it("keeps a cold Node process alive across chained worker calls and exits cleanly once idle without $disconnect", () => {
+        const tempDir = mkdtempSync(join(tmpdir(), "happier-sqlite-worker-cold-"));
+        const dbPath = join(tempDir, "cold.sqlite");
+        const entryPath = join(tempDir, "cold-liveness.mjs");
+        try {
+            writeFileSync(
+                entryPath,
+                [
+                    `import { createSqliteMaintenanceWorkerClient } from ${JSON.stringify(workerClientModuleUrl)};`,
+                    "",
+                    "async function main() {",
+                    "    const client = await createSqliteMaintenanceWorkerClient({",
+                    `        path: ${JSON.stringify(dbPath)},`,
+                    "        busyTimeoutMs: 5_000,",
+                    "    });",
+                    "",
+                    "    const userVersion = await client.$queryRawUnsafe(\"PRAGMA user_version;\");",
+                    "    const foreignKeys = await client.$queryRawUnsafe(\"PRAGMA foreign_keys;\");",
+                    "    await client.$executeRawUnsafe(\"CREATE TABLE IF NOT EXISTS _cold_liveness (id INTEGER PRIMARY KEY, val TEXT);\");",
+                    "    const inserted = await client.$executeRawUnsafe(\"INSERT INTO _cold_liveness (val) VALUES ('ok');\");",
+                    "    const rows = await client.$queryRawUnsafe(\"SELECT val FROM _cold_liveness;\");",
+                    "    const [concurrentUserVersion, concurrentForeignKeys] = await Promise.all([",
+                    "        client.$queryRawUnsafe(\"PRAGMA user_version;\"),",
+                    "        client.$queryRawUnsafe(\"PRAGMA foreign_keys;\"),",
+                    "    ]);",
+                    "",
+                    "    process.stdout.write(JSON.stringify({",
+                    "        settled: true,",
+                    "        userVersion,",
+                    "        foreignKeys,",
+                    "        inserted,",
+                    "        rows,",
+                    "        concurrentUserVersion,",
+                    "        concurrentForeignKeys,",
+                    "    }) + \"\\n\");",
+                    "}",
+                    "",
+                    "main().catch((error) => {",
+                    "    console.error(error);",
+                    "    process.exitCode = 1;",
+                    "});",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+
+            const result = spawnSync(process.execPath, [entryPath], {
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+                timeout: 15_000,
+            });
+
+            expect(result.error).toBeUndefined();
+            expect(result.signal).toBeNull();
+            expect(result.status).toBe(0);
+
+            const stdout = (result.stdout ?? "").trim();
+            expect(
+                stdout,
+                `cold child exited with status=${result.status} before printing settled PRAGMA result (stderr=${JSON.stringify(result.stderr ?? "")})`,
+            ).not.toBe("");
+
+            const parsed = JSON.parse(stdout) as {
+                settled: boolean;
+                userVersion: readonly Record<string, unknown>[];
+                foreignKeys: readonly Record<string, unknown>[];
+                inserted: number;
+                rows: readonly Record<string, unknown>[];
+                concurrentUserVersion: readonly Record<string, unknown>[];
+                concurrentForeignKeys: readonly Record<string, unknown>[];
+            };
+            expect(parsed.settled).toBe(true);
+            expect(parsed.userVersion).toEqual([{ user_version: 0 }]);
+            expect(parsed.foreignKeys).toEqual([{ foreign_keys: 1 }]);
+            expect(parsed.inserted).toBe(1);
+            expect(parsed.rows).toEqual([{ val: "ok" }]);
+            expect(parsed.concurrentUserVersion).toEqual([{ user_version: 0 }]);
+            expect(parsed.concurrentForeignKeys).toEqual([{ foreign_keys: 1 }]);
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true });
         }
     });
 
