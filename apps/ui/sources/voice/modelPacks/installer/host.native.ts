@@ -88,6 +88,38 @@ type RunningInstall = {
   lastProgress: ModelPackCoreProgress | null;
 };
 const activeOperations = new Map<string, { token: symbol; install?: RunningInstall }>();
+type InventoryListener = (key: string, packId: string, install: RunningInstall | null) => void;
+const inventoryListeners = new Set<InventoryListener>();
+
+function publishInventory(key: string, packId: string, install: RunningInstall | null) {
+  for (const listener of inventoryListeners) listener(key, packId, install);
+}
+
+export function readExpoModelPackInventoryEntry(fs: InstallerFs, packId: string) {
+  const install = activeOperations.get(installKeyFor(fs, packId))?.install;
+  return projectInventoryEntry(fs, packId, install ?? null);
+}
+
+function projectInventoryEntry(fs: InstallerFs, packId: string, install: RunningInstall | null) {
+  return {
+    packId,
+    installed: install === null && getMetaFile(fs, getPackRootDir(fs, packId)).exists,
+    install: install ? { progress: install.lastProgress } : null,
+  };
+}
+
+export function subscribeToExpoModelPackInventory(opts: {
+  fs: InstallerFs;
+  packIds: readonly string[];
+  onChange: (read: () => ReturnType<typeof readExpoModelPackInventoryEntry>) => void;
+}) {
+  const keys = new Set(opts.packIds.map(packId => installKeyFor(opts.fs, packId)));
+  const listener: InventoryListener = (key, packId, install) => {
+    if (keys.has(key)) opts.onChange(() => projectInventoryEntry(opts.fs, packId, install));
+  };
+  inventoryListeners.add(listener);
+  return () => { inventoryListeners.delete(listener); };
+}
 
 async function followInstall(install: RunningInstall, observer: InstallObserver): Promise<InstallResult> {
   const cancel = () => install.controller.abort();
@@ -143,10 +175,15 @@ export async function runExpoModelPackInstall(opts: InstallObserver & {
       onProgress: progress => {
         install.lastProgress = progress;
         for (const listener of install.listeners) listener(progress);
+        publishInventory(key, opts.packId, install);
       },
-    })).finally(lease.release),
+    })).finally(() => {
+      lease.release();
+      publishInventory(key, opts.packId, null);
+    }),
   };
   activeOperations.set(key, { token: lease.token, install });
+  publishInventory(key, opts.packId, install);
   return followInstall(install, opts);
 }
 
@@ -844,5 +881,6 @@ export async function removeExpoModelPackWithHost(opts: {
     deleteRequired(getPackSiblingFile(fs, packId, INTENT_SUFFIX));
   } finally {
     lease.release();
+    publishInventory(lease.key, packId, null);
   }
 }

@@ -1,7 +1,7 @@
 import type { SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 
 export type VoiceDeviceModelPackOperationInput = Readonly<{
-    operation: 'prepare' | 'remove' | 'update';
+    operation: 'install' | 'prepare' | 'remove' | 'update';
     packId: string;
     role: 'stt_sherpa' | 'tts_sherpa';
     manifestUrl?: string | null;

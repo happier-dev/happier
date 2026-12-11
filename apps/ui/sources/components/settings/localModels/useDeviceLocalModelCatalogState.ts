@@ -1,9 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import {
-    DaemonVoiceInferenceModelStatusSchema,
-    type DaemonVoiceInferenceModelStatus,
-} from '@happier-dev/protocol/daemon/voiceInference';
+import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
 import {
     getModelPackCatalogEntry,
     isPublishedModelPackCatalogEntry,
@@ -12,13 +9,14 @@ import {
     type ModelPackCatalogEntry,
 } from '@happier-dev/protocol/modelPacks/catalog';
 
-import { Modal } from '@/modal';
-import { t } from '@/text';
-import type * as NativeModelPackInstaller from '@/voice/modelPacks/installer.native';
+import { parseDownloadProgress } from '@/voice/downloads/downloadProgress';
+import type { ModelPackInventoryEntry } from '@/voice/modelPacks/installer.native';
 import { getOptionalNativeModelPackInstaller } from '@/voice/modelPacks/installerHost';
 import { isModelPackCancellation } from '@/voice/modelPacks/installer/network';
-import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
+import { readDaemonVoiceModelCatalogErrorCode } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 import type { DaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
+import { describeModelPackInstallError } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
+import { invokeVoiceDeviceModelPackOperation } from '@/voice/settings/voiceDeviceModelPackOperation';
 
 export type DeviceLocalModelCatalogController = Readonly<{
     supported: boolean;
@@ -29,43 +27,40 @@ export type DeviceLocalModelCatalogController = Readonly<{
     cancel: () => void;
 }>;
 
-function isDeviceCatalogEntry(entry: ModelPackCatalogEntry): boolean {
+function isDeviceCatalogEntry(entry: ModelPackCatalogEntry): entry is ModelPackCatalogEntry & { kind: 'stt_sherpa' | 'tts_sherpa' } {
     return (entry.kind === 'stt_sherpa' || entry.kind === 'tts_sherpa') && isPublishedModelPackCatalogEntry(entry);
 }
 
 function toDeviceModelStatus(
     entry: ModelPackCatalogEntry,
-    summary: Awaited<ReturnType<typeof NativeModelPackInstaller.getModelPackInstallSummary>>,
-    downloading?: Readonly<{ bytesDownloaded: number; bytesTotal: number | null }> | null,
+    observation: ModelPackInventoryEntry,
 ): DaemonVoiceInferenceModelStatus {
-    return DaemonVoiceInferenceModelStatusSchema.parse({
+    const install = observation.install;
+    const { percent, bytes, verifiedBytes, files } = parseDownloadProgress(install?.progress);
+    const verifying = bytes && verifiedBytes !== null && bytes.loaded === bytes.total && files && files.done < files.total;
+    return {
         packId: entry.packId,
         pluginIdentity: null,
         kind: entry.kind,
         task: entry.task,
         model: entry.model,
-        version: summary.manifest?.version ?? null,
+        version: null,
         executionSupport: ['device'],
         runtimeFamily: entry.runtimeFamily,
         runtimeSupported: true,
-        installState: downloading ? 'downloading' : summary.installed ? 'installed' : 'not_installed',
-        progress: downloading
-            ? {
-                phase: 'downloading',
-                bytesDownloaded: downloading.bytesDownloaded,
-                bytesTotal: downloading.bytesTotal ?? entry.sizeBytes ?? undefined,
-            }
-            : null,
+        installState: install ? 'installing' : observation.installed ? 'installed' : 'not_installed',
+        progress: install ? {
+            phase: verifying ? 'verifying' : bytes ? 'downloading' : 'queued',
+            progress: verifying ? verifiedBytes / bytes.total : (percent ?? 0) / 100,
+            bytesDownloaded: bytes?.loaded ?? null,
+            totalBytes: bytes?.total ?? entry.sizeBytes,
+            message: null,
+        } : null,
         lastError: null,
         updatedAtMs: 0,
-    });
+    };
 }
 
-/**
- * Native Expo FS local-model catalog owner for "This device".
- * Zero reads when disabled; one batched summary read on open; reuses the canonical
- * `installer.native` owner for install, progress, cancellation, and removal.
- */
 export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: boolean }>): DeviceLocalModelCatalogController {
     const supported = Platform.OS !== 'web';
     const enabled = supported && params.enabled;
@@ -74,157 +69,93 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
     const [errorCode, setErrorCode] = React.useState<DaemonVoiceModelCatalogState['errorCode']>(null);
     const [actionPackId, setActionPackId] = React.useState<string | null>(null);
     const [actionError, setActionError] = React.useState<DaemonVoiceModelCatalogState['actionError']>(null);
-    const abortRef = React.useRef<AbortController | null>(null);
-    const mountedRef = React.useRef(true);
+    const mutation = React.useRef<AbortController | null>(null);
+    const observation = React.useRef<AbortController | null>(null);
 
-    React.useEffect(() => {
-        mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-            abortRef.current?.abort();
-            abortRef.current = null;
-        };
+    React.useEffect(() => () => {
+        mutation.current?.abort();
+        mutation.current = null;
     }, []);
 
     const refresh = React.useCallback(async () => {
-        if (!supported || !mountedRef.current) return;
+        if (!enabled) return;
+        observation.current?.abort();
+        const controller = new AbortController();
+        observation.current = controller;
         setLoading(true);
+        const fail = (error: unknown) => setErrorCode(readDaemonVoiceModelCatalogErrorCode(error));
         try {
             const installer = getOptionalNativeModelPackInstaller();
             if (!installer) return;
-            const entries = listModelPackCatalogEntries().filter(isDeviceCatalogEntry);
-            const nextStatuses = await Promise.all(entries.map(async (entry) => {
-                const [summary, running] = await Promise.all([
-                    installer.getModelPackInstallSummary({ packId: entry.packId }),
-                    installer.findRunningModelPackInstall({ packId: entry.packId, kind: entry.kind }).catch(() => null),
-                ]);
-                return toDeviceModelStatus(
-                    entry,
-                    summary,
-                    running ? { bytesDownloaded: summary.partialBytes, bytesTotal: entry.sizeBytes } : null,
-                );
-            }));
-            if (!mountedRef.current) return;
-            setStatuses(nextStatuses);
-            setErrorCode(null);
-        } catch {
-            if (!mountedRef.current) return;
-            setErrorCode('rpc_error');
+            const entries = new Map(listModelPackCatalogEntries().filter(isDeviceCatalogEntry).map(entry => [entry.packId, entry]));
+            await installer.observeModelPackInventory({
+                packIds: [...entries.keys()],
+                signal: controller.signal,
+                onSnapshot: rows => {
+                    setStatuses(rows.map(row => toDeviceModelStatus(entries.get(row.packId)!, row)));
+                    setErrorCode(null);
+                },
+                onChange: row => {
+                    const entry = entries.get(row.packId);
+                    if (!entry) return;
+                    const next = toDeviceModelStatus(entry, row);
+                    setStatuses(previous => previous.map(current => current.packId === row.packId ? next : current));
+                },
+                onError: fail,
+            });
+        } catch (error) {
+            if (!controller.signal.aborted) fail(error);
         } finally {
-            if (mountedRef.current) setLoading(false);
+            if (!controller.signal.aborted) setLoading(false);
         }
-    }, [supported]);
+    }, [enabled]);
 
     React.useEffect(() => {
         if (!enabled) return;
         void refresh();
+        return () => {
+            observation.current?.abort();
+            observation.current = null;
+        };
     }, [enabled, refresh]);
 
-    const cancel = React.useCallback(() => {
-        abortRef.current?.abort();
-        abortRef.current = null;
-    }, []);
-
-    const install = React.useCallback(async (rawPackId: string) => {
-        if (!supported) return;
+    const mutate = React.useCallback(async (operation: 'install' | 'remove', rawPackId: string) => {
+        if (!enabled) return;
         const packId = resolveCanonicalModelPackId(rawPackId);
         const entry = getModelPackCatalogEntry(packId);
         if (!entry || !isDeviceCatalogEntry(entry)) return;
-        const manifestUrl = resolveModelPackManifestUrl({ packId });
-        if (!manifestUrl) {
-            setActionError({ packId, operation: 'install', errorCode: 'rpc_error' });
-            return;
-        }
-        abortRef.current?.abort();
+        mutation.current?.abort();
         const controller = new AbortController();
-        abortRef.current = controller;
+        mutation.current = controller;
+        const isCurrent = () => mutation.current === controller && !controller.signal.aborted;
         setActionPackId(packId);
         setActionError(null);
         try {
-            const installer = getOptionalNativeModelPackInstaller();
-            if (!installer) return;
-            await installer.ensureModelPackInstalled({
-                packId,
-                manifestUrl,
-                mode: 'download_if_missing',
-                kind: entry.kind,
-                timeoutMs: null,
-                signal: controller.signal,
-                onProgress: (progress) => {
-                    if (!mountedRef.current) return;
-                    const bytesDownloaded = typeof progress.bytesDownloaded === 'number' ? progress.bytesDownloaded : 0;
-                    const bytesTotal = typeof progress.bytesTotal === 'number' ? progress.bytesTotal : entry.sizeBytes;
-                    setStatuses((prev) => prev.map((item) => item.packId !== packId ? item : {
-                        ...item,
-                        installState: 'downloading',
-                        progress: {
-                            phase: 'downloading',
-                            bytesDownloaded,
-                            ...(bytesTotal !== null ? { bytesTotal } : {}),
-                        },
-                    }));
-                },
+            const result = await invokeVoiceDeviceModelPackOperation({
+                operation, packId, role: entry.kind, signal: controller.signal, isCurrent,
             });
-            if (mountedRef.current) await refresh();
-        } catch (error) {
-            if (!mountedRef.current) return;
-            if (!isModelPackCancellation(error) && !controller.signal.aborted) {
-                setActionError({ packId, operation: 'install', errorCode: 'rpc_error' });
+            if (isCurrent() && result.status === 'unavailable') {
+                setActionError({ packId, operation, errorCode: 'runtime_unavailable', message: result.reason });
             }
-            await refresh();
-        } finally {
-            if (abortRef.current === controller) abortRef.current = null;
-            if (mountedRef.current) setActionPackId(null);
-        }
-    }, [refresh, supported]);
-
-    const remove = React.useCallback(async (rawPackId: string) => {
-        if (!supported) return;
-        const packId = resolveCanonicalModelPackId(rawPackId);
-        const entry = getModelPackCatalogEntry(packId);
-        if (!entry) return;
-        const confirmed = await Modal.confirm(
-            t('localModels.removeConfirmTitle', { name: entry.displayName }),
-            t('localModels.removeConfirmBody'),
-            { confirmText: t('common.remove'), destructive: true },
-        );
-        if (!confirmed || !mountedRef.current) return;
-        abortRef.current?.abort();
-        const controller = new AbortController();
-        abortRef.current = controller;
-        setActionPackId(packId);
-        setActionError(null);
-        try {
-            const installer = getOptionalNativeModelPackInstaller();
-            if (!installer) return;
-            await installer.removeModelPack({ packId, signal: controller.signal });
-            if (mountedRef.current) await refresh();
         } catch (error) {
-            if (!mountedRef.current) return;
-            if (!isModelPackCancellation(error) && !controller.signal.aborted) {
-                setActionError({ packId, operation: 'remove', errorCode: 'rpc_error' });
+            if (mutation.current === controller && !isModelPackCancellation(error, controller.signal)) {
+                setActionError({ packId, operation, errorCode: readDaemonVoiceModelCatalogErrorCode(error),
+                    message: describeModelPackInstallError(error) });
             }
-            await refresh();
         } finally {
-            if (abortRef.current === controller) abortRef.current = null;
-            if (mountedRef.current) setActionPackId(null);
+            if (mutation.current === controller) {
+                mutation.current = null;
+                setActionPackId(null);
+            }
         }
-    }, [refresh, supported]);
+    }, [enabled]);
 
+    const cancel = React.useCallback(() => mutation.current?.abort(), []);
+    const install = React.useCallback((packId: string) => mutate('install', packId), [mutate]);
+    const remove = React.useCallback((packId: string) => mutate('remove', packId), [mutate]);
     const state = React.useMemo<DaemonVoiceModelCatalogState>(() => ({
-        statuses,
-        errorCode,
-        loading,
-        actionPackId,
-        actionError,
+        statuses, errorCode, loading, actionPackId, actionError,
     }), [actionError, actionPackId, errorCode, loading, statuses]);
 
-    return {
-        supported,
-        state,
-        refresh,
-        install,
-        remove,
-        cancel,
-    };
+    return { supported, state, refresh, install, remove, cancel };
 }

@@ -8,44 +8,32 @@ import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/prov
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMemNativeDownload } from '@/dev/testkit/mocks/modelPackFileSystem';
+import { resolveModelPackManifestUrl } from '@/voice/modelPacks/manifests';
+import * as backgroundTasks from '@/utils/system/fireAndForget';
 
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({ platformOS: 'ios' }));
 
-const installedPacks = vi.hoisted(() => new Set<string>());
-const getSummaryMock = vi.hoisted(() => vi.fn(async ({ packId }: { packId: string }) => ({
-    installed: installedPacks.has(packId),
-    packDirUri: `file:///models/${packId}`,
-    manifest: installedPacks.has(packId) ? { packId, version: '1.0.0' } : null,
-    partialBytes: 0,
-})));
-const ensureInstalledMock = vi.hoisted(() => vi.fn(async ({ packId }: { packId: string }) => {
-    installedPacks.add(packId);
-    return { packDirUri: `file:///models/${packId}`, manifest: { packId, version: '1.0.0' } };
-}));
-const removePackMock = vi.hoisted(() => vi.fn(async ({ packId }: { packId: string }) => {
-    installedPacks.delete(packId);
-}));
-const findRunningMock = vi.hoisted(() => vi.fn(async () => null));
-
-vi.mock('@/voice/modelPacks/installer.native', () => ({
-    getModelPackInstallSummary: getSummaryMock,
-    ensureModelPackInstalled: ensureInstalledMock,
-    removeModelPack: removePackMock,
-    findRunningModelPackInstall: findRunningMock,
-}));
-
-vi.mock('@/voice/modelPacks/manifests', () => ({
-    resolveModelPackManifestUrl: ({ packId }: { packId: string }) => `https://models.happier.test/${packId}/manifest.json`,
-}));
-
-vi.mock('@/modal', () => ({
-    Modal: {
-        confirm: vi.fn(async () => true),
-        alert: vi.fn(),
-        show: vi.fn(),
+const filesystem = await vi.hoisted(async () =>
+    (await import('@/dev/testkit/mocks/modelPackFileSystem')).createMemFs());
+vi.mock('expo-file-system', () => filesystem.fs);
+vi.mock('@happier-dev/sherpa-native', () => ({ getOptionalHappierSherpaNativeModule: () => null }));
+vi.mock('@/voice/settings/voiceDeviceModelPackOperation', () => import('@/voice/settings/voiceDeviceModelPackOperation.native'));
+vi.mock('expo-file-system/legacy', () => ({
+    FileSystemSessionType: { BACKGROUND: 0, FOREGROUND: 1 },
+    createDownloadResumable: (url: string, fileUri: string) => {
+        const controller = new AbortController();
+        return {
+            async downloadAsync() {
+                const download = createMemNativeDownload(filesystem.fs, globalThis.fetch);
+                const result = await download({ url, fileUri, signal: controller.signal, onProgress: () => {} });
+                return { ...result, uri: fileUri, mimeType: 'application/octet-stream' };
+            },
+            async cancelAsync() { controller.abort(); },
+        };
     },
 }));
 
@@ -65,21 +53,44 @@ const devicePacks = listModelPackCatalogEntries().filter(
 describe('LocalModelsSettingsView (native This device & speech filter)', () => {
     beforeEach(() => {
         requests.length = 0;
-        installedPacks.clear();
-        getSummaryMock.mockClear();
-        ensureInstalledMock.mockClear();
-        removePackMock.mockClear();
-        findRunningMock.mockClear();
+        filesystem.files.clear();
     });
 
     afterEach(async () => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
         await account.reset();
     });
 
     it('manages native This device models even when no Machine is online, with zero daemon RPCs', async () => {
         const installedPack = devicePacks[0]!;
         const availablePack = devicePacks[1] ?? devicePacks[0]!;
-        installedPacks.add(installedPack.packId);
+        const manifest = (entry: typeof installedPack) => ({
+            packId: entry.packId, kind: entry.kind, model: entry.model, version: 'v1',
+            files: [{ path: 'model.onnx', url: 'https://models.example.test/model.onnx', sizeBytes: 1,
+                sha256: '4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a' }],
+        });
+        filesystem.files.set(`${filesystem.root}/${installedPack.packId}/pack.json`,
+            new TextEncoder().encode(JSON.stringify(manifest(installedPack))));
+        // Verify the fixture through the exact installer path before observing the shelf.
+        const { getModelPackInstallSummary } = await import('@/voice/modelPacks/installer.native');
+        await expect(getModelPackInstallSummary({ packId: installedPack.packId })).resolves.toMatchObject({ installed: true });
+
+        const fetch = globalThis.fetch;
+        const manifestUrl = resolveModelPackManifestUrl({ packId: availablePack.packId });
+        if (!manifestUrl) throw new Error('Expected the published device pack to have a manifest URL');
+        const manifestLocation = new URL(manifestUrl);
+        vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+            const rawUrl = input instanceof Request ? input.url : String(input);
+            const url = URL.canParse(rawUrl) ? new URL(rawUrl) : null;
+            if (url?.origin === manifestLocation.origin && url.pathname === manifestLocation.pathname) {
+                return Response.json(manifest(availablePack));
+            }
+            if (rawUrl === 'https://models.example.test/model.onnx') {
+                return new Response(new Uint8Array([1]), { headers: { 'content-length': '1' } });
+            }
+            return fetch(input, init);
+        });
 
         await account.restore({
             serverIdentityId: 'srv_device_local_models',
@@ -92,11 +103,12 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
             features: createRootLayoutFeaturesResponse({ features: { voice: { enabled: true } } }),
         });
 
+        const read = vi.spyOn(filesystem.fs.File.prototype, 'text');
         const screen = await renderScreen(<LocalModelsSettingsView />);
         await settle();
 
         // Zero reads before switching to This device
-        expect(getSummaryMock).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
 
         // Switch to This device
         const deviceButton = screen.findByTestId('local-models-target-device');
@@ -107,16 +119,19 @@ describe('LocalModelsSettingsView (native This device & speech filter)', () => {
         await settle();
 
         expect(requests).toEqual([]);
+        expect(read.mock.contexts.filter(file => file.uri.endsWith('/pack.json'))).toHaveLength(0);
         expect(screen.findByTestId(`local-model-${installedPack.packId}-more`)).not.toBeNull();
         if (availablePack.packId !== installedPack.packId) {
             const downloadBtn = screen.findByTestId(`local-model-${availablePack.packId}-download`);
             expect(downloadBtn).not.toBeNull();
-            await act(async () => {
-                downloadBtn!.props.onPress();
-            });
-            await settle();
-            expect(ensureInstalledMock).toHaveBeenCalledWith(expect.objectContaining({ packId: availablePack.packId }));
+            const dispatch = vi.spyOn(backgroundTasks, 'fireAndForget');
+            await act(async () => { downloadBtn!.props.onPress(); });
+            const install = dispatch.mock.calls.find(([, options]) => options?.tag === 'LocalModelItem.install')?.[0];
+            if (!install) throw new Error('Expected the mounted shelf to start the install');
+            await act(async () => { await install; });
+            expect(filesystem.files.has(`${filesystem.root}/${availablePack.packId}/model.onnx`)).toBe(true);
         }
+        expect(requests).toEqual([]);
         // Voice execution Machine stays untouched
         expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'offline-machine' });
     });

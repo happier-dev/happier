@@ -13,7 +13,9 @@ import {
   reconcileExpoModelPackPromotion,
   removeExpoModelPackWithHost,
   findRunningExpoModelPackInstall,
+  readExpoModelPackInventoryEntry,
   runExpoModelPackInstall,
+  subscribeToExpoModelPackInventory,
   type ExpoModelPackOperationLease,
 } from './installer/host.native';
 import { fetchRemoteManifest } from './installer/network';
@@ -317,6 +319,35 @@ export async function getModelPackInstallSummary(
     installed: manifest !== null, packDirUri: rootDir.uri, manifest,
     partialBytes: manifest ? 0 : getExpoModelPackPartialBytes({ fs, packId: id }),
   };
+}
+
+export type ModelPackInventoryEntry = Readonly<ReturnType<typeof readExpoModelPackInventoryEntry>>;
+
+/** Snapshot and subsequent changed rows without recovery, manifest reads, or transfers. */
+export async function observeModelPackInventory(
+  opts: {
+    packIds: readonly string[];
+    signal: AbortSignal;
+    onSnapshot: (rows: readonly ModelPackInventoryEntry[]) => void;
+    onChange: (row: ModelPackInventoryEntry) => void;
+    onError: (error: unknown) => void;
+  },
+  overrides: InstallerOverrides = {},
+): Promise<void> {
+  const fs = await getFs(overrides);
+  if (opts.signal.aborted) return;
+  const packIds = opts.packIds.map(normalizePackId);
+  const unsubscribe = subscribeToExpoModelPackInventory({ fs, packIds, onChange: read => {
+    try { opts.onChange(read()); }
+    catch (error) { opts.onError(error); }
+  } });
+  opts.signal.addEventListener('abort', unsubscribe, { once: true });
+  try { opts.onSnapshot(packIds.map(packId => readExpoModelPackInventoryEntry(fs, packId))); }
+  catch (error) {
+    opts.signal.removeEventListener('abort', unsubscribe);
+    unsubscribe();
+    throw error;
+  }
 }
 
 export async function removeModelPack(

@@ -107,6 +107,59 @@ describe('native device model operations through the real installer', () => {
     });
     afterEach(async () => { vi.unstubAllGlobals(); await modelAccount?.dispose(); modelAccount = null; });
 
+    it('picks a device model in Local models, prepares it in Voice and removes it', async () => {
+        const { useDeviceLocalModelCatalogState } = await import('@/components/settings/localModels/useDeviceLocalModelCatalogState');
+        const { buildLocalModelRows } = await import('@/components/settings/localModels/buildLocalModelRows');
+        const shelf = await renderHook(useDeviceLocalModelCatalogState, { initialProps: { enabled: true } });
+        const rows = () => buildLocalModelRows(shelf.getCurrent().state);
+        try {
+            await act(async () => { await shelf.getCurrent().refresh(); });
+            expect(rows().available.find(model => model.row.packId === packId)?.row.canInstall).toBe(true);
+            await act(async () => { await shelf.getCurrent().install(packId); });
+            expect(rows().installed.some(model => model.row.packId === packId)).toBe(true);
+
+            const voice = await mountModelState(input);
+            try {
+                await act(async () => { await voice.getCurrent().prepareModel(); });
+                expect(voice.getCurrent().modelStatus).toBe('ready');
+                expect(nativeTransferReplies).toEqual([manifest.files[0]!.url]);
+                await act(async () => { await shelf.getCurrent().remove(packId); });
+                expect(filesystem.files.has(modelUri())).toBe(false);
+                expect(rows().available.find(model => model.row.packId === packId)?.row.state).toBe('not_installed');
+            } finally {
+                await voice.unmount();
+            }
+        } finally {
+            await shelf.unmount();
+        }
+    });
+
+    it('opens the device shelf with the installed row and without reading its manifest', async () => {
+        await invokeVoiceDeviceModelPackOperation({ ...input, operation: 'prepare' });
+        const { useDeviceLocalModelCatalogState } = await import('@/components/settings/localModels/useDeviceLocalModelCatalogState');
+        const read = vi.spyOn(filesystem.fs.File.prototype, 'text');
+        try {
+            const shelf = await renderHook(useDeviceLocalModelCatalogState, { initialProps: { enabled: false } });
+            try {
+                expect(read).not.toHaveBeenCalled();
+                await shelf.rerender({ enabled: true });
+                await act(async () => { await shelf.getCurrent().refresh(); });
+                expect(shelf.getCurrent().state.statuses.find(row => row.packId === packId)?.installState).toBe('installed');
+                expect.soft(read.mock.contexts.filter(file => file.uri.endsWith('/pack.json'))).toHaveLength(0);
+
+                await act(async () => {
+                    await expect(invokeVoiceDeviceModelPackOperation({ ...input, operation: 'remove' }))
+                        .resolves.toMatchObject({ status: 'completed' });
+                });
+                expect(shelf.getCurrent().state.statuses.find(row => row.packId === packId)?.installState).toBe('not_installed');
+            } finally {
+                await shelf.unmount();
+            }
+        } finally {
+            read.mockRestore();
+        }
+    });
+
     it('explains the required and available storage before starting a native download', async () => {
         filesystem.fs.Paths.availableDiskSpace = 0;
         try {
