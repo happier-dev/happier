@@ -67,3 +67,20 @@ it('preserves emphasis around multi-backtick code', () => {
         { text: ' after', url: null, styles: ['bold'] },
     ]);
 });
+
+it('keeps literal backticks when a single-backtick span ends inside a longer run', () => {
+    expect(parseMarkdownSpans('`a```b``', false)).toEqual([
+        { text: 'a', url: null, styles: ['code'] },
+        { text: '`', url: null, styles: [] },
+        { text: 'b', url: null, styles: ['code'] },
+        { text: '`', url: null, styles: [] },
+    ]);
+});
+
+it.each([
+    ['`` `x` ``', '`x`'],
+    ['``  x  ``', ' x '],
+    ['``   ``', '   '],
+])('preserves the displayed spaces in %s', (source, text) => {
+    expect(parseMarkdownSpans(source, false)).toEqual([{ text, url: null, styles: ['code'] }]);
+});

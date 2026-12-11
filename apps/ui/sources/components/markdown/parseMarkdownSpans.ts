@@ -6,7 +6,7 @@ const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
 // The delimiter is group 3 after the link's two groups. Consume complete backtick
 // runs and leave unmatched runs to the legacy single-backtick syntax.
 const multiBacktickCode = '(`{2,})(?!`)((?:[^`]+`+(?!`))*?[^`]+)\\3(?!`)';
-const singleBacktickCode = /`*`([^`]+)`/;
+const singleBacktickCode = /`*`([^`]+)`/y;
 const codeSyntax = `${multiBacktickCode}|${singleBacktickCode.source}|${/`+/.source}`;
 const emphasisTokens = [
     [String.raw`\*\*`, /.+?/],
@@ -94,32 +94,54 @@ export function splitPlainTextWithAutoLinks(text: string): MarkdownSpan[] {
     return spans;
 }
 
+function normalizeInlineCodeText(rawCode: string): string {
+    const text = rawCode.replace(/\n/g, ' ');
+    const leadingPadding = text.startsWith(' ') && text.endsWith(' ') && /[^ ]/.test(text) ? 1 : 0;
+    return leadingPadding ? text.slice(1, -1) : text;
+}
+
 function parseInlineSpans(markdown: string, header: boolean, emphasis?: MarkdownSpan['styles']): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
     const styles = emphasis ?? [];
     const append: AppendSpan = emphasis ? (span) => pushMergedSpan(spans, span) : (span) => spans.push(span);
     let lastIndex = 0;
-    for (const match of markdown.matchAll(emphasis ? styledPattern : unstyledPattern)) {
-        const [token, label, destination, , multiCode, singleCode, autoLink, bold, italic] = match;
+    const pattern = emphasis ? styledPattern : unstyledPattern;
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(markdown)) !== null) {
+        let token = match[0];
+        let multiCode: string | undefined = match[4];
+        let singleCode = match[5];
+        const [, label, destination, , , , autoLink, bold, italic] = match;
+        // A legacy single-backtick token can close inside a longer run. Keep
+        // parsing the rest of that run with the legacy syntax.
+        if (multiCode !== undefined && markdown[match.index - 1] === '`') {
+            singleBacktickCode.lastIndex = match.index;
+            [token, singleCode] = singleBacktickCode.exec(markdown)!;
+            pattern.lastIndex = singleBacktickCode.lastIndex;
+            multiCode = undefined;
+        }
         if (token[0] === '`' && multiCode === undefined && singleCode === undefined) continue;
         const plainEnd = match.index + (singleCode !== undefined && !emphasis ? token.length - singleCode.length - 2 : 0);
         if (plainEnd > lastIndex) {
             append({ styles, text: markdown.slice(lastIndex, plainEnd), url: null });
         }
         if (bold || italic) {
+            const savedLastIndex = pattern.lastIndex;
             spans.push(...parseInlineSpans(bold || italic, header, header ? [] : [bold ? 'bold' : 'italic']));
+            pattern.lastIndex = savedLastIndex;
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination) });
         } else if (multiCode !== undefined) {
-            append({ styles: [...styles, 'code'], text: multiCode, url: null });
+            append({ styles: [...styles, 'code'], text: normalizeInlineCodeText(multiCode), url: null });
         } else if (singleCode !== undefined && !emphasis) {
             append({ styles: ['code'], text: singleCode, url: null });
         } else if (autoLink) {
             appendAutoLink(autoLink, styles, append);
         } else {
-            append({ styles, text: match[0], url: null });
+            append({ styles, text: token, url: null });
         }
-        lastIndex = match.index + match[0].length;
+        lastIndex = pattern.lastIndex;
     }
     if (lastIndex < markdown.length) {
         append({ styles, text: markdown.slice(lastIndex), url: null });
