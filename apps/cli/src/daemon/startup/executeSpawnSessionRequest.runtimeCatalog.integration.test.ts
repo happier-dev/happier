@@ -2573,16 +2573,20 @@ describe('executeSpawnSessionRequest', () => {
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
     const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
     const { logger } = await import('@/ui/logger');
+    const { withWebLatencyTrace } = await import('../externalActions/webLatencyTrace');
+    const requestId = '12345678-1234-4123-8123-123456789abc';
 
     await withTempDir('happier-workspace-refusal-', async root => {
       const workspace = join(root, 'PRIVATE_WORKSPACE');
       await (await import('node:fs/promises')).writeFile(workspace, '');
       const base = createParams();
-      const result = await executeSpawnSessionRequest({
+      const traceSetting = process.env.HAPPIER_WEB_LATENCY_TRACE;
+      vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+      const result = await withWebLatencyTrace(requestId, () => executeSpawnSessionRequest({
         ...base,
         organizationPolicy: { status: 'absent' },
         options: { ...base.options, directory: workspace, resume: undefined },
-      });
+      })).finally(() => vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', traceSetting));
       expect(result).toMatchObject({
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.DIRECTORY_CREATE_FAILED,
@@ -2591,6 +2595,9 @@ describe('executeSpawnSessionRequest', () => {
       expect(vi.mocked(logger.infoFile)).toHaveBeenCalledWith(
         '[DAEMON RUN] Workspace preparation refused', { phase: 'workspace', code: 'workspace_not_directory' },
       );
+      expect(logger.infoFile).toHaveBeenCalledWith('[DAEMON RUN] Spawn preparation phase', expect.objectContaining({
+        requestId, phase: 'provider_authorization', durationMs: expect.any(Number),
+      }));
       expect(JSON.stringify([result, vi.mocked(logger.infoFile).mock.calls])).not.toContain('PRIVATE_WORKSPACE');
     });
     expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();

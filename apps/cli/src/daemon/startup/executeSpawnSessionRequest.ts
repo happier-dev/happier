@@ -1,4 +1,5 @@
 import { createRequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
+import { readWebLatencyTracePoint } from '../externalActions/webLatencyTrace';
 import { describeProtectedSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { randomUUID } from 'node:crypto';
@@ -307,6 +308,7 @@ export async function executeSpawnSessionRequest(
     params: ExecuteSpawnSessionRequestParams,
 ): Promise<SpawnSessionResult> {
     const startedAt = performance.now();
+    const diagnosticRequestId = readWebLatencyTracePoint()?.requestId;
     let phaseStartedAt = startedAt;
     let diagnosticSessionId = params.options.sessionId ?? params.options.existingSessionId
         ?? params.options.requesterSessionBootstrap?.preparedSessionId;
@@ -316,6 +318,7 @@ export async function executeSpawnSessionRequest(
     }>): void => {
         const now = performance.now();
         logger.infoFile('[DAEMON RUN] Spawn preparation phase', {
+            ...(diagnosticRequestId ? { requestId: diagnosticRequestId } : {}),
             ...(diagnosticSessionId ? { sessionId: diagnosticSessionId } : {}),
             ...(diagnosticOperationId ? { operationId: diagnosticOperationId } : {}),
             phase, durationMs: Math.round(now - phaseStartedAt), elapsedMs: Math.round(now - startedAt),
