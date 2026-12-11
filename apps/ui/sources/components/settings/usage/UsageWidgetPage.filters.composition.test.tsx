@@ -3081,7 +3081,7 @@ describe('mounted Usage page scope commands', () => {
         } finally { releaseTail.resolve(); releaseCoach.resolve(); syncPerformanceTelemetry.configure({ enabled: false }); }
     });
 
-    it('uses opened E2EE Session time only for Busy time across How-you-work Today visit lenses', async () => {
+    it.each([false, true])('uses opened E2EE Session time only for Busy time across How-you-work Today visit lenses (retained: %s)', async retained => {
         const [{ Encryption }, { encodeBase64 }, { sealEncryptedDataKeyEnvelopeV1 }, { createSessionFixture },
             { createPlainSessionWithDisplayRecordFixture }, { createAccountEncryptionCurrentnessFixtureForCredentials },
             { normalizeSessionAccessProjection }] = await Promise.all([
@@ -3097,11 +3097,22 @@ describe('mounted Usage page scope commands', () => {
         const sessionKey = new Uint8Array(32).fill(9);
         const encryption = await Encryption.create(secret);
         await encryption.initializeSessions(new Map([[id, sessionKey]]));
-        const { ownerMetadata: _owner, displayProjectionV1: _display, ...base } = createPlainSessionWithDisplayRecordFixture({ id, seq: 6 });
+        const { session: storedSession, turns } = createOverviewEvidenceFixture(id, nowMs);
+        const { ownerMetadata: _owner, displayProjectionV1: _display, ...base } = createPlainSessionWithDisplayRecordFixture({
+            id, seq: 6, createdAt: storedSession.createdAt, updatedAt: storedSession.updatedAt,
+        });
         const session = { ...base, metadataLayoutVersion: 0, encryptionMode: 'e2ee' as const,
             dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
                 recipientPublicKey: encryption.contentDataKey, randomBytes: length => new Uint8Array(length).fill(3) }), 'base64'),
             metadata: await encryption.getSessionEncryption(id)!.encryptMetadata(createSessionFixture({ id }).metadata!), agentState: null };
+        const compactSession = { ...storedSession, seq: session.seq, encryptionMode: session.encryptionMode,
+            dataEncryptionKey: session.dataEncryptionKey, metadataLayoutVersion: session.metadataLayoutVersion };
+        const opened = { ...compactSession, metadata: null, agentState: null, sessionTurns: turns.body };
+        const facts = retained ? createUsageSessionFactRecordsV1(opened, projectSessionUsageWorkEvidence(opened, [], { messagesComplete: true })) : [];
+        const records = await Promise.all(facts.map(async fact => ({ kind: fact.kind,
+            content: { t: 'encrypted' as const,
+                c: await encryption.getSessionEncryption(id)!.encryptRaw(projectNativeJsonValueForTransport(fact)) },
+        })));
         const credentials = { token: createServedHomeAccountToken('account-a'), secret: encodeBase64(secret, 'base64url') };
         const hourlyAccounting = { ...accounting, contributions: [{
             id: 'how-today-accounting', sessionId: id, turnId: 'turn', observedAtMs: nowMs - 600,
@@ -3117,15 +3128,17 @@ describe('mounted Usage page scope commands', () => {
                 if (request.path === '/v1/account/project-rows/list') return Response.json({ status: 'listed', coverage: 'complete', rows: [] });
                 if (request.path === '/v2/usage/query') return Response.json(hourlyAccounting);
                 if (request.path === USAGE_SESSION_EVIDENCE_PATH) {
-                    const demand = UsageSessionEvidenceRequestSchema.parse(request.body).requests[0]!;
+                    const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+                    const demand = input.requests[0]!;
                     return Response.json({ requests: [{ query: demand.query, sessionIds: [id] }], results: [{ sessionId: id,
-                        detail: { status: 200, body: { session } },
-                        turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: nowMs - 100, turns: [{
-                            turnId: 'turn', agentId: 'codex', status: 'completed', startedAt: nowMs - 900,
-                            terminalAt: nowMs - 600, updatedAt: nowMs - 100,
-                        }] } }, ...(demand.query.includeTranscriptEvidence ? { messages: { status: 200,
+                        ...(input.readWorkFacts ? { workFacts: { session: compactSession,
+                            records: (input.workFactKinds ?? ['work' as const]).map(kind => ({ kind,
+                                content: records.find(record => record.kind === kind)?.content ?? null,
+                            })) } }
+                            : { detail: { status: 200, body: { session } } }),
+                        turns, ...(demand.query.includeTranscriptEvidence ? { messages: { status: 200,
                             body: { messages: [], hasMore: false } } } : {}),
-                    }] });
+                    }] } satisfies UsageSessionEvidenceResponse);
                 }
                 return artifacts.handle(request.url.toString(), { method: request.method, headers: request.headers,
                     ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })
@@ -3170,7 +3183,12 @@ describe('mounted Usage page scope commands', () => {
         await flushHookEffects({ cycles: 40 });
         const reads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
         const admittedReads = reads().length;
-        expect(admittedReads).toBeGreaterThan(0);
+        const phases = reads().map(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests.map(demand => ({
+            ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence,
+        })));
+        const discovery = [{ ids: undefined, transcript: false }];
+        expect(phases).toEqual(retained ? [discovery] : [discovery, [{ ids: [id], transcript: true }]]);
+        if (retained) return;
         // The ordinary Session hydration path can publish after Usage has
         // already opened the same server revision. Exercise its real store
         // action, without replacing any Resource or admission helper.
@@ -3203,9 +3221,6 @@ describe('mounted Usage page scope commands', () => {
         await waitForHomeGovernance(expectBusyTime);
         await flushHookEffects({ cycles: 40 });
         expect(reads(), 'returning to Busy time reuses the opened Session revision').toHaveLength(admittedReads);
-        const demands = reads().flatMap(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests);
-        expect(demands.filter(demand => !demand.query.includeTranscriptEvidence)).toHaveLength(1);
-        expect(demands.filter(demand => demand.query.includeTranscriptEvidence)).toHaveLength(1);
     });
 
     it('executes each real How you work body only for registration and content on a warm return', async () => {

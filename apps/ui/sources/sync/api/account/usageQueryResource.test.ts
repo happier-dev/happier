@@ -9888,26 +9888,39 @@ describe('usage query captured Resource adapter', () => {
     const windowQuestions = () => evidenceDemands().flatMap(demands => demands.flatMap(demand => demand.candidateSessionIds ?? []));
     const wake = (ids: string[]) => publishHomeAccountChange(captured.accountLifetime.scope.serverId, ids,
       { changeKinds: ['session'], usageQueryAffects: true });
-    // A member's own turn wake arrives while the cohort is still being read; a
-    // second consumer of the same window joins that read instead of re-reading it.
-    const first = readUiUsageQueryBatch(captured, { queries: [summary] });
-    await entered.promise;
-    wake([member]);
-    const second = readUiUsageQueryBatch(captured, { queries: [periodSummary] });
-    await flushHookEffects({ cycles: 10 });
-    held.resolve(); held = null;
-    await Promise.all([first, second]);
-    expect(discoveries(), 'a member wake during the read does not start a second cohort read').toHaveLength(1);
-    wake([member]);
-    const third = await readUiUsageQueryBatch(captured, { queries: [summary] });
-    expect(third.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(300);
-    expect(discoveries(), 'a settled cohort survives its member wake; only that member is re-admitted').toHaveLength(1);
-    wake(['arriving']);
-    const grown = await readUiUsageQueryBatch(captured, { queries: [summary] });
-    expect(discoveries(), 'a changed Session outside the cohort does not re-read the window').toHaveLength(1);
-    expect(windowQuestions(), 'only that Session is asked about').toEqual(['arriving']);
-    expect(grown.results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
-    expect(grown.results[0]?.howYouWork?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
+    const store = getUsageQueryResourceStore(captured);
+    const entryFor = (query: typeof summary) => store.getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const first = entryFor(summary);
+    const second = entryFor(periodSummary);
+    const activity = () => {
+      const current = first.getSnapshot();
+      return current.value && decodeUsageQueryResource(current.value).results[0]?.howYouWork;
+    };
+    const releaseFirst = first.subscribe(() => {}, true);
+    let releaseSecond: (() => void) | undefined;
+    try {
+      await entered.promise;
+      // The second mounted consumer joins the held discovery for the same window.
+      wake([member]);
+      releaseSecond = second.subscribe(() => {}, true);
+      await flushHookEffects({ cycles: 10 });
+      held.resolve(); held = null;
+      await expect.poll(() => [first.getSnapshot().pending, second.getSnapshot().pending]).toEqual(['idle', 'idle']);
+      expect(activity()?.intervals?.agentTimeMs).toBe(300);
+      expect(discoveries(), 'a second consumer does not start a second cohort read').toHaveLength(1);
+      const memberReads = () => evidenceDemands().flatMap(demands => demands.flatMap(demand => demand.sessionIds ?? []));
+      const beforeWake = memberReads().length;
+      wake([member]);
+      await expect.poll(() => memberReads().slice(beforeWake), 'the settled member alone is re-admitted').toEqual([member]);
+      await expect.poll(() => first.getSnapshot().pending).toBe('idle');
+      expect(discoveries(), 'a settled cohort survives its member wake').toHaveLength(1);
+      wake(['arriving']);
+      await expect.poll(() => activity()?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
+      expect(discoveries(), 'a changed Session outside the cohort does not re-read the window').toHaveLength(1);
+      expect(windowQuestions(), 'only that Session is asked about').toEqual(['arriving']);
+      expect(activity()?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
+    } finally { held?.resolve(); releaseSecond?.(); releaseFirst(); }
   });
 
   it('saves one batch for a 3,200-Session Agents open and reopens cold with zero transcript rows', async () => {
