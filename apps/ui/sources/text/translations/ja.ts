@@ -21237,6 +21237,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} はプライベートアドレス経由でこのデータベースを参照します。アプリのみ再デプロイされます。`,
       databaseConnectDatabase: "データベース",
       databaseConnectCredentials: "認証情報",
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = 保存済みシークレット「${secret}」`,
       databaseConnectDeployDataConsequence: "プライベート共有を有効にして再起動します。",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `${variable} を読み込んで再起動します。`,
       databaseConnectDestination: "アプリ",

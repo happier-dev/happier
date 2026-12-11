@@ -21326,6 +21326,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} legge questo database tramite un indirizzo privato. Si ridistribuisce solo l’app.`,
       databaseConnectDatabase: "Database",
       databaseConnectCredentials: "Credenziali",
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = Segreto salvato «${secret}»`,
       databaseConnectDeployDataConsequence: "Si riavvia con la condivisione privata attiva.",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `Si riavvia leggendo ${variable}.`,
       databaseConnectDestination: "App",

@@ -24102,6 +24102,7 @@ const enProjects = {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} reads this database over a private address. Only the app redeploys.`,
       databaseConnectDatabase: "Database",
       databaseConnectCredentials: "Credentials",
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = Saved secret “${secret}”`,
       databaseConnectDeployDataConsequence: "Restarts with private sharing turned on.",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `Restarts reading ${variable}.`,
       databaseConnectDestination: "App",

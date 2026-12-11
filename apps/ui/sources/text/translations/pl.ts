@@ -21152,6 +21152,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} korzysta z tej bazy przez prywatny adres. Wdraża się tylko aplikacja.`,
       databaseConnectDatabase: "Baza danych",
       databaseConnectCredentials: "Dane logowania",
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = Zapisany sekret „${secret}”`,
       databaseConnectDeployDataConsequence: "Uruchamia się ponownie z włączonym prywatnym udostępnianiem.",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `Uruchamia się ponownie, odczytując ${variable}.`,
       databaseConnectDestination: "Aplikacja",

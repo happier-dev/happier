@@ -49,6 +49,8 @@ import { createNightlyBackupsWorkflowV1 } from '@happier-dev/protocol/workflows/
 import { MachineServicesListInputV1Schema, MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -100,11 +102,15 @@ const { actionOperationStore } =
   await import('@/sync/domains/actionOperations/actionOperationStore');
 const { ModalProvider } = await import('@/modal');
 const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+const { resetSavedSecretCatalogEngineForTests } = await import('@/sync/engine/settings/savedSecretCatalogEngine');
+const { applySavedSecretCatalogPage, resetSavedSecretCatalogSnapshotsForTests } = await import('@/sync/store/settings/savedSecretCatalogSnapshot');
 
 afterEach(async () => {
   const { Modal } = await import('@/modal');
   Modal.hideAll();
   actionOperationStore.reset();
+  resetSavedSecretCatalogEngineForTests();
+  resetSavedSecretCatalogSnapshotsForTests();
   await standardCleanup();
   await homes.reset();
 });
@@ -640,6 +646,25 @@ async function renderDatabase(
   const navigation = createPluginSurfaceDestinationNavigationBinding({ targetKind: 'app',
     accountLifetime: account.accountLifetime, placements: [] });
   let setBindings = input.setBindings ?? null;
+  if (input.databaseCredentials) {
+    applySavedSecretCatalogPage({
+      scope: account.accountLifetime.scope,
+      entries: [
+        SavedSecretCatalogEntryV1Schema.parse({
+          ref: formatSharedSavedSecretRefV1('db-pass'),
+          source: 'shared_resource',
+          relationship: 'owner',
+          name: 'QA Connect PostgreSQL password',
+          kind: 'apiKey',
+          revision: 2,
+          materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        }),
+      ],
+      includesMaterial: false,
+      observedAt: Date.now(),
+    });
+  }
   if (input.moveDestination || input.connectWorkflow) {
     await answerExternalActionAccountForHome(homes, serverId, {
       machineId, installationId: 'installation-a', actionId: 'workflow.run.start', tokenEpoch: 0,
@@ -2520,12 +2545,25 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
-      // D4: Credentials row shows name = source (never raw ref ids, never DATABASE_URL in credentials).
-      const credReviewText = view.screen.getTextContent();
-      expect(credReviewText).not.toContain('happier:shared-secret:v1:');
-      expect(credReviewText).toContain('DB_USER = happier');
-      expect(credReviewText).toContain('DB_PASSWORD =');
-      expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
+      // D4 + r3 N1: Credentials row shows literal values as-is and names Saved Secrets explicitly as Saved Secrets.
+      await waitForHomeGovernance(() => {
+        const credReviewText = view.screen.getTextContent();
+        expect(credReviewText).not.toContain('happier:shared-secret:v1:');
+        expect(credReviewText).toContain('DB_USER = happier');
+        expect(credReviewText).toContain('DB_PASSWORD = Saved secret “QA Connect PostgreSQL password”');
+        expect(credReviewText).not.toContain('DB_PASSWORD = QA Connect PostgreSQL password');
+        expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
+      });
+      // r3 N2: Technical details shows only mechanism lines (service, export key, reference bindings) without repeating credentials.
+      const beforeExpandText = view.screen.getTextContent();
+      const dbUserBefore = beforeExpandText.split('DB_USER').length;
+      const dbPasswordBefore = beforeExpandText.split('DB_PASSWORD').length;
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review.technical');
+      const expandedText = view.screen.getTextContent();
+      expect(expandedText).toContain('postgres:5432');
+      expect(expandedText).toContain('database from ');
+      expect(expandedText.split('DB_USER')).toHaveLength(dbUserBefore);
+      expect(expandedText.split('DB_PASSWORD')).toHaveLength(dbPasswordBefore);
       await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
       await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
       const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };

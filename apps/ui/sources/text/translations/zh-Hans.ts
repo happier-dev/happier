@@ -20943,6 +20943,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} 通过私有地址访问此数据库。仅重新部署应用。`,
       databaseConnectDatabase: "数据库",
       databaseConnectCredentials: "凭据",
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = 已保存的密钥“${secret}”`,
       databaseConnectDeployDataConsequence: "开启私有共享并重启。",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `读取 ${variable} 并重启。`,
       databaseConnectDestination: "应用",

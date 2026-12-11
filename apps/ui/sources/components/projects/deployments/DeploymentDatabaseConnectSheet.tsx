@@ -211,7 +211,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const destinationMachineId = destinationDetail?.runtimeTargetLink?.machines[0] ?? null;
   const destinationMachineLabel = useServerScopedMachineLabel(serverId, destinationMachineId);
 
-  const consumerBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(() => {
+  const referenceBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(() => {
     const rows: EnvironmentVariableBindingInputV1[] = [{
       purpose: 'variable',
       name: variable,
@@ -226,8 +226,13 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
         source: { kind: 'reference', environmentId: source.environment.id, export: directExport.key, via: 'auto' },
       });
     }
-    return [...rows, ...credentialBindings];
-  }, [variable, source.environment.id, effectiveExportKey, directExport, credentialBindings]);
+    return rows;
+  }, [variable, source.environment.id, effectiveExportKey, directExport]);
+
+  const consumerBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(
+    () => [...referenceBindings, ...credentialBindings],
+    [referenceBindings, credentialBindings],
+  );
 
   const parsedHostPort = Number(hostPort.trim());
   const privateSharePatch = React.useMemo(() => {
@@ -402,21 +407,34 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     destinationRevLabel ? t('projects.deployments.databaseConnectRevisionNote', { revision: destinationRevLabel }) : null,
   ].filter(Boolean).join(' · ');
 
-  // D3: resolve every binding through `deploymentBindingSourceTitle` with the Saved Secret catalog.
+  // D3 + r3 N2: Technical details carries only mechanism lines (service, export key, reference bindings);
+  // credentials are already shown at rest in `credentialLines`.
   const bindingLines = React.useMemo<readonly TechnicalDetailsLine[]>(() => [
     { key: 'service', label: t('projects.deployments.settingsSections.privateSharingService'), value: `${data.service}:${containerPort}` },
     { key: 'exportKey', label: t('projects.deployments.settingsSections.privateSharingKey'), value: effectiveExportKey },
-    ...consumerBindings.map((binding) => ({
+    ...referenceBindings.map((binding) => ({
       key: `binding:${binding.name}`,
       label: binding.name,
-      value: deploymentBindingSourceTitle(binding, environmentName, secretName),
+      value: deploymentBindingSourceTitle(binding, environmentName),
     })),
-  ], [data.service, containerPort, effectiveExportKey, consumerBindings, environmentName, secretName]);
+  ], [data.service, containerPort, effectiveExportKey, referenceBindings, environmentName]);
 
-  // D4: Credentials row lists each credential binding as `NAME = source` (one per line), without the address variable.
+  // D4 + r3 N1: Credentials row lists each credential binding (one per line) without the address variable;
+  // Saved Secret bindings are named explicitly as Saved Secrets so they never read like literal passwords.
   const credentialLines = React.useMemo(
     () => credentialBindings
-      .map((binding) => `${binding.name} = ${deploymentBindingSourceTitle(binding, environmentName, secretName)}`)
+      .map((binding) => {
+        if (binding.source.kind === 'secret') {
+          const resolvedSecretName = secretName(binding.source.ref);
+          if (resolvedSecretName) {
+            return t('projects.deployments.databaseConnectCredentialSecret', {
+              name: binding.name,
+              secret: resolvedSecretName,
+            });
+          }
+        }
+        return `${binding.name} = ${deploymentBindingSourceTitle(binding, environmentName, secretName)}`;
+      })
       .join('\n'),
     [credentialBindings, environmentName, secretName],
   );
