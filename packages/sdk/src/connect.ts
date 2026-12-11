@@ -1093,7 +1093,12 @@ function createClient(
             writePolicy = admitAccountWritePolicy({
               mode: 'e2ee', accountScopedWriteV2At: currentness?.data.accountScopedWriteV2At ?? null,
             });
-            if (currentness?.data.rotatedContentKeyFingerprint !== fingerprint
+            const rotatedFingerprint = currentness?.data.rotatedContentKeyFingerprint;
+            // Home admits the initial X-Wing pin when it serves the token wrapper.
+            // Only a recovery rotation adds a separate fingerprint to currentness.
+            const hasInitialEnrollment = currentness?.data.pqEnrollmentAvailable === true
+              && rotatedFingerprint === undefined && writePolicy.writeRule === 'current';
+            if ((!hasInitialEnrollment && rotatedFingerprint !== fingerprint)
                 || writePolicy.writeRule === 'current' && !material.contentRoot) {
               throw new HappierTransportError('The API credential needs current Account encryption material.', {
                 code: 're_link_required', requestId,

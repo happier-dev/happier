@@ -257,7 +257,8 @@ async function serve(params: Readonly<{
 }
 
 describe('SDK protected invocation lifecycle through real HTTP', () => {
-  it('uses the switched Home policy for a rotated Account request and opens the protected reply', async () => {
+  it.each(['initial enrollment', 'recovery rotation'] as const)(
+    'uses the switched Home policy after %s and opens the protected reply', async (accountState) => {
     const contentRoot = new Uint8Array(32).fill(28);
     const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
     const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
@@ -270,7 +271,10 @@ describe('SDK protected invocation lifecycle through real HTTP', () => {
       bootstrap: response => server.send(response, { ...accessResponse, encryptionAccess: access }),
       currentness: () => ({ mode: 'e2ee', version: 2, updatedAt: 2, accountScopedWriteV2At: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null,
-        rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) }),
+        pqEnrollmentAvailable: true,
+        ...(accountState === 'recovery rotation'
+          ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) }
+          : {}) }),
       requestMaterial: { type: 'contentRoot', contentRoot },
     });
     const client = connect({ endpoint: server.endpoint, token: credential });
