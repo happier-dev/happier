@@ -3136,12 +3136,15 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it.each(['metadata', 'bootstrap', 'bootstrap_over_retained_metadata'] as const)('carries the canonical bounded runtime descriptor into the native Agent open request (%s)', async source => {
-        const agentId = 'acme-native-runtime-descriptor';
+    it.each(['metadata', 'qualified_metadata', 'foreign_metadata', 'bootstrap', 'bootstrap_over_retained_metadata'] as const)('binds the retained runtime descriptor to the native Agent for startup presentation and open (%s)', async source => {
+        const agentId = 'cursor';
+        const pluginId = 'happier.agent.cursor';
         const contributions = createExternalContributionFixtures(agentId);
+        const bundled = { pluginId, provenance: 'first_party' as const, source: { kind: 'bundled' as const } };
         const runtimeDescriptorV1 = {
             v: 1 as const,
-            agentId,
+            agentId: source === 'qualified_metadata' ? 'happier.agent.cursor/cursor'
+                : source === 'foreign_metadata' ? 'acme.agent-plugin/cursor' : agentId,
             agent: {
                 providerSessionId: 'provider-session-1',
                 sessionFile: '/agent/sessions/provider-session-1.jsonl',
@@ -3151,21 +3154,25 @@ describe('native Agent session host adapter', () => {
             credentials,
             directory: '/tmp/acme-native-runtime-descriptor',
         });
-        const open = vi.fn(async (request: AgentSessionOpenRequest) => {
-            expect(request.runtimeDescriptorV1).toEqual(runtimeDescriptorV1);
+        const open = vi.fn(async (_request: AgentSessionOpenRequest) => {
             return {
                 send: vi.fn(async () => ({ status: 'admitted' as const })),
                 watch: () => ({ dispose: () => undefined }),
                 dispose: vi.fn(async () => undefined),
             };
         });
+        const retained = source === 'metadata' || source === 'qualified_metadata' || source === 'foreign_metadata';
+        const resolveTerminalPresentation = vi.fn(async () => ({ kind: 'none' as const }));
         const plan = await createNativeAgentRuntimeSessionPlan({
             runtime: { sessions: { open } },
-            lease: createLease(agentId),
-            backend: contributions.backend,
-            agent: contributions.agent,
+            lease: { ...createLease(agentId), pluginId },
+            backend: { ...contributions.backend, ...bundled },
+            agent: { ...contributions.agent, ...bundled, richDefinition: {
+                ...contributions.agent.richDefinition, provenance: bundled.provenance,
+            } },
+            executionSurfaces: { ...createEmptyBackendExecutionSurfaces(), resolveTerminalPresentation },
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
-            sessionInput: source === 'metadata' ? sessionInput : {
+            sessionInput: retained ? sessionInput : {
                 ...sessionInput,
                 bootstrap: { ...sessionInput.bootstrap, runtimeDescriptorV1 },
             },
@@ -3176,7 +3183,7 @@ describe('native Agent session host adapter', () => {
 
         await plan.config.createSessionRuntime({
             directory: '/tmp/acme-native-runtime-descriptor',
-            metadata: source === 'metadata' ? { runtimeDescriptorV1 }
+            metadata: retained ? { runtimeDescriptorV1 }
                 : source === 'bootstrap_over_retained_metadata'
                     ? { runtimeDescriptorV1: { ...runtimeDescriptorV1, agent: { backendMode: 'previous-driver' } } }
                     : {},
@@ -3193,7 +3200,10 @@ describe('native Agent session host adapter', () => {
             memoryRecallGuidanceEnabled: false,
         } as never);
 
+        const expected = source === 'foreign_metadata' ? undefined : { ...runtimeDescriptorV1, agentId };
+        expect(resolveTerminalPresentation).toHaveBeenCalledWith(expect.objectContaining({ runtimeDescriptorV1: expected }));
         expect(open).toHaveBeenCalledOnce();
+        expect(open.mock.calls[0]?.[0].runtimeDescriptorV1).toEqual(expected);
     });
 
     it('claims and redacts host-private late Profile environment immediately before native open', () => inHostedSession(async () => {

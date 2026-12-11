@@ -2,6 +2,7 @@ import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol';
 
+import { areSameAgentRoutingIdentity, normalizeBundledAgentRoutingId } from '../../agentRoutingIdentity.js';
 import { resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessionMetadata.js';
 import { getRuntimeDescriptorReader } from './runtimeDescriptorReaderRegistry.js';
 import { asRecord } from './runtimeDescriptorShared.js';
@@ -10,15 +11,16 @@ function reEnvelopeGeneratedLegacyDescriptor(
   metadata: Record<string, unknown>,
   expectedAgentId?: string,
 ): RuntimeDescriptorV1 | null {
-  const agentId = expectedAgentId ?? resolveAgentIdFromSessionMetadata(metadata);
-  if (!agentId) return null;
+  const resolvedAgentId = expectedAgentId ?? resolveAgentIdFromSessionMetadata(metadata);
+  if (!resolvedAgentId) return null;
 
+  const agentId = normalizeBundledAgentRoutingId(resolvedAgentId);
   const generatedReader = getRuntimeDescriptorReader(agentId);
   const legacyDescriptor = generatedReader?.(metadata);
   if (!legacyDescriptor) return null;
 
+  if (!areSameAgentRoutingIdentity(legacyDescriptor.agentId, agentId)) return null;
   const descriptor = legacyDescriptor as Readonly<Record<string, unknown>>;
-  if (descriptor.agentId !== agentId) return null;
   const {
     agentId: _agentId,
     runtimeKind: _runtimeKind,
@@ -58,6 +60,9 @@ export function readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(
   if (!metadataRecord) return null;
 
   const canonical = readRuntimeDescriptorV1FromMetadata(metadataRecord);
-  if (canonical) return canonical.agentId === agentId ? canonical : null;
+  if (canonical) {
+    if (!areSameAgentRoutingIdentity(canonical.agentId, agentId)) return null;
+    return { ...canonical, agentId: normalizeBundledAgentRoutingId(canonical.agentId) };
+  }
   return reEnvelopeGeneratedLegacyDescriptor(metadataRecord, agentId);
 }

@@ -62,10 +62,10 @@ import {
     getAgentLocalControlCapability,
     readEffectiveAgentSessionCompactionCapability,
     parsePermissionIntentAlias,
-    readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata,
     resolvePermissionIntentFromSessionMetadata,
     type TerminalHostHandle,
 } from '@happier-dev/agents';
+import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { applyAcpConfigOptionIntentSessionMetadata, applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
@@ -1178,13 +1178,14 @@ function buildNativeAgentSessionOpenInputs(
     metadata: Readonly<Record<string, unknown>>,
     providerBindingMaterialization: HostSessionRuntimeFactoryParams['providerBindingMaterialization'],
     hostPermissionMode: string,
-    getWorkspaceWrites?: () => 'allow' | 'deny' | undefined,
+    getWorkspaceWrites: (() => 'allow' | 'deny' | undefined) | undefined,
     buildOptions: Readonly<{
+        runtimeDescriptorV1: AgentSessionOpenRequest['runtimeDescriptorV1'];
         allowPendingProviderBinding?: boolean;
         providerBinding?: HostSessionRuntimeFactoryParams['providerBinding'];
         sessionConnectedAccounts?: NonNullable<AgentSessionOpenRequest['connectedAccounts']>;
         idleCompaction?: AgentSessionOpenRequest['idleCompaction'];
-    }> = {},
+    }>,
 ): Readonly<{
     sessionDirectoryKind: NonNullable<AgentSessionOpenRequest['sessionDirectoryKind']>;
     launchEnvironment: NonNullable<AgentSessionOpenRequest['launchEnvironment']>;
@@ -1259,10 +1260,7 @@ function buildNativeAgentSessionOpenInputs(
         },
         options,
     });
-    // Open the same driver that admitted the launch/starting mode. Retained
-    // metadata can predate that selection or omit it entirely.
-    const runtimeDescriptorV1 = input.bootstrap.runtimeDescriptorV1
-        ?? readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(metadata);
+    const { runtimeDescriptorV1 } = buildOptions;
     const connectedAccounts = buildOptions.sessionConnectedAccounts
         ? Object.freeze(buildOptions.sessionConnectedAccounts.map((selection) =>
             Object.freeze({
@@ -4807,11 +4805,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const sessionCapabilities = params.sessionCapabilities ?? readAgentSessionCapabilities(
                 params.agent.richDefinition?.definition,
             );
+            // Keep presentation and open on the same admitted driver. Retained
+            // metadata only supplies a descriptor for the Agent being opened.
+            const runtimeDescriptorV1 = sessionInput.bootstrap.runtimeDescriptorV1
+                ?? readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(identity.agentId, hostRuntimeParams.metadata)
+                ?? undefined;
             if (!startupIdleCompaction) {
                 const selected = await resolveStartupPresentation({
                     cwd,
-                    runtimeDescriptorV1: params.sessionInput.bootstrap.runtimeDescriptorV1
-                        ?? readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(hostRuntimeParams.metadata) ?? undefined,
+                    runtimeDescriptorV1,
                     launchEnvironment: { values: params.sessionInput.bootstrap.environmentVariables ?? {},
                         unset: params.sessionInput.bootstrap.unsetEnvironmentVariables ?? [] },
                     configuration: { options: Object.fromEntries(Object.entries(params.sessionInput.runtimePreferences.configurationOptions?.overrides ?? {})
@@ -4953,7 +4955,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         : hostRuntimeParams.providerBindingMaterialization,
                     hostRuntimeParams.getPermissionMode(),
                     hostRuntimeParams.getWorkspaceWrites,
-                    { idleCompaction, providerBinding: hostRuntimeParams.providerBinding,
+                    { runtimeDescriptorV1, idleCompaction, providerBinding: hostRuntimeParams.providerBinding,
                         allowPendingProviderBinding: resolveLateEnvironment !== undefined
                         || (useRunnerManagedProviderBinding && params.prepareManagedProviderBinding !== undefined) },
                 );
@@ -5088,6 +5090,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         hostRuntimeParams.getPermissionMode(),
                         hostRuntimeParams.getWorkspaceWrites,
                         {
+                            runtimeDescriptorV1,
                             idleCompaction,
                             providerBinding: providerBindingHandoff && 'providerBinding' in providerBindingHandoff
                                 ? providerBindingHandoff.providerBinding
@@ -5608,6 +5611,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         hostRuntimeParams.getPermissionMode(),
                         hostRuntimeParams.getWorkspaceWrites,
                         {
+                            runtimeDescriptorV1,
                             idleCompaction,
                             ...(resolvedLateSessionConnectedAccounts ? {
                                 sessionConnectedAccounts:
