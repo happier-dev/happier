@@ -83,6 +83,8 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
                     endpointUrl: enteredUrl,
                     // Admission requires a feature snapshot. The shared probe owns its deadline.
                     timeoutMs: 0,
+                    // The Home just answered: a failure cached before it came back (a Retry) is stale.
+                    force: true,
                     signal: featureSignal.signal,
                 });
                 // Cancellation can settle discovery before readiness consumes it.

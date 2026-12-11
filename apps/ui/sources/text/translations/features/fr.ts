@@ -18148,6 +18148,7 @@ const sidebarFooterTranslations = { fr: {
         usageHealthy: 'Largement de marge dans toutes les limites',
         homeUnreachableTitle: ({ home }) => `Impossible de joindre ${home}`,
         homeUnreachableBody: 'Tes machines et sessions réapparaîtront ici dès qu’il répondra.',
+        homeUnreachableUseAnother: 'Utiliser un autre Home',
         homeUnreachableLine: ({ home }) => `Impossible de joindre ${home}.`,
         availableWhenHomeAnswers: "Disponible quand ce Home répondra.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 clé sans limites' : `${count} clés sans limites`,

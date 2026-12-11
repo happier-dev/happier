@@ -111,6 +111,37 @@ describe('HomeReachabilityGate', () => {
         expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
     });
 
+    // HOME-UNREACHABLE-UI-1211: the page never locks the person in; its second way forward opens the Homes chooser.
+    it('offers Use another Home beside Retry on the page, opening the Homes chooser', async () => {
+        setHealth('server_unreachable');
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const { Modal } = await import('@/modal');
+        const screen = await renderScreen(
+            <HomeReachabilityGate variant="pane">{React.createElement('QuietLoading')}</HomeReachabilityGate>,
+        );
+
+        await screen.pressByTestIdAsync('home-unreachable-use-another');
+        expect(vi.mocked(Modal.show)).toHaveBeenCalledWith(expect.objectContaining({
+            chrome: expect.objectContaining({ testID: 'homes-chooser-sheet' }),
+        }));
+    });
+
+    it('titles an unnamed Home by its host, never by a URL or a capitalised "This Home"', async () => {
+        await homes.reset();
+        const unnamedHomeId = await homes.addHome({ name: 'studio.example.test', serverUrl: 'https://studio.example.test:8443', accountId: 'gate-account' });
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        publishAppliedActiveServerRuntimeAvailability(true);
+        storage.setState({ machineListStatusByServerId: { [unnamedHomeId]: 'idle' } });
+        setHealth('server_unreachable');
+        const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
+        const screen = await renderScreen(<HomeReachabilityGate variant="pane">{null}</HomeReachabilityGate>);
+
+        const text = screen.getTextContent();
+        expect(text).toContain('studio.example.test');
+        expect(text).not.toContain('This Home');
+        expect(text).not.toContain('https://');
+    });
+
     it('offers the same Retry as a quiet line in a list', async () => {
         setHealth('server_unreachable');
         const { HomeReachabilityGate } = await import('./HomeReachabilityGate');
@@ -120,6 +151,8 @@ describe('HomeReachabilityGate', () => {
 
         expect(screen.findAllByType('SkeletonRows' as never)).toHaveLength(0);
         expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0);
+        // A list keeps its quiet Retry only; choosing another Home is the page's.
+        expect(screen.findAllByTestId('home-unreachable-use-another')).toHaveLength(0);
     });
 
     // WAVE-ACCEPT-1117C (UI refinements ruling): a column states an unreachable Home in one quiet state line, its Retry

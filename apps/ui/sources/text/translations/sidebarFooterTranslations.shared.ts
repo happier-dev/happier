@@ -10,6 +10,8 @@ export type SidebarFooterTranslation = Readonly<{
     /** The pane or list that is waiting for a Home that does not answer. */
     homeUnreachableTitle: (params: Readonly<{ home: string }>) => string;
     homeUnreachableBody: string;
+    /** The unreachable Home page's way out: the Homes chooser, to switch to or add another Home. */
+    homeUnreachableUseAnother: string;
     homeUnreachableLine: (params: Readonly<{ home: string }>) => string;
     availableWhenHomeAnswers: string;
     /** The Usage popover's footer: keys and tokens report no limits, so they are counted there. */
@@ -55,6 +57,7 @@ export const sidebarFooterTranslationsEnglish = { en: {
         usageHealthy: 'Plenty of room left in every limit',
         homeUnreachableTitle: ({ home }) => `Can't reach ${home}`,
         homeUnreachableBody: 'Your machines and sessions appear here again once it answers.',
+        homeUnreachableUseAnother: 'Use another Home',
         homeUnreachableLine: ({ home }) => `Can't reach ${home}.`,
         availableWhenHomeAnswers: "Available when this Home answers.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 key without limits' : `${count} keys without limits`,

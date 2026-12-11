@@ -22,7 +22,9 @@ import {
 } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { areServerProfileIdentifiersEquivalent, resolveUniqueServerProfileByUrl } from '@/sync/domains/server/serverProfiles';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import { HomeUnreachablePane } from '@/components/navigation/connectionStatus/HomeUnreachablePane';
+import { presentHomesChooserSheet } from '@/components/navigation/accountPopover/presentHomesChooserSheet';
+import { resolveHomeNameOrHost } from '@/components/settings/server/homeDisplayName';
 import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -92,6 +94,8 @@ function readProtectedDestination(value: string): Readonly<{
 
 const WebServerOverrideNavigationContext = React.createContext<Readonly<{
     draftHref: string | null;
+    /** The person let go of a supplied Home that did not answer and asked for another one. */
+    chooseHome: boolean;
     consumeDraft: () => void;
 }> | null>(null);
 
@@ -117,10 +121,23 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
     const activeServerSnapshot = useActiveServerSnapshot();
     const suppliedHomeNavigation = React.useContext(WebServerOverrideNavigationContext);
     React.useEffect(() => {
-        if (!suppliedHomeNavigation?.draftHref) return;
-        router.replace(suppliedHomeNavigation.draftHref as never);
+        if (suppliedHomeNavigation?.draftHref) {
+            router.replace(suppliedHomeNavigation.draftHref as never);
+            suppliedHomeNavigation.consumeDraft();
+            return;
+        }
+        if (!suppliedHomeNavigation?.chooseHome) return;
         suppliedHomeNavigation.consumeDraft();
-    }, [suppliedHomeNavigation]);
+        // The link was cut from the address, but the mounted route still carries its `server` param and would write it
+        // back; settle the route on the cleaned address so the Home that did not answer is not opened again.
+        if (Platform.OS === 'web' && typeof window !== 'undefined') {
+            const cleaned = new URL(window.location.href);
+            router.replace(`${cleaned.pathname}${cleaned.search}` as never);
+        }
+        // Signed in to another Home, the person chooses among their Homes; signed out, the welcome this
+        // gate routes to already offers the Home choice.
+        if (isAuthenticated) presentHomesChooserSheet();
+    }, [isAuthenticated, suppliedHomeNavigation]);
     const sessionRouteAuthRecovery = React.useMemo(
         () => resolveSessionRouteAuthRecoveryState({
             routeParams: globalSearchParams,
@@ -263,8 +280,15 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
     );
     const webServerOverrideHandledRef = React.useRef(false);
     const [draftHref, setDraftHref] = React.useState<string | null>(null);
-    const consumeDraft = React.useCallback(() => { setDraftHref(null); }, []);
-    const navigation = React.useMemo(() => ({ draftHref, consumeDraft }), [draftHref, consumeDraft]);
+    const [chooseHome, setChooseHome] = React.useState(false);
+    // A supplied Home that does not answer holds the shell behind the same page as a signed-in Home that does not.
+    const [unreachableHome, setUnreachableHome] = React.useState<Readonly<{
+        home: string;
+        retrying: boolean;
+        choose: (choice: 'retry' | 'another') => void;
+    }> | null>(null);
+    const consumeDraft = React.useCallback(() => { setDraftHref(null); setChooseHome(false); }, []);
+    const navigation = React.useMemo(() => ({ draftHref, chooseHome, consumeDraft }), [draftHref, chooseHome, consumeDraft]);
     React.useEffect(() => {
         if (webServerOverrideHandledRef.current) return;
         const overrideAction = resolveWebServerUrlOverrideAction({
@@ -325,14 +349,16 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                     });
                     if (cancelled) return;
                     webServerOverrideHandledRef.current = true;
+                    setUnreachableHome(null);
                     setIsApplyingWebServerOverride(false);
                     return;
                 } catch (error) {
                     if (cancelled) return;
-                    const dismissOverride = async () => {
+                    const dismissOverride = async (next: 'draft' | 'chooseHome' = 'draft') => {
                         consumeWebServerUrlOverrideFromLocation({ serverUrl: overrideAction.serverUrl, signal: controller.signal });
                         webServerOverrideHandledRef.current = true;
-                        openUnsavedHomeDraft();
+                        if (next === 'chooseHome') setChooseHome(true);
+                        else openUnsavedHomeDraft();
                         try {
                             await refreshAuth();
                         } finally {
@@ -346,24 +372,32 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                     const refusal = error instanceof HomeConnectRefusal ? error.result : undefined;
                     console.warn('Supplied Home admission failed:', refusal?.kind ?? 'unexpected',
                         refusal?.kind === 'unreachable' ? refusal.cause?.status : undefined);
-                    const [
-                        { describeUnreachableHome, homeConnectFailureMessage },
-                        { Modal },
-                    ] = await Promise.all([
+                    if (refusal?.kind === 'unreachable') {
+                        // The same page as a signed-in Home that does not answer: Retry, or let go of this
+                        // link and choose another Home (never back into the Home that did not answer).
+                        const home = resolveHomeNameOrHost(resolveUniqueServerProfileByUrl(overrideAction.serverUrl), overrideAction.serverUrl);
+                        const choice = await new Promise<'retry' | 'another'>((choose) => {
+                            setUnreachableHome({ home, retrying: false, choose });
+                        });
+                        if (cancelled) return;
+                        if (choice === 'retry') {
+                            setUnreachableHome((current) => current && { ...current, retrying: true });
+                            continue;
+                        }
+                        setUnreachableHome(null);
+                        await dismissOverride('chooseHome');
+                        return;
+                    }
+                    setUnreachableHome(null);
+                    const [{ homeConnectFailureMessage }, { Modal }] = await Promise.all([
                         import('@/components/homes/add/homeConnectPresentation'),
                         import('@/modal'),
                     ]);
                     if (cancelled) return;
-                    const unreachable = refusal?.kind === 'unreachable'
-                        ? describeUnreachableHome(toServerUrlDisplay(overrideAction.serverUrl))
-                        : undefined;
                     const shouldRetry = await Modal.confirm(
-                        unreachable?.title ?? t('common.error'),
-                        unreachable ? '' : (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed'),
-                        {
-                            cancelText: unreachable ? t('addFlows.addHome') : t('common.cancel'),
-                            confirmText: unreachable?.retryLabel ?? t('common.retry'),
-                        },
+                        t('common.error'),
+                        (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed'),
+                        { cancelText: t('common.cancel'), confirmText: t('common.retry') },
                     );
                     if (cancelled) return;
                     if (shouldRetry) continue;
@@ -375,6 +409,10 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
         return () => { cancelled = true; controller.abort(); };
     }, [refreshAuth, serverUrlOverride]);
 
+    if (isApplyingWebServerOverride && unreachableHome) {
+        return <HomeUnreachablePane presentation="screen" home={unreachableHome.home} retrying={unreachableHome.retrying}
+            onRetry={() => unreachableHome.choose('retry')} onUseAnotherHome={() => unreachableHome.choose('another')} />;
+    }
     if (isApplyingWebServerOverride) {
         // The native main window waits for a content layout, and Home discovery waits
         // for visibility. The boot Loading surface can reveal the window while the shell is held.

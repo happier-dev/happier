@@ -18086,6 +18086,7 @@ const sidebarFooterTranslations = { ca: {
         usageHealthy: 'Queda marge de sobres a tots els límits',
         homeUnreachableTitle: ({ home }) => `No es pot connectar amb ${home}`,
         homeUnreachableBody: 'Les teves màquines i sessions tornaran a aparèixer aquí quan respongui.',
+        homeUnreachableUseAnother: 'Utilitza un altre Home',
         homeUnreachableLine: ({ home }) => `No es pot connectar amb ${home}.`,
         availableWhenHomeAnswers: "Disponible quan aquest Home respongui.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 clau sense límits' : `${count} claus sense límits`,

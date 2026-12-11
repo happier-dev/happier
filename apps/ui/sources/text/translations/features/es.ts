@@ -18008,6 +18008,7 @@ const sidebarFooterTranslations = { es: {
         usageHealthy: 'Queda margen de sobra en todos los límites',
         homeUnreachableTitle: ({ home }) => `No se puede conectar con ${home}`,
         homeUnreachableBody: 'Tus máquinas y sesiones volverán a aparecer aquí cuando responda.',
+        homeUnreachableUseAnother: 'Usar otro Home',
         homeUnreachableLine: ({ home }) => `No se puede conectar con ${home}.`,
         availableWhenHomeAnswers: "Disponible cuando este Home responda.",
         usageKeysWithoutLimits: ({ count }) => count === 1 ? '1 clave sin límites' : `${count} claves sin límites`,

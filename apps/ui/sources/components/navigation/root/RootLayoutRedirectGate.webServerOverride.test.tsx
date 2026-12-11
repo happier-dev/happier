@@ -304,29 +304,59 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
-    it('keeps the shell held after failure until the user dismisses the supplied intent', async () => {
+    // HOME-UNREACHABLE-UI-1211: a supplied Home that does not answer shows the same page as a signed-in one, never a dialog.
+    it('holds the shell behind the unreachable Home page until the person chooses another Home, then drops the link', async () => {
         runtimeFetch.mockRejectedValue(new TypeError('Failed to fetch'));
         const { Modal } = await import('@/modal');
-        const { t } = await import('@/text');
-        let dismiss!: () => void;
-        const choice = new Promise<boolean>((resolve) => { dismiss = () => resolve(false); });
-        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(choice);
+        const confirm = vi.spyOn(Modal, 'confirm');
         const mounted = vi.fn();
-        const { screen, replaceRelativeUrl } = await mountFor('https://failed-first-load.example.test', mounted);
+        const { screen, replaceRelativeUrl } = await mountFor('https://failed-first-load.example.test', mounted, true);
         try {
-            expect(mounted).not.toHaveBeenCalled();
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalledWith(
-                t('welcome.homeUnreachableTitle', { home: 'https://failed-first-load.example.test' }),
-                expect.not.stringContaining('Failed to fetch'),
-                expect.objectContaining({ confirmText: t('common.retry'), cancelText: t('addFlows.addHome') }),
-            ));
+            await vi.waitFor(() => expect(screen.findAllByTestId('home-unreachable-use-another').length).toBeGreaterThan(0));
+            // Unsaved, so named by its host: never its whole address, never the transport's error.
+            const { HomeUnreachablePane } = await import('@/components/navigation/connectionStatus/HomeUnreachablePane');
+            expect(screen.findAllByType(HomeUnreachablePane as never).map((node) => node.props.home)).toEqual(['failed-first-load.example.test']);
+            expect(screen.getTextContent()).not.toContain('Failed to fetch');
+            expect(confirm).not.toHaveBeenCalled();
             expect(mounted).not.toHaveBeenCalled();
             expect(replaceRelativeUrl).not.toHaveBeenCalled();
-            await act(async () => { dismiss(); });
+
+            await screen.pressByTestIdAsync('home-unreachable-use-another');
             await vi.waitFor(() => expect(mounted).toHaveBeenCalled());
             expect(replaceRelativeUrl).toHaveBeenCalledWith(null, '', '/?tab=work');
+            expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
+            // Never sent back into the Home that did not answer: the route settles on the cleaned address.
+            const { router } = await import('expo-router');
+            await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith('/?tab=work'));
+            expect(vi.mocked(router.replace).mock.calls.map(([href]) => String(href)))
+                .not.toContainEqual(expect.stringContaining('failed-first-load'));
+            expect(confirm).not.toHaveBeenCalled();
         } finally {
-            dismiss();
+            await screen.unmount();
+        }
+    });
+
+    it('keeps the unreachable Home page through Retry and admits the Home once it answers', async () => {
+        const address = 'https://recovering-first-load.example.test';
+        let up = false;
+        runtimeFetch.mockImplementation(async (rawUrl) => {
+            if (!up) throw new TypeError('Failed to fetch');
+            const url = String(rawUrl);
+            return new Response(JSON.stringify(url.endsWith('/health') ? { status: 'ok' } : createSignInServiceFeaturesResponse(address)), {
+                status: 200, headers: { 'content-type': 'application/json' },
+            });
+        });
+        const mountedHomes: string[] = [];
+        const { screen } = await mountFor(address, (serverUrl) => { mountedHomes.push(serverUrl); });
+        try {
+            await vi.waitFor(() => expect(screen.findAllByTestId('home-unreachable-retry').length).toBeGreaterThan(0));
+            up = true;
+            await screen.pressByTestIdAsync('home-unreachable-retry');
+            // The page stays while the retry runs; it never flashes back to a blank hold.
+            expect(screen.findAllByTestId('home-unreachable').length).toBeGreaterThan(0);
+            await vi.waitFor(() => expect(mountedHomes).toEqual([address]), { timeout: 30000 });
+            expect(screen.findAllByTestId('home-unreachable')).toHaveLength(0);
+        } finally {
             await screen.unmount();
         }
     });
@@ -337,8 +367,9 @@ describe('supplied Home admission before shell mount', () => {
         const { Modal } = await import('@/modal');
         let dismiss!: () => void;
         const choice = new Promise<boolean>((resolve) => { dismiss = () => resolve(false); });
+        // Declining the plain-HTTP address keeps the supplied Home as an unsaved draft.
         const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(choice);
-        const { screen, profiles } = await mountFor('https://failed-session-home.example.test', () => {}, true);
+        const { screen, profiles } = await mountFor('http://failed-session-home.example.test', () => {}, true);
         try {
             await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
             const { storage } = await import('@/sync/domains/state/storage');
@@ -349,7 +380,7 @@ describe('supplied Home admission before shell mount', () => {
             // The tracked router is the boundary: `vi.restoreAllMocks()` in earlier cases clears its
             // delegate to `navigation`, so the navigation request itself is observed.
             const { router } = await import('expo-router');
-            const draft = '/settings/server/add?address=https%3A%2F%2Ffailed-session-home.example.test&source=url';
+            const draft = '/settings/server/add?address=http%3A%2F%2Ffailed-session-home.example.test&source=url';
             await vi.waitFor(() => expect(router.replace).toHaveBeenCalledWith(draft));
             // Auth recovery never navigated ahead of the dismissed Home draft.
             expect(router.replace).toHaveBeenNthCalledWith(1, draft);
@@ -386,10 +417,6 @@ describe('supplied Home admission before shell mount', () => {
         navigation.pathname = '/settings/actions/session.spawn_new';
         let completeHealth!: () => void;
         const healthPending = new Promise<void>((resolve) => { completeHealth = resolve; });
-        let dismiss!: () => void;
-        const choice = new Promise<boolean>((resolve) => { dismiss = () => resolve(false); });
-        const { Modal } = await import('@/modal');
-        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(choice);
         runtimeFetch.mockImplementation(async (rawUrl) => {
             const url = String(rawUrl);
             if (url.endsWith('/health')) await healthPending;
@@ -401,8 +428,8 @@ describe('supplied Home admission before shell mount', () => {
             await vi.waitFor(() => expect(runtimeFetch).toHaveBeenCalledWith(`${address}/health`, expect.any(Object)));
             location.href = `https://app.example.test/settings/sub-agent?server=${encodeURIComponent(address)}&panel=delegation#report-back`;
             await act(async () => { completeHealth(); });
-            await vi.waitFor(() => expect(confirm).toHaveBeenCalled(), { timeout: 300000 });
-            await act(async () => { dismiss(); });
+            await vi.waitFor(() => expect(screen.findAllByTestId('home-unreachable-use-another').length).toBeGreaterThan(0), { timeout: 300000 });
+            await screen.pressByTestIdAsync('home-unreachable-use-another');
             await vi.waitFor(() => expect(history.replaceState).toHaveBeenCalled(), { timeout: 300000 });
 
             const current = new URL(location.href);
@@ -411,7 +438,6 @@ describe('supplied Home admission before shell mount', () => {
             });
         } finally {
             completeHealth();
-            dismiss();
             await screen.unmount();
         }
     });

@@ -12,7 +12,7 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
-import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
+import { toServerHostDisplay, toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 
 export type HomeDisplayProfile = Pick<ServerProfile,
     'id' | 'name' | 'serverUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'publicServerUrl' | 'personalHomeBootstrapCompleted'
@@ -126,6 +126,18 @@ function resolveHomeLabel(
         return form === 'sentence' ? t('settingsAccount.thisHome') : t('settingsAccount.thisHomeTitle');
     }
     return (profile ? resolveHomeDisplayAddress(profile) : '') || t('common.homeProductName');
+}
+
+/**
+ * A Home named in a sentence about it ("Can't reach Studio"), such as a Home that does not answer: its name, else the
+ * host it is reached at. Never its whole address and never "This Home", which reads wrong mid-sentence. `serverUrl`
+ * names a Home this device has not saved.
+ */
+export function resolveHomeNameOrHost(profile: HomeDisplayProfile | null | undefined, serverUrl?: string): string {
+    const name = resolveHomeDisplayName(profile);
+    if (name) return name;
+    const address = profile ? resolveHomeConnectionAddress(profile) : serverUrl;
+    return (address ? toServerHostDisplay(address) : '') || t('common.homeProductName');
 }
 
 /** `resolveHomeDisplayName` for a mounted surface; null while the Home has no name. */

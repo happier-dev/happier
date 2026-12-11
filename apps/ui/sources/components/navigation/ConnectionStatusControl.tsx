@@ -458,6 +458,8 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
     popoverPlacement?: 'top' | 'bottom' | 'right';
     /** Replaces the built-in status line with a host-drawn trigger (see `ConnectionStatusTriggerState`). */
     renderTrigger?: (state: ConnectionStatusTriggerState) => React.ReactNode;
+    /** `page` hosted in a sheet: closes it when the content would close its popover (a Home switch, a link). */
+    onDismiss?: () => void;
 }) {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -575,6 +577,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
                 setOpen(false);
                 setDetailsExpanded(false);
                 setPopoverStep('root');
+                props.onDismiss?.();
                 if (intent === 'direct') {
                     const profile = getServerProfileById(serverId);
                     if (profile) await offerThisComputerConnectionToHome(profile);
@@ -584,7 +587,7 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
         } finally {
             setPendingServerId((current) => current === serverId ? null : current);
         }
-    }, [auth]);
+    }, [auth, props.onDismiss]);
 
     const serverSelectionScopeSettings = React.useMemo(() => normalizeServerSelectionSettingsForProfileScopeIds({
         serverSelectionGroups,
@@ -732,7 +735,8 @@ export const ConnectionStatusControl = React.memo(function ConnectionStatusContr
         setDetailsExpanded(false);
         setDiagnosticsCopied(false);
         setPopoverStep('root');
-    }, []);
+        props.onDismiss?.();
+    }, [props.onDismiss]);
 
     /**
      * The popover's one dismiss rule. An action declares its effect: one that takes the person

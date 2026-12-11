@@ -13,3 +13,14 @@ export function toServerUrlDisplay(raw: string): string {
         return canonical;
     }
 }
+
+/** The host a Home address names ("studio.example.test"), for a sentence about an unnamed Home; '' when it has none. */
+export function toServerHostDisplay(raw: string): string {
+    const canonical = canonicalizeServerUrl(raw);
+    if (!canonical) return '';
+    try {
+        return new URL(canonical).hostname;
+    } catch {
+        return '';
+    }
+}
