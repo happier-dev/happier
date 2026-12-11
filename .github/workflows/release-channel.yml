@@ -846,7 +846,8 @@ jobs:
           HSTACK_PROMOTED: ${{ needs.promote_hstack_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_stack_rolling_complete == 'true' }}
           SERVER_PROMOTED: ${{ needs.promote_server_runtime.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true' }}
           UI_WEB_PROMOTED: ${{ needs.promote_ui_web.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_ui_web_rolling_complete == 'true' }}
-          MOBILE_PROMOTED: ${{ inputs.environment == 'dev' && (needs.publish_ui_mobile.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete == 'true') }}
+          # The rolling APK tag moves only when the native fingerprint changed; an OTA-only release keeps the last native build.
+          MOBILE_PROMOTED: ${{ inputs.environment == 'dev' && needs.publish_ui_mobile.result == 'success' && needs.publish_ui_mobile.outputs.android_apk_published == 'true' }}
           DESKTOP_PROMOTED: ${{ inputs.environment == 'dev' && (needs.publish_ui_desktop.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete == 'true') }}
         run: |
           set -euo pipefail
