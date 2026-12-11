@@ -1,4 +1,3 @@
-import * as z from 'zod/mini';
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import {
   buildVoiceClientToolAgentPrompt,
@@ -17,7 +16,9 @@ import {
  */
 export const ELEVENLABS_INITIAL_CONVERSATION_CONTEXT_VARIABLE = '{{initialConversationContext}}';
 const ELEVENLABS_SESSION_ID_VARIABLE = '{{sessionId}}';
-const ElevenLabsProvisionToolListSchema = z.array(ElevenLabsProvisionToolSchema);
+function parseElevenLabsProvisionToolList(items: readonly unknown[]) {
+  return items.map((item) => ElevenLabsProvisionToolSchema.parse(item));
+}
 
 export type ElevenLabsTtsConfigInput = Readonly<{
   voiceId?: string | null;
@@ -50,7 +51,7 @@ export function createElevenLabsAutoprovision(input: Readonly<{
       initialConversationContextPlaceholder: ELEVENLABS_INITIAL_CONVERSATION_CONTEXT_VARIABLE,
       sessionIdPlaceholder: ELEVENLABS_SESSION_ID_VARIABLE,
     });
-    const tools = ElevenLabsProvisionToolListSchema.parse(input.tools.map((tool) => Object.freeze({
+    const tools = parseElevenLabsProvisionToolList(input.tools.map((tool) => Object.freeze({
       name: tool.name,
       description: tool.description,
       parameters: tool.parameters,

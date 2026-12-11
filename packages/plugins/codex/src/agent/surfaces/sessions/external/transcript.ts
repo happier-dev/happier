@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { array as zArray, int as zInt, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, strictObject as zStrictObject, string as zString, type infer as ZodInfer } from 'zod/mini';
 
 import { CODEX_FORWARD_STREAM_VECTOR_CURSOR_KIND } from './cursorKinds.js';
 
@@ -9,22 +9,22 @@ type CodexAppServerForwardCursorV2 = Readonly<{
   previewText: string | null;
 }>;
 
-export const CodexTranscriptRowLocationSchema = z.strictObject({
-  startOffsetBytes: z.number().check(z.int(), z.nonnegative()),
-  endOffsetBytes: z.number().check(z.int(), z.nonnegative()),
+export const CodexTranscriptRowLocationSchema = zStrictObject({
+  startOffsetBytes: zNumber().check(zInt(), zNonnegative()),
+  endOffsetBytes: zNumber().check(zInt(), zNonnegative()),
 });
-export const CodexTranscriptSemanticLocationsSchema = z.strictObject({
-  assistant: z.nullable(CodexTranscriptRowLocationSchema),
-  pending: z.array(z.strictObject({ callId: z.string(), row: CodexTranscriptRowLocationSchema })),
-  startedThreadIds: z.array(z.string()),
-  completedThreadIds: z.array(z.string()),
+export const CodexTranscriptSemanticLocationsSchema = zStrictObject({
+  assistant: zNullable(CodexTranscriptRowLocationSchema),
+  pending: zArray(zStrictObject({ callId: zString(), row: CodexTranscriptRowLocationSchema })),
+  startedThreadIds: zArray(zString()),
+  completedThreadIds: zArray(zString()),
 });
-export type CodexTranscriptSemanticLocations = z.infer<typeof CodexTranscriptSemanticLocationsSchema>;
-const CodexTranscriptSemanticCursorSchema = z.strictObject({
-  precedingTimestampMs: z.number().check(z.nonnegative()),
+export type CodexTranscriptSemanticLocations = ZodInfer<typeof CodexTranscriptSemanticLocationsSchema>;
+const CodexTranscriptSemanticCursorSchema = zStrictObject({
+  precedingTimestampMs: zNumber().check(zNonnegative()),
   locations: CodexTranscriptSemanticLocationsSchema,
 });
-export type CodexTranscriptSemanticCursor = z.infer<typeof CodexTranscriptSemanticCursorSchema>;
+export type CodexTranscriptSemanticCursor = ZodInfer<typeof CodexTranscriptSemanticCursorSchema>;
 
 type CodexAnchoredGenerationStreamVectorForwardCursorV7 = Readonly<{
   v: 7;

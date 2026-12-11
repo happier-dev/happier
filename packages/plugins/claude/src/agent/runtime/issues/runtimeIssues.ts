@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { enum as zEnum, int as zInt, literal as zLiteral, maxLength as zMaxLength, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, optional as zOptional, readonly as zReadonly, refine as zRefine, strictObject as zStrictObject, string as zString, trim as zTrim, type infer as ZodInfer } from 'zod/mini';
 import { SessionRuntimeFailureCauseV1Schema, SessionRuntimeIssueSourceV1Schema, projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 import { ClaudeSessionRuntimeUsageLimitDetailsSchema, ClaudeSessionRuntimeTemporaryThrottleDetailsSchema } from './providerFailureDetails.js';
 import { runtimeMeterToQuotaMeter } from '../../auth/services/usage/snapshot.js';
@@ -6,36 +6,36 @@ import { resolveClaudeRuntimeQuotaWindows, type NormalizedClaudeRuntimeRateLimit
 import { mapClaudeProviderFailureToUsageDetails as mapProviderFailure } from '../../auth/services/runtime/usage.js';
 
 // Home projects Team credential refusals through its own typed failure cause.
-const ClaudeSessionRuntimeIssueSourceSchema = z.enum(
+const ClaudeSessionRuntimeIssueSourceSchema = zEnum(
   Object.values(SessionRuntimeIssueSourceV1Schema.def.entries).filter(source => source !== 'team_credential'),
 );
 
-export const ClaudeSessionRuntimeIssueSchema = z.readonly(z.object({
-  v: z.literal(1),
-  scope: z.literal('primary_session'),
-  status: z.literal('failed'),
-  code: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+export const ClaudeSessionRuntimeIssueSchema = zReadonly(zObject({
+  v: zLiteral(1),
+  scope: zLiteral('primary_session'),
+  status: zLiteral('failed'),
+  code: zString().check(zTrim(), zMinLength(1), zMaxLength(256)),
   source: ClaudeSessionRuntimeIssueSourceSchema,
-  occurredAt: z.number().check(z.int(), z.nonnegative()),
-  sessionSeq: z.optional(z.number().check(z.int(), z.nonnegative())),
-  agentId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-  agentTurnId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
-  sanitizedPreview: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000))),
-  failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
-  usageLimit: z.optional(ClaudeSessionRuntimeUsageLimitDetailsSchema),
-  temporaryThrottle: z.optional(ClaudeSessionRuntimeTemporaryThrottleDetailsSchema),
-  agentProcessExitAfterSwitch: z.optional(z.strictObject({
-    exitCode: z.nullable(z.number().check(z.int())),
-    signal: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(128))),
-    lastStderrLine: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000))),
+  occurredAt: zNumber().check(zInt(), zNonnegative()),
+  sessionSeq: zOptional(zNumber().check(zInt(), zNonnegative())),
+  agentId: zOptional(zString().check(zTrim(), zMinLength(1), zMaxLength(128))),
+  agentTurnId: zOptional(zString().check(zTrim(), zMinLength(1), zMaxLength(256))),
+  sanitizedPreview: zOptional(zString().check(zTrim(), zMinLength(1), zMaxLength(2_000))),
+  failureCause: zOptional(SessionRuntimeFailureCauseV1Schema),
+  usageLimit: zOptional(ClaudeSessionRuntimeUsageLimitDetailsSchema),
+  temporaryThrottle: zOptional(ClaudeSessionRuntimeTemporaryThrottleDetailsSchema),
+  agentProcessExitAfterSwitch: zOptional(zStrictObject({
+    exitCode: zNullable(zNumber().check(zInt())),
+    signal: zNullable(zString().check(zTrim(), zMinLength(1), zMaxLength(128))),
+    lastStderrLine: zNullable(zString().check(zTrim(), zMinLength(1), zMaxLength(2_000))),
     // Claude minted this id: presence-validated, never renormalized.
-    vendorResumeId: z.nullable(z.string().check(z.refine((value) => value.trim().length > 0, 'Opaque identifiers must contain a non-whitespace character'), z.maxLength(512))),
-    materializationRoot: z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000))),
-    effectiveStateMode: z.nullable(z.enum(['shared', 'isolated'])),
+    vendorResumeId: zNullable(zString().check(zRefine((value) => value.trim().length > 0, 'Opaque identifiers must contain a non-whitespace character'), zMaxLength(512))),
+    materializationRoot: zNullable(zString().check(zTrim(), zMinLength(1), zMaxLength(2_000))),
+    effectiveStateMode: zNullable(zEnum(['shared', 'isolated'])),
   })),
 }));
 
-export type ClaudeSessionRuntimeIssue = z.infer<typeof ClaudeSessionRuntimeIssueSchema>;
+export type ClaudeSessionRuntimeIssue = ZodInfer<typeof ClaudeSessionRuntimeIssueSchema>;
 export type ClaudeSessionRuntimeIssueSource = ClaudeSessionRuntimeIssue['source'];
 export type ClaudeSessionRuntimeTemporaryThrottleDetails = NonNullable<
   ClaudeSessionRuntimeIssue['temporaryThrottle']

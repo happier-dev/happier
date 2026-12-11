@@ -1,12 +1,12 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { z } from 'zod/mini';
+import { discriminatedUnion as zDiscriminatedUnion, int as zInt, lazy as zLazy, literal as zLiteral, maxLength as zMaxLength, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, regex as zRegex, string as zString, trim as zTrim, type infer as ZodInfer } from 'zod/mini';
 
 import type { CodexConnectedServiceRuntimeFailureClassification } from '../../runtime/auth/failure.js';
 import { CODEX_OPENAI_CONNECTED_ACCOUNT_SERVICE_KEY } from '../../../../../constants.js';
 import { readCodexConnectedServiceRefreshSelection } from '../../runtime/auth/generationRequest.js';
 
-const connectedServiceProfileIdSchema = z.lazy(() => z.string().check(z.minLength(1), z.maxLength(64), z.regex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/u, 'Invalid profile id')));
-const connectedServiceAuthGroupIdSchema = z.lazy(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(64), z.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u, 'Invalid connected service account group id')));
+const connectedServiceProfileIdSchema = zLazy(() => zString().check(zMinLength(1), zMaxLength(64), zRegex(/^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/u, 'Invalid profile id')));
+const connectedServiceAuthGroupIdSchema = zLazy(() => zString().check(zTrim(), zMinLength(1), zMaxLength(64), zRegex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/u, 'Invalid connected service account group id')));
 
 /**
  * Provider-local service id of the Codex Connected Account service on the
@@ -17,33 +17,33 @@ const connectedServiceAuthGroupIdSchema = z.lazy(() => z.string().check(z.trim()
  */
 const OPENAI_CODEX_SERVICE_LOCAL_ID = 'openai-codex';
 
-export const CodexChatGptAuthTokensRefreshSelectionSchema = z.lazy(() => z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('profile'),
-    serviceId: z.literal(OPENAI_CODEX_SERVICE_LOCAL_ID),
+export const CodexChatGptAuthTokensRefreshSelectionSchema = zLazy(() => zDiscriminatedUnion('kind', [
+  zObject({
+    kind: zLiteral('profile'),
+    serviceId: zLiteral(OPENAI_CODEX_SERVICE_LOCAL_ID),
     profileId: connectedServiceProfileIdSchema,
   }),
-  z.object({
-    kind: z.literal('group'),
-    serviceId: z.literal(OPENAI_CODEX_SERVICE_LOCAL_ID),
+  zObject({
+    kind: zLiteral('group'),
+    serviceId: zLiteral(OPENAI_CODEX_SERVICE_LOCAL_ID),
     groupId: connectedServiceAuthGroupIdSchema,
     activeProfileId: connectedServiceProfileIdSchema,
     fallbackProfileId: connectedServiceProfileIdSchema,
-    generation: z.number().check(z.int(), z.nonnegative()),
+    generation: zNumber().check(zInt(), zNonnegative()),
   }),
 ]));
 
 export type CodexChatGptAuthTokensRefreshSelection =
-  z.infer<typeof CodexChatGptAuthTokensRefreshSelectionSchema>;
+  ZodInfer<typeof CodexChatGptAuthTokensRefreshSelectionSchema>;
 
-export const CodexChatGptAuthTokensRefreshResponseSchema = z.lazy(() => z.object({
-  accessToken: z.string().check(z.minLength(1)),
-  chatgptAccountId: z.nullable(z.string()),
-  chatgptPlanType: z.nullable(z.string()),
+export const CodexChatGptAuthTokensRefreshResponseSchema = zLazy(() => zObject({
+  accessToken: zString().check(zMinLength(1)),
+  chatgptAccountId: zNullable(zString()),
+  chatgptPlanType: zNullable(zString()),
 }));
 
 export type CodexChatGptAuthTokensRefreshResponse =
-  z.infer<typeof CodexChatGptAuthTokensRefreshResponseSchema>;
+  ZodInfer<typeof CodexChatGptAuthTokensRefreshResponseSchema>;
 
 export type CodexChatGptRefreshSelectionResolution = Readonly<{
   selection: CodexChatGptAuthTokensRefreshSelection;

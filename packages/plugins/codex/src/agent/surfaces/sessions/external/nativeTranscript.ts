@@ -1,6 +1,6 @@
 import { createExternalSessionUnsupportedTranscriptItem } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { createHash } from 'node:crypto';
-import { z } from 'zod/mini';
+import { array as zArray, enum as zEnum, int as zInt, lazy as zLazy, literal as zLiteral, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, positive as zPositive, record as zRecord, string as zString, unknown as zUnknown, type infer as ZodInfer } from 'zod/mini';
 import type { AgentExternalSessionTranscriptItem } from '@happier-dev/plugin-sdk/sessions/external';
 import type { CodexAppServerClient } from '../../../runtime/appServer/client.js';
 import { projectCodexNativeHistoryItem } from '../../../runtime/appServer/projection/historyItems.js';
@@ -8,20 +8,20 @@ import { mapCodexProjectedEventsToExternalMessages } from '../../../rollout/proj
 import { readCodexNativeHistoryTimestamps } from './readCodexNativeHistoryTimestamps.js';
 import type { CodexExternalSessionInvocationBounds } from './invocationBounds.js';
 
-const TailSchema = z.lazy(() => z.object({ position: z.nullable(z.string()), anchor: z.nullable(z.string()), fingerprint: z.nullable(z.string()) }));
-const CursorSchema = z.lazy(() => z.object({
-  v: z.literal(1), kind: z.literal('codexNativeHistory'), threadId: z.string(), home: z.string(),
-  direction: z.enum(['older', 'newer']), position: z.nullable(z.string()), limit: z.number().check(z.int(), z.positive()),
-  skip: z.number().check(z.int(), z.nonnegative()), offset: z.number().check(z.int(), z.nonnegative()), pendingId: z.nullable(z.string()),
-  anchor: z.nullable(z.string()), fingerprint: z.nullable(z.string()), tail: TailSchema,
+const TailSchema = zLazy(() => zObject({ position: zNullable(zString()), anchor: zNullable(zString()), fingerprint: zNullable(zString()) }));
+const CursorSchema = zLazy(() => zObject({
+  v: zLiteral(1), kind: zLiteral('codexNativeHistory'), threadId: zString(), home: zString(),
+  direction: zEnum(['older', 'newer']), position: zNullable(zString()), limit: zNumber().check(zInt(), zPositive()),
+  skip: zNumber().check(zInt(), zNonnegative()), offset: zNumber().check(zInt(), zNonnegative()), pendingId: zNullable(zString()),
+  anchor: zNullable(zString()), fingerprint: zNullable(zString()), tail: TailSchema,
 }));
-type NativeCursor = z.infer<typeof CursorSchema>;
-const PageSchema = z.lazy(() => z.object({
-  data: z.array(z.object({ turnId: z.string().check(z.minLength(1)), item: z.record(z.string(), z.unknown()),
-    startedAtMs: z.nullable(z.number().check(z.nonnegative())), completedAtMs: z.nullable(z.number().check(z.nonnegative())) })),
-  nextCursor: z.nullable(z.string().check(z.minLength(1))), backwardsCursor: z.nullable(z.string().check(z.minLength(1))),
+type NativeCursor = ZodInfer<typeof CursorSchema>;
+const PageSchema = zLazy(() => zObject({
+  data: zArray(zObject({ turnId: zString().check(zMinLength(1)), item: zRecord(zString(), zUnknown()),
+    startedAtMs: zNullable(zNumber().check(zNonnegative())), completedAtMs: zNullable(zNumber().check(zNonnegative())) })),
+  nextCursor: zNullable(zString().check(zMinLength(1))), backwardsCursor: zNullable(zString().check(zMinLength(1))),
 }));
-type Entry = z.infer<typeof PageSchema>['data'][number];
+type Entry = ZodInfer<typeof PageSchema>['data'][number];
 
 export function decodeCodexNativeTranscriptCursor(raw: string | undefined): NativeCursor | null {
   if (!raw) return null;

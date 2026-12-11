@@ -1,5 +1,4 @@
 /** ElevenLabs Voice account operations with bounded response parsing. */
-import { z } from 'zod/mini';
 import type { VoiceRealtimeJsonValue } from '@happier-dev/plugin-sdk/voice/client';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
@@ -20,7 +19,41 @@ const ELEVENLABS_TOOL_IO_CONCURRENCY = 6;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder();
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
-const JSON_VALUE_SCHEMA = z.json();
+function isStrictJsonValue(value: unknown, seen = new WeakSet<object>()): value is VoiceRealtimeJsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (!isStrictJsonValue(item, seen)) { seen.delete(value); return false; }
+    }
+    seen.delete(value);
+    return true;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) { seen.delete(value); return false; }
+  for (const entry of Object.values(value)) {
+    if (!isStrictJsonValue(entry, seen)) { seen.delete(value); return false; }
+  }
+  seen.delete(value);
+  return true;
+}
+
+const JSON_VALUE_SCHEMA = Object.freeze({
+  safeParse(value: unknown):
+    | Readonly<{ success: true; data: VoiceRealtimeJsonValue }>
+    | Readonly<{ success: false; error: Error }> {
+    return isStrictJsonValue(value)
+      ? { success: true, data: value }
+      : { success: false, error: new Error('Invalid JSON value') };
+  },
+  parse(value: unknown): VoiceRealtimeJsonValue {
+    if (!isStrictJsonValue(value)) throw new Error('Invalid JSON value');
+    return value;
+  },
+});
 export const ELEVENLABS_AGENT_CLIENT_EVENTS = [
   'audio', 'interruption', 'agent_response', 'agent_response_correction',
   'agent_chat_response_part', 'user_transcript', 'conversation_initiation_metadata',

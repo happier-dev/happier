@@ -1,5 +1,4 @@
 import { isSuccessfulProcessResult } from '@happier-dev/plugin-sdk/exec';
-import * as z from 'zod/mini';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
@@ -15,9 +14,44 @@ import { crabboxLeaseId, crabboxErrorCode } from './provider.js';
 import { createCrabboxNativeExecution } from './nativeExecution.js';
 
 const contributionRef = { pluginId: CRABBOX_PLUGIN_ID, localId: CRABBOX_PROVISIONER_ID };
-const statusSchema = z.object({ id: z.string(), provider: z.string(), target: z.string(), state: z.string(), serverId: z.string(),
-  sshHost: z.optional(z.string()), sshPort: z.optional(z.string()), sshUser: z.optional(z.string()),
-  expiresAt: z.optional(z.string()), ready: z.boolean(), hasHost: z.boolean() });
+type DirectStatus = Readonly<{
+  id: string;
+  provider: string;
+  target: string;
+  state: string;
+  serverId: string;
+  sshHost?: string;
+  sshPort?: string;
+  sshUser?: string;
+  expiresAt?: string;
+  ready: boolean;
+  hasHost: boolean;
+}>;
+
+function parseDirectStatus(value: unknown): DirectStatus | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  if (typeof r.id !== 'string' || typeof r.provider !== 'string' || typeof r.target !== 'string'
+    || typeof r.state !== 'string' || typeof r.serverId !== 'string'
+    || typeof r.ready !== 'boolean' || typeof r.hasHost !== 'boolean') return null;
+  if (r.sshHost !== undefined && typeof r.sshHost !== 'string') return null;
+  if (r.sshPort !== undefined && typeof r.sshPort !== 'string') return null;
+  if (r.sshUser !== undefined && typeof r.sshUser !== 'string') return null;
+  if (r.expiresAt !== undefined && typeof r.expiresAt !== 'string') return null;
+  return {
+    id: r.id,
+    provider: r.provider,
+    target: r.target,
+    state: r.state,
+    serverId: r.serverId,
+    ...(r.sshHost !== undefined ? { sshHost: r.sshHost } : {}),
+    ...(r.sshPort !== undefined ? { sshPort: r.sshPort } : {}),
+    ...(r.sshUser !== undefined ? { sshUser: r.sshUser } : {}),
+    ...(r.expiresAt !== undefined ? { expiresAt: r.expiresAt } : {}),
+    ready: r.ready,
+    hasHost: r.hasHost,
+  };
+}
 type DirectResource = Extract<CrabboxResourceV1, { backendId: 'local-container' }>;
 function failure(code: string) { return Object.assign(new Error('Crabbox native observation unavailable'), { code }); }
 function reference(resource: CrabboxResourceV1) { return { contributionRef, schemaVersion: 1, value: resource }; }
@@ -48,9 +82,8 @@ export async function createCrabboxDirectProvider(context: PluginInvocationConte
   }
   function readStatus(resource: DirectResource, result: PluginProcessResult) {
     if (!isSuccessfulProcessResult(result) || result.stdoutTruncated) throw failure('native_transport_unknown');
-    const parsed = statusSchema.safeParse(JSON.parse(new TextDecoder().decode(result.stdout)) as unknown);
-    if (!parsed.success) throw failure('native_observation_invalid');
-    const status = parsed.data;
+    const status = parseDirectStatus(JSON.parse(new TextDecoder().decode(result.stdout)) as unknown);
+    if (!status) throw failure('native_observation_invalid');
     if (status.id !== resource.leaseId || status.provider !== resource.backendId || status.target !== 'linux'
       || (resource.nativeInstanceId && resource.nativeInstanceId !== status.serverId)) throw failure('resource_mismatch');
     return status;

@@ -5,7 +5,7 @@ import type { BigIntStats } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { findExternalSessionContentMatchRange } from '@happier-dev/plugin-sdk/sessions/external';
-import { z } from 'zod/mini';
+import { boolean as zBoolean, clone as zClone, extend as zExtend, int as zInt, literal as zLiteral, never as zNever, nonnegative as zNonnegative, null as zNull, nullable as zNullable, number as zNumber, optional as zOptional, strictObject as zStrictObject, string as zString, union as zUnion, type ZodMiniObject, type core as ZodCore, type infer as ZodInfer } from 'zod/mini';
 
 import { isRecord } from '@happier-dev/plugin-sdk';
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
@@ -294,27 +294,27 @@ export async function readClaudeExternalTranscriptBranch(params: Readonly<{
     return { offsets: parentUuid === undefined ? null : offsets, partial: partial || (reachedStart && typeof parentUuid === 'string') };
 }
 
-const ClaudeContentSearchRowSchema = z.strictObject({
-    startOffsetBytes: z.number().check(z.int(), z.nonnegative()),
-    endOffsetBytes: z.number().check(z.int(), z.nonnegative()),
+const ClaudeContentSearchRowSchema = zStrictObject({
+    startOffsetBytes: zNumber().check(zInt(), zNonnegative()),
+    endOffsetBytes: zNumber().check(zInt(), zNonnegative()),
 });
 
-const ClaudeContentSearchProgressSchema = z.strictObject({
-    fileRelPath: z.string(),
-    sourceIdentity: z.string(),
-    sourceSize: z.number().check(z.int(), z.nonnegative()),
-    endOffsetBytes: z.number().check(z.int(), z.nonnegative()),
-    branchParentUuid: z.union([z.string(), z.null(), z.literal(false)]),
-    count: z.number().check(z.int(), z.nonnegative()),
-    partial: z.boolean(),
-    candidateEndOffsetBytes: z.optional(z.number().check(z.int(), z.nonnegative())),
-    candidateMatched: z.optional(z.boolean()),
-    title: z.strictObject({ customTitle: z.nullable(ClaudeContentSearchRowSchema), aiTitle: z.nullable(ClaudeContentSearchRowSchema), fallbackTitle: z.nullable(ClaudeContentSearchRowSchema),
-        customTitleSeen: z.optional(z.boolean()), aiTitleSeen: z.optional(z.boolean()) }),
-    match: z.optional((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ClaudeContentSearchRowSchema, { itemIndex: z.number().check(z.int(), z.nonnegative()), newerItems: z.number().check(z.int(), z.nonnegative()) }))),
+const ClaudeContentSearchProgressSchema = zStrictObject({
+    fileRelPath: zString(),
+    sourceIdentity: zString(),
+    sourceSize: zNumber().check(zInt(), zNonnegative()),
+    endOffsetBytes: zNumber().check(zInt(), zNonnegative()),
+    branchParentUuid: zUnion([zString(), zNull(), zLiteral(false)]),
+    count: zNumber().check(zInt(), zNonnegative()),
+    partial: zBoolean(),
+    candidateEndOffsetBytes: zOptional(zNumber().check(zInt(), zNonnegative())),
+    candidateMatched: zOptional(zBoolean()),
+    title: zStrictObject({ customTitle: zNullable(ClaudeContentSearchRowSchema), aiTitle: zNullable(ClaudeContentSearchRowSchema), fallbackTitle: zNullable(ClaudeContentSearchRowSchema),
+        customTitleSeen: zOptional(zBoolean()), aiTitleSeen: zOptional(zBoolean()) }),
+    match: zOptional((<T extends ZodMiniObject>(schema: T) => zClone(schema, { ...schema._zod.def, catchall: zNever() }) as ZodMiniObject<T['shape'], ZodCore.$strict>)(zExtend(ClaudeContentSearchRowSchema, { itemIndex: zNumber().check(zInt(), zNonnegative()), newerItems: zNumber().check(zInt(), zNonnegative()) }))),
 });
 
-export type ClaudeContentSearchProgress = z.infer<typeof ClaudeContentSearchProgressSchema>;
+export type ClaudeContentSearchProgress = ZodInfer<typeof ClaudeContentSearchProgressSchema>;
 
 export function parseClaudeContentSearchProgress(value: unknown): ClaudeContentSearchProgress | null {
     const parsed = ClaudeContentSearchProgressSchema.safeParse(value);
@@ -573,7 +573,7 @@ export async function searchClaudeExternalTranscript(params: Readonly<{
         });
     }
 
-    async function readSearchRow(row: z.infer<typeof ClaudeContentSearchRowSchema>) {
+    async function readSearchRow(row: ZodInfer<typeof ClaudeContentSearchRowSchema>) {
         throwIfAborted(params.signal);
         const page = await readJsonlFileForward({ filePath: params.filePath, offsetBytes: row.startOffsetBytes,
             maxBytes: Math.max(1, row.endOffsetBytes - row.startOffsetBytes + 1), maxItems: 1, signal: params.signal });

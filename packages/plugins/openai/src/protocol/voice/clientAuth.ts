@@ -1,17 +1,68 @@
-import { z } from 'zod/mini';
+type SafeParseResult<T> =
+  | Readonly<{ success: true; data: T }>
+  | Readonly<{ success: false; error: Error }>;
 
-const OpenAiRealtimeSessionResponseSchema = z.looseObject({
-  type: z.literal('realtime'),
-  object: z.literal('realtime.session'),
-  id: z.string().check(z.trim(), z.minLength(1), z.maxLength(512)),
-  model: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-});
+export type OpenAiRealtimeClientAuthProviderResponse = {
+  value: string;
+  expires_at: number;
+  session: {
+    type: 'realtime';
+    object: 'realtime.session';
+    id: string;
+    model: string;
+    [key: string]: unknown;
+  };
+};
 
-export const OpenAiRealtimeClientAuthProviderResponseSchema = z.strictObject({
-  value: z.string().check(z.trim(), z.minLength(1), z.maxLength(16_384)),
-  expires_at: z.number().check(z.int(), z.positive()),
+const TOP_KEYS: ReadonlySet<string> = new Set(['value', 'expires_at', 'session']);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseTrimmedString(value: unknown, minLen: number, maxLen: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length < minLen || trimmed.length > maxLen) return null;
+  return trimmed;
+}
+
+function safeParseClientAuth(value: unknown): SafeParseResult<OpenAiRealtimeClientAuthProviderResponse> {
+  if (!isPlainRecord(value)) return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
+  for (const key of Object.keys(value)) {
+    if (!TOP_KEYS.has(key)) return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
+  }
+  const token = parseTrimmedString(value.value, 1, 16_384);
+  if (token === null) return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
+  if (typeof value.expires_at !== 'number' || !Number.isSafeInteger(value.expires_at) || value.expires_at <= 0) {
+    return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
+  }
+  if (!isPlainRecord(value.session)) return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
+  const s = value.session;
+  if (s.type !== 'realtime' || s.object !== 'realtime.session') {
+    return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
+  }
+  const id = parseTrimmedString(s.id, 1, 512);
+  const model = parseTrimmedString(s.model, 1, 128);
+  if (id === null || model === null) return { success: false, error: new Error('Invalid OpenAiRealtimeClientAuthProviderResponse') };
   // The provider response includes the created session. Its full evolving
   // configuration is bounded by the action's 64 KiB response limit; only the
   // stable discriminants are consumed before the session is projected away.
-  session: OpenAiRealtimeSessionResponseSchema,
+  return {
+    success: true,
+    data: {
+      value: token,
+      expires_at: value.expires_at,
+      session: { ...s, type: 'realtime', object: 'realtime.session', id, model },
+    },
+  };
+}
+
+export const OpenAiRealtimeClientAuthProviderResponseSchema = Object.freeze({
+  safeParse: safeParseClientAuth,
+  parse(value: unknown): OpenAiRealtimeClientAuthProviderResponse {
+    const res = safeParseClientAuth(value);
+    if (!res.success) throw res.error;
+    return res.data;
+  },
 });

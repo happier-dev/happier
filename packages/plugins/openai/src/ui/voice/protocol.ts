@@ -13,7 +13,7 @@ import {
   createVoiceRecordSchema,
   withVoiceSchemaField,
 } from '@happier-dev/plugin-sdk/voice';
-import { z } from 'zod/mini';
+import { array as zArray, discriminatedUnion as zDiscriminatedUnion, json as zJson, literal as zLiteral, minLength as zMinLength, nonoptional as zNonoptional, optional as zOptional, strictObject as zStrictObject, string as zString, union as zUnion, unknown as zUnknown } from 'zod/mini';
 import type {
   RealtimeVoiceProviderProtocol,
   VoiceRealtimeCanonicalEvent,
@@ -23,8 +23,8 @@ import type {
   VoiceTurnControlAction,
 } from '@happier-dev/plugin-sdk/voice/client';
 
-const OpenAiIdSchema = z.string().check(z.minLength(1));
-const OpenAiJsonValueSchema = z.json();
+const OpenAiIdSchema = zString().check(zMinLength(1));
+const OpenAiJsonValueSchema = zJson();
 // Generated JSON Schema is metadata, not a live tool argument/result payload.
 const OpenAiToolParametersSchema = createVoiceRecordSchema(OpenAiJsonValueSchema);
 // Ingress contract: OpenAI server events are an upstream-owned, additively
@@ -99,85 +99,85 @@ function decodeOpenAiMediaEvent(
   }
 }
 
-const OpenAiFunctionToolBaseSchema = z.strictObject({
-  type: z.literal('function'),
-  name: z.string().check(z.minLength(1)),
-  description: z.string().check(z.minLength(1)),
-  parameters: z.nonoptional(z.unknown()),
+const OpenAiFunctionToolBaseSchema = zStrictObject({
+  type: zLiteral('function'),
+  name: zString().check(zMinLength(1)),
+  description: zString().check(zMinLength(1)),
+  parameters: zNonoptional(zUnknown()),
 });
 const OpenAiFunctionToolSchema = withVoiceSchemaField(
   OpenAiFunctionToolBaseSchema,
   'parameters',
   OpenAiToolParametersSchema,
 );
-const OpenAiSessionBaseSchema = z.strictObject({
-  type: z.literal('realtime'),
-  tools: z.array(z.unknown()),
-  tool_choice: z.literal('auto'),
+const OpenAiSessionBaseSchema = zStrictObject({
+  type: zLiteral('realtime'),
+  tools: zArray(zUnknown()),
+  tool_choice: zLiteral('auto'),
 });
 const OpenAiSessionSchema = withVoiceSchemaField(
   OpenAiSessionBaseSchema,
   'tools',
-  z.array(OpenAiFunctionToolSchema),
+  zArray(OpenAiFunctionToolSchema),
 );
-const OpenAiSessionUpdateBaseSchema = z.strictObject({
-  type: z.literal('session.update'),
-  event_id: z.optional(OpenAiIdSchema),
-  session: z.nonoptional(z.unknown()),
+const OpenAiSessionUpdateBaseSchema = zStrictObject({
+  type: zLiteral('session.update'),
+  event_id: zOptional(OpenAiIdSchema),
+  session: zNonoptional(zUnknown()),
 });
-const OpenAiFunctionCallOutputItemSchema = z.strictObject({
-  type: z.literal('function_call_output'),
+const OpenAiFunctionCallOutputItemSchema = zStrictObject({
+  type: zLiteral('function_call_output'),
   call_id: OpenAiIdSchema,
-  output: z.string(),
+  output: zString(),
 });
-const OpenAiInputTextContentSchema = z.strictObject({
-  type: z.literal('input_text'),
-  text: z.string().check(z.minLength(1)),
+const OpenAiInputTextContentSchema = zStrictObject({
+  type: zLiteral('input_text'),
+  text: zString().check(zMinLength(1)),
 });
-const OpenAiMessageItemSchema = z.discriminatedUnion('role', [
-  z.strictObject({
-    type: z.literal('message'),
-    role: z.literal('system'),
-    content: z.array(OpenAiInputTextContentSchema).check(z.minLength(1)),
+const OpenAiMessageItemSchema = zDiscriminatedUnion('role', [
+  zStrictObject({
+    type: zLiteral('message'),
+    role: zLiteral('system'),
+    content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
   }),
-  z.strictObject({
-    type: z.literal('message'),
-    role: z.literal('user'),
-    content: z.array(OpenAiInputTextContentSchema).check(z.minLength(1)),
+  zStrictObject({
+    type: zLiteral('message'),
+    role: zLiteral('user'),
+    content: zArray(OpenAiInputTextContentSchema).check(zMinLength(1)),
   }),
 ]);
-const OpenAiConversationItemCreateEventSchema = z.strictObject({
-  type: z.literal('conversation.item.create'),
-  event_id: z.optional(OpenAiIdSchema),
-  previous_item_id: z.optional(OpenAiIdSchema),
-  item: z.union([
+const OpenAiConversationItemCreateEventSchema = zStrictObject({
+  type: zLiteral('conversation.item.create'),
+  event_id: zOptional(OpenAiIdSchema),
+  previous_item_id: zOptional(OpenAiIdSchema),
+  item: zUnion([
     OpenAiFunctionCallOutputItemSchema,
     OpenAiMessageItemSchema,
   ]),
 });
-const OpenAiResponseCancelEventSchema = z.strictObject({
-  type: z.literal('response.cancel'),
-  event_id: z.optional(OpenAiIdSchema),
-  response_id: z.optional(OpenAiIdSchema),
+const OpenAiResponseCancelEventSchema = zStrictObject({
+  type: zLiteral('response.cancel'),
+  event_id: zOptional(OpenAiIdSchema),
+  response_id: zOptional(OpenAiIdSchema),
 });
-const OpenAiInputAudioBufferClearEventSchema = z.strictObject({
-  type: z.literal('input_audio_buffer.clear'),
-  event_id: z.optional(OpenAiIdSchema),
+const OpenAiInputAudioBufferClearEventSchema = zStrictObject({
+  type: zLiteral('input_audio_buffer.clear'),
+  event_id: zOptional(OpenAiIdSchema),
 });
-const OpenAiInputAudioBufferCommitEventSchema = z.strictObject({
-  type: z.literal('input_audio_buffer.commit'),
-  event_id: z.optional(OpenAiIdSchema),
+const OpenAiInputAudioBufferCommitEventSchema = zStrictObject({
+  type: zLiteral('input_audio_buffer.commit'),
+  event_id: zOptional(OpenAiIdSchema),
 });
-const OpenAiOutputAudioBufferClearEventSchema = z.strictObject({
-  type: z.literal('output_audio_buffer.clear'),
-  event_id: z.optional(OpenAiIdSchema),
+const OpenAiOutputAudioBufferClearEventSchema = zStrictObject({
+  type: zLiteral('output_audio_buffer.clear'),
+  event_id: zOptional(OpenAiIdSchema),
 });
-const OpenAiResponseCreateEventBaseSchema = z.strictObject({
-  type: z.literal('response.create'),
-  event_id: z.optional(OpenAiIdSchema),
-  response: z.optional(z.unknown()),
+const OpenAiResponseCreateEventBaseSchema = zStrictObject({
+  type: zLiteral('response.create'),
+  event_id: zOptional(OpenAiIdSchema),
+  response: zOptional(zUnknown()),
 });
-const OpenAiClientEventBaseSchema = z.discriminatedUnion('type', [
+const OpenAiClientEventBaseSchema = zDiscriminatedUnion('type', [
   OpenAiSessionUpdateBaseSchema,
   OpenAiConversationItemCreateEventSchema,
   OpenAiResponseCancelEventSchema,
@@ -194,7 +194,7 @@ const OpenAiClientEventWithSessionSchema = withVoiceSchemaField(
 const OpenAiClientEventSchema = withVoiceSchemaField(
   OpenAiClientEventWithSessionSchema,
   'response',
-  z.optional(VoiceRealtimeJsonValueSchema),
+  zOptional(VoiceRealtimeJsonValueSchema),
 );
 
 function isOpenAiRecord(value: unknown): value is Record<string, unknown> {

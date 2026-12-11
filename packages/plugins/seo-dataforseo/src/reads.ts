@@ -1,6 +1,5 @@
 const DATAFORSEO_READS_UTF8_ENCODER = new TextEncoder();
 import { isPluginError, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { z } from 'zod/v4-mini';
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { DATAFORSEO_ORIGIN, DATAFORSEO_PURPOSE, decodeDataForSeoResponse } from './provider.js';
 
@@ -55,22 +54,100 @@ export type Client = ReturnType<typeof createDataForSeoClient>;
 
 export type Locale = { locationCode: number; languageCode: string };
 export const locale = (input: Locale) => ({ location_code: input.locationCode, language_code: input.languageCode });
-const items = z.object({ items: z.optional(z.nullable(z.array(z.unknown()))) });
-const optionalMetric = z.optional(z.nullable(z.number()));
-export const keywordRow = z.object({
-    keyword: z.string(),
-    keyword_info: z.optional(z.nullable(z.object({
-        search_volume: optionalMetric, cpc: optionalMetric, competition: optionalMetric,
-    }))),
-    keyword_properties: z.optional(z.nullable(z.object({ keyword_difficulty: optionalMetric }))),
-});
-const serpItem = z.object({
-    type: z.literal('organic'), rank_group: z.number(), url: z.string(), title: z.string(),
-});
-const backlinkSummary = z.object({ referring_domains: z.number(), backlinks: z.number() });
-const backlinkRow = z.object({ url_from: z.string(), url_to: z.string(), rank: z.number() });
+export type SafeParseResult<T> =
+    | Readonly<{ success: true; data: T }>
+    | Readonly<{ success: false; error: Error }>;
 
-export function readRow<T>(schema: z.ZodMiniType<T>, value: unknown): T {
+export type RowParser<T> = Readonly<{
+    safeParse(value: unknown): SafeParseResult<T>;
+}>;
+
+function makeRowParser<T>(parse: (value: unknown) => T | null): RowParser<T> {
+    return Object.freeze({
+        safeParse(value: unknown): SafeParseResult<T> {
+            const data = parse(value);
+            return data === null
+                ? { success: false, error: new Error('invalid_provider_response') }
+                : { success: true, data };
+        },
+    });
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+    return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isOptionalMetric(value: unknown): value is number | null | undefined {
+    return value === undefined || value === null || isFiniteNumber(value);
+}
+
+export type KeywordRow = {
+    keyword: string;
+    keyword_info?: {
+        search_volume?: number | null;
+        cpc?: number | null;
+        competition?: number | null;
+    } | null;
+    keyword_properties?: {
+        keyword_difficulty?: number | null;
+    } | null;
+};
+
+const items = makeRowParser<{ items?: unknown[] | null }>((value) => {
+    if (!isPlainRecord(value)) return null;
+    if (value.items !== undefined && value.items !== null && !Array.isArray(value.items)) return null;
+    return { items: value.items as unknown[] | null | undefined };
+});
+
+export const keywordRow: RowParser<KeywordRow> = makeRowParser<KeywordRow>((value) => {
+    if (!isPlainRecord(value) || typeof value.keyword !== 'string') return null;
+    let keyword_info: KeywordRow['keyword_info'];
+    if (value.keyword_info === null) {
+        keyword_info = null;
+    } else if (value.keyword_info !== undefined) {
+        if (!isPlainRecord(value.keyword_info)) return null;
+        const info = value.keyword_info;
+        if (!isOptionalMetric(info.search_volume) || !isOptionalMetric(info.cpc) || !isOptionalMetric(info.competition)) return null;
+        keyword_info = {
+            search_volume: info.search_volume,
+            cpc: info.cpc,
+            competition: info.competition,
+        };
+    }
+    let keyword_properties: KeywordRow['keyword_properties'];
+    if (value.keyword_properties === null) {
+        keyword_properties = null;
+    } else if (value.keyword_properties !== undefined) {
+        if (!isPlainRecord(value.keyword_properties)) return null;
+        if (!isOptionalMetric(value.keyword_properties.keyword_difficulty)) return null;
+        keyword_properties = { keyword_difficulty: value.keyword_properties.keyword_difficulty };
+    }
+    return { keyword: value.keyword, keyword_info, keyword_properties };
+});
+
+const serpItem = makeRowParser<{ type: 'organic'; rank_group: number; url: string; title: string }>((value) => {
+    if (!isPlainRecord(value)) return null;
+    if (value.type !== 'organic' || !isFiniteNumber(value.rank_group)
+        || typeof value.url !== 'string' || typeof value.title !== 'string') return null;
+    return { type: 'organic', rank_group: value.rank_group, url: value.url, title: value.title };
+});
+
+const backlinkSummary = makeRowParser<{ referring_domains: number; backlinks: number }>((value) => {
+    if (!isPlainRecord(value) || !isFiniteNumber(value.referring_domains) || !isFiniteNumber(value.backlinks)) return null;
+    return { referring_domains: value.referring_domains, backlinks: value.backlinks };
+});
+
+const backlinkRow = makeRowParser<{ url_from: string; url_to: string; rank: number }>((value) => {
+    if (!isPlainRecord(value) || typeof value.url_from !== 'string'
+        || typeof value.url_to !== 'string' || !isFiniteNumber(value.rank)) return null;
+    return { url_from: value.url_from, url_to: value.url_to, rank: value.rank };
+});
+
+export function readRow<T>(schema: RowParser<T>, value: unknown): T {
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new PluginError({ code: 'invalid_provider_response' });
     return parsed.data;

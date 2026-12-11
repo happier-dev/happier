@@ -10,7 +10,7 @@ import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDes
 import { decodeCodexNativeTranscriptCursor, pageCodexNativeTranscript } from './nativeTranscript.js';
 import { createHash } from 'node:crypto';
 import { open, stat, type FileHandle } from 'node:fs/promises';
-import { z } from 'zod/mini';
+import { array as zArray, boolean as zBoolean, enum as zEnum, int as zInt, nonnegative as zNonnegative, number as zNumber, optional as zOptional, regex as zRegex, strictObject as zStrictObject, string as zString, type infer as ZodInfer } from 'zod/mini';
 
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsInvocation } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -111,17 +111,17 @@ type CodexProjectedTranscriptRecord = Readonly<{
 type CodexProjectionRow<T> = Readonly<{ startOffsetBytes: number; records: readonly T[]; hasUser: boolean; rollbackCount: number | null | undefined }>;
 
 const ContentRowLocationSchema = CodexTranscriptRowLocationSchema;
-const CodexContentSearchProgressSchema = z.strictObject({
-  remoteSessionId: z.string(), partial: z.boolean(), phase: z.enum(['selection', 'matching', 'ordinal', 'done']), messageIndex: z.number().check(z.int(), z.nonnegative()),
-  hit: z.optional(z.strictObject({ streamIndex: z.number().check(z.int(), z.nonnegative()), row: ContentRowLocationSchema, id: z.string(), createdAtMs: z.number() })),
-  streams: z.array(z.strictObject({
-    fileRelPath: z.string(), sourceIdentity: z.string(), contentFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/u)), sizeBytes: z.number().check(z.int(), z.nonnegative()), offsetBytes: z.number().check(z.int(), z.nonnegative()),
-    selectionEndOffsetBytes: z.number().check(z.int(), z.nonnegative()), pendingTurns: z.number().check(z.int(), z.nonnegative()), previousExcluded: z.boolean(), excluded: z.array(ContentRowLocationSchema),
-    precedingTimestampMs: z.number().check(z.nonnegative()),
+const CodexContentSearchProgressSchema = zStrictObject({
+  remoteSessionId: zString(), partial: zBoolean(), phase: zEnum(['selection', 'matching', 'ordinal', 'done']), messageIndex: zNumber().check(zInt(), zNonnegative()),
+  hit: zOptional(zStrictObject({ streamIndex: zNumber().check(zInt(), zNonnegative()), row: ContentRowLocationSchema, id: zString(), createdAtMs: zNumber() })),
+  streams: zArray(zStrictObject({
+    fileRelPath: zString(), sourceIdentity: zString(), contentFingerprint: zString().check(zRegex(/^[a-f0-9]{64}$/u)), sizeBytes: zNumber().check(zInt(), zNonnegative()), offsetBytes: zNumber().check(zInt(), zNonnegative()),
+    selectionEndOffsetBytes: zNumber().check(zInt(), zNonnegative()), pendingTurns: zNumber().check(zInt(), zNonnegative()), previousExcluded: zBoolean(), excluded: zArray(ContentRowLocationSchema),
+    precedingTimestampMs: zNumber().check(zNonnegative()),
     semantic: CodexTranscriptSemanticLocationsSchema,
   })),
 });
-export type CodexContentSearchProgress = z.infer<typeof CodexContentSearchProgressSchema>;
+export type CodexContentSearchProgress = ZodInfer<typeof CodexContentSearchProgressSchema>;
 export function parseCodexContentSearchProgress(value: unknown): CodexContentSearchProgress | null {
   const parsed = CodexContentSearchProgressSchema.safeParse(value);
   return parsed.success && parsed.data.streams.every((stream) => stream.offsetBytes <= stream.sizeBytes && stream.selectionEndOffsetBytes <= stream.sizeBytes
@@ -231,7 +231,7 @@ async function bootstrapCodexTranscriptSemanticStateAtOffset(params: Readonly<{
   // Step 1: Backward scan from offsetBytes for precedingTimestampMs and locations.assistant.
   let precedingTimestampMs = 0;
   let foundTimestamp = false;
-  let assistantCandidate: Readonly<{ text: string; row: z.infer<typeof ContentRowLocationSchema> }> | null = null;
+  let assistantCandidate: Readonly<{ text: string; row: ZodInfer<typeof ContentRowLocationSchema> }> | null = null;
   let foundAssistantBoundary = false;
   let endOffsetBytes = params.offsetBytes;
   const backwardChunkBytes = Math.min(Math.max(1, params.maxBytes), 64 * 1024);
@@ -491,7 +491,7 @@ async function restoreCodexTranscriptSemanticContext(
   fileSystem?: JsonlScannerFileSystem,
 ): Promise<CodexTranscriptSemanticContext> {
   const locations = state?.locations ?? emptyCodexTranscriptSemanticLocations();
-  const readRow = async (row: z.infer<typeof ContentRowLocationSchema>) => {
+  const readRow = async (row: ZodInfer<typeof ContentRowLocationSchema>) => {
     const page = await readJsonlFileForwardLines({ filePath: stream.filePath, offsetBytes: row.startOffsetBytes,
       maxBytes: Math.max(1, row.endOffsetBytes - row.startOffsetBytes), maxItems: 1,
       signal: bounds.signal, fileSystem });
@@ -563,7 +563,7 @@ async function readCodexExternalContentSearchProjection(params: Readonly<{
   // yielding; native reads and final row verification still observe hard expiry.
   const nativeBounds = { signal: params.signal, deadlineAtMs: params.deadlineAtMs };
   return await withCodexExternalSessionJsonlScannerFileSystem(nativeBounds, async (fileSystem) => {
-  const readRow = async (stream: CodexExternalTranscriptRolloutStream, row: z.infer<typeof ContentRowLocationSchema>) => {
+  const readRow = async (stream: CodexExternalTranscriptRolloutStream, row: ZodInfer<typeof ContentRowLocationSchema>) => {
     const page = await readJsonlFileForwardLines({ filePath: stream.filePath, offsetBytes: row.startOffsetBytes,
       maxBytes: Math.max(1, row.endOffsetBytes - row.startOffsetBytes), maxItems: 1, signal: params.signal,
       fileSystem });

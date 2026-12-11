@@ -1,31 +1,31 @@
-import { z } from 'zod/mini';
+import { array as zArray, discriminatedUnion as zDiscriminatedUnion, enum as zEnum, int as zInt, lazy as zLazy, literal as zLiteral, minLength as zMinLength, minimum as zMinimum, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, strictObject as zStrictObject, string as zString, toJSONSchema as zToJSONSchema, type infer as ZodInfer } from 'zod/mini';
 
 import { PluginSettingFieldSchemaV2Schema } from '@happier-dev/plugin-sdk/settings';
 
 export const CLAUDE_SESSION_RETENTION_SETTING_ID = 'claudeSessionRetentionV1';
 export const CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS = 30;
 
-export const ClaudeSessionRetentionPolicyV1Schema = z.lazy(() => z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('providerDefault') }),
-  z.strictObject({ mode: z.literal('days'), days: z.number().check(z.int(), z.minimum(1)) }),
+export const ClaudeSessionRetentionPolicyV1Schema = zLazy(() => zDiscriminatedUnion('mode', [
+  zStrictObject({ mode: zLiteral('providerDefault') }),
+  zStrictObject({ mode: zLiteral('days'), days: zNumber().check(zInt(), zMinimum(1)) }),
 ]));
-export type ClaudeSessionRetentionPolicyV1 = z.infer<typeof ClaudeSessionRetentionPolicyV1Schema>;
+export type ClaudeSessionRetentionPolicyV1 = ZodInfer<typeof ClaudeSessionRetentionPolicyV1Schema>;
 
-export const ClaudeSessionRetentionSettingV1Schema = z.lazy(() => z.nullable(ClaudeSessionRetentionPolicyV1Schema));
+export const ClaudeSessionRetentionSettingV1Schema = zLazy(() => zNullable(ClaudeSessionRetentionPolicyV1Schema));
 
 /** The declarative plugin field and runtime editor consume the same policy schema. */
 export function claudeSessionRetentionSettingJsonSchema() {
-  const { $schema: _dialect, ...schema } = z.toJSONSchema(ClaudeSessionRetentionSettingV1Schema);
+  const { $schema: _dialect, ...schema } = zToJSONSchema(ClaudeSessionRetentionSettingV1Schema);
   return PluginSettingFieldSchemaV2Schema.parse(schema);
 }
 
-export const ClaudeSessionRetentionReportV1Schema = z.lazy(() => z.strictObject({
+export const ClaudeSessionRetentionReportV1Schema = zLazy(() => zStrictObject({
   policy: ClaudeSessionRetentionSettingV1Schema,
-  targets: z.array(z.strictObject({
-    id: z.string().check(z.minLength(1)),
-    status: z.enum(['applied', 'unmanaged', 'error', 'managed']),
-    currentDays: z.nullable(z.number().check(z.int(), z.nonnegative())),
-    reason: z.optional(z.string()),
+  targets: zArray(zStrictObject({
+    id: zString().check(zMinLength(1)),
+    status: zEnum(['applied', 'unmanaged', 'error', 'managed']),
+    currentDays: zNullable(zNumber().check(zInt(), zNonnegative())),
+    reason: zOptional(zString()),
   })),
 }));
-export type ClaudeSessionRetentionReportV1 = z.infer<typeof ClaudeSessionRetentionReportV1Schema>;
+export type ClaudeSessionRetentionReportV1 = ZodInfer<typeof ClaudeSessionRetentionReportV1Schema>;

@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { gt as zGt, int as zInt, literal as zLiteral, maxLength as zMaxLength, minLength as zMinLength, optional as zOptional, record as zRecord, strictObject as zStrictObject, string as zString, superRefine as zSuperRefine, union as zUnion, type ZodMiniType } from 'zod/mini';
 import { AgentSessionProviderBindingV1Schema } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
   normalizeProviderCredentialHeaderName,
@@ -40,16 +40,16 @@ const CODEX_MODEL_REASONING_EFFORT_KEY = 'model_reasoning_effort';
 const CUSTOM_CODEX_PROVIDER_KEY_PATTERN = /^happier_[a-f0-9]{32}$/u;
 const RESERVED_CODEX_PROVIDER_KEYS = new Set(['ollama', 'lmstudio']);
 
-const CodexPublicHeadersV1Schema = ProviderPublicHeadersV1Schema.check(z.superRefine((value, ctx) => {
+const CodexPublicHeadersV1Schema = ProviderPublicHeadersV1Schema.check(zSuperRefine((value, ctx) => {
   if (Object.keys(value).length === 0) {
     ctx.addIssue({ code: 'custom', message: 'Codex public headers must be omitted when empty' });
   }
 }));
 
-const CodexCredentialEnvHeadersV1Schema = z.record(
-  z.string().check(z.minLength(1)),
-  z.literal(CODEX_PROVIDER_SECRET_ENV_KEY),
-).check(z.superRefine((value, ctx) => {
+const CodexCredentialEnvHeadersV1Schema = zRecord(
+  zString().check(zMinLength(1)),
+  zLiteral(CODEX_PROVIDER_SECRET_ENV_KEY),
+).check(zSuperRefine((value, ctx) => {
   const names = Object.keys(value);
   if (names.length !== 1) {
     ctx.addIssue({ code: 'custom', message: 'Codex provider auth must reference exactly one credential header' });
@@ -67,16 +67,16 @@ const CodexCredentialEnvHeadersV1Schema = z.record(
   }
 }));
 
-const CodexProviderInfoV1Schema = z.strictObject({
-  name: z.literal('Happier provider'),
+const CodexProviderInfoV1Schema = zStrictObject({
+  name: zLiteral('Happier provider'),
   base_url: ProviderEndpointUrlSyntaxSchema,
-  wire_api: z.literal('responses'),
-  env_key: z.optional(z.literal(CODEX_PROVIDER_SECRET_ENV_KEY)),
-  http_headers: z.optional(CodexPublicHeadersV1Schema),
-  env_http_headers: z.optional(CodexCredentialEnvHeadersV1Schema),
-  requires_openai_auth: z.literal(false),
-  supports_websockets: z.literal(false),
-}).check(z.superRefine((value, ctx) => {
+  wire_api: zLiteral('responses'),
+  env_key: zOptional(zLiteral(CODEX_PROVIDER_SECRET_ENV_KEY)),
+  http_headers: zOptional(CodexPublicHeadersV1Schema),
+  env_http_headers: zOptional(CodexCredentialEnvHeadersV1Schema),
+  requires_openai_auth: zLiteral(false),
+  supports_websockets: zLiteral(false),
+}).check(zSuperRefine((value, ctx) => {
   if (value.env_key && value.env_http_headers) {
     ctx.addIssue({ code: 'custom', message: 'Codex provider auth must use one environment reference mechanism' });
   }
@@ -104,15 +104,15 @@ export type CodexProviderBindingEngineConfigV1 = {
   }>;
 };
 
-export const CodexProviderBindingEngineConfigV1Schema: z.ZodMiniType<CodexProviderBindingEngineConfigV1> = z.strictObject({
-  v: z.literal(1),
-  modelProvider: z.string().check(z.minLength(1), z.maxLength(128)),
-  config: z.record(z.string(), z.union([
+export const CodexProviderBindingEngineConfigV1Schema: ZodMiniType<CodexProviderBindingEngineConfigV1> = zStrictObject({
+  v: zLiteral(1),
+  modelProvider: zString().check(zMinLength(1), zMaxLength(128)),
+  config: zRecord(zString(), zUnion([
     CodexProviderInfoV1Schema,
-    z.literal('none'),
-    z.int().check(z.gt(0)),
+    zLiteral('none'),
+    zInt().check(zGt(0)),
   ])),
-}).check(z.superRefine((value, ctx) => {
+}).check(zSuperRefine((value, ctx) => {
   const keys = Object.keys(value.config);
   for (const key of keys) {
     const field = value.config[key];

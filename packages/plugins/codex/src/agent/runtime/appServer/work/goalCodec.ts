@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { enum as zEnum, int as zInt, looseObject as zLooseObject, maxLength as zMaxLength, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, positive as zPositive, refine as zRefine, string as zString, trim as zTrim, union as zUnion } from 'zod/mini';
 import type {
   SessionWorkStateItemV1,
   SessionWorkStateStatusV1,
@@ -20,17 +20,17 @@ export type CodexAppServerWritableGoalStatus = 'active' | 'paused' | 'complete';
 type SessionWorkStateStatusReason = NonNullable<SessionWorkStateItemV1['statusReason']>;
 type DecodedCodexGoal = SessionWorkStateItemV1 & Readonly<{ vendorRef: string }>;
 
-const CodexAppServerGoalSchema = z.looseObject({
+const CodexAppServerGoalSchema = zLooseObject({
   // Codex minted this thread id and it is the vendor reference Happier sends
   // back for goal control, so presence is checked without rewriting its bytes.
-  threadId: z.string().check(z.refine((value) => readExactCodexProviderSessionId(value) !== null)),
-  objective: z.string().check(z.trim(), z.minLength(1), z.maxLength(4000)),
-  status: z.enum(CODEX_APP_SERVER_GOAL_STATUSES),
-  tokenBudget: z.optional(z.nullable(z.number().check(z.positive()))),
-  tokensUsed: z.optional(z.number().check(z.int(), z.nonnegative())),
-  timeUsedSeconds: z.optional(z.number().check(z.nonnegative())),
-  createdAt: z.optional(z.union([z.string(), z.number()])),
-  updatedAt: z.union([z.string(), z.number()]),
+  threadId: zString().check(zRefine((value) => readExactCodexProviderSessionId(value) !== null)),
+  objective: zString().check(zTrim(), zMinLength(1), zMaxLength(4000)),
+  status: zEnum(CODEX_APP_SERVER_GOAL_STATUSES),
+  tokenBudget: zOptional(zNullable(zNumber().check(zPositive()))),
+  tokensUsed: zOptional(zNumber().check(zInt(), zNonnegative())),
+  timeUsedSeconds: zOptional(zNumber().check(zNonnegative())),
+  createdAt: zOptional(zUnion([zString(), zNumber()])),
+  updatedAt: zUnion([zString(), zNumber()]),
 });
 
 export function normalizeCodexGoalTimestampMs(value: unknown): number | null {

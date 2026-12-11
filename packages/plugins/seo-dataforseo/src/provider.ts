@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { z } from 'zod/v4-mini';
 
 export const DATAFORSEO_ORIGIN = 'https://api.dataforseo.com';
 export const DATAFORSEO_ACCOUNT = 'dataforseo';
@@ -21,8 +20,23 @@ export function checkDataForSeoStatus(status: number) {
     throw new PluginError({ code });
 }
 
-const taskSchema = z.object({ status_code: z.number(), result: z.nullable(z.array(z.unknown())) });
-const envelopeSchema = z.object({ status_code: z.number(), tasks: z.optional(z.nullable(z.array(z.unknown()))) });
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseEnvelope(value: unknown): Readonly<{ status_code: number; tasks?: unknown[] | null }> | null {
+    if (!isPlainRecord(value)) return null;
+    if (typeof value.status_code !== 'number' || !Number.isFinite(value.status_code)) return null;
+    if (value.tasks !== undefined && value.tasks !== null && !Array.isArray(value.tasks)) return null;
+    return { status_code: value.status_code, tasks: value.tasks as unknown[] | null | undefined };
+}
+
+function parseTask(value: unknown): Readonly<{ status_code: number; result: unknown[] | null }> | null {
+    if (!isPlainRecord(value)) return null;
+    if (typeof value.status_code !== 'number' || !Number.isFinite(value.status_code)) return null;
+    if (value.result !== null && !Array.isArray(value.result)) return null;
+    return { status_code: value.status_code, result: value.result as unknown[] | null };
+}
 
 export function decodeDataForSeoResponse(response: { status: number; body: Uint8Array }): unknown[] {
     if (response.status < 200 || response.status >= 300) checkDataForSeoStatus(response.status);
@@ -32,12 +46,11 @@ export function decodeDataForSeoResponse(response: { status: number; body: Uint8
     } catch {
         throw new PluginError({ code: 'invalid_provider_response' });
     }
-    const envelope = envelopeSchema.safeParse(json);
-    if (!envelope.success) throw new PluginError({ code: 'invalid_provider_response' });
-    if (envelope.data.status_code !== 20000) checkDataForSeoStatus(envelope.data.status_code);
-    const parsedTask = taskSchema.safeParse(envelope.data.tasks?.[0]);
-    if (!parsedTask.success) throw new PluginError({ code: 'invalid_provider_response' });
-    const task = parsedTask.data;
+    const envelope = parseEnvelope(json);
+    if (!envelope) throw new PluginError({ code: 'invalid_provider_response' });
+    if (envelope.status_code !== 20000) checkDataForSeoStatus(envelope.status_code);
+    const task = parseTask(envelope.tasks?.[0]);
+    if (!task) throw new PluginError({ code: 'invalid_provider_response' });
     if (task.status_code === 40102) return [];
     if (task.status_code !== 20000 && task.status_code !== 40106) checkDataForSeoStatus(task.status_code);
     return task.result ?? [];

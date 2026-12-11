@@ -7,7 +7,7 @@ import type {
   AgentExternalSessionsTranscriptPage,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/plugin-sdk/sessions';
-import { z } from 'zod/mini';
+import { enum as zEnum, literal as zLiteral, minLength as zMinLength, object as zObject, optional as zOptional, string as zString, type ZodMiniType } from 'zod/mini';
 import type { CodexSessionThread } from '../../../rollout/discovery/sessionThread.js';
 
 export type CodexExternalSessionSource = Readonly<{
@@ -19,15 +19,15 @@ export type CodexExternalSessionSource = Readonly<{
   connectedServiceGroupId?: string;
 }>;
 
-const OptionalSourceStringSchema = z.optional(z.string().check(z.minLength(1)));
+const OptionalSourceStringSchema = zOptional(zString().check(zMinLength(1)));
 
 export type CodexExternalSessionHandoffSource = Readonly<
   Omit<CodexExternalSessionSource, 'homePath'>
 >;
 
-export const CodexExternalSessionHandoffSourceSchema: z.ZodMiniType<CodexExternalSessionHandoffSource> = z.object({
-  kind: z.literal('codexHome'),
-  home: z.enum(['user', 'connectedService']),
+export const CodexExternalSessionHandoffSourceSchema: ZodMiniType<CodexExternalSessionHandoffSource> = zObject({
+  kind: zLiteral('codexHome'),
+  home: zEnum(['user', 'connectedService']),
   connectedServiceId: OptionalSourceStringSchema,
   connectedServiceProfileId: OptionalSourceStringSchema,
   connectedServiceGroupId: OptionalSourceStringSchema,

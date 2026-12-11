@@ -1,15 +1,15 @@
-import { z } from 'zod/mini';
+import { array as zArray, boolean as zBoolean, discriminatedUnion as zDiscriminatedUnion, enum as zEnum, int as zInt, literal as zLiteral, maximum as zMaximum, minLength as zMinLength, minimum as zMinimum, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, strictObject as zStrictObject, string as zString, trim as zTrim, url as zUrl } from 'zod/mini';
 
-export const ClaudeSessionRuntimeUsageLimitDetailsSchema = z.strictObject({
-  v: z.literal(1),
-  resetAtMs: z.nullable(z.number().check(z.int(), z.nonnegative())),
-  retryAfterMs: z.nullable(z.number().check(z.int(), z.nonnegative())),
-  quotaScope: z.enum(['account', 'workspace', 'organization', 'model', 'provider', 'unknown']),
-  recoverability: z.enum(['wait', 'switch_account', 'manual', 'unknown']),
-  providerLimitId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  planType: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
-  utilization: z.optional(z.nullable(z.number().check(z.minimum(0), z.maximum(100)))),
-  limitCategory: z.optional(z.enum([
+export const ClaudeSessionRuntimeUsageLimitDetailsSchema = zStrictObject({
+  v: zLiteral(1),
+  resetAtMs: zNullable(zNumber().check(zInt(), zNonnegative())),
+  retryAfterMs: zNullable(zNumber().check(zInt(), zNonnegative())),
+  quotaScope: zEnum(['account', 'workspace', 'organization', 'model', 'provider', 'unknown']),
+  recoverability: zEnum(['wait', 'switch_account', 'manual', 'unknown']),
+  providerLimitId: zOptional(zString().check(zTrim(), zMinLength(1))),
+  planType: zOptional(zNullable(zString().check(zTrim(), zMinLength(1)))),
+  utilization: zOptional(zNullable(zNumber().check(zMinimum(0), zMaximum(100)))),
+  limitCategory: zOptional(zEnum([
     'usage_limit',
     'rate_limit',
     'capacity',
@@ -20,51 +20,51 @@ export const ClaudeSessionRuntimeUsageLimitDetailsSchema = z.strictObject({
     'disabled',
     'unknown',
   ])),
-  quotaSnapshotRef: z.optional(z.strictObject({
-    serviceId: z.string().check(z.trim(), z.minLength(1)),
-    profileId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    groupId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    fetchedAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
+  quotaSnapshotRef: zOptional(zStrictObject({
+    serviceId: zString().check(zTrim(), zMinLength(1)),
+    profileId: zOptional(zString().check(zTrim(), zMinLength(1))),
+    groupId: zOptional(zString().check(zTrim(), zMinLength(1))),
+    fetchedAtMs: zOptional(zNumber().check(zInt(), zNonnegative())),
   })),
-  effectiveMeterId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  effectiveRemainingPct: z.optional(z.number().check(z.minimum(0), z.maximum(100))),
-  allWindows: z.optional(z.array(z.strictObject({
-    meterId: z.string().check(z.trim(), z.minLength(1)),
-    scope: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    remainingPct: z.optional(z.number().check(z.minimum(0), z.maximum(100))),
-    resetAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
-    status: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  effectiveMeterId: zOptional(zString().check(zTrim(), zMinLength(1))),
+  effectiveRemainingPct: zOptional(zNumber().check(zMinimum(0), zMaximum(100))),
+  allWindows: zOptional(zArray(zStrictObject({
+    meterId: zString().check(zTrim(), zMinLength(1)),
+    scope: zOptional(zString().check(zTrim(), zMinLength(1))),
+    remainingPct: zOptional(zNumber().check(zMinimum(0), zMaximum(100))),
+    resetAtMs: zOptional(zNumber().check(zInt(), zNonnegative())),
+    status: zOptional(zString().check(zTrim(), zMinLength(1))),
   }))),
-  recoveryDecision: z.optional(z.enum([
+  recoveryDecision: zOptional(zEnum([
     'switching',
     'waiting_for_reset',
     'manual_intervention',
     'not_recoverable',
   ])),
-  overage: z.optional(z.nullable(z.strictObject({
-    status: z.enum(['allowed', 'allowed_warning', 'rejected', 'unknown']),
-    resetAtMs: z.nullable(z.number().check(z.int(), z.nonnegative())),
-    disabledReason: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
+  overage: zOptional(zNullable(zStrictObject({
+    status: zEnum(['allowed', 'allowed_warning', 'rejected', 'unknown']),
+    resetAtMs: zNullable(zNumber().check(zInt(), zNonnegative())),
+    disabledReason: zOptional(zNullable(zString().check(zTrim(), zMinLength(1)))),
   }))),
-  action: z.optional(z.nullable(z.discriminatedUnion('kind', [
-    z.strictObject({
-      kind: z.literal('open_url'),
-      labelKey: z.optional(z.string().check(z.trim(), z.minLength(1))),
-      url: z.string().check(z.url()),
+  action: zOptional(zNullable(zDiscriminatedUnion('kind', [
+    zStrictObject({
+      kind: zLiteral('open_url'),
+      labelKey: zOptional(zString().check(zTrim(), zMinLength(1))),
+      url: zString().check(zUrl()),
     }),
-    z.strictObject({ kind: z.literal('settings') }),
-    z.strictObject({ kind: z.literal('none') }),
+    zStrictObject({ kind: zLiteral('settings') }),
+    zStrictObject({ kind: zLiteral('none') }),
   ]))),
-  connectedService: z.optional(z.nullable(z.strictObject({
-    serviceId: z.string().check(z.trim(), z.minLength(1)),
-    profileId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
-    groupId: z.nullable(z.string().check(z.trim(), z.minLength(1))),
-    groupExhausted: z.optional(z.boolean()),
+  connectedService: zOptional(zNullable(zStrictObject({
+    serviceId: zString().check(zTrim(), zMinLength(1)),
+    profileId: zNullable(zString().check(zTrim(), zMinLength(1))),
+    groupId: zNullable(zString().check(zTrim(), zMinLength(1))),
+    groupExhausted: zOptional(zBoolean()),
   }))),
 });
 
-export const ClaudeSessionRuntimeTemporaryThrottleDetailsSchema = z.strictObject({
-  v: z.literal(1),
-  retryAfterMs: z.nullable(z.number().check(z.int(), z.nonnegative())),
-  recoverability: z.enum(['retry', 'manual', 'wait', 'unknown']),
+export const ClaudeSessionRuntimeTemporaryThrottleDetailsSchema = zStrictObject({
+  v: zLiteral(1),
+  retryAfterMs: zNullable(zNumber().check(zInt(), zNonnegative())),
+  recoverability: zEnum(['retry', 'manual', 'wait', 'unknown']),
 });

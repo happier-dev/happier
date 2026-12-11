@@ -2,31 +2,31 @@ import { createHash } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { z } from 'zod/mini';
+import { array as zArray, boolean as zBoolean, enum as zEnum, int as zInt, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, strictObject as zStrictObject, string as zString, type infer as ZodInfer } from 'zod/mini';
 
 import type { ExternalSessionContentSearchControl } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 type DirectoryEntry = Pick<Dirent, 'name' | 'isDirectory' | 'isFile' | 'isSymbolicLink'>;
-const RefSchema = z.strictObject({ home: z.number().check(z.int(), z.nonnegative()), path: z.string() });
-const FileMetadataSchema = z.strictObject({ mtimeMs: z.number(), birthtimeMs: z.number(), generation: z.string() });
-const RootInventorySchema = z.strictObject({
-  home: z.number().check(z.int(), z.nonnegative()),
-  requestedIds: z.array(z.string()),
-  sourceGeneration: z.array(z.string()),
-  afterPath: z.nullable(z.string()),
-  complete: z.boolean(),
-  files: z.array(z.strictObject({
-    ref: RefSchema, matchingIds: z.array(z.string()), generation: z.string(), sortMs: z.number(), mtimeMs: z.number(),
+const RefSchema = zStrictObject({ home: zNumber().check(zInt(), zNonnegative()), path: zString() });
+const FileMetadataSchema = zStrictObject({ mtimeMs: zNumber(), birthtimeMs: zNumber(), generation: zString() });
+const RootInventorySchema = zStrictObject({
+  home: zNumber().check(zInt(), zNonnegative()),
+  requestedIds: zArray(zString()),
+  sourceGeneration: zArray(zString()),
+  afterPath: zNullable(zString()),
+  complete: zBoolean(),
+  files: zArray(zStrictObject({
+    ref: RefSchema, matchingIds: zArray(zString()), generation: zString(), sortMs: zNumber(), mtimeMs: zNumber(),
   })),
 });
-const PreparationSchema = z.strictObject({
-  roots: z.string(),
-  directories: z.array(z.strictObject({ ref: RefSchema, generation: z.string(), entries: z.array(z.strictObject({ name: z.string(), kind: z.enum(['directory', 'file', 'other']) })) })),
-  files: z.array(z.strictObject({ ref: RefSchema, metadata: FileMetadataSchema })),
-  identities: z.array(z.strictObject({ ref: RefSchema, value: z.nullable(z.strictObject({ id: z.optional(z.string()), session_id: z.optional(z.string()) })) })),
-  rootInventories: z.optional(z.array(RootInventorySchema)),
+const PreparationSchema = zStrictObject({
+  roots: zString(),
+  directories: zArray(zStrictObject({ ref: RefSchema, generation: zString(), entries: zArray(zStrictObject({ name: zString(), kind: zEnum(['directory', 'file', 'other']) })) })),
+  files: zArray(zStrictObject({ ref: RefSchema, metadata: FileMetadataSchema })),
+  identities: zArray(zStrictObject({ ref: RefSchema, value: zNullable(zStrictObject({ id: zOptional(zString()), session_id: zOptional(zString()) })) })),
+  rootInventories: zOptional(zArray(RootInventorySchema)),
 });
-export type CodexRolloutPreparationState = z.infer<typeof PreparationSchema>;
+export type CodexRolloutPreparationState = ZodInfer<typeof PreparationSchema>;
 
 function safeRelativePath(value: string): boolean {
   return !isAbsolute(value) && !(sep === '\\' && (value.includes('\\') || /^[A-Za-z]:/u.test(value)))
@@ -37,7 +37,7 @@ export function parseCodexRolloutPreparationState(value: unknown): CodexRolloutP
   const parsed = PreparationSchema.safeParse(value);
   if (!parsed.success) return null;
   const state = parsed.data;
-  const uniqueRefs = (entries: readonly Readonly<{ ref: z.infer<typeof RefSchema> }>[]) =>
+  const uniqueRefs = (entries: readonly Readonly<{ ref: ZodInfer<typeof RefSchema> }>[]) =>
     new Set(entries.map(({ ref }) => `${ref.home}:${ref.path}`)).size === entries.length;
   return [state.directories, state.files, state.identities].every(uniqueRefs)
     && [...state.directories, ...state.files, ...state.identities].every(({ ref }) => safeRelativePath(ref.path))
@@ -75,7 +75,7 @@ export class CodexRolloutPreparation {
   }
 
   /** Only selected families and a native frontier survive an interrupted inventory. */
-  rootInventory(homePath: string, requestedIds: readonly string[], sourceGeneration: readonly string[]): z.infer<typeof RootInventorySchema> {
+  rootInventory(homePath: string, requestedIds: readonly string[], sourceGeneration: readonly string[]): ZodInfer<typeof RootInventorySchema> {
     const home = this.homes.indexOf(homePath);
     if (home < 0) return this.invalidate();
     const inventories = this.state.rootInventories ??= [];
@@ -86,12 +86,12 @@ export class CodexRolloutPreparation {
       inventories.splice(inventories.indexOf(remembered), 1);
     }
     const inventory = { home, requestedIds: [...requestedIds], sourceGeneration: [...sourceGeneration],
-      afterPath: null, complete: false, files: [] } satisfies z.infer<typeof RootInventorySchema>;
+      afterPath: null, complete: false, files: [] } satisfies ZodInfer<typeof RootInventorySchema>;
     inventories.push(inventory);
     return inventory;
   }
 
-  private key(ref: z.infer<typeof RefSchema>): string { return `${ref.home}:${ref.path}`; }
+  private key(ref: ZodInfer<typeof RefSchema>): string { return `${ref.home}:${ref.path}`; }
 
   invalidate(): never { this.invalidated = true; return this.sourceChanged(); }
 
@@ -100,7 +100,7 @@ export class CodexRolloutPreparation {
     this.control.assertNotYielded();
   }
 
-  private ref(path: string): z.infer<typeof RefSchema> {
+  private ref(path: string): ZodInfer<typeof RefSchema> {
     for (let home = 0; home < this.homes.length; home += 1) {
       const rel = relative(this.homes[home]!, resolve(path)).split(sep).join('/');
       if (safeRelativePath(rel) && /^(?:sessions|archived_sessions)(?:\/|$)/u.test(rel)) return { home, path: rel };
@@ -159,7 +159,7 @@ export class CodexRolloutPreparation {
       isDirectory: () => kind === 'directory', isFile: () => kind === 'file', isSymbolicLink: () => false }));
   }
 
-  async readMetadata(path: string): Promise<z.infer<typeof FileMetadataSchema>> {
+  async readMetadata(path: string): Promise<ZodInfer<typeof FileMetadataSchema>> {
     await this.authorize(path);
     const ref = this.ref(path);
     const key = this.key(ref);

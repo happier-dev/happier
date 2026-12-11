@@ -4,7 +4,7 @@ import type {
   HandoffImportResultV1,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { open } from 'node:fs/promises';
-import { z } from 'zod/mini';
+import { array as zArray, enum as zEnum, int as zInt, literal as zLiteral, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, optional as zOptional, record as zRecord, refine as zRefine, strictObject as zStrictObject, string as zString, unknown as zUnknown, type infer as ZodInfer } from 'zod/mini';
 
 import {
   buildCodexAgentRuntimeDescriptor,
@@ -59,28 +59,28 @@ type CodexSessionHandoffAffinity = Readonly<{
   runtimeDescriptor?: CodexHandoffRuntimeDescriptor;
 }>;
 
-export const CodexSessionHandoffBundleSchema = z.strictObject({
-  agentId: z.literal('codex'),
-  remoteSessionId: z.string().check(z.minLength(1)),
-  affinity: z.optional(z.strictObject({
-    backendMode: z.nullable(z.enum(['acp', 'appServer'])),
-    source: z.optional(CodexExternalSessionHandoffSourceSchema),
-    runtimeDescriptor: z.optional(z.record(z.string(), z.unknown())),
+export const CodexSessionHandoffBundleSchema = zStrictObject({
+  agentId: zLiteral('codex'),
+  remoteSessionId: zString().check(zMinLength(1)),
+  affinity: zOptional(zStrictObject({
+    backendMode: zNullable(zEnum(['acp', 'appServer'])),
+    source: zOptional(CodexExternalSessionHandoffSourceSchema),
+    runtimeDescriptor: zOptional(zRecord(zString(), zUnknown())),
   })),
-  files: z.array(z.strictObject({
-    relativePath: z.string().check(z.minLength(1)),
-    contentBase64: z.optional(z.string().check(z.minLength(1))),
-    contentFile: z.optional(z.strictObject({
-      t: z.literal('happier.handoff.file.v1'),
-      filePath: z.string().check(z.minLength(1)),
-      offsetBytes: z.number().check(z.int(), z.nonnegative()),
-      sizeBytes: z.number().check(z.int(), z.nonnegative()),
+  files: zArray(zStrictObject({
+    relativePath: zString().check(zMinLength(1)),
+    contentBase64: zOptional(zString().check(zMinLength(1))),
+    contentFile: zOptional(zStrictObject({
+      t: zLiteral('happier.handoff.file.v1'),
+      filePath: zString().check(zMinLength(1)),
+      offsetBytes: zNumber().check(zInt(), zNonnegative()),
+      sizeBytes: zNumber().check(zInt(), zNonnegative()),
     })),
-  }).check(z.refine((file) => Boolean(file.contentBase64) !== Boolean(file.contentFile)))).check(z.minLength(1)),
+  }).check(zRefine((file) => Boolean(file.contentBase64) !== Boolean(file.contentFile)))).check(zMinLength(1)),
 });
 
 export type CodexSessionHandoffBundle = Readonly<
-  z.infer<typeof CodexSessionHandoffBundleSchema>
+  ZodInfer<typeof CodexSessionHandoffBundleSchema>
 > & Readonly<{
   affinity?: CodexSessionHandoffAffinity;
 }>;

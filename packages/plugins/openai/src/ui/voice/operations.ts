@@ -9,7 +9,6 @@ import {
   classifyVoiceProviderHttpFailure,
   type VoiceAccountOperationService,
 } from '@happier-dev/plugin-sdk/voice';
-import { z } from 'zod/mini';
 
 import { OpenAiRealtimeClientAuthProviderResponseSchema } from '../../protocol/voice/clientAuth.js';
 import { OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS } from './connection.js';
@@ -20,15 +19,61 @@ import {
 
 const DEFAULT_API_BASE_URL = 'https://api.openai.com/v1';
 const MAX_RESPONSE_BYTES = 64 * 1024;
-const SessionSettingsSchema = z.strictObject({
-  model: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-  voice: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
+type SessionSettingsInput = {
+  model: string;
+  voice: string;
+  instructions?: string | null;
+  turnDetection?: 'server_vad' | 'semantic_vad' | 'manual';
+  inputTranscriptionModel?: string | null;
+};
+
+const SESSION_SETTINGS_KEYS: ReadonlySet<string> = new Set([
+  'model',
+  'voice',
+  'instructions',
+  'turnDetection',
+  'inputTranscriptionModel',
+]);
+
+function parseSessionSettings(value: unknown): SessionSettingsInput | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const r = value as Record<string, unknown>;
+  for (const key of Object.keys(r)) {
+    if (!SESSION_SETTINGS_KEYS.has(key)) return null;
+  }
+  if (typeof r.model !== 'string' || typeof r.voice !== 'string') return null;
+  const model = r.model.trim();
+  const voice = r.voice.trim();
+  if (model.length < 1 || model.length > 128 || voice.length < 1 || voice.length > 128) return null;
   // The host composes tool guidance and prompt-stack blocks with the user's
   // saved instructions. The declared HTTP body budget owns this payload size.
-  instructions: z.optional(z.nullable(z.string().check(z.trim()))),
-  turnDetection: z.optional(z.enum(['server_vad', 'semantic_vad', 'manual'])),
-  inputTranscriptionModel: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(128)))),
-});
+  let instructions: string | null | undefined;
+  if (r.instructions === null) {
+    instructions = null;
+  } else if (r.instructions !== undefined) {
+    if (typeof r.instructions !== 'string') return null;
+    instructions = r.instructions.trim();
+  }
+  let turnDetection: 'server_vad' | 'semantic_vad' | 'manual' | undefined;
+  if (r.turnDetection !== undefined) {
+    if (r.turnDetection !== 'server_vad' && r.turnDetection !== 'semantic_vad' && r.turnDetection !== 'manual') return null;
+    turnDetection = r.turnDetection;
+  }
+  let inputTranscriptionModel: string | null | undefined;
+  if (r.inputTranscriptionModel === null) {
+    inputTranscriptionModel = null;
+  } else if (r.inputTranscriptionModel !== undefined) {
+    if (typeof r.inputTranscriptionModel !== 'string') return null;
+    const trimmed = r.inputTranscriptionModel.trim();
+    if (trimmed.length > 128) return null;
+    inputTranscriptionModel = trimmed;
+  }
+  const out: SessionSettingsInput = { model, voice };
+  if (instructions !== undefined) out.instructions = instructions;
+  if (turnDetection !== undefined) out.turnDetection = turnDetection;
+  if (inputTranscriptionModel !== undefined) out.inputTranscriptionModel = inputTranscriptionModel;
+  return out;
+}
 
 function providerError(
   code: 'invalid_parameters' | 'credential_unavailable' | 'rate_limited' | 'provider_response_invalid',
@@ -54,7 +99,7 @@ function parseExpiryMs(value: unknown, now: number): number | null {
   return milliseconds > now + OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS ? milliseconds : null;
 }
 
-export function createOpenAiRealtimeSessionSettings(input: z.infer<typeof SessionSettingsSchema>) {
+export function createOpenAiRealtimeSessionSettings(input: SessionSettingsInput) {
   const settings = OpenAiRealtimeSettingsV1Schema.parse({
     model: { kind: 'pinned', id: input.model },
     voice: input.voice,
@@ -96,10 +141,10 @@ export function createOpenAiRealtimeSessionSettings(input: z.infer<typeof Sessio
 function buildClientAuthRequest(audienceValue: string): VoiceRealtimeJsonValue {
   let rawAudience: unknown;
   try { rawAudience = JSON.parse(audienceValue); } catch { throw providerError('invalid_parameters'); }
-  const audience = SessionSettingsSchema.safeParse(rawAudience);
-  if (!audience.success) throw providerError('invalid_parameters');
+  const audience = parseSessionSettings(rawAudience);
+  if (!audience) throw providerError('invalid_parameters');
   return Object.freeze({
-    session: VoiceRealtimeJsonValueSchema.parse(createOpenAiRealtimeSessionSettings(audience.data)),
+    session: VoiceRealtimeJsonValueSchema.parse(createOpenAiRealtimeSessionSettings(audience)),
   });
 }
 

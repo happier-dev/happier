@@ -1,4 +1,4 @@
-import { z } from 'zod/mini';
+import { array as zArray, boolean as zBoolean, clone as zClone, discriminatedUnion as zDiscriminatedUnion, enum as zEnum, extend as zExtend, int as zInt, literal as zLiteral, looseObject as zLooseObject, maxLength as zMaxLength, minLength as zMinLength, never as zNever, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, optional as zOptional, positive as zPositive, record as zRecord, refine as zRefine, strictObject as zStrictObject, string as zString, trim as zTrim, union as zUnion, unknown as zUnknown, uuid as zUuid, type ZodMiniObject, type ZodMiniString, type core as ZodCore, type infer as ZodInfer } from 'zod/mini';
 
 import { hasClaudeProviderIdentityValue } from '../../protocol/providerIdentity.js';
 import { ClaudeSessionRuntimeIssueSchema } from './issues/runtimeIssues.js';
@@ -11,138 +11,138 @@ import { ClaudeSessionRuntimeIssueSchema } from './issues/runtimeIssues.js';
  * Happier-owned fields (`sessionId`, `turnId`, `localId`, labels) keep their
  * canonicalization.
  */
-const providerIdentity = (): z.ZodMiniString<string> => z.string().check(z.refine(hasClaudeProviderIdentityValue));
+const providerIdentity = (): ZodMiniString<string> => zString().check(zRefine(hasClaudeProviderIdentityValue));
 
-const ProviderEventBaseSchema = z.looseObject({
-  sessionId: z.string().check(z.trim(), z.minLength(1)),
-  emittedAtMs: z.number().check(z.int(), z.nonnegative()),
+const ProviderEventBaseSchema = zLooseObject({
+  sessionId: zString().check(zTrim(), zMinLength(1)),
+  emittedAtMs: zNumber().check(zInt(), zNonnegative()),
 });
 
-const ProviderTurnEventBaseSchema = z.extend(ProviderEventBaseSchema, {
-  turnId: z.string().check(z.trim(), z.minLength(1)),
-  agentTurnId: z.optional(providerIdentity()),
+const ProviderTurnEventBaseSchema = zExtend(ProviderEventBaseSchema, {
+  turnId: zString().check(zTrim(), zMinLength(1)),
+  agentTurnId: zOptional(providerIdentity()),
 });
 
-export const ClaudeSdkUuidSchema = z.uuid();
+export const ClaudeSdkUuidSchema = zUuid();
 
 // The original user-message checkpoint remains the file rewind witness.
 // A completed turn can also attest its inclusive assistant-message cutoff.
-export const ClaudeSdkTurnCheckpointSchema = z.union([
-  z.object({
-    kind: z.literal('claude_sdk_user_message_id'),
+export const ClaudeSdkTurnCheckpointSchema = zUnion([
+  zObject({
+    kind: zLiteral('claude_sdk_user_message_id'),
     userMessageId: providerIdentity(),
-    assistantMessageId: z.optional(ClaudeSdkUuidSchema),
+    assistantMessageId: zOptional(ClaudeSdkUuidSchema),
   }),
   ClaudeSdkUuidSchema,
 ]);
 
-export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('skill-usage'),
-    skills: z.array(z.strictObject({ name: z.string().check(z.minLength(1)) })),
+export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
+  (<T extends ZodMiniObject>(schema: T) => zClone(schema, { ...schema._zod.def, catchall: zNever() }) as ZodMiniObject<T['shape'], ZodCore.$strict>)(zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('skill-usage'),
+    skills: zArray(zStrictObject({ name: zString().check(zMinLength(1)) })),
   })),
-  (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('mcp-tool-usage'),
-    queuedTurnCount: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
-    window: z.strictObject({ startMs: z.number().check(z.int(), z.nonnegative()), endMs: z.number().check(z.int(), z.nonnegative()) }),
-    coverage: z.enum(['complete', 'partial']),
-    servers: z.array(z.strictObject({ serverName: z.string().check(z.minLength(1)), toolCallCount: z.number().check(z.int(), z.nonnegative()),
-      schemaBytes: z.nullable(z.number().check(z.int(), z.nonnegative())) })),
+  (<T extends ZodMiniObject>(schema: T) => zClone(schema, { ...schema._zod.def, catchall: zNever() }) as ZodMiniObject<T['shape'], ZodCore.$strict>)(zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('mcp-tool-usage'),
+    queuedTurnCount: zOptional(zNullable(zNumber().check(zInt(), zNonnegative()))),
+    window: zStrictObject({ startMs: zNumber().check(zInt(), zNonnegative()), endMs: zNumber().check(zInt(), zNonnegative()) }),
+    coverage: zEnum(['complete', 'partial']),
+    servers: zArray(zStrictObject({ serverName: zString().check(zMinLength(1)), toolCallCount: zNumber().check(zInt(), zNonnegative()),
+      schemaBytes: zNullable(zNumber().check(zInt(), zNonnegative())) })),
   })),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('available-commands'),
-    commands: z.array(z.object({ name: z.string(), description: z.optional(z.string()) })),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('available-commands'),
+    commands: zArray(zObject({ name: zString(), description: zOptional(zString()) })),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('context-compaction'),
-    compactionId: z.string().check(z.trim(), z.minLength(1)),
-    phase: z.literal('completed'),
-    trigger: z.enum(['manual', 'automatic', 'idle', 'unknown']),
-    tokenCountBefore: z.optional(z.number().check(z.int(), z.nonnegative())),
-    tokenCountAfter: z.optional(z.number().check(z.int(), z.nonnegative())),
-    tokenCountSource: z.optional(z.literal('providerReported')),
-    turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('context-compaction'),
+    compactionId: zString().check(zTrim(), zMinLength(1)),
+    phase: zLiteral('completed'),
+    trigger: zEnum(['manual', 'automatic', 'idle', 'unknown']),
+    tokenCountBefore: zOptional(zNumber().check(zInt(), zNonnegative())),
+    tokenCountAfter: zOptional(zNumber().check(zInt(), zNonnegative())),
+    tokenCountSource: zOptional(zLiteral('providerReported')),
+    turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('sdk-turn-checkpoint'),
-    inputId: z.optional(providerIdentity()),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('sdk-turn-checkpoint'),
+    inputId: zOptional(providerIdentity()),
     providerCheckpoint: ClaudeSdkTurnCheckpointSchema,
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('turn-start'),
-    startedBy: z.optional(z.string()),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('turn-start'),
+    startedBy: zOptional(zString()),
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('turn-progress'),
-    retry: z.optional(z.strictObject({
-      attempt: z.number().check(z.int(), z.positive()),
-      reason: z.enum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('turn-progress'),
+    retry: zOptional(zStrictObject({
+      attempt: zNumber().check(zInt(), zPositive()),
+      reason: zEnum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
     })),
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('turn-agent-id-observed'),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('turn-agent-id-observed'),
     agentTurnId: providerIdentity(),
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('turn-complete'),
-    summary: z.optional(z.unknown()),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('turn-complete'),
+    summary: zOptional(zUnknown()),
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('turn-failed'),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('turn-failed'),
     issue: ClaudeSessionRuntimeIssueSchema,
   }),
-  z.extend(ProviderTurnEventBaseSchema, {
-    kind: z.literal('turn-cancelled'),
-    reason: z.optional(z.string()),
+  zExtend(ProviderTurnEventBaseSchema, {
+    kind: zLiteral('turn-cancelled'),
+    reason: zOptional(zString()),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('message-delta'),
-    sidechainId: z.optional(providerIdentity()),
-    turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    delta: z.unknown(),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('message-delta'),
+    sidechainId: zOptional(providerIdentity()),
+    turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
+    delta: zUnknown(),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('tool-call'),
-    sidechainId: z.optional(providerIdentity()),
-    turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('tool-call'),
+    sidechainId: zOptional(providerIdentity()),
+    turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     toolCallId: providerIdentity(),
-    toolName: z.string().check(z.trim(), z.minLength(1)),
-    toolInput: z.unknown(),
+    toolName: zString().check(zTrim(), zMinLength(1)),
+    toolInput: zUnknown(),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('tool-progress'),
-    sidechainId: z.optional(providerIdentity()),
-    turnId: z.string().check(z.trim(), z.minLength(1)),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('tool-progress'),
+    sidechainId: zOptional(providerIdentity()),
+    turnId: zString().check(zTrim(), zMinLength(1)),
     toolCallId: providerIdentity(),
-    progress: z.unknown(),
+    progress: zUnknown(),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('tool-result'),
-    sidechainId: z.optional(providerIdentity()),
-    turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('tool-result'),
+    sidechainId: zOptional(providerIdentity()),
+    turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     toolCallId: providerIdentity(),
-    output: z.unknown(),
-    isError: z.optional(z.boolean()),
+    output: zUnknown(),
+    isError: zOptional(zBoolean()),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('transcript-user-text'),
-    text: z.string(),
-    localId: z.string().check(z.trim(), z.minLength(1)),
-    meta: z.optional(z.record(z.string(), z.unknown())),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('transcript-user-text'),
+    text: zString(),
+    localId: zString().check(zTrim(), zMinLength(1)),
+    meta: zOptional(zRecord(zString(), zUnknown())),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('transcript-agent-message-committed'),
-    sidechainId: z.optional(providerIdentity()),
-    turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-    agentId: z.string().check(z.trim(), z.minLength(1)),
-    localId: z.string().check(z.trim(), z.minLength(1)),
-    body: z.unknown(),
-    meta: z.optional(z.record(z.string(), z.unknown())),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('transcript-agent-message-committed'),
+    sidechainId: zOptional(providerIdentity()),
+    turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
+    agentId: zString().check(zTrim(), zMinLength(1)),
+    localId: zString().check(zTrim(), zMinLength(1)),
+    body: zUnknown(),
+    meta: zOptional(zRecord(zString(), zUnknown())),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('session-id-publish'),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('session-id-publish'),
     publishedSessionId: providerIdentity(),
-    source: z.string().check(z.trim(), z.minLength(1)),
+    source: zString().check(zTrim(), zMinLength(1)),
     /**
      * Where Claude materialized this resume id's transcript. The path rides
      * this event so it is published in the SAME generation as the id whose
@@ -153,19 +153,19 @@ export const ClaudeProviderEventSchema = z.discriminatedUnion('kind', [
      * resume gate (`AM-24`): the host offers it to a successor Agent on the same
      * machine and never writes it to a server record.
      */
-    nativeSessionLogPath: z.optional(z.string().check(z.maxLength(4_096), z.trim(), z.minLength(1))),
+    nativeSessionLogPath: zOptional(zString().check(zMaxLength(4_096), zTrim(), zMinLength(1))),
   }),
-  z.extend(ProviderEventBaseSchema, {
-    kind: z.literal('backend-error'),
-    error: z.looseObject({
-      message: z.string(),
-      code: z.optional(z.string()),
-      cause: z.optional(z.unknown()),
+  zExtend(ProviderEventBaseSchema, {
+    kind: zLiteral('backend-error'),
+    error: zLooseObject({
+      message: zString(),
+      code: zOptional(zString()),
+      cause: zOptional(zUnknown()),
     }),
   }),
 ]);
 
-export type ClaudeProviderEvent = z.infer<typeof ClaudeProviderEventSchema>;
+export type ClaudeProviderEvent = ZodInfer<typeof ClaudeProviderEventSchema>;
 
 export function readClaudeProviderEvent(value: unknown): ClaudeProviderEvent | null {
   const parsed = ClaudeProviderEventSchema.safeParse(value);

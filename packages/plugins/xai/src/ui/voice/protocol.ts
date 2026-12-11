@@ -16,9 +16,28 @@ import type {
   VoiceTranscriptLadderObservation,
   VoiceTurnControlAction,
 } from '@happier-dev/plugin-sdk/voice/client';
-import { z } from 'zod/mini';
 
 import type { XaiRealtimeSettingsV1 } from '../../protocol/voice/settings.js';
+
+function parseStrictJsonValue(value: unknown, seen = new WeakSet<object>()): VoiceRealtimeJsonValue {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('Invalid JSON number');
+    return value;
+  }
+  if (typeof value !== 'object' || seen.has(value)) throw new Error('Invalid JSON value');
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (const item of value) parseStrictJsonValue(item, seen);
+    seen.delete(value);
+    return value as VoiceRealtimeJsonValue;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) { seen.delete(value); throw new Error('Invalid JSON object'); }
+  for (const entry of Object.values(value)) parseStrictJsonValue(entry, seen);
+  seen.delete(value);
+  return value as VoiceRealtimeJsonValue;
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -75,7 +94,7 @@ export function createXaiSessionUpdate(
     idle_timeout_ms: settings.turnDetection.idleTimeoutMs,
   });
   // Generated tool schemas are metadata; live tool values remain bounded below.
-  return z.json().parse({
+  return parseStrictJsonValue({
     type: 'session.update',
     session: {
       voice: settings.voice.id,

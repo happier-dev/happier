@@ -7,12 +7,10 @@ import {
   type VoiceAccountOperationService,
 } from '@happier-dev/plugin-sdk/voice';
 import type { VoiceProviderCatalogItem } from '@happier-dev/plugin-sdk/voice/speech';
-import { z } from 'zod/mini';
 
 const DEFAULT_API_BASE_URL = 'https://api.x.ai/v1';
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MIN_CLIENT_AUTH_FRESHNESS_MS = 1_000;
-const AudienceSchema = z.strictObject({ platform: z.enum(['web', 'native']) });
 
 function providerError(
   code: 'invalid_parameters' | 'credential_unavailable' | 'rate_limited' | 'provider_response_invalid',
@@ -58,9 +56,15 @@ function readBoundedJsonBytes(body: Uint8Array): unknown {
 function parseAudience(value: string): 'web' | 'native' {
   let rawAudience: unknown;
   try { rawAudience = JSON.parse(value); } catch { throw providerError('invalid_parameters'); }
-  const audience = AudienceSchema.safeParse(rawAudience);
-  if (!audience.success) throw providerError('invalid_parameters');
-  return audience.data.platform;
+  if (typeof rawAudience !== 'object' || rawAudience === null || Array.isArray(rawAudience)) {
+    throw providerError('invalid_parameters');
+  }
+  const keys = Object.keys(rawAudience);
+  const platform = (rawAudience as Record<string, unknown>).platform;
+  if (keys.length !== 1 || keys[0] !== 'platform' || (platform !== 'web' && platform !== 'native')) {
+    throw providerError('invalid_parameters');
+  }
+  return platform;
 }
 
 function parseClientAuthArtifact(

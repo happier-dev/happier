@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import { z } from 'zod/mini';
+import { discriminatedUnion as zDiscriminatedUnion, int as zInt, lazy as zLazy, literal as zLiteral, minLength as zMinLength, nonnegative as zNonnegative, nullable as zNullable, number as zNumber, object as zObject, string as zString, trim as zTrim, type infer as ZodInfer } from 'zod/mini';
 
-const connectedServiceProfileIdSchema = z.lazy(() => z.string().check(z.minLength(1)));
-const connectedServiceAuthGroupIdSchema = z.lazy(() => z.string().check(z.trim(), z.minLength(1)));
+const connectedServiceProfileIdSchema = zLazy(() => zString().check(zMinLength(1)));
+const connectedServiceAuthGroupIdSchema = zLazy(() => zString().check(zTrim(), zMinLength(1)));
 
 /**
  * Daemon access-token bridge schema for the OpenCode Claude broker plugin. Sibling of the Codex
@@ -11,33 +11,33 @@ const connectedServiceAuthGroupIdSchema = z.lazy(() => z.string().check(z.trim()
  * the daemon remains the SOLE refresher and only the access token (never the refresh token) leaves the
  * daemon.
  */
-export const ClaudeSubscriptionAuthTokensRefreshSelectionSchema = z.lazy(() => z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('profile'),
-    serviceId: z.literal('claude-subscription'),
+export const ClaudeSubscriptionAuthTokensRefreshSelectionSchema = zLazy(() => zDiscriminatedUnion('kind', [
+  zObject({
+    kind: zLiteral('profile'),
+    serviceId: zLiteral('claude-subscription'),
     profileId: connectedServiceProfileIdSchema,
   }),
-  z.object({
-    kind: z.literal('group'),
-    serviceId: z.literal('claude-subscription'),
+  zObject({
+    kind: zLiteral('group'),
+    serviceId: zLiteral('claude-subscription'),
     groupId: connectedServiceAuthGroupIdSchema,
     activeProfileId: connectedServiceProfileIdSchema,
     fallbackProfileId: connectedServiceProfileIdSchema,
-    generation: z.number().check(z.int(), z.nonnegative()),
+    generation: zNumber().check(zInt(), zNonnegative()),
   }),
 ]));
 
 export type ClaudeSubscriptionAuthTokensRefreshSelection =
-  z.infer<typeof ClaudeSubscriptionAuthTokensRefreshSelectionSchema>;
+  ZodInfer<typeof ClaudeSubscriptionAuthTokensRefreshSelectionSchema>;
 
-export const ClaudeSubscriptionAuthTokensRefreshResponseSchema = z.lazy(() => z.object({
-  accessToken: z.string().check(z.minLength(1)),
-  anthropicAccountId: z.nullable(z.string()),
-  expiresAt: z.nullable(z.number()),
+export const ClaudeSubscriptionAuthTokensRefreshResponseSchema = zLazy(() => zObject({
+  accessToken: zString().check(zMinLength(1)),
+  anthropicAccountId: zNullable(zString()),
+  expiresAt: zNullable(zNumber()),
 }));
 
 export type ClaudeSubscriptionAuthTokensRefreshResponse =
-  z.infer<typeof ClaudeSubscriptionAuthTokensRefreshResponseSchema>;
+  ZodInfer<typeof ClaudeSubscriptionAuthTokensRefreshResponseSchema>;
 
 export function resolveClaudeSubscriptionAuthTokensRefreshProfileId(
   selection: ClaudeSubscriptionAuthTokensRefreshSelection,

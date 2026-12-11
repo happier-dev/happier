@@ -1,5 +1,4 @@
 import { projectMachineProvisionerActionFailure, readMachineProvisionerCredentialRefusal } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { z } from 'zod/mini';
 import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { CrabboxLaunchV1Schema, CrabboxResourceV1Schema, type CrabboxLaunchV1, type CrabboxResourceV1 } from './schemas.js';
 
@@ -30,29 +29,110 @@ export class CrabboxNativeError extends Error {
 
 // External v0.71.0 CoordinatorLease decoding projects only consumed fields.
 // Native labels, providerMetadata, SSH addresses and auth never enter public facts.
-const CoordinatorLeaseSchema = z.object({
-    id: z.string(), provider: z.string(), org: z.string(), state: z.string(),
-    keep: z.optional(z.boolean()), cloudID: z.optional(z.string()), serverID: z.optional(z.number()),
-    host: z.optional(z.string()), sshUser: z.optional(z.string()), sshPort: z.optional(z.string()),
-    sshHostKey: z.optional(z.string()), providerAccessExpiresAt: z.optional(z.string()),
-    checkpointID: z.optional(z.string()),
-    tailscale: z.optional(z.unknown()), expiresAt: z.optional(z.string()),
-    idleTimeoutSeconds: z.optional(z.int().check(z.nonnegative())),
-    cleanupStatus: z.optional(z.string()), cleanupCompletedAt: z.optional(z.string()),
-    cleanupError: z.optional(z.string()), cleanupRetryAt: z.optional(z.string()),
-    releaseDeletesServer: z.optional(z.boolean()),
-});
-type CoordinatorLease = z.infer<typeof CoordinatorLeaseSchema>;
-const CheckpointUseClaimResponseSchema = z.object({
-    claim: z.string(),
-    checkpoint: z.object({
-        id: z.string(),
-        provider: z.string(),
-        image: z.object({ id: z.string(), kind: z.string() }),
-    }),
-});
-const ConflictErrorResponseSchema = z.object({ error: z.string() });
-const CoordinatorLeaseEnvelopeSchema = z.object({ lease: CoordinatorLeaseSchema });
+type CoordinatorLease = Readonly<{
+    id: string;
+    provider: string;
+    org: string;
+    state: string;
+    keep?: boolean;
+    cloudID?: string;
+    serverID?: number;
+    host?: string;
+    sshUser?: string;
+    sshPort?: string;
+    sshHostKey?: string;
+    providerAccessExpiresAt?: string;
+    checkpointID?: string;
+    tailscale?: unknown;
+    expiresAt?: string;
+    idleTimeoutSeconds?: number;
+    cleanupStatus?: string;
+    cleanupCompletedAt?: string;
+    cleanupError?: string;
+    cleanupRetryAt?: string;
+    releaseDeletesServer?: boolean;
+}>;
+
+type CheckpointUseClaimResponse = Readonly<{
+    claim: string;
+    checkpoint: Readonly<{
+        id: string;
+        provider: string;
+        image: Readonly<{ id: string; kind: string }>;
+    }>;
+}>;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseCoordinatorLease(value: unknown): CoordinatorLease | null {
+    if (!isPlainRecord(value)) return null;
+    if (typeof value.id !== 'string' || typeof value.provider !== 'string'
+        || typeof value.org !== 'string' || typeof value.state !== 'string') return null;
+    if (value.keep !== undefined && typeof value.keep !== 'boolean') return null;
+    if (value.cloudID !== undefined && typeof value.cloudID !== 'string') return null;
+    if (value.serverID !== undefined && (typeof value.serverID !== 'number' || !Number.isFinite(value.serverID))) return null;
+    if (value.host !== undefined && typeof value.host !== 'string') return null;
+    if (value.sshUser !== undefined && typeof value.sshUser !== 'string') return null;
+    if (value.sshPort !== undefined && typeof value.sshPort !== 'string') return null;
+    if (value.sshHostKey !== undefined && typeof value.sshHostKey !== 'string') return null;
+    if (value.providerAccessExpiresAt !== undefined && typeof value.providerAccessExpiresAt !== 'string') return null;
+    if (value.checkpointID !== undefined && typeof value.checkpointID !== 'string') return null;
+    if (value.expiresAt !== undefined && typeof value.expiresAt !== 'string') return null;
+    if (value.idleTimeoutSeconds !== undefined
+        && (typeof value.idleTimeoutSeconds !== 'number' || !Number.isSafeInteger(value.idleTimeoutSeconds) || value.idleTimeoutSeconds < 0)) return null;
+    if (value.cleanupStatus !== undefined && typeof value.cleanupStatus !== 'string') return null;
+    if (value.cleanupCompletedAt !== undefined && typeof value.cleanupCompletedAt !== 'string') return null;
+    if (value.cleanupError !== undefined && typeof value.cleanupError !== 'string') return null;
+    if (value.cleanupRetryAt !== undefined && typeof value.cleanupRetryAt !== 'string') return null;
+    if (value.releaseDeletesServer !== undefined && typeof value.releaseDeletesServer !== 'boolean') return null;
+    return {
+        id: value.id,
+        provider: value.provider,
+        org: value.org,
+        state: value.state,
+        ...(value.keep !== undefined ? { keep: value.keep } : {}),
+        ...(value.cloudID !== undefined ? { cloudID: value.cloudID } : {}),
+        ...(value.serverID !== undefined ? { serverID: value.serverID } : {}),
+        ...(value.host !== undefined ? { host: value.host } : {}),
+        ...(value.sshUser !== undefined ? { sshUser: value.sshUser } : {}),
+        ...(value.sshPort !== undefined ? { sshPort: value.sshPort } : {}),
+        ...(value.sshHostKey !== undefined ? { sshHostKey: value.sshHostKey } : {}),
+        ...(value.providerAccessExpiresAt !== undefined ? { providerAccessExpiresAt: value.providerAccessExpiresAt } : {}),
+        ...(value.checkpointID !== undefined ? { checkpointID: value.checkpointID } : {}),
+        ...(value.tailscale !== undefined ? { tailscale: value.tailscale } : {}),
+        ...(value.expiresAt !== undefined ? { expiresAt: value.expiresAt } : {}),
+        ...(value.idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: value.idleTimeoutSeconds } : {}),
+        ...(value.cleanupStatus !== undefined ? { cleanupStatus: value.cleanupStatus } : {}),
+        ...(value.cleanupCompletedAt !== undefined ? { cleanupCompletedAt: value.cleanupCompletedAt } : {}),
+        ...(value.cleanupError !== undefined ? { cleanupError: value.cleanupError } : {}),
+        ...(value.cleanupRetryAt !== undefined ? { cleanupRetryAt: value.cleanupRetryAt } : {}),
+        ...(value.releaseDeletesServer !== undefined ? { releaseDeletesServer: value.releaseDeletesServer } : {}),
+    };
+}
+
+function parseCheckpointUseClaimResponse(value: unknown): CheckpointUseClaimResponse | null {
+    if (!isPlainRecord(value) || typeof value.claim !== 'string' || !isPlainRecord(value.checkpoint)) return null;
+    const cp = value.checkpoint;
+    if (typeof cp.id !== 'string' || typeof cp.provider !== 'string' || !isPlainRecord(cp.image)) return null;
+    if (typeof cp.image.id !== 'string' || typeof cp.image.kind !== 'string') return null;
+    return {
+        claim: value.claim,
+        checkpoint: { id: cp.id, provider: cp.provider, image: { id: cp.image.id, kind: cp.image.kind } },
+    };
+}
+
+function parseConflictErrorResponse(value: unknown): Readonly<{ error: string }> | null {
+    if (!isPlainRecord(value) || typeof value.error !== 'string') return null;
+    return { error: value.error };
+}
+
+function parseCoordinatorLeaseEnvelope(value: unknown): Readonly<{ lease: CoordinatorLease }> | null {
+    if (!isPlainRecord(value)) return null;
+    const lease = parseCoordinatorLease(value.lease);
+    return lease ? { lease } : null;
+}
 
 function timestamp(value: string | undefined): number | undefined {
     if (!value) return undefined;
@@ -81,8 +161,8 @@ function observe(resource: CrabboxResourceV1, lease: CoordinatorLease): CrabboxO
 }
 
 export function observeCrabboxCoordinatorLease(resource: CrabboxResourceV1, rawLease: unknown): CrabboxObservation | undefined {
-    const parsed = CoordinatorLeaseSchema.safeParse(rawLease);
-    return parsed.success ? observe(resource, parsed.data) : undefined;
+    const parsed = parseCoordinatorLease(rawLease);
+    return parsed ? observe(resource, parsed) : undefined;
 }
 
 export class CrabboxCoordinatorClient {
@@ -128,12 +208,12 @@ export class CrabboxCoordinatorClient {
                 }
                 const response = await this.send(resource, 'POST', `/v1/checkpoints/${encodeURIComponent(checkpointID)}/use`, { action: 'begin' }, signal);
                 if (!response?.ok) throw new CrabboxNativeError(readMachineProvisionerCredentialRefusal(response?.status) ?? 'native_transport_unknown');
-                const claim = CheckpointUseClaimResponseSchema.safeParse(await response.json());
-                if (!claim.success || !claim.data.claim || claim.data.checkpoint.id !== checkpointID
-                    || claim.data.checkpoint.provider !== launch.backendId || claim.data.checkpoint.image.id !== launch.nativeImageId
-                    || claim.data.checkpoint.image.kind !== (launch.backendId === 'aws' ? 'aws-ami' : 'gcp-machine-image'))
+                const claim = parseCheckpointUseClaimResponse(await response.json());
+                if (!claim || !claim.claim || claim.checkpoint.id !== checkpointID
+                    || claim.checkpoint.provider !== launch.backendId || claim.checkpoint.image.id !== launch.nativeImageId
+                    || claim.checkpoint.image.kind !== (launch.backendId === 'aws' ? 'aws-ami' : 'gcp-machine-image'))
                     throw new CrabboxNativeError('native_identity_mismatch');
-                checkpointUseClaim = claim.data.claim;
+                checkpointUseClaim = claim.claim;
             }
             const selectedImage = checkpointID ? launch.backendId === 'aws' ? { awsAMI: launch.nativeImageId }
                 : { gcpMachineImage: launch.nativeImageId, ...('gcpProject' in launch ? { gcpProject: launch.gcpProject, gcpZone: launch.gcpZone } : {}) } : imageFields;
@@ -219,8 +299,8 @@ export class CrabboxCoordinatorClient {
         if (missingOkay && response.status === 404) return null;
         if (!response.ok) {
             if (method === 'PUT' && response.status === 409) {
-                const rejection = ConflictErrorResponseSchema.safeParse(await response.json().catch(() => undefined));
-                if (rejection.success && rejection.data.error === 'fixed_lease_terminal') throw new CrabboxNativeError('native_lease_ended', { localCause: 'native_lease_ended' });
+                const rejection = parseConflictErrorResponse(await response.json().catch(() => undefined));
+                if (rejection && rejection.error === 'fixed_lease_terminal') throw new CrabboxNativeError('native_lease_ended', { localCause: 'native_lease_ended' });
             }
             throw new CrabboxNativeError(readMachineProvisionerCredentialRefusal(response.status) ?? 'native_transport_unknown', {
                 httpStatusClass: response.status >= 500 ? '5xx' : response.status >= 400 ? '4xx' : response.status >= 300 ? '3xx' : 'other',
@@ -228,9 +308,9 @@ export class CrabboxCoordinatorClient {
         }
         let decoded: unknown;
         try { decoded = await response.json(); } catch { throw new CrabboxNativeError('native_response_invalid'); }
-        const result = CoordinatorLeaseEnvelopeSchema.safeParse(decoded);
-        if (!result.success) throw new CrabboxNativeError('native_response_invalid');
-        const lease = result.data.lease;
+        const result = parseCoordinatorLeaseEnvelope(decoded);
+        if (!result) throw new CrabboxNativeError('native_response_invalid');
+        const lease = result.lease;
         if (lease.id !== resource.leaseId || lease.provider !== resource.backendId || lease.org !== resource.namespace) throw new CrabboxNativeError('native_identity_mismatch');
         return lease;
     }
