@@ -223,6 +223,7 @@ export const SESSION_OPEN_ACTION_ID_V1 = 'session.open' as const;
 export const SESSION_ROLLBACK_ACTION_ID_V1 = 'session.rollback' as const;
 export const SESSION_PENDING_SEND_NOW_ACTION_ID_V1 = 'session.pending.sendNow' as const;
 export const SESSION_MESSAGE_SEND_ACTION_ID_V1 = 'session.message.send' as const;
+export const SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 = 'session.message.reaction.mutate' as const;
 export const SESSION_TRANSCRIPT_GET_ACTION_ID_V1 = 'session.transcript.get' as const;
 export const SESSION_INPUT_HANDOFF_ACTION_ID_V1 = 'session.input.handoff' as const;
 export const SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1 = 'session.access.context.set' as const;
@@ -773,6 +774,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   messaging: [
     SESSION_MESSAGE_SEND_ACTION_ID_V1,
     'session.message.reply',
+    SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
     'session.update.post',
   ],
   session_control: [

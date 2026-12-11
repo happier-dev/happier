@@ -1,4 +1,7 @@
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
+import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { executeSessionMessageReactionAction } from '@/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
+import { reportMessageReactionMutationOutcome } from '@/components/sessions/transcript/reactions/MessageReactions';
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
@@ -723,12 +726,22 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             .filter((part): part is string => Boolean(part)).join('. ');
         const canUseDirectDeliveryActions = canUseDirectPendingDeliveryActions(message, visualState, session);
         const canSendAsNew = message.pendingRecovery?.canSendAsNew === true;
+        const reactionWake = presentation.reactionWake && message.source === 'server_pending'
+            && message.localId !== null && isSessionReactionWakeLocalIdV1(message.localId);
+        const reactionTarget = reactionWake ? readSessionReactionWakeTargetV1(message.rawRecord?.meta) : null;
+        const reactionUndo = reactionTarget && visualState.kind === 'queued' && accountActorViewerScope
+            && message.accountActor?.serverId === accountActorViewerScope.serverId
+            && message.accountActor.accountId === accountActorViewerScope.accountId
+            ? { target: reactionTarget, scope: accountActorViewerScope } : null;
 
 	        // One ordered list feeds the menu and the row's inline actions, so both read alike: the way forward after Copy,
 	        // Remove last.
 	        const rowActions = (() => {
 	            const items: PendingRowAction[] = [];
                 if (!presentation.canMutate) return items;
+                if (reactionWake) return reactionUndo ? [{ id: 'undoReaction', title: t('common.undo'),
+                    icon: 'arrow-counter-clockwise', disabled: deliveryActionBusy,
+                    testID: `pendingMessages.undoReaction:${message.id}` }] : items;
                 if (text && !isContentLoading && !isHostOnboarding) {
                     items.push({
                         id: 'copy',
@@ -797,6 +810,15 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 	        const runRowAction = async (itemId: string) => {
             if (!presentation.canMutate) return;
             setOpenMenuKey(null);
+            if (itemId === 'undoReaction' && reactionUndo) {
+                const { target: { messageId, equalityToken }, scope: { serverId, accountId } } = reactionUndo;
+                await runPendingDeliveryAction(message, async () => {
+                    const outcome = await executeSessionMessageReactionAction({ serverId, accountId, sessionId: props.sessionId,
+                        messageId, change: { operation: 'remove', equalityToken } });
+                    reportMessageReactionMutationOutcome(messageId, outcome);
+                });
+                return;
+            }
             if (itemId === 'copy') await copyPendingMessageText(message, writeClipboard);
             if (itemId === 'openDraft' && launchFailedDraftId) handleOpenLaunchDraft(launchFailedDraftId);
             if (itemId === 'edit') await handleEdit(message);
@@ -1063,6 +1085,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         visiblePendingMessageIds,
         sendNowActionLabel,
         session,
+        props.sessionId,
+        runPendingDeliveryAction,
         theme.colors.border.default,
         theme.colors.surface.base,
         theme.colors.text.link,

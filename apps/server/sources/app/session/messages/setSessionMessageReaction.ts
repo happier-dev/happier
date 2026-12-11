@@ -32,7 +32,10 @@ function admittedReactionWakeContent(
     const emoji = formatMessageReactionV1(fact.encryptedPayload.v);
     const changedFrom = replaced?.encryptedPayload.t === 'plain' ? formatMessageReactionV1(replaced.encryptedPayload.v) : undefined;
     if (metadata.emoji !== emoji || metadata.changedFrom !== changedFrom) return undefined;
-    return { t: 'plain', v: buildSessionReactionWakeMessageV1({ ...metadata, emoji, changedFrom }) };
+    return { t: 'plain', v: buildSessionReactionWakeMessageV1({
+        ...metadata, emoji, changedFrom,
+        target: { messageId: fact.targetId, equalityToken: fact.equalityToken },
+    }) };
 }
 
 /** Sidechain retention deletes the message directly, without taking the parent Session fence. */

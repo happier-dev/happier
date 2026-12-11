@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import type {
   MessageReactionV1,
   ReactionFactV1,
@@ -126,7 +127,7 @@ async function addEncryptedSourceHome() {
 }
 
 describe('reactToSessionMessageOnHome', () => {
-  it('writes a non-focused Home reaction to that Home, as its Account, sealed with that Home Session key', async () => {
+  it('admits a present-user reaction Action on the non-focused Home and seals it with that Session key', async () => {
     await addFocusedPlainHome();
     const { serverId, writer } = await addEncryptedSourceHome();
     const sessionId = 'encrypted-source-session';
@@ -158,17 +159,26 @@ describe('reactToSessionMessageOnHome', () => {
     });
     answerReactionWrite(serverId, sessionId, 'alice');
 
-    const outcome = await reactToSessionMessageOnHome({
-      home: { serverId, accountId: 'alice' },
+    const actionId = ActionIdSchema.safeParse('session.message.reaction.mutate');
+    expect(actionId.success, 'the Session reaction has a registered Action').toBe(true);
+    if (!actionId.success) throw actionId.error;
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const execute = createDefaultActionExecutor().execute;
+    const context = { surface: 'ui', actionCaller: { kind: 'host' }, serverId, expectedAccountId: 'alice' } as const;
+    const input = {
       sessionId,
       messageId: 'msg-1',
       change: { operation: 'add', reaction },
       quote: 'Ship it?',
-    });
+    };
+    await expect(execute(actionId.data, input, { ...context, authority: 'account_automation' }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(homes.requestsFor(reactionsPath(sessionId))).toEqual([]);
+    const outcome = await execute(actionId.data, input, { ...context, authority: 'present_user' });
 
     expect(outcome).toMatchObject({
-      kind: 'succeeded',
-      value: [{ actorId: 'alice', reaction }],
+      ok: true,
+      result: { kind: 'succeeded', value: [{ actorId: 'alice', reaction }] },
     });
     const writes = homes.requestsFor(reactionsPath(sessionId));
     expect(

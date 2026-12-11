@@ -77,3 +77,10 @@ export const MessageReactionMutationResponseV1Schema = lazyZodSchema(() => z.str
   wakeStatus: z.optional(z.enum(['fact_only', 'queued', 'removed', 'already_delivered', 'delivery_unknown'])),
 }));
 export type MessageReactionMutationResponseV1 = z.infer<typeof MessageReactionMutationResponseV1Schema>;
+
+/** Opened Session facts returned to the person whose Action settled the write. */
+export const SessionMessageReactionActionResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('succeeded'),
+  value: z.array(OpenedMessageReactionV1Schema),
+  wakeStatus: MessageReactionMutationResponseV1Schema.shape.wakeStatus,
+}));

@@ -2838,6 +2838,10 @@ export type ActionExecutorDeps = Readonly<{
     }>;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
+  sessionMessageReactionMutate?: (args: Readonly<{
+    input: import('../actionSpecs.js').AdmittedActionInputById[typeof import('../actionIds.js').SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1];
+    signal?: AbortSignal;
+  }>) => Promise<unknown>;
   sessionMessageReply?: (args: Readonly<{
     context: ActionExecutorContext;
     sessionId: string;

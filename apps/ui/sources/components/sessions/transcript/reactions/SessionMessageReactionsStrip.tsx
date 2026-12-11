@@ -10,13 +10,8 @@ import {
     useServerCredentialAccountScopeBinding,
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
-import { storage } from '@/sync/domains/state/storage';
 import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import {
-    reactToSessionMessageOnHome,
-    useSessionMessageReactions,
-} from '@/sync/api/session/sessionMessageReactions';
+import { useSessionMessageReactions } from '@/sync/api/session/sessionMessageReactions';
 import { resolveTranscriptMessageServerId } from '../source/resolveTranscriptMessageServerId';
 
 import {
@@ -32,6 +27,8 @@ import {
 } from './MessageReactionPopovers';
 import type { MessageReactionPillModel } from './messageReactionSummary';
 import { resolveMessageReactorPresentation } from './messageReactorPresentation';
+
+import { executeSessionMessageReactionAction } from './executeSessionMessageReactionAction';
 
 /**
  * Mounted on committed Session transcript rows: subscribes narrowly to this exact message's reactions
@@ -77,23 +74,8 @@ export function SessionMessageReactionsStrip(props: Readonly<{
     // The actor, Session key and write all come from this Home's captured authority, never the focused Home.
     const mutate = React.useCallback(async (change: MessageReactionChange) => {
         if (!homeServerId) return { kind: 'failed', errorCode: 'session_content_unavailable' };
-        const loadedSession = selectHomeQualifiedSession(
-            storage.getState(),
-            sessionId,
-            homeServerId,
-            getAppliedActiveServerSnapshot().serverId,
-        );
-        const encryptionMode = loadedSession?.encryptionMode === 'plain' || loadedSession?.encryptionMode === 'e2ee'
-            ? loadedSession.encryptionMode
-            : undefined;
-        return reactToSessionMessageOnHome({
-            home: { serverId: homeServerId, ...(viewerAccountId ? { accountId: viewerAccountId } : {}) },
-            sessionId,
-            messageId,
-            change,
-            ...(encryptionMode ? { encryptionMode } : {}),
-            ...(quote ? { quote } : {}),
-        });
+        return executeSessionMessageReactionAction({ serverId: homeServerId, accountId: viewerAccountId,
+            sessionId, messageId, change, quote });
     }, [homeServerId, messageId, quote, sessionId, viewerAccountId]);
     const { pills, toggle, busy } = useMessageReactionToggle({
         messageId,

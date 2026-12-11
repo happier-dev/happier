@@ -5389,6 +5389,15 @@ function deferActionPort<T>(create: () => T): () => T {
         return { kind: 'manager', address: managerSessionId ? { serverId: accountContext.serverId, sessionId: managerSessionId } : null };
       } catch { return { kind: 'unavailable' }; }
     },
+    sessionMessageReactionMutate: async ({ input, signal }) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const { reactToSessionMessageOnHome } = await import('@/sync/api/session/sessionMessageReactions');
+      const outcome = await reactToSessionMessageOnHome({
+        sessionId: input.sessionId, messageId: input.messageId, change: input.change, quote: input.quote,
+        home: accountContext.accountLifetime.scope, signal,
+      });
+      return outcome.kind === 'failed' ? { ok: false, errorCode: outcome.errorCode, error: outcome.errorCode } : outcome;
+    },
     sessionMessageReply: async ({ sessionId, requestLocalId, reply, reviewDecision, context, serverId, signal }) => {
       if (!accountContext || (serverId && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId))) {
         return { v: 1, ok: false, error: 'unavailable' };

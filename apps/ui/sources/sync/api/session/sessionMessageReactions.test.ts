@@ -59,7 +59,8 @@ describe('sessionMessageReactions (E-R-02)', () => {
             encryptedPayload: { t: 'plain', v: reaction },
             wake: {
                 t: 'plain',
-                v: buildSessionReactionWakeMessageV1({ emoji: '👍', quote: 'Continue?' }),
+                v: buildSessionReactionWakeMessageV1({ emoji: '👍', quote: 'Continue?',
+                    target: { messageId: 'msg-1', equalityToken: expectedToken } }),
             },
         });
         expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([
@@ -133,6 +134,7 @@ describe('sessionMessageReactions (E-R-02)', () => {
             emoji: '👎',
             changedFrom: '👍',
             quote: 'Deploy now?',
+            target: { messageId: 'msg-e2ee', equalityToken: nextToken },
         });
         expect(encryptRaw).toHaveBeenCalledWith(expectedWake);
         const [, init] = request.mock.calls[0]!;

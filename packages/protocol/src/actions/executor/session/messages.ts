@@ -1,3 +1,4 @@
+import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from '../../actionIds.js';
 import { SessionAgentTransitionRequestV1Schema } from '../../../sessions/agentTransition.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
@@ -37,6 +38,11 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
   dispatchFacts: DispatchFacts;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, deps, parsed, ctx, sessionMessageSendAdmission, data, dispatchFacts } = inv;
+  if (actionId === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
+    if (!deps.sessionMessageReactionMutate) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+    const input = parsed.data as AdmittedActionInputById[typeof actionId];
+    return completeActionResult(await deps.sessionMessageReactionMutate({ input, signal: ctx.signal }));
+  }
         if (actionId === 'session.agent.transition') {
           if (!deps.sessionAgentTransition) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
           const input = parsed.data as AdmittedActionInputById['session.agent.transition'];

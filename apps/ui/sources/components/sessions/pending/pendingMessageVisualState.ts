@@ -98,6 +98,7 @@ export function pendingMessageStatesBlockedReason(visualState: PendingMessageVis
 /** The actual pending paint, shared by the presenter, reorder binding and transcript measurement. */
 export type PendingMessageContentPresentation = Readonly<{
     isHostInput: boolean;
+    reactionWake: boolean;
     /** A new Bot's first-run seed: a quiet host line the person cannot copy, edit or resend; its delivery fails at the Session, not here. */
     hostOnboarding: boolean;
     followInput: SessionFollowInputV1 | null;
@@ -147,6 +148,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
         isHostInput: hostOnboarding || reactionWake || (contentOpen && (isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)
             || readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null)),
+        reactionWake,
         hostOnboarding,
         followInput,
         followSourceKey: followInput ? followNoticeSourceKey(followInput) : null,

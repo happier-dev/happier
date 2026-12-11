@@ -18,6 +18,9 @@ import {
     openReactionWithContentContext,
     sealReactionWithContentContext,
 } from '@/sync/encryption/messageReactionContent';
+import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { storage } from '@/sync/domains/state/storage';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -168,6 +171,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             const changedFrom = input.changedFrom ?? (replacedReaction ? formatMessageReactionV1(replacedReaction) : undefined);
             const wakeMessage = buildSessionReactionWakeMessageV1({
                 emoji,
+                target: { messageId, equalityToken: sealed.equalityToken },
                 ...(changedFrom ? { changedFrom } : {}),
                 ...(quote ? { quote } : {}),
             });
@@ -249,7 +253,10 @@ export async function reactToSessionMessageOnHome(input: Readonly<{
             activeRequest: async () => { throw new Error('Session reactions require captured Account authority'); },
             ...(signal ? { signal } : {}),
         }, async (authority) => {
-            let encryptionMode = input.encryptionMode;
+            const loaded = selectHomeQualifiedSession(storage.getState(), sessionId, authority.scope.serverId,
+                getAppliedActiveServerSnapshot().serverId);
+            let encryptionMode = input.encryptionMode ?? (loaded?.encryptionMode === 'plain' || loaded?.encryptionMode === 'e2ee'
+                ? loaded.encryptionMode : undefined);
             let encryption = encryptionMode === 'e2ee'
                 ? authority.context.encryption?.getSessionEncryption(sessionId) ?? null
                 : null;

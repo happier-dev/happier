@@ -70,6 +70,20 @@ function presentReactionFailureNotice(
   };
 }
 
+export function reportMessageReactionMutationOutcome(messageId: string, outcome: MessageReactionMutateOutcome): void {
+  if (outcome.kind !== 'succeeded') {
+    const notice = presentReactionFailureNotice(messageId, outcome);
+    if (notice) publishPresentationNotice(notice);
+  } else if (outcome.wakeStatus === 'delivery_unknown') {
+    publishPresentationNotice({
+      key: `message-reaction-wake-unknown:${messageId}`,
+      severity: 'warning',
+      code: 'delivery_unknown',
+      message: t('committedMessageActions.reactionWakeDeliveryUnknown'),
+    });
+  }
+}
+
 /**
  * The viewer's reaction toggle on one message: the change shows at once and the owner's settled facts replace it.
  * One change is in flight per message; a refusal restores the settled pills and says so once.
@@ -113,18 +127,7 @@ export function useMessageReactionToggle(
           : { key, operation: 'remove' },
       );
       try {
-        const outcome = await mutate(change);
-        if (outcome.kind !== 'succeeded') {
-          const notice = presentReactionFailureNotice(messageId, outcome);
-          if (notice) publishPresentationNotice(notice);
-        } else if (outcome.wakeStatus === 'delivery_unknown') {
-          publishPresentationNotice({
-            key: `message-reaction-wake-unknown:${messageId}`,
-            severity: 'warning',
-            code: 'delivery_unknown',
-            message: t('committedMessageActions.reactionWakeDeliveryUnknown'),
-          });
-        }
+        reportMessageReactionMutationOutcome(messageId, await mutate(change));
       } finally {
         setPending(null);
       }

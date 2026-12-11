@@ -1,3 +1,5 @@
+import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from '../../actionIds.js';
+import { MessageReactionChangeV1Schema, SessionMessageReactionActionResultV1Schema } from '../../../expressions/reactionsV1.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
 import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
@@ -193,6 +195,13 @@ export const SessionMessageReplyInputSchema = lazyZodSchema(() => z.strictObject
   reply: SessionMessageExplicitReplyV1Schema,
 }));
 
+const sessionMessageReactionInputSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: asProtocolZod(SessionIdSchema),
+  messageId: z.string().check(z.minLength(1)),
+  change: MessageReactionChangeV1Schema,
+  quote: z.optional(z.string()),
+}));
+
 export const sessionExchangeControlInputArms = <TExtra extends z.core.$ZodShape>(extra: TExtra) => {
   const common = { sessionId: SessionTargetV1Schema, originInputLocalId: PendingLocalIdSchema,
     ...extra };
@@ -220,6 +229,7 @@ function createSessionMessageActionSpecs(): readonly [
     };
   },
   PreNormalizedActionSpec & { readonly id: 'session.message.reply'; readonly inputSchema: typeof SessionMessageReplyInputSchema; readonly outputSchema: typeof SessionMessageReplyMutationResultV1Schema },
+  PreNormalizedActionSpec & { readonly id: typeof SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1; readonly inputSchema: typeof sessionMessageReactionInputSchema; readonly outputSchema: typeof SessionMessageReactionActionResultV1Schema },
   PreNormalizedActionSpec & { readonly id: 'discussion.pass'; readonly inputSchema: typeof DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.pass']; readonly outputSchema: typeof DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.pass'] },
   PreNormalizedActionSpec & {
     readonly id: 'session.exchange.control';
@@ -316,6 +326,18 @@ function createSessionMessageActionSpecs(): readonly [
     ] },
     inputSchema: SessionMessageReplyInputSchema,
     outputSchema: SessionMessageReplyMutationResultV1Schema,
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
+    title: 'React to a Session message',
+    description: 'Add, remove or replace your own reaction on an exact Session message.',
+    safety: 'danger', sideEffectClass: 'write', executionPlacement: 'account',
+    approval: { result: 'none' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    inputSchema: sessionMessageReactionInputSchema,
+    outputSchema: SessionMessageReactionActionResultV1Schema,
   } satisfies PreNormalizedActionSpec,
   {
     id: 'discussion.pass', approval: { result: 'optional', flow: 'deferred' },

@@ -2,6 +2,7 @@ import React from 'react';
 import 'fake-indexeddb/auto';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { buildSessionMessageReactionsPathV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { Modal } from '@/modal';
 import { parseToken } from '@/utils/auth/parseToken';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -365,6 +366,9 @@ describe('PendingMessagesTranscriptBlock', () => {
                 if (request.method === 'GET' && turns) return Response.json({
                     v: 1, sessionId: decodeURIComponent(turns[1]!), updatedAt: 1, turns: [],
                 });
+                if (request.method === 'PUT' && request.path === buildSessionMessageReactionsPathV1('s1', 'committed-1')) {
+                    return Response.json({ facts: [], wakeStatus: 'removed' });
+                }
                 if (request.path.includes('/pending')) {
                     if (request.method === 'GET') return Response.json({ pending: [] });
                     pendingWrites.push(request);
@@ -459,6 +463,35 @@ describe('PendingMessagesTranscriptBlock', () => {
         const list = screen.findByType('PendingMessagesDragReorderList');
         return list.props.messages.map((message: PendingMessage) => message.id);
     }
+
+    it('undoes only the viewer’s admitted queued reaction through the exact Home Action', async () => {
+        const equalityToken = 'A'.repeat(43);
+        const ownWake: PendingMessage = {
+            ...queuedMessage('own-wake', 1), localId: 'reaction:own',
+            accountActor: { v: 1, serverId: homeB, accountId: 'account-b', profile: null },
+            rawRecord: { role: 'user', content: { type: 'text', text: 'reacted' }, meta: {
+                sessionReactionV1: { v: 1, emoji: '👍', quote: 'Ship it?' },
+                sessionReactionTargetV1: { messageId: 'committed-1', equalityToken },
+            } },
+        };
+        const anotherWake: PendingMessage = {
+            ...ownWake, id: 'another-wake', localId: 'reaction:another',
+            accountActor: { v: 1, serverId: homeB, accountId: 'other-account', profile: null },
+        };
+        const Component = await loadPendingMessagesTranscriptBlock();
+        const screen = await renderScreen(<Component sessionId="s1" serverId={homeB}
+            pendingMessages={[ownWake, anotherWake]} discardedMessages={[]} />);
+        await hoverPendingMessageRow(screen, 'another-wake');
+        expect(screen.findByTestId('pendingMessages.undoReaction:another-wake')).toBeNull();
+        await hoverPendingMessageRow(screen, 'own-wake');
+        expect(screen.findByTestId('pendingMessages.undoReaction:own-wake')).not.toBeNull();
+        await screen.pressByTestIdAsync('pendingMessages.undoReaction:own-wake');
+        await vi.waitFor(() => expect(home.requests).toContainEqual(expect.objectContaining({ home: 'b', accountId: 'account-b',
+            method: 'PUT', path: buildSessionMessageReactionsPathV1('s1', 'committed-1'),
+            body: { operation: 'remove', equalityToken },
+        })));
+        expect(pendingWrites).toEqual([]);
+    });
 
     it('canonical fixture control: the owner sends the retained original through the real Action and HTTP boundary', async () => {
         sessionValue = { active: true, activeAt: Date.now(), presence: 'online', thinking: false,

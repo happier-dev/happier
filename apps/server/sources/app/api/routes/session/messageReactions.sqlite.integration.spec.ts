@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import type { MessageReactionV1, ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
-import { buildSessionReactionWakeMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import { buildSessionReactionWakeMessageV1, readSessionReactionWakeTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
@@ -43,6 +43,7 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
                 HAPPIER_FEATURE_SESSIONS__ENABLED: '1',
                 HAPPIER_FEATURE_SESSIONS_CONVERSATIONS__ENABLED: '1',
                 HAPPIER_FEATURE_SESSIONS_REACTIONS__ENABLED: '1',
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
             },
         });
     }, 120_000);
@@ -153,6 +154,27 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             } finally { stop(); }
             expect(previewReactionReads).toBe(0);
             expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(0);
+
+            const ownerReaction = addReaction('session_message', visible!.id, owner.id, thumbsUp);
+            const ownerReactionUrl = `${messagesUrl}/${visible!.id}/reactions`;
+            const ownerReact = (payload: Record<string, unknown>) => app.inject({
+                method: 'PUT', url: ownerReactionUrl, headers: accountHeaders(owner.id), payload,
+            });
+            // Plain clients may still send the older wake envelope without an Undo target.
+            const added = await ownerReact({ ...ownerReaction,
+                wake: { t: 'plain', v: buildSessionReactionWakeMessageV1({ emoji: thumbsUp.emoji }) } });
+            expect(added.statusCode, added.body).toBe(200);
+            expect(added.json().wakeStatus).toBe('queued');
+            const queued = await db.sessionPendingMessage.findMany({ where: { sessionId: session.id, status: 'queued' } });
+            expect(queued).toHaveLength(1);
+            const content = queued[0]?.content;
+            const body = content?.t === 'plain' ? content.v : null;
+            const target = readSessionReactionWakeTargetV1(body && typeof body === 'object' && 'meta' in body ? body.meta : null);
+            expect(target).toEqual({ messageId: visible!.id, equalityToken: ownerReaction.equalityToken });
+            const removed = await ownerReact({ operation: 'remove', equalityToken: target?.equalityToken });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json()).toStrictEqual({ facts: result.json().facts, wakeStatus: 'removed' });
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, status: 'queued' } })).toBe(0);
         });
     });
 

@@ -81,6 +81,12 @@ For a resumable inactive Happier session, the composer stays available even whil
 
 Queued Follow updates appear as grouped source notices (with a **needs you** update taking precedence, while blocked or failed updates stay separate). Quiet Follow context waits for the next real input rather than being consumed merely by resuming an idle session.
 
+### Session reactions
+
+When a Home enables Session reactions, someone who can send messages can react to an earlier message and the Agent receives the reaction with the quoted message. A busy Agent receives it through Pending after its current turn. Someone with view-only access can react on the transcript without sending an input to the Agent.
+
+Choose **Undo** on your reaction in Pending, or remove the reaction from the original message. This cancels its pending input if the Agent has yet to claim it. If Happier cannot confirm whether the Agent received it, the removal may report an unknown delivery outcome. Removing a delivered reaction clears it from the message. Adding it again creates a fresh input.
+
 ### Messages for an Execution Run
 
 An interactive Execution Run inside a session uses the same Pending queue scoped to that exact Run. Its rows, count, and actions appear in the Run's conversation without inflating the main session's pending count or blocking another Run.

@@ -106,7 +106,7 @@ import { projectDeploymentReviewedCandidateV1 } from '../deployments/deploymentC
 import { prepareApprovalReplayAuthorization, resolveRetainedLogsReplayContext } from './executor/approvalReplayAuthorization.js';
 import { observeApprovalReplayOutcome, settleApprovalDecisionFailure } from './executor/approvalDecisionFailure.js';
 import { createConfidentialApprovalContinuation } from './executor/confidentialContinuation.js';
-import { SECRET_REQUEST_ACTION_ID_V1 } from './actionIds.js';
+import { SECRET_REQUEST_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from './actionIds.js';
 import { REVIEW_IMPORT_ACTION_ID_V1 } from './actionIds.js';
 import { SecretRequestInputV1Schema } from './specs/secretRequests.js';
 export { projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1 } from './executor/approvalOrigins.js';
@@ -1371,7 +1371,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     ctx: ActionExecutorContext,
     input: unknown,
   ): Extract<ActionExecuteResult, Readonly<{ ok: false }>> | null {
-    if (spec.id === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1) {
+    if (spec.id === DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 || spec.id === SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1) {
       return isPresentUserHostInvocation(ctx) ? null
         : { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
     }
