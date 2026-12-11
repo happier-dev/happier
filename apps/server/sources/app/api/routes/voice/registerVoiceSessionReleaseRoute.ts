@@ -57,7 +57,7 @@ export function registerVoiceSessionReleaseRoute(app: Fastify): void {
                         },
                         data: { expiresAt: now },
                     });
-                });
+                }, { accountId: request.userId });
             }
         } catch {
             return reply.code(503).send({ ok: false, reason: "upstream_error" as const });

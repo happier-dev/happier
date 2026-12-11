@@ -339,7 +339,7 @@ export async function completeVoiceSession(input: Readonly<{
                 kind: "completed" as const,
                 durationSeconds,
             };
-        });
+        }, { accountId: userId, leaseId });
         if (typeof result === "string") return { ok: false, reason: result };
         return { ok: true, durationSeconds: result.durationSeconds };
     } catch (e) {

@@ -68,6 +68,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
                     AND ${matchesObservedValue('claimedAt', lease.claimedAt)})`,
             }];
         });
+        // This cross-Account batch already compares the observed lease state in its UPDATE.
         if (candidates.length) await inHostedVoiceWrite(async tx => {
             await tx.$executeRaw(sql.sql`
                 UPDATE ${id('VoiceSessionLease')}
@@ -77,7 +78,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
                   AND (${sql.join(candidates.map(candidate => candidate.unchanged), ' OR ')})
                   AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
                       WHERE completed.${id('leaseId')} = ${id('VoiceSessionLease')}.${id('id')})`);
-        });
+        }, { accountId: null });
     }
     const ready = await db.voiceSessionLease.findMany({
         where: { ...unsettled, ...claimed, OR: [

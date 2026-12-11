@@ -226,7 +226,7 @@ export function registerVoiceMintRoute(
                 });
                 if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
                 return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
-            }, { serializeLocally: Number.isFinite(globalCapSeconds) });
+            }, { accountId: userId, globalMintCap: Number.isFinite(globalCapSeconds) });
 
             if (!result.ok) {
                 return reply.code(result.statusCode).send({ allowed: false, reason: result.reason });
