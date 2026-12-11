@@ -793,7 +793,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             const pick = managedConfiguratorSoleUsableCredential(entry, credentialAccounts.accounts);
             if (!pick) return [];
             preselectedPurposes.current.add(key);
-            return [createManagedCredentialSelectionV1(entry.purpose, parsed.data)];
+            return [pick];
         });
         if (picks.length === 0) return;
         setDraft(current => current ? setManagedConfiguratorCredentials(current, managedConfiguratorCredentialSelections({
