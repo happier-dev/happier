@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { PluginCollectionFiniteNumberV1Schema, PluginCollectionMemberNameV1Schema } from './collectionContributionV1.js';
 import { PluginCollectionOpaqueCursorV1Schema } from './collectionOpaqueCursorV1.js';
-import { PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
+import { PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from './collectionLimitsV1.js';
 import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 
 /** Native row metadata, outside the namespace of plugin-declared indexes. */
@@ -31,7 +31,7 @@ export function pluginCollectionQueryShapeV1() {
     range: z.optional(PluginCollectionQueryRangeV1Schema),
     order: z.enum(['asc', 'desc']),
     cursor: z.optional(asProtocolZod(PluginCollectionOpaqueCursorV1Schema)),
-    limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)), 50),
+    limit: z._default(z.number().check(z.int(), z.minimum(1), z.maximum(PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1)), PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1),
   };
 }
 

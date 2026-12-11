@@ -36,6 +36,28 @@ describe('CLI Cloud Social post Action host', () => {
     expect(JSON.stringify(result)).not.toContain('private');
   });
 
+  it.each([false, true])('pages Cloud posts using requester HTTP with a private callback present=%s', async withCallback => {
+    const page = { rows: [{ value: { id: 'post-2', parts: [{ text: 'private draft' }] }, revision: 1 }], nextAfterId: 'post-2' };
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      const request = new Request(url, init);
+      expect(request.method).toBe('GET');
+      expect(request.headers.get('authorization')).toBe('Bearer requester');
+      expect(new URL(url).searchParams.get('afterId')).toBe('post-1');
+      expect(Number(new URL(url).searchParams.get('take'))).toBeGreaterThan(0);
+      return Response.json(page);
+    });
+    const execute = createCliCloudSocialPostAction({ home: 'https://home.example',
+      admit: async () => null, resolveHeaders: async () => ({ Authorization: 'Bearer requester' }), fetchImpl });
+    const openedPage = vi.fn();
+    const result = await execute({ actionId: SOCIAL_SCHEDULED_POST_ACTION_V1.list,
+      input: JSON.parse('{"afterId":"post-1"}'),
+      context: withCallback ? { cloudSocialPost: { openedPage } } : {},
+    });
+    expect(result).toEqual({ count: 1, nextAfterId: 'post-2' });
+    if (withCallback) expect(openedPage).toHaveBeenCalledWith(page);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it('reads the Cloud post for cancellation with admitted requester headers and no local custody symbol on the wire', async () => {
     const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
       const request = new Request(url, init);

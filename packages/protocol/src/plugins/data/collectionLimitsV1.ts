@@ -1,3 +1,5 @@
+export const PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1 = 50;
+
 /**
  * Protocol-owned physical ceilings for Account Collection data. Deployment
  * policy can lower these values, but neither a manifest nor an operator can

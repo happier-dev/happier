@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '../actions/executor/types.js';
+import { PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1 } from '../plugins/data/collectionLimitsV1.js';
 import { SOCIAL_SCHEDULED_POST_ACTION_V1 } from './actionIdsSocialPostsV1.js';
 import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostDeleteResultWireV1Schema,
   SocialScheduledPostErrorWireV1Schema, SocialScheduledPostListWireV1Schema,
@@ -42,11 +43,9 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
     request = { method: 'GET', path: `${basePath}/${encodeURIComponent(metadata.scheduledPostId)}` };
   } else if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
-    if (!input.transfer?.openedPage) throw refusal('cloud_social_post_payload_unavailable');
-    const query = new URLSearchParams();
-    if (metadata.take !== undefined) query.set('take', String(metadata.take));
+    const query = new URLSearchParams({ take: String(metadata.take ?? PLUGIN_COLLECTION_QUERY_DEFAULT_ROWS_V1) });
     if (metadata.afterId !== undefined) query.set('afterId', metadata.afterId);
-    request = { method: 'GET', path: query.size ? `${basePath}?${query}` : basePath };
+    request = { method: 'GET', path: `${basePath}?${query}` };
   } else if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.put) {
     const metadata = SocialScheduledPostActionInputSchemasV1[actionId].parse(input.input);
     request = { method: 'PUT', path: `${basePath}/${encodeURIComponent(metadata.scheduledPostId)}`,
@@ -71,7 +70,7 @@ export async function executeSocialScheduledPostActionV1(input: Readonly<{
   }
   if (actionId === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
     const page = SocialScheduledPostListWireV1Schema.parse(response.body);
-    input.transfer!.openedPage!(page);
+    input.transfer?.openedPage?.(page);
     return { count: page.rows.length, ...(page.nextAfterId ? { nextAfterId: page.nextAfterId } : {}) };
   }
   const row = SocialScheduledPostRowWireV1Schema.parse(response.body);
