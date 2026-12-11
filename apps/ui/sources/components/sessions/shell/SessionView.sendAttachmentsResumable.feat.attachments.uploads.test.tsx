@@ -405,6 +405,13 @@ function pendingWireRow(message: PendingMessage) {
     };
 }
 
+// The Home's canonical scope id (what the product's own calls carry), not a name invented from its host.
+function homeScopeServerId(serverUrl: string): string {
+    const home = resolveUniqueServerProfileByUrl(new URL(serverUrl).origin, { includeCanonicalServerUrl: true });
+    if (!home) throw new Error(`Unknown Home ${serverUrl}`);
+    return resolveServerProfileScopeId(home);
+}
+
 function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
     // An already-connected SDK socket does not reconnect when another reader
     // acquires it. Spurious connect events retire in-flight Account currentness.
@@ -459,7 +466,7 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
             if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ACCEPTED_V1) {
                 await acceptPendingMessageComposerAdmissionMock(targetId,
                     SessionPendingMessageComposerAdmissionAcceptedRequestV1Schema.parse(payload.params),
-                    { serverId: new URL(serverUrl ?? 'https://server-1').hostname });
+                    { serverId: homeScopeServerId(serverUrl ?? 'https://server-1') });
                 return { ok: true, result: { ok: true } };
             }
             if (method === SESSION_RPC_METHODS.SESSION_PENDING_MESSAGE_COMPOSER_ADMISSION_ABANDONED_V1) return { ok: true, result: { ok: true } };
