@@ -129,7 +129,17 @@ export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waiting
   const memory = readFileSync('/proc/meminfo', 'utf8');
   const hostTotalMemoryKiB = Number(/^MemTotal:\s+(\d+)/m.exec(memory)?.[1]);
   const hostAvailableMemoryKiB = readLinuxHostAvailableMemoryKiB(memory);
-  const availableMemoryKiB = Math.min(hostTotalMemoryKiB, hostAvailableMemoryKiB + waitingResidentMemoryKiB);
+  const shmemKiB = Number(/^Shmem:\s+(\d+)/m.exec(memory)?.[1] ?? 0);
+  const swapTotalKiB = Number(/^SwapTotal:\s+(\d+)/m.exec(memory)?.[1] ?? 0);
+  const swapFreeKiB = Number(/^SwapFree:\s+(\d+)/m.exec(memory)?.[1] ?? swapTotalKiB);
+  const swapUsedKiB = Math.max(0, swapTotalKiB - swapFreeKiB);
+  const swapCachedKiB = Number(/^SwapCached:\s+(\d+)/m.exec(memory)?.[1] ?? 0);
+  // MemAvailable already charges resident Shmem and the resident swap cache.
+  // Keep headroom for pages currently held only in swap to return to RAM.
+  const swappedOutKiB = Math.max(0, swapUsedKiB - swapCachedKiB);
+  const availableMemoryKiB = Math.max(0,
+    Math.min(hostTotalMemoryKiB, hostAvailableMemoryKiB + waitingResidentMemoryKiB) - swappedOutKiB);
+  const hostMemory = { hostAvailableMemoryKiB, hostTotalMemoryKiB, shmemKiB, swapTotalKiB, swapUsedKiB, swappedOutKiB };
   const uid = process.getuid();
   const cgroup = `/sys/fs/cgroup${jobsSlice(uid)}`;
   const readLimit = name => {
@@ -142,7 +152,7 @@ export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waiting
     }
   };
   const limit = Math.min(readLimit('memory.high'), readLimit('memory.max'));
-  if (limit === Infinity) return { availableMemoryKiB, totalMemoryKiB: hostTotalMemoryKiB, hostTotalMemoryKiB, hostAvailableMemoryKiB };
+  if (limit === Infinity) return { ...hostMemory, availableMemoryKiB, totalMemoryKiB: hostTotalMemoryKiB };
   // memory.high is the kernel's existing throttle boundary, not a new budget.
   // A finite limit requires its usage observation; never fall back to the host
   // when that observation is unavailable.
@@ -156,6 +166,6 @@ export function readLinuxAdmissionMemory({ waitingResidentMemoryKiB = 0, waiting
   const activeFile = Number(/^active_file\s+(\d+)/m.exec(stat)?.[1] ?? 0);
   const reclaimableSlab = Number(/^slab_reclaimable\s+(\d+)/m.exec(stat)?.[1] ?? 0);
   const workingSet = Math.max(0, current - inactiveFile - activeFile - reclaimableSlab - waitingSliceResidentMemoryKiB * 1024);
-  return { hostAvailableMemoryKiB, hostTotalMemoryKiB, totalMemoryKiB: Math.min(hostTotalMemoryKiB, Math.floor(limit / 1024)),
+  return { ...hostMemory, totalMemoryKiB: Math.min(hostTotalMemoryKiB, Math.floor(limit / 1024)),
     availableMemoryKiB: Math.min(availableMemoryKiB, Math.max(0, Math.floor((limit - workingSet) / 1024))) };
 }

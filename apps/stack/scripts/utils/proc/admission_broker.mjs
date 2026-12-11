@@ -554,27 +554,18 @@ export function createAdmissionBroker({ root,
     return slot.p99DurationMs > 0 && Number.isFinite(slot.admittedAt)
       ? slot.admittedAt + slot.p99DurationMs - now : undefined;
   }
-  function slotResourceBudget(now = Date.now(), observation = cpu) {
+  function slotResourceBudget(observation = cpu) {
     const { pressure, slotCharges } = observation;
     let reservedMemoryKiB = 0;
     let reservedCpuCores = 0;
-    let memoryReleasingWithinBoundKiB = 0;
     for (const slot of slots.values()) {
-      const chargeKiB = slot.workingSetKiB ?? slot.floorKiB;
-      reservedMemoryKiB += chargeKiB;
+      reservedMemoryKiB += slot.workingSetKiB ?? slot.floorKiB;
       reservedCpuCores += slotCharges.get(slot) ?? slot.cpuCores;
-      const remainingMs = remainingSlotTimeMs(slot, now);
-      // Keep the existing release assumption for slots without a duration.
-      // A known deadline that passed or lies beyond the bound cannot justify a pledge.
-      if (remainingMs === undefined || (remainingMs >= 0 && remainingMs <= HEAD_RESERVATION_DELAY_MS)) {
-        memoryReleasingWithinBoundKiB += chargeKiB;
-      }
     }
     const memoryBalanceKiB = sample.availableMemoryKiB + (sample.creditedResidentMemoryKiB ?? 0) - reservedMemoryKiB;
     return { reservedMemoryKiB, totalCpuCores, reservedCpuCores, cpuPressureCores: pressure,
       unreservedCpuCores: Math.max(0, totalCpuCores - reservedCpuCores - pressure),
-      unreservedMemoryKiB: Math.max(0, memoryBalanceKiB),
-      memoryWithinBoundKiB: memoryBalanceKiB + memoryReleasingWithinBoundKiB };
+      unreservedMemoryKiB: Math.max(0, memoryBalanceKiB) };
   }
   function canRepriceCpu(slot) {
     return (slot.admitted || slot.recovered) && !slot.missingCpuCharge;
@@ -672,21 +663,20 @@ export function createAdmissionBroker({ root,
       && (item.floorOptions?.at(-1).floorKiB ?? item.floorKiB) <= sample.totalMemoryKiB
       && minimumCpuCores(item) <= totalCpuCores;
   }
-  function canReserveHead(item, memoryWithinBoundKiB, now, pressure = cpu.pressure) {
+  function canReserveHead(item, pressure = cpu.pressure) {
     const minimumFloorKiB = minimumFloor(item);
-    const aged = now - item.arrivedAt >= HEAD_RESERVATION_DELAY_MS;
     const capacityKiB = sample.achievableMemoryKiB ?? sample.availableMemoryKiB;
-    // Keep the waiter's age and earned pledge while its floor cannot fit in
-    // time. Non-admitted pressure cannot be recovered by releasing broker slots.
+    // Eligibility follows the memory that the host and admitted slots can
+    // actually supply, even when those slots overrun their projections.
     return !item.slot && !item.blocked && !item.socket.destroyed && hostMemoryFloorAchievable(item)
       && !isCommitEntry(item) && minimumFloorKiB <= capacityKiB
-      && (!aged || minimumFloorKiB <= memoryWithinBoundKiB) && minimumCpuCores(item) <= totalCpuCores - pressure;
+      && minimumCpuCores(item) <= totalCpuCores - pressure;
   }
-  function selectServiceHead(memoryWithinBoundKiB, now, pressure = cpu.pressure) {
-    const first = waiting.find(item => canReserveHead(item, memoryWithinBoundKiB, now, pressure));
+  function selectServiceHead(pressure = cpu.pressure) {
+    const first = waiting.find(item => canReserveHead(item, pressure));
     const current = headPledge?.item;
     if (current && current !== first && waiting.includes(current)
-      && canReserveHead(current, memoryWithinBoundKiB, now, pressure)
+      && canReserveHead(current, pressure)
       && (!first || minimumFloor(first) < minimumFloor(current))) {
       return current;
     }
@@ -717,9 +707,9 @@ export function createAdmissionBroker({ root,
         nextOverrunAt = nextOverrunAt === null ? thresholdAt + 1 : Math.min(nextOverrunAt, thresholdAt + 1);
       }
     }
-    const { memoryWithinBoundKiB, ...budget } = slotResourceBudget(now, observation);
+    const budget = slotResourceBudget(observation);
     orderWaiting();
-    const head = selectServiceHead(memoryWithinBoundKiB, now, observation.pressure);
+    const head = selectServiceHead(observation.pressure);
     const reservation = headReservation(head, budget.unreservedMemoryKiB);
     // Only catalog symbols and numeric resource facts leave this private queue.
     // Never expose request env, paths, PIDs or an arbitrary caller label.
@@ -1068,9 +1058,7 @@ export function createAdmissionBroker({ root,
   function releaseReservation(slot) {
     if (!slots.delete(slot.address)) return false;
     refreshStallObservation();
-    // Before the measured wait bound, releases remain reusable by backfills.
-    // After it, include recovered slots too so sustained traffic cannot starve
-    // the head. Evaluate on this release, never retroactively or on a new timer.
+    // Hold actual releases, including recovered slots, while the pledge is active.
     if (headReservation(headPledge?.item).active) {
       headPledge.memoryKiB += slot.workingSetKiB ?? slot.floorKiB;
       headPledge.cpuCores += cpu.slotCharges.get(slot) ?? slot.cpuCores;
@@ -1194,10 +1182,8 @@ export function createAdmissionBroker({ root,
       cpu = readCpuForOffer();
       orderWaiting();
     }
-    // Capacity already free when a request becomes head remains available to
-    // backfill; releases are held only after that head reaches the wait bound.
     const now = Date.now();
-    const budget = slotResourceBudget(now);
+    const budget = slotResourceBudget();
     let availableMemoryKiB = budget.unreservedMemoryKiB;
     let availableCpuCores = budget.unreservedCpuCores;
     let cpuCoresWithoutPressure = totalCpuCores - budget.reservedCpuCores;
@@ -1211,7 +1197,7 @@ export function createAdmissionBroker({ root,
     const protectPressureHead = pressureHead && overdue(pressureHead, now)
       && (pressureHead.floorOptions?.at(-1).floorKiB ?? pressureHead.floorKiB) <= availableMemoryKiB
       && minimumCpuCores(pressureHead) > availableCpuCores;
-    const pledgingHead = selectServiceHead(budget.memoryWithinBoundKiB, now);
+    const pledgingHead = selectServiceHead();
     const headWaitingForMemory = Boolean(pledgingHead
       && (minimumFloor(pledgingHead) > availableMemoryKiB || !hostMemoryFloorFits(pledgingHead)));
     const serviceOrder = pledgingHead && waiting[0] !== pledgingHead
@@ -1272,7 +1258,7 @@ export function createAdmissionBroker({ root,
           if (resources.publicationBlocked) {
             item.blocked = true;
             item.resourceSnapshot = resources.snapshot;
-          } else if (!head && canReserveHead(item, budget.memoryWithinBoundKiB, now)) {
+          } else if (!head && canReserveHead(item)) {
             assignHead(item);
             backfillBlockedBy = 'HSTACK_MEMORY_BUSY';
           }
@@ -1334,7 +1320,7 @@ export function createAdmissionBroker({ root,
           if (resources.publicationBlocked) {
             item.blocked = true;
             item.resourceSnapshot = resources.snapshot;
-          } else if (canReserveHead(item, budget.memoryWithinBoundKiB, now)) {
+          } else if (canReserveHead(item)) {
             if (!foundCapacityWaiter) {
               foundCapacityWaiter = true;
               if (pastLearnedDuration(item, now)) {

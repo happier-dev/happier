@@ -1540,10 +1540,11 @@ Repo-local source reloads lead the service order. Requests past their learned
 class duration come next in arrival order, followed by requests past the
 22m24s wait bound in arrival order, then by class rank with arrival as the
 tiebreaker. Preparation priority and head eligibility can change while a
-request waits. A memory-blocked eligible head can hold capacity as soon as its
-floor is achievable. Eligibility requires the minimum floor to fit
-current achievable memory and, once aged, the memory available within another
-wait bound. A waiter retains its age and becomes eligible when capacity recovers. Once its floor fits, the head receives capacity first.
+request waits. A memory-blocked eligible head holds capacity as soon as its
+minimum floor fits achievable memory. It keeps its pledge while that memory
+remains achievable, even if running jobs exceed their predicted durations.
+A waiter retains its age and becomes eligible when capacity recovers. Once its
+floor fits available capacity, the head receives it first.
 The broker's published `unreservedMemoryKiB` deducts the same pledge, so AUTO
 uses the owner's remaining capacity rather than recomputing head reservations.
 The wait bound activates on existing release/recovery events, without a new
@@ -1569,9 +1570,12 @@ The broker excludes its queued control clients' proportional resident memory
 from host memory pressure during its existing observations. It credits each
 client process once, excluding descendants and pages already attributed to an
 admitted tree. Missing proportional-memory observations receive no credit.
-The jobs cgroup's headroom remains an independent ceiling after this credit;
-waiting clients cannot increase that limit. Retained brokers adopt this change
-only when they next start with current source.
+The host observation publishes resident shared memory (`shmemKiB`) and swap
+usage. Linux already charges resident shared memory in `MemAvailable`. The
+broker also reserves room for pages that could return from swap, charging used
+swap minus its resident cache. The jobs cgroup's headroom remains an independent
+ceiling. Retained brokers adopt these changes when they next start with current
+source.
 
 The queued command's wait line reports its one-based position and the count ahead
 among pending requests without an offered reservation, including workspace-blocked
