@@ -7,8 +7,9 @@ import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../../testkit/core/run_node_capture.mjs';
 import { buildUsageJourney } from './usage.mjs';
 import { runBrowserJourneyStep } from './browser-steps.mjs';
-import { journeys } from './registry.mjs';
+import { journeys, registeredBudgets } from './registry.mjs';
 import { checkJustifications } from '../justification.mjs';
+import { checkCensusBudgets, summarizeCensusFlow } from '../request-census.mjs';
 
 const witness = (testId, text) => ({ testId, text });
 
@@ -60,6 +61,28 @@ test('the Usage export budget rejects a new route, excess requests and excess by
     assert.equal(saved.code, metrics.length ? 1 : 0, name + ': ' + saved.stderr);
   }
 });
+
+test('the large Work budget admits the signed encrypted batch and still flags an extra Settings batch', () => {
+  const flow = 'usageWork';
+  const route = 'POST /v2/sessions/read-batch';
+  const url = 'https://home.test/v2/sessions/read-batch';
+  const budgets = registeredBudgets('large', [flow]);
+  const work = { method: 'POST', url: url + '?projection=owner-metadata', encodedBytes: 116_955, decodedBytes: 116_798 };
+  const settings = { method: 'POST', url, encodedBytes: 44_672, decodedBytes: 304_189 };
+  const check = requests => checkCensusBudgets({ flows: {
+    [flow]: { status: 'ok', ...summarizeCensusFlow({ flow, requests }) },
+  } }, budgets);
+
+  const isolated = check([work]);
+  assert.deepEqual(isolated.failures, []);
+  assert.equal(isolated.ok, true);
+  assert.deepEqual(check([work, settings]).failures, [
+    { flow, metric: `routes:${route}`, budget: 1, observed: 2 },
+    { flow, metric: `routeBytes:${route}:encoded`, budget: 123_907, observed: 161_627 },
+    { flow, metric: `routeBytes:${route}:decoded`, budget: 123_907, observed: 420_987 },
+  ]);
+});
+
 const ready = (steps, elements, layout = 'plans') => runInNewContext(steps.at(-1).args[2], {
   document: { querySelectorAll: selector => elements.filter(node => selector === `[data-testid="${node.testId}"]`), querySelector: () => null },
   location: new URL('http://127.0.0.1/settings/usage?layoutId=' + layout),

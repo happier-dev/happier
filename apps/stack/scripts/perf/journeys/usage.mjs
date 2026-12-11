@@ -1180,7 +1180,7 @@ const measuredBudgets = {
         "POST /v1/plugins/availability/materializations/read": { encoded: 1106, decoded: 1448 },
         "GET /v2/sessions/metadata-upgrades": { encoded: 177, decoded: 17 },
         "GET /assets/___inputs/artifacts/triage/:id/react-native/triage-entity-drag-drop-native/entry.cjs.b083acaeac44e1ee522ac8e0d71493ea.bundle": { encoded: 0, decoded: 173152 },
-        "POST /v2/sessions/read-batch": { encoded: 25461, decoded: 123907 },
+        "POST /v2/sessions/read-batch": { encoded: 123907, decoded: 123907 },
         "POST /v1/machines/read-batch": { encoded: 964, decoded: 1722 },
       },
     },
