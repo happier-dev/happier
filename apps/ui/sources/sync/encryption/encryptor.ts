@@ -208,15 +208,19 @@ export class SecretBoxEncryption implements Encryptor, Decryptor {
     }
 
     private async decryptBase64Reference(data: readonly string[], options: DecryptOptions = {}): Promise<(any | null)[]> {
-        const results: (any | null)[] = [];
-        for (const item of data) {
+        const results: (any | null)[] = new Array(data.length);
+        for (let index = 0; index < data.length; index += 1) {
+            let raw: Uint8Array;
             try {
-                const index = results.length;
-                results.push((await this.decryptReference([decodeBase64(item, 'base64')], { onAuthenticationFailure: () => options.onAuthenticationFailure?.(index) }))[0]);
+                raw = decodeBase64(data[index]!, 'base64');
             } catch {
-                options.onAuthenticationFailure?.(results.length);
-                results.push(null);
+                options.onAuthenticationFailure?.(index);
+                results[index] = null;
+                continue;
             }
+            const bytes = decryptSecretBoxBytes(raw, this.secretKey, () => options.onAuthenticationFailure?.(index));
+            const decoded = bytes === null ? null : await decodeSessionMessageContent(bytes);
+            results[index] = decoded?.status === 'authenticated' ? decoded.value : null;
         }
         return results;
     }
@@ -494,14 +498,40 @@ export class AES256Encryption implements Encryptor, Decryptor {
         if (!hasLargePayload) {
             return await mapWithConcurrency(data, this.batchConcurrencyLimit, decryptOne);
         }
-        const results: (any | null)[] = [];
-        for (let index = 0; index < data.length; index += 1) {
-            const item = data[index]!;
-            results.push(await decryptOne(item, index));
-            if (isLargeByIndex === null || isLargeByIndex[index]) {
+        const results: (any | null)[] = new Array(data.length);
+        if (isLargeByIndex === null) {
+            for (let index = 0; index < data.length; index += 1) {
+                results[index] = await decryptOne(data[index]!, index);
                 await yieldToEventLoop();
             }
+            return results;
         }
+        const smallIndices: number[] = [];
+        const largeIndices: number[] = [];
+        for (let index = 0; index < data.length; index += 1) {
+            if (isLargeByIndex[index]) {
+                largeIndices.push(index);
+            } else {
+                smallIndices.push(index);
+            }
+        }
+        const runLarge = async () => {
+            for (let i = 0; i < largeIndices.length; i += 1) {
+                const index = largeIndices[i]!;
+                results[index] = await decryptOne(data[index]!, index);
+                await yieldToEventLoop();
+            }
+        };
+        if (smallIndices.length === 0) {
+            await runLarge();
+            return results;
+        }
+        await Promise.all([
+            mapWithConcurrency(smallIndices, this.batchConcurrencyLimit, async (index) => {
+                results[index] = await decryptOne(data[index]!, index);
+            }),
+            runLarge(),
+        ]);
         return results;
     }
 

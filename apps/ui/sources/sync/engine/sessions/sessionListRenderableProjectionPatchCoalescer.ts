@@ -62,6 +62,7 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
 }> {
     const queuedByAddress = new Map<string, QueuedProjectionPatchTarget<Payload>>();
     const leadingWindowExpiresAtByAddress = new Map<string, number>();
+    let queuedEntryCount = 0;
     let timer: TimerHandle | null = null;
 
     function clearFlushTimer(): void {
@@ -92,16 +93,21 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
         }
 
         if (patches.length === 0) return;
-        syncPerformanceTelemetry.measure(
-            eventName,
-            { sessions: batch.length, entries: countBatchEntries(batch) },
-            () => params.applyPatches(patches),
-        );
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.measure(
+                eventName,
+                { sessions: batch.length, entries: countBatchEntries(batch) },
+                () => params.applyPatches(patches),
+            );
+            return;
+        }
+        params.applyPatches(patches);
     }
 
     function upsertQueued(address: SessionAddress, entry: QueuedProjectionPatch<Payload>): void {
         const key = sessionAddressKey(address);
         const existing = queuedByAddress.get(key);
+        queuedEntryCount += 1;
         if (existing) {
             existing.entries.push(entry);
             return;
@@ -114,6 +120,7 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
         for (const [key, target] of queuedByAddress) {
             batch.push(target);
             queuedByAddress.delete(key);
+            queuedEntryCount -= target.entries.length;
             leadingWindowExpiresAtByAddress.delete(key);
             if (batch.length >= maxBatchSize) break;
         }
@@ -124,6 +131,7 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
         const target = queuedByAddress.get(key);
         if (!target) return [];
         queuedByAddress.delete(key);
+        queuedEntryCount -= target.entries.length;
         leadingWindowExpiresAtByAddress.delete(key);
         return [target];
     }
@@ -158,10 +166,11 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
             const target = queuedByAddress.get(key);
             if (!target) continue;
             dropped += target.entries.length;
+            queuedEntryCount -= target.entries.length;
             queuedByAddress.delete(key);
         }
 
-        if (dropped > 0) {
+        if (dropped > 0 && syncPerformanceTelemetry.isEnabled()) {
             syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.dropped', {
                 entries: dropped,
                 queuedSessions: queuedByAddress.size,
@@ -184,12 +193,14 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
             payload,
             shouldContinue: options?.shouldContinue ?? (() => true),
         };
-        syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.enqueue', {
-            sessions: 1,
-            entries: 1,
-            windowMs,
-            maxBatchSize,
-        });
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.enqueue', {
+                sessions: 1,
+                entries: 1,
+                windowMs,
+                maxBatchSize,
+            });
+        }
 
         if (!config.enabled || windowMs <= 0) {
             applyBatch([{ address: normalizedAddress, entries: [entry] }], 'sync.socket.sessions.projectionPatch.coalesce.immediate');
@@ -210,12 +221,14 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
             leadingWindowExpiresAtByAddress.set(key, nowMs + windowMs);
             if (options?.deferLeadingPatch === true) {
                 upsertQueued(normalizedAddress, entry);
-                syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.queued', {
-                    sessions: queuedByAddress.size,
-                    entries: Array.from(queuedByAddress.values()).reduce((total, target) => total + target.entries.length, 0),
-                    windowMs,
-                    maxBatchSize,
-                });
+                if (syncPerformanceTelemetry.isEnabled()) {
+                    syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.queued', {
+                        sessions: queuedByAddress.size,
+                        entries: queuedEntryCount,
+                        windowMs,
+                        maxBatchSize,
+                    });
+                }
                 scheduleFlush(windowMs);
                 return;
             }
@@ -224,12 +237,14 @@ export function createSessionListRenderableProjectionPatchCoalescer<Payload>(par
         }
 
         upsertQueued(normalizedAddress, entry);
-        syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.queued', {
-            sessions: queuedByAddress.size,
-            entries: Array.from(queuedByAddress.values()).reduce((total, target) => total + target.entries.length, 0),
-            windowMs,
-            maxBatchSize,
-        });
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.count('sync.socket.sessions.projectionPatch.coalesce.queued', {
+                sessions: queuedByAddress.size,
+                entries: queuedEntryCount,
+                windowMs,
+                maxBatchSize,
+            });
+        }
 
         if (queuedByAddress.size >= maxBatchSize) {
             applyBatch(takeQueuedBatch(maxBatchSize), 'sync.socket.sessions.projectionPatch.coalesce.flush');

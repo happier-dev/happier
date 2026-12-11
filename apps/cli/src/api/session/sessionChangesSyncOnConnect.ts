@@ -58,25 +58,69 @@ function readWakePushedChangesPage(wake: unknown): PushedAccountChangesPageV1 | 
  * client's live Session socket. A kind this client never reads (`machine`, recipient access, …)
  * has no consumer either. Wakes without complete routing, and every other consumed kind, read.
  */
+type ClassifiedAccountWake =
+    | Readonly<{ kind: 'always' }>
+    | Readonly<{ kind: 'never' }>
+    | Readonly<{ kind: 'session_only'; entityIds: ReadonlySet<unknown>; rowFactsPushedSessionId: unknown }>;
+
+function classifyAccountWake(
+    wake: unknown,
+    parsedPushed?: PushedAccountChangesPageV1 | null | undefined,
+    hasParsedPushed = false,
+): ClassifiedAccountWake {
+    const body = wake && typeof wake === 'object' && 'body' in wake ? wake.body : null;
+    if (!body || typeof body !== 'object' || !('t' in body) || body.t !== 'account-change') return { kind: 'always' };
+    const routing = body as Readonly<{ changeKinds?: unknown; entityIds?: unknown; rowFactsPushedSessionId?: unknown }>;
+    if (!Array.isArray(routing.changeKinds) || !Array.isArray(routing.entityIds) || routing.changeKinds.length === 0) return { kind: 'always' };
+    // Pushed rows are the wake's whole content (including typed Settings rows its routing omits),
+    // so a page that does not parse leaves the content unknown: read the feed.
+    const pushed = hasParsedPushed ? parsedPushed : readWakePushedChangesPage(wake);
+    if (pushed === null) return { kind: 'always' };
+    const pushedRows = pushed?.page.changes;
+    let hasConsumedKind = false;
+    for (let i = 0; i < routing.changeKinds.length; i += 1) {
+        const kind = routing.changeKinds[i];
+        if (!SESSION_CLIENT_CHANGE_KINDS.has(kind)) continue;
+        hasConsumedKind = true;
+        if (kind !== 'session') return { kind: 'always' };
+    }
+    if (pushedRows) {
+        for (let i = 0; i < pushedRows.length; i += 1) {
+            const kind = pushedRows[i]!.kind;
+            if (!SESSION_CLIENT_CHANGE_KINDS.has(kind)) continue;
+            hasConsumedKind = true;
+            if (kind !== 'session') return { kind: 'always' };
+        }
+    }
+    if (!hasConsumedKind) return { kind: 'never' };
+    const entityIds = new Set<unknown>(routing.entityIds);
+    if (pushedRows) {
+        for (let i = 0; i < pushedRows.length; i += 1) {
+            entityIds.add(pushedRows[i]!.entityId);
+        }
+    }
+    return { kind: 'session_only', entityIds, rowFactsPushedSessionId: routing.rowFactsPushedSessionId };
+}
+
+function classifiedAccountWakeNeedsSessionChangesRead(
+    classified: ClassifiedAccountWake,
+    sessionId: string,
+    sessionPushesCurrent: boolean,
+): boolean {
+    if (classified.kind === 'always') return true;
+    if (classified.kind === 'never') return false;
+    if (!classified.entityIds.has(sessionId)) return false;
+    return !(sessionPushesCurrent && classified.rowFactsPushedSessionId === sessionId);
+}
+
 export function accountWakeNeedsSessionChangesRead(params: Readonly<{
     wake: unknown; sessionId: string; sessionPushesCurrent: boolean;
 }>): boolean {
-    const body = params.wake && typeof params.wake === 'object' && 'body' in params.wake ? params.wake.body : null;
-    if (!body || typeof body !== 'object' || !('t' in body) || body.t !== 'account-change') return true;
-    const routing = body as Readonly<{ changeKinds?: unknown; entityIds?: unknown; rowFactsPushedSessionId?: unknown }>;
-    if (!Array.isArray(routing.changeKinds) || !Array.isArray(routing.entityIds) || routing.changeKinds.length === 0) return true;
-    // Pushed rows are the wake's whole content (including typed Settings rows its routing omits),
-    // so a page that does not parse leaves the content unknown: read the feed.
-    const pushed = readWakePushedChangesPage(params.wake);
-    if (pushed === null) return true;
-    const pushedRows = pushed?.page.changes ?? [];
-    const changeKinds: unknown[] = [...routing.changeKinds, ...pushedRows.map(change => change.kind)];
-    const entityIds: unknown[] = [...routing.entityIds, ...pushedRows.map(change => change.entityId)];
-    const consumedKinds = changeKinds.filter(kind => SESSION_CLIENT_CHANGE_KINDS.has(kind));
-    if (consumedKinds.length === 0) return false;
-    if (consumedKinds.some(kind => kind !== 'session')) return true;
-    if (!entityIds.includes(params.sessionId)) return false;
-    return !(params.sessionPushesCurrent && routing.rowFactsPushedSessionId === params.sessionId);
+    return classifiedAccountWakeNeedsSessionChangesRead(
+        classifyAccountWake(params.wake),
+        params.sessionId,
+        params.sessionPushesCurrent,
+    );
 }
 
 export type AccountWakeConsumer = Readonly<{
@@ -98,18 +142,48 @@ type HeldPushedChangesPage = Readonly<{ pushed: PushedAccountChangesPageV1; cons
 type HeldPushedChangesState =
     | { kind: 'pages'; pages: HeldPushedChangesPage[] }
     | { kind: 'overflow'; consumed: boolean };
-type AccountWakeStream = { consumers: Set<AccountWakeConsumer>; wake: object | null; pages: Map<string, Promise<ChangesPage>>;
-    pushed: Map<AccountWakeConsumer, HeldPushedChangesState> };
+type AccountWakeStream = {
+    consumers: Set<AccountWakeConsumer>;
+    consumersBySessionId: Map<string, Set<AccountWakeConsumer>>;
+    wake: object | null;
+    latestPushed: PushedAccountChangesPageV1 | null | undefined;
+    pages: Map<string, Promise<ChangesPage>>;
+    pushed: Map<AccountWakeConsumer, HeldPushedChangesState>;
+};
 const accountWakeStreams = new Map<string, AccountWakeStream>();
+
+function findStreamConsumerBySessionId(stream: AccountWakeStream, sessionId: string): AccountWakeConsumer | undefined {
+    const bucket = stream.consumersBySessionId.get(sessionId);
+    if (!bucket) return undefined;
+    for (const consumer of bucket) return consumer;
+    return undefined;
+}
 
 /** One Session client consumes its Account stream's wakes in this process until the returned release. */
 export function registerAccountWakeConsumer(token: string, consumer: AccountWakeConsumer): () => void {
     let stream = accountWakeStreams.get(token);
-    if (!stream) accountWakeStreams.set(token, stream = { consumers: new Set(), wake: null, pages: new Map(), pushed: new Map() });
+    if (!stream) {
+        accountWakeStreams.set(token, stream = {
+            consumers: new Set(),
+            consumersBySessionId: new Map(),
+            wake: null,
+            latestPushed: undefined,
+            pages: new Map(),
+            pushed: new Map(),
+        });
+    }
     const registered = stream;
     registered.consumers.add(consumer);
+    let bySession = registered.consumersBySessionId.get(consumer.sessionId);
+    if (!bySession) registered.consumersBySessionId.set(consumer.sessionId, bySession = new Set());
+    bySession.add(consumer);
     return () => {
         registered.consumers.delete(consumer);
+        const sessionBucket = registered.consumersBySessionId.get(consumer.sessionId);
+        if (sessionBucket) {
+            sessionBucket.delete(consumer);
+            if (sessionBucket.size === 0) registered.consumersBySessionId.delete(consumer.sessionId);
+        }
         registered.pushed.delete(consumer);
         if (registered.consumers.size === 0 && accountWakeStreams.get(token) === registered) accountWakeStreams.delete(token);
     };
@@ -128,16 +202,25 @@ export function registerAccountWakeConsumer(token: string, consumer: AccountWake
 export function accountWakeNeedsHostChangesRead(params: Readonly<{ wake: unknown; token: string }>): boolean {
     const stream = accountWakeStreams.get(params.token);
     if (!stream) return false;
+    let parsedPushed: PushedAccountChangesPageV1 | null | undefined;
+    let hasParsedPushed = false;
+    let classified: ClassifiedAccountWake | undefined;
     if (params.wake && typeof params.wake === 'object' && stream.wake !== params.wake) {
         // A new wake: pages read for the previous one no longer cover what this wake announces.
         stream.wake = params.wake;
         stream.pages = new Map();
-        const pushed = readWakePushedChangesPage(params.wake);
-        if (pushed) {
+        parsedPushed = readWakePushedChangesPage(params.wake);
+        hasParsedPushed = true;
+        stream.latestPushed = parsedPushed;
+        if (parsedPushed) {
+            classified = classifyAccountWake(params.wake, parsedPushed, true);
             for (const consumer of stream.consumers) {
                 if (!consumer.receivesWakes()) continue;
-                const wakeConsumed = accountWakeNeedsSessionChangesRead({ wake: params.wake,
-                    sessionId: consumer.sessionId, sessionPushesCurrent: consumer.sessionPushesCurrent() });
+                const wakeConsumed = classifiedAccountWakeNeedsSessionChangesRead(
+                    classified,
+                    consumer.sessionId,
+                    consumer.sessionPushesCurrent(),
+                );
                 const existing = stream.pushed.get(consumer);
                 if (existing?.kind === 'overflow') {
                     if (wakeConsumed && !existing.consumed) {
@@ -154,19 +237,27 @@ export function accountWakeNeedsHostChangesRead(params: Readonly<{ wake: unknown
                     });
                     continue;
                 }
-                pages.push({ pushed, consumed: wakeConsumed });
+                pages.push({ pushed: parsedPushed, consumed: wakeConsumed });
                 if (!existing) stream.pushed.set(consumer, { kind: 'pages', pages });
             }
         }
+    } else if (params.wake && typeof params.wake === 'object' && stream.wake === params.wake) {
+        parsedPushed = stream.latestPushed;
+        hasParsedPushed = true;
     }
     for (const consumer of stream.consumers) {
         if (!consumer.receivesWakes()) continue;
         const held = stream.pushed.get(consumer);
         if (held && (held.kind === 'pages' ? held.pages.length > 0 : held.consumed)) return true;
     }
+    classified ??= classifyAccountWake(params.wake, parsedPushed, hasParsedPushed);
+    if (classified.kind === 'never') return false;
     for (const consumer of stream.consumers) {
-        if (consumer.receivesWakes() && accountWakeNeedsSessionChangesRead({ wake: params.wake,
-            sessionId: consumer.sessionId, sessionPushesCurrent: consumer.sessionPushesCurrent() })) return true;
+        if (consumer.receivesWakes() && classifiedAccountWakeNeedsSessionChangesRead(
+            classified,
+            consumer.sessionId,
+            consumer.sessionPushesCurrent(),
+        )) return true;
     }
     return false;
 }
@@ -183,11 +274,11 @@ function takeHeldPushedChangesPage(request: Readonly<{ token: string; sessionId:
     Readonly<{ page: ChangesResponse; full: boolean; consumed: boolean }> | Readonly<{ gap: true; consumed: boolean }>
     | Readonly<{ current: true }> | null {
     const stream = accountWakeStreams.get(request.token);
-    const consumer = stream ? [...stream.consumers].find(entry => entry.sessionId === request.sessionId) : undefined;
+    const consumer = stream ? findStreamConsumerBySessionId(stream, request.sessionId) : undefined;
     const heldState = consumer ? stream!.pushed.get(consumer) : undefined;
     if (!heldState) {
         // A sync coalesced behind one that already applied the latest wake's rows has nothing to read.
-        const latest = stream?.wake ? readWakePushedChangesPage(stream.wake) : undefined;
+        const latest = stream?.wake ? stream.latestPushed : undefined;
         return latest && latest.page.nextCursor <= request.after ? { current: true } : null;
     }
     if (heldState.kind === 'overflow') {
@@ -197,23 +288,32 @@ function takeHeldPushedChangesPage(request: Readonly<{ token: string; sessionId:
     const held = heldState.pages;
     if (held.length === 0) {
         stream!.pushed.delete(consumer!);
-        const latest = stream?.wake ? readWakePushedChangesPage(stream.wake) : undefined;
+        const latest = stream?.wake ? stream.latestPushed : undefined;
         return latest && latest.page.nextCursor <= request.after ? { current: true } : null;
     }
     let cursor = request.after;
     let joinedChanges: ChangesResponse['changes'][number][] | null = null;
     let joinedFull = false;
     let joinedConsumed = false;
+    const taken = new Uint8Array(held.length);
     for (;;) {
-        const index = held.findIndex(entry => projectPushedChangesPageAt(entry.pushed, cursor) !== null);
-        if (index < 0 || joinedFull) break;
-        const [entry] = held.splice(index, 1) as [HeldPushedChangesPage];
-        const projected = projectPushedChangesPageAt(entry.pushed, cursor)!;
-        if (joinedChanges === null) joinedChanges = [...projected.page.changes];
-        else joinedChanges.push(...projected.page.changes);
-        joinedFull = projected.full;
-        joinedConsumed = joinedConsumed || entry.consumed;
-        cursor = projected.page.nextCursor;
+        if (joinedFull) break;
+        let progressed = false;
+        for (let i = 0; i < held.length; i += 1) {
+            if (taken[i]) continue;
+            const entry = held[i]!;
+            const projected = projectPushedChangesPageAt(entry.pushed, cursor);
+            if (projected === null) continue;
+            taken[i] = 1;
+            progressed = true;
+            if (joinedChanges === null) joinedChanges = [...projected.page.changes];
+            else joinedChanges.push(...projected.page.changes);
+            joinedFull = projected.full;
+            joinedConsumed = joinedConsumed || entry.consumed;
+            cursor = projected.page.nextCursor;
+            if (joinedFull) break;
+        }
+        if (!progressed) break;
     }
     if (joinedChanges === null) {
         // Cursors are monotonic: pages strictly ahead of `request.after` cannot bridge this gap
@@ -222,7 +322,12 @@ function takeHeldPushedChangesPage(request: Readonly<{ token: string; sessionId:
         stream!.pushed.delete(consumer!);
         return { gap: true, consumed };
     }
-    const remaining = held.filter(entry => entry.pushed.page.nextCursor > cursor);
+    const remaining: HeldPushedChangesPage[] = [];
+    for (let i = 0; i < held.length; i += 1) {
+        if (!taken[i] && held[i]!.pushed.page.nextCursor > cursor) {
+            remaining.push(held[i]!);
+        }
+    }
     if (remaining.length === 0) stream!.pushed.delete(consumer!);
     else stream!.pushed.set(consumer!, { kind: 'pages', pages: remaining });
     return { page: { changes: joinedChanges, nextCursor: cursor, full: joinedFull }, full: joinedFull, consumed: joinedConsumed };
@@ -231,7 +336,7 @@ function takeHeldPushedChangesPage(request: Readonly<{ token: string; sessionId:
 /** A connect or reconnect catch-up reads the feed: pages held before it are superseded. */
 function dropHeldPushedChangesPages(token: string, sessionId: string): void {
     const stream = accountWakeStreams.get(token);
-    const consumer = stream ? [...stream.consumers].find(entry => entry.sessionId === sessionId) : undefined;
+    const consumer = stream ? findStreamConsumerBySessionId(stream, sessionId) : undefined;
     if (consumer) stream!.pushed.delete(consumer);
 }
 

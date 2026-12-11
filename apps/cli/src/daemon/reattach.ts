@@ -74,15 +74,16 @@ function resolveOwnedLiveDaemonSessionRuntimeRoots(): string[] {
   return [...ownedRoots];
 }
 
-export function isOwnedLiveDaemonSessionProcessCommand(command: string): boolean {
+function isOwnedLiveDaemonSessionProcessCommandWithRoots(command: string, ownedRoots: readonly string[]): boolean {
   const normalizedCommand = normalizeOptionalString(command);
-  if (!normalizedCommand) return false;
-
-  const ownedRoots = resolveOwnedLiveDaemonSessionRuntimeRoots();
-  if (ownedRoots.length === 0) return false;
+  if (!normalizedCommand || ownedRoots.length === 0) return false;
 
   const normalizedProcessCommand = normalizeProcessCommandPathValue(normalizedCommand);
   return ownedRoots.some((ownedRoot) => processCommandContainsPathFragment(normalizedProcessCommand, ownedRoot));
+}
+
+export function isOwnedLiveDaemonSessionProcessCommand(command: string): boolean {
+  return isOwnedLiveDaemonSessionProcessCommandWithRoots(command, resolveOwnedLiveDaemonSessionRuntimeRoots());
 }
 
 function canAdoptDaemonStartedHashDriftMarker(params: Readonly<{
@@ -201,9 +202,13 @@ export async function adoptSessionsFromMarkers(params: {
 }): Promise<{ adopted: number; eligible: number }> {
   const happyPidToType = new Map(params.happyProcesses.map((p) => [p.pid, p.type] as const));
   const happyPidToProcess = new Map(params.happyProcesses.map((p) => [p.pid, p] as const));
-  const happyPidToCommandHash = new Map([...params.processIdentityByPid.values()]
-    .filter((identity) => Boolean(identity.command))
-    .map((identity) => [identity.pid, hashProcessCommand(identity.command)] as const));
+  const happyPidToCommandHash = new Map<number, string>();
+  for (const identity of params.processIdentityByPid.values()) {
+    const command = identity.command;
+    if (command) {
+      happyPidToCommandHash.set(identity.pid, hashProcessCommand(command));
+    }
+  }
   const happyPidToCommand = new Map(params.happyProcesses.map((p) => [p.pid, p.command] as const));
 
   let adopted = 0;
@@ -280,8 +285,7 @@ export async function adoptSessionsFromMarkers(params: {
     const observedProcessStartTimeMs =
       marker.processStartTimeMs
       ?? (
-        processIdentity
-        && hashProcessCommand(processIdentity.command) === currentHash
+        processIdentity && currentHash !== undefined
           ? processIdentity.processStartTimeMs
           : undefined
       );
@@ -326,9 +330,13 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
   trackedSessionsByKey: TrackedSessionMap;
   readProcessIdentityByPidFn?: typeof readProcessIdentityByPid;
 }>): Promise<number> {
-  let adopted = 0;
+  const ownedRoots = resolveOwnedLiveDaemonSessionRuntimeRoots();
+  if (ownedRoots.length === 0) return 0;
 
+  const eligibleProcesses: HappyProcessInfo[] = [];
+  const seenPids = new Set<number>();
   for (const proc of params.happyProcesses) {
+    if (seenPids.has(proc.pid)) continue;
     if (!daemonProcessMatchesCurrentScope(proc, { requireScopeIdentity: true })) continue;
     if (!LIVE_RECOVERABLE_HAPPY_SESSION_PROCESS_TYPES.has(proc.type as LiveRecoverableHappySessionProcessType)) {
       continue;
@@ -342,15 +350,25 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
     if (typeof proc.command !== 'string' || proc.command.trim().length === 0) {
       continue;
     }
-    if (!isOwnedLiveDaemonSessionProcessCommand(proc.command)) {
+    if (!isOwnedLiveDaemonSessionProcessCommandWithRoots(proc.command, ownedRoots)) {
       continue;
     }
-    const processIdentity = await (
-      params.readProcessIdentityByPidFn ?? readProcessIdentityByPid
-    )(proc.pid);
+    seenPids.add(proc.pid);
+    eligibleProcesses.push(proc);
+  }
+  if (eligibleProcesses.length === 0) return 0;
+
+  const readIdentity = params.readProcessIdentityByPidFn ?? readProcessIdentityByPid;
+  const identities = await Promise.all(eligibleProcesses.map((proc) => readIdentity(proc.pid)));
+
+  let adopted = 0;
+  const markerWrites: Promise<void>[] = [];
+  for (let i = 0; i < eligibleProcesses.length; i += 1) {
+    const proc = eligibleProcesses[i]!;
+    const processIdentity = identities[i];
     if (
       processIdentity?.processStartTimeMs === undefined
-      || !isOwnedLiveDaemonSessionProcessCommand(processIdentity.command)
+      || !isOwnedLiveDaemonSessionProcessCommandWithRoots(processIdentity.command, ownedRoots)
     ) {
       continue;
     }
@@ -369,7 +387,7 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
     });
     adopted++;
 
-    await writeSessionMarker({
+    markerWrites.push(writeSessionMarker({
       trackingKey,
       pid: proc.pid,
       happySessionId,
@@ -381,7 +399,11 @@ export async function adoptLiveDaemonSessionsFromProcesses(params: Readonly<{
       // Best-effort healing only; keep the recovered live session tracked in memory even if
       // the placeholder marker could not be written.
       void e;
-    });
+    }));
+  }
+
+  if (markerWrites.length > 0) {
+    await Promise.all(markerWrites);
   }
 
   return adopted;

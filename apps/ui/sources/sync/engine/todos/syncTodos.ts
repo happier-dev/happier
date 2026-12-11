@@ -1,6 +1,6 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
-import { AccountKvScopeRetiredError, openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
+import { AccountKvScopeRetiredError, createUiAccountKvCipherForStorageContext, openUiAccountKvJsonRow } from '@/sync/ops/account/accountKvJsonTransport';
 import type { KvSocketChange } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { log } from '@/log';
 import { storage } from '@/sync/domains/state/storage';
@@ -73,20 +73,40 @@ export async function applyTodoSocketUpdates(params: {
     let newUndoneOrder = undoneOrder;
     let newDoneOrder = doneOrder;
 
-    // Build the complete next snapshot before publishing any part of the batch.
-    for (const change of changes) {
-        const key = change.key;
-        let opened;
+    // Reuse one Account KV cipher across the batch and overlap row decryption; apply results
+    // in exact arrival order so errors and ordering remain deterministic.
+    const cipher = createUiAccountKvCipherForStorageContext(params.credentials, context);
+    const openedChanges = await Promise.all(changes.map(async (change) => {
         try {
-            opened = await openUiAccountKvJsonRow({ credentials: params.credentials, row: change, context, requireCurrent });
-        } catch (error) { throw toTodoStoredContentUnavailableError(key, error); }
+            const opened = await openUiAccountKvJsonRow({
+                credentials: params.credentials,
+                row: change,
+                context,
+                cipher,
+                requireCurrent,
+            });
+            return { ok: true as const, change, opened };
+        } catch (error) {
+            return { ok: false as const, change, error };
+        }
+    }));
+    requireCurrent();
+
+    // Build the complete next snapshot before publishing any part of the batch.
+    let removedTodoIds: Set<string> | null = null;
+    for (const entry of openedChanges) {
+        const key = entry.change.key;
+        if (!entry.ok) {
+            throw toTodoStoredContentUnavailableError(key, entry.error);
+        }
+        const { opened } = entry;
         updatedVersions[key] = opened.version;
         if (opened.tombstone) {
             if (key.startsWith(TODO_PREFIX) && key !== TODO_INDEX_KEY) {
                 const todoId = key.slice(TODO_PREFIX.length);
                 delete updatedTodos[todoId];
-                newUndoneOrder = newUndoneOrder.filter((id) => id !== todoId);
-                newDoneOrder = newDoneOrder.filter((id) => id !== todoId);
+                if (!removedTodoIds) removedTodoIds = new Set();
+                removedTodoIds.add(todoId);
             }
             continue;
         }
@@ -95,9 +115,15 @@ export async function applyTodoSocketUpdates(params: {
         if (content.kind === 'index') {
             newUndoneOrder = content.value.undoneOrder;
             newDoneOrder = content.value.completedOrder;
+            removedTodoIds = null;
         } else if (content.kind === 'item') {
             updatedTodos[content.todoId] = content.value;
         }
+    }
+    if (removedTodoIds && removedTodoIds.size > 0) {
+        const removed = removedTodoIds;
+        newUndoneOrder = newUndoneOrder.filter((id) => !removed.has(id));
+        newDoneOrder = newDoneOrder.filter((id) => !removed.has(id));
     }
 
     // Apply the updated state

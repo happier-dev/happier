@@ -215,6 +215,10 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 throw error;
             }
 
+            const batchOptions = {
+                chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
+                ...(params.yieldBetweenChunks === undefined ? {} : { yieldBetweenChunks: params.yieldBetweenChunks }),
+            };
             const sealable: Array<Readonly<{ sessionId: string; dataKey: Uint8Array }>> = [];
             const failedItemKeys: string[] = [];
             const skip = (sessionId: string, bucket: SessionAddress[]) => {
@@ -222,26 +226,37 @@ export async function prepareMembershipHistorySessionDataKeyEnvelopes(
                 const address = normalizeSessionAddress(scope.serverId, sessionId);
                 if (address) bucket.push(address);
             };
-            for (const [index, item] of items.entries()) {
+            const metadataCandidates: Array<Readonly<{ index: number; item: (typeof items)[number]; dataKey: Uint8Array }>> = [];
+            for (let index = 0; index < items.length; index += 1) {
+                const dataKey = openedKeys[index] ?? null;
+                if (dataKey && dataKey.byteLength === ENCRYPTED_DATA_KEY_V1_BYTES) {
+                    metadataCandidates.push({ index, item: items[index]!, dataKey });
+                }
+            }
+            const boundResults = await mapAsyncCryptoBatchWithYield(
+                metadataCandidates,
+                ({ item, dataKey }) => isSessionKeyBoundToServedMetadata({
+                    key: dataKey, metadata: item.metadata, metadataLayoutVersion: item.metadataLayoutVersion,
+                }),
+                { ...batchOptions, isCurrent: isScopeCurrent },
+            );
+            if (!isScopeCurrent()) return { entries: [], failedItemKeys: [] };
+            let candidatePos = 0;
+            for (let index = 0; index < items.length; index += 1) {
+                const item = items[index]!;
                 const dataKey = openedKeys[index] ?? null;
                 if (!dataKey || dataKey.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
                     skip(item.sessionId, repairRequiredSessions);
                     continue;
                 }
                 // The Home names each key as a Session's; only that Session's own metadata proves it.
-                if (!await isSessionKeyBoundToServedMetadata({
-                    key: dataKey, metadata: item.metadata, metadataLayoutVersion: item.metadataLayoutVersion,
-                })) {
+                const isBound = boundResults[candidatePos++] === true;
+                if (!isBound) {
                     skip(item.sessionId, sessionKeyUnprovenSessions);
                     continue;
                 }
                 sealable.push({ sessionId: item.sessionId, dataKey });
             }
-
-            const batchOptions = {
-                chunkSize: params.sealChunkSize ?? SESSION_DATA_KEY_SEAL_CHUNK_SIZE,
-                ...(params.yieldBetweenChunks === undefined ? {} : { yieldBetweenChunks: params.yieldBetweenChunks }),
-            };
             if (targetBinding.kind === 'current') {
                 const entries = await mapAsyncCryptoBatchWithYield(sealable, async candidate => {
                     const { recipientAccountId: _recipient, ...entry } = await sealAccountRecipientDataKey({

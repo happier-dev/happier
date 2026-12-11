@@ -23,7 +23,9 @@ export function pbkdf2_sha512(key: string | Buffer | Bytes, salt: string | Buffe
         if (error) {
             reject(error);
         } else {
-            resolve(Uint8Array.from(derivedKey));
+            const out = new Uint8Array(derivedKey.byteLength);
+            out.set(derivedKey);
+            resolve(out);
         }
     }));
 }

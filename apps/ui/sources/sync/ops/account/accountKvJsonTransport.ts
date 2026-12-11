@@ -32,8 +32,9 @@ export async function openUiAccountKvJsonRow(params: Readonly<{
     context: AccountStorageContext;
     row: Readonly<{ value: string | null; version: number }>;
     requireCurrent: () => void;
+    cipher?: ReturnType<typeof createUiAccountKvCipherForStorageContext>;
 }>): Promise<AccountKvJsonSnapshot> {
-    const cipher = createUiAccountKvCipherForStorageContext(params.credentials, params.context);
+    const cipher = params.cipher ?? createUiAccountKvCipherForStorageContext(params.credentials, params.context);
     return await openAccountKvJsonRow({
         row: params.row,
         cipher,

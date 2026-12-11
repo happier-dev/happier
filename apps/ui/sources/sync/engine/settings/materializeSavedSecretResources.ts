@@ -29,22 +29,23 @@ export async function materializeSavedSecretResources(params: Readonly<{
     /** Operation-local opened content; never persisted in catalog display state. */
     contents: ReadonlyMap<string, SavedSecretResourceContentV1>;
 }>> {
-    const entries: SavedSecretCatalogEntryV1[] = [];
-    const corruptEntries: SavedSecretCatalogCorruptEntryV1[] = [];
-    const materialized: SavedSecret[] = [];
-    const materialErrors: Record<string, ScopedSnapshotError> = {};
-    const contents = new Map<string, SavedSecretResourceContentV1>();
-    for (const resource of params.resources) {
+    type ResourceOutcome =
+        | Readonly<{ kind: 'corrupt'; entry: SavedSecretCatalogCorruptEntryV1 }>
+        | Readonly<{ kind: 'passthrough'; entry: SavedSecretCatalogEntryV1 }>
+        | Readonly<{ kind: 'opened'; entry: SavedSecretCatalogEntryV1; content: SavedSecretResourceContentV1; secret: SavedSecret | null }>
+        | Readonly<{ kind: 'error'; ref: string; error: ScopedSnapshotError; entry: SavedSecretCatalogEntryV1 }>;
+
+    // Launch all recipient data-key openings in the same microtask turn so batched
+    // key-opening adapters coalesce the entire catalog into one worker IPC wave.
+    const outcomes: ResourceOutcome[] = await Promise.all(params.resources.map(async (resource): Promise<ResourceOutcome> => {
         // Corrupt rows expose only row-local repair metadata and deliberately
         // have no canonical Saved Secret reference. They cannot enter the
         // reference/material catalog, but must not hide independent rows.
         if (!isHealthySavedSecretResourceMaterialV1(resource)) {
-            corruptEntries.push(resource.entry);
-            continue;
+            return { kind: 'corrupt', entry: resource.entry };
         }
         if (resource.entry.materialStatus !== 'ready') {
-            entries.push(resource.entry);
-            continue;
+            return { kind: 'passthrough', entry: resource.entry };
         }
 
         try {
@@ -83,26 +84,48 @@ export async function materializeSavedSecretResources(params: Readonly<{
                 throw Object.assign(new Error('Saved Secret catalog entry contradicts its opened material'), { code: 'saved_secret_material_identity_mismatch' });
             }
 
-            entries.push(resource.entry);
-            contents.set(resource.entry.ref, content);
-            if (content.v !== 1) continue;
-            materialized.push(Object.freeze({
+            const secret = content.v === 1 ? Object.freeze({
                 id: resource.entry.ref,
                 name: content.name,
                 kind: content.kind,
                 encryptedValue: Object.freeze({ _isSecretValue: true, value: content.value }),
                 createdAt: 0,
                 updatedAt: resource.entry.revision ?? 0,
-            }) satisfies SavedSecret);
+            }) satisfies SavedSecret : null;
+            return { kind: 'opened', entry: resource.entry, content, secret };
         } catch (error) {
-            materialErrors[resource.entry.ref] = Object.freeze({ kind: 'invalid', retryable: false,
-                code: error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
-                    ? error.code : 'saved_secret_material_invalid' });
-            entries.push(Object.freeze({
-                ...resource.entry,
-                materialStatus: 'temporarily_unavailable',
-                capabilities: Object.freeze({ ...resource.entry.capabilities, use: false }),
-            }));
+            return {
+                kind: 'error',
+                ref: resource.entry.ref,
+                error: Object.freeze({ kind: 'invalid', retryable: false,
+                    code: error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                        ? error.code : 'saved_secret_material_invalid' }),
+                entry: Object.freeze({
+                    ...resource.entry,
+                    materialStatus: 'temporarily_unavailable',
+                    capabilities: Object.freeze({ ...resource.entry.capabilities, use: false }),
+                }),
+            };
+        }
+    }));
+
+    const entries: SavedSecretCatalogEntryV1[] = [];
+    const corruptEntries: SavedSecretCatalogCorruptEntryV1[] = [];
+    const materialized: SavedSecret[] = [];
+    const materialErrors: Record<string, ScopedSnapshotError> = {};
+    const contents = new Map<string, SavedSecretResourceContentV1>();
+    for (const outcome of outcomes) {
+        if (outcome.kind === 'corrupt') {
+            corruptEntries.push(outcome.entry);
+        } else if (outcome.kind === 'passthrough') {
+            entries.push(outcome.entry);
+        } else if (outcome.kind === 'opened') {
+            entries.push(outcome.entry);
+            contents.set(outcome.entry.ref, outcome.content);
+            if (outcome.secret) materialized.push(outcome.secret);
+        } else {
+            materialErrors[outcome.ref] = outcome.error;
+            entries.push(outcome.entry);
         }
     }
     return Object.freeze({

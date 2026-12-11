@@ -10,7 +10,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
-import { createAccountKvJsonTransport, openUiAccountKvJsonRow, type AccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
+import { createAccountKvJsonTransport, createUiAccountKvCipherForStorageContext, openUiAccountKvJsonRow, type AccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseToken } from '@/utils/auth/parseToken';
 import { AsyncLock } from '@/utils/system/lock';
@@ -96,6 +96,7 @@ export async function fetchTodos(
     requireCurrent();
     const request = opts.request ?? createServerFetchForActiveServer(undefined, { credentials, isCurrent: opts.shouldContinue });
     const context = await resolveTodoAccountStorageContext(credentials, { request, usage: 'identity' });
+    const kvCipher = createUiAccountKvCipherForStorageContext(credentials, context);
     const state: TodoState = {
         todos: {},
         undoneOrder: [],
@@ -117,7 +118,7 @@ export async function fetchTodos(
         const index = await kvGet(credentials, TODO_INDEX_KEY, { request, retry: opts.retry ?? 'none' });
         requireCurrent();
         if (index) {
-            const opened = await openUiAccountKvJsonRow({ credentials, context, row: index, requireCurrent });
+            const opened = await openUiAccountKvJsonRow({ credentials, context, cipher: kvCipher, row: index, requireCurrent });
             state.versions[TODO_INDEX_KEY] = opened.version;
             if (!opened.tombstone) {
                 const content = parseTodoStoredContent(TODO_INDEX_KEY, opened.value, true);
@@ -142,13 +143,21 @@ export async function fetchTodos(
             ...(opts.retry ? { retry: opts.retry } : {}),
             request,
         });
-        for (const item of response.items) {
-            let opened;
+        const openedPage = await Promise.all(response.items.map(async (item) => {
             try {
-                opened = await openUiAccountKvJsonRow({ credentials, context, row: item, requireCurrent });
+                const opened = await openUiAccountKvJsonRow({ credentials, context, cipher: kvCipher, row: item, requireCurrent });
+                return { ok: true as const, item, opened };
             } catch (error) {
-                throw toTodoStoredContentUnavailableError(item.key, error);
+                return { ok: false as const, item, error };
             }
+        }));
+        requireCurrent();
+        for (const entry of openedPage) {
+            const { item } = entry;
+            if (!entry.ok) {
+                throw toTodoStoredContentUnavailableError(item.key, entry.error);
+            }
+            const { opened } = entry;
             state.versions[item.key] = opened.version;
             if (opened.tombstone) continue;
             const content = parseTodoStoredContent(item.key, opened.value, true);

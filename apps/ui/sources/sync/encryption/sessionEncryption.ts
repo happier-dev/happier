@@ -165,17 +165,22 @@ export class SessionEncryption {
             return `enc:${computeCiphertextFingerprint(ciphertextB64)}`;
         };
 
-        const computeMessageFingerprint = (message: EncryptedApiMessage): string => {
+        const inspectMessageFingerprint = (message: EncryptedApiMessage): Readonly<{ fingerprint: string; acceptedCiphertext: string | null }> => {
             const messageRole = typeof message.messageRole === 'string' ? message.messageRole : 'null';
             const resolution = readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution);
-            const deliveryFingerprint = resolution?.kind === 'provider_accepted' && resolution.content.t === 'encrypted'
-                ? computeMessageCiphertextFingerprint(resolution.content.c) : 'none';
-            return `${computeMessageCiphertextFingerprint(message.content.c)}:role:${messageRole}:delivery:${deliveryFingerprint}`;
+            const acceptedCiphertext = resolution?.kind === 'provider_accepted' && resolution.content.t === 'encrypted'
+                ? resolution.content.c : null;
+            const deliveryFingerprint = acceptedCiphertext !== null
+                ? computeMessageCiphertextFingerprint(acceptedCiphertext) : 'none';
+            return {
+                fingerprint: `${computeMessageCiphertextFingerprint(message.content.c)}:role:${messageRole}:delivery:${deliveryFingerprint}`,
+                acceptedCiphertext,
+            };
         };
 
         // Check cache for all messages first
         const results: (DecryptedMessage | null)[] = new Array(messages.length);
-        const toDecrypt: { index: number; message: EncryptedApiMessage; fingerprint: string }[] = [];
+        const toDecrypt: { index: number; message: EncryptedApiMessage; fingerprint: string; acceptedCiphertext: string | null }[] = [];
         let cachedCount = 0;
         let plainCount = 0;
         let invalidCount = 0;
@@ -206,7 +211,7 @@ export class SessionEncryption {
             }
 
             // Check cache first
-            const fingerprint = computeMessageFingerprint(message);
+            const { fingerprint, acceptedCiphertext } = inspectMessageFingerprint(message);
             const cached = this.cache.getCachedMessage(message.id, fingerprint);
             if (cached) {
                 // Encrypted messages that previously failed to decrypt (content: null) must be
@@ -216,9 +221,9 @@ export class SessionEncryption {
                     cachedCount++;
                     continue;
                 }
-                toDecrypt.push({ index: i, message, fingerprint });
+                toDecrypt.push({ index: i, message, fingerprint, acceptedCiphertext });
             } else {
-                toDecrypt.push({ index: i, message, fingerprint });
+                toDecrypt.push({ index: i, message, fingerprint, acceptedCiphertext });
             }
         }
 
@@ -230,39 +235,47 @@ export class SessionEncryption {
             invalid: invalidCount,
         });
 
-        // Batch decrypt uncached messages
+        // Batch decrypt uncached messages and their encrypted accepted-delivery facts in one batch wave
         if (toDecrypt.length > 0) {
+            const bodyCount = toDecrypt.length;
+            const acceptedIndices: number[] = [];
+            const combinedPayloads: string[] = new Array(bodyCount);
+            for (let i = 0; i < bodyCount; i += 1) {
+                const entry = toDecrypt[i]!;
+                combinedPayloads[i] = entry.message.content.c;
+                if (entry.acceptedCiphertext !== null) {
+                    acceptedIndices.push(i);
+                }
+            }
+            for (let i = 0; i < acceptedIndices.length; i += 1) {
+                combinedPayloads.push(toDecrypt[acceptedIndices[i]!]!.acceptedCiphertext!);
+            }
             const decrypted = await decryptBase64Payloads(
                 this.encryptor,
-                toDecrypt.map((item) => item.message.content.c),
+                combinedPayloads,
                 {
                     decryptName: 'sync.encryption.decryptMessages.batchDecrypt',
-                    decryptFields: { messages: toDecrypt.length },
+                    decryptFields: { messages: bodyCount },
                     decode: {
                         name: 'sync.encryption.decryptMessages.decodeCiphertext',
-                        fields: { messages: toDecrypt.length },
+                        fields: { messages: bodyCount },
                     },
                 },
                 {
                     ...options,
-                    onAuthenticationFailure: (index) => options.onAuthenticationFailure?.(toDecrypt[index].index),
+                    onAuthenticationFailure: (index) => {
+                        if (index < bodyCount) {
+                            options.onAuthenticationFailure?.(toDecrypt[index]!.index);
+                        }
+                    },
                 },
             );
-            const acceptedContent = toDecrypt.map(({ message }) => {
-                const resolution = readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution);
-                return resolution?.kind === 'provider_accepted' && resolution.content.t === 'encrypted'
-                    ? resolution.content.c : null;
-            });
-            const acceptedIndices = acceptedContent.flatMap((content, index) => content === null ? [] : [index]);
-            const acceptedFacts = acceptedIndices.length > 0 ? await decryptBase64Payloads(
-                this.encryptor, acceptedIndices.map((index) => acceptedContent[index]!),
-                { decryptName: 'sync.encryption.decryptMessages.acceptedDelivery', decryptFields: { messages: acceptedIndices.length } },
-                { signal: options.signal, historicalSessionDemand: options.historicalSessionDemand },
-            ) : [];
-            const acceptedDeliveryByIndex = new Map(acceptedIndices.map((index, position) => {
-                const parsed = SessionMessageAcceptedDeliveryFactsV1StoredSchema.safeParse(acceptedFacts[position]);
-                return [index, parsed.success ? parsed.data : undefined] as const;
-            }));
+            const acceptedDeliveryByIndex = acceptedIndices.length > 0
+                ? new Map(acceptedIndices.map((index, position) => {
+                    const parsed = SessionMessageAcceptedDeliveryFactsV1StoredSchema.safeParse(decrypted[bodyCount + position]);
+                    return [index, parsed.success ? parsed.data : undefined] as const;
+                }))
+                : null;
             if (!this.isCurrent()) return messages.map(() => null);
 
             for (let i = 0; i < toDecrypt.length; i++) {
@@ -277,14 +290,14 @@ export class SessionEncryption {
                         messageRole: message.messageRole ?? null,
                         content: decryptedData,
                         createdAt: message.createdAt,
-                        ...(acceptedDeliveryByIndex.get(i) ? { acceptedDelivery: acceptedDeliveryByIndex.get(i) } : {}),
+                        ...(acceptedDeliveryByIndex?.get(i) ? { acceptedDelivery: acceptedDeliveryByIndex.get(i) } : {}),
                     };
                     // Failed protected detail is retryable even when the message itself opened.
-                    if (acceptedContent[i] === null || result.acceptedDelivery !== undefined) {
+                    if (toDecrypt[i]!.acceptedCiphertext === null || result.acceptedDelivery !== undefined) {
                         const estimatedBytes = Math.max(
                             64,
                             Math.ceil((message.content.c.length * 3) / 4)
-                                + (acceptedContent[i] ? Math.ceil((acceptedContent[i]!.length * 3) / 4) : 0),
+                                + (toDecrypt[i]!.acceptedCiphertext ? Math.ceil((toDecrypt[i]!.acceptedCiphertext!.length * 3) / 4) : 0),
                         );
                         this.cache.setCachedMessage(message.id, result, toDecrypt[i].fingerprint, this.sessionId, estimatedBytes);
                     }

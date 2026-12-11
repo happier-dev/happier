@@ -34,15 +34,15 @@ export class KeyTree {
     //
 
     deriveSymmetricKey(path: string[]): Bytes {
-        return this.#deriveKey('aes256', [...path]);
+        return this.#deriveKey('aes256', path);
     }
 
     deriveCurve25519Key(path: string[]): { secret: Bytes, public: Bytes } {
         const seed = this.#deriveKey('nacl', path);
         const keypair = tweetnacl.box.keyPair.fromSecretKey(seed);
         return {
-            secret: Uint8Array.from(keypair.secretKey),
-            public: Uint8Array.from(keypair.publicKey)
+            secret: keypair.secretKey as Bytes,
+            public: keypair.publicKey as Bytes,
         };
     }
 
@@ -51,7 +51,7 @@ export class KeyTree {
     //
 
     hash(path: string[], data: Bytes | string): Bytes {
-        const key = this.#deriveKey('hmac_sha512', [...path]);
+        const key = this.#deriveKey('hmac_sha512', path);
         return hmac_sha512(key, data);
     }
 
@@ -68,13 +68,21 @@ export class KeyTree {
 
     symmetricEncrypt(path: string[], data: Bytes | string): Bytes {
         const { nonce, cipher } = this.#startSymmetricEnvelope(path);
-        return concatBytes(
-            Uint8Array.of(PACKAGE_AES_BUFFER),
-            nonce,
-            cipher.update(typeof data === 'string' ? encodeUTF8(data) : data),
-            cipher.final(),
-            cipher.getAuthTag()
-        );
+        const encrypted = typeof data === 'string' ? cipher.update(data, 'utf8') : cipher.update(data);
+        const final = cipher.final();
+        const authTag = cipher.getAuthTag();
+        const out = new Uint8Array(1 + nonce.byteLength + encrypted.byteLength + final.byteLength + authTag.byteLength);
+        out[0] = PACKAGE_AES_BUFFER;
+        out.set(nonce, 1);
+        let offset = 1 + nonce.byteLength;
+        out.set(encrypted, offset);
+        offset += encrypted.byteLength;
+        if (final.byteLength > 0) {
+            out.set(final, offset);
+            offset += final.byteLength;
+        }
+        out.set(authTag, offset);
+        return out;
     }
 
     /** Emits the same authenticated envelope as symmetricEncrypt. */
@@ -103,6 +111,11 @@ export class KeyTree {
 
         const decrypted = cipher.update(encrypted);
         const decryptedFinal = cipher.final();
+        if (decryptedFinal.byteLength === 0) {
+            const out = new Uint8Array(decrypted.byteLength);
+            out.set(decrypted);
+            return out;
+        }
         return concatBytes(decrypted, decryptedFinal);
     }
 
@@ -112,42 +125,29 @@ export class KeyTree {
     }
 
     #deriveKey(algo: string, path: string[]): Bytes {
-        for (let p of path) {
+        let state = this.#master;
+        for (let i = 0; i < path.length; i += 1) {
+            const p = path[i]!;
             if (p.startsWith('#')) {
                 throw new Error('Path element cannot start with #');
             }
+            state = deriveSecretKeyTreeChild(state, p).chainCode;
         }
-        let remaining = [...path, '#' + algo];
-        let state = this.#master;
-        while (true) {
-            let index = remaining[0];
-            remaining = remaining.slice(1);
-            let ch = deriveSecretKeyTreeChild(state, index);
-            if (remaining.length > 0) {
-                state = ch.chainCode;
-            } else {
-                return ch.key;
-            }
-        }
+        return deriveSecretKeyTreeChild(state, '#' + algo).key;
     }
 
     #deriveSubtreeKey(path: string[]): Bytes {
-        for (let p of path) {
+        let state = this.#master;
+        for (let i = 0; i < path.length; i += 1) {
+            const p = path[i]!;
             if (p.startsWith('#')) {
                 throw new Error('Path element cannot start with #');
             }
+            state = deriveSecretKeyTreeChild(state, p).chainCode;
         }
-        let remaining = [...path];
-        let state = this.#master;
-        while (true) {
-            let index = remaining[0];
-            remaining = remaining.slice(1);
-            let ch = deriveSecretKeyTreeChild(state, index);
-            if (remaining.length > 0) {
-                state = ch.chainCode;
-            } else {
-                return ch.chainCode;
-            }
+        if (path.length === 0) {
+            return deriveSecretKeyTreeChild(state, '').chainCode;
         }
+        return state;
     }
 }

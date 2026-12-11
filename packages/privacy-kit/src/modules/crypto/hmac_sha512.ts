@@ -17,9 +17,8 @@ import type { Bytes } from '../../types';
  * console.log(hmac.toString('hex'));
  */
 export function hmac_sha512(key: string | Buffer | Bytes, data: string | Buffer | Bytes): Bytes {
-    let keyBuffer: Buffer = typeof key === 'string' ? Buffer.from(key, 'utf-8') : Buffer.from(key);
-    let dataBuffer: Buffer = typeof data === 'string' ? Buffer.from(data, 'utf-8') : Buffer.from(data);
-    return Uint8Array.from(crypto.createHmac('sha512', keyBuffer)
-        .update(dataBuffer)
-        .digest());
+    const digest = crypto.createHmac('sha512', key).update(data).digest();
+    const out = new Uint8Array(digest.byteLength);
+    out.set(digest);
+    return out;
 }

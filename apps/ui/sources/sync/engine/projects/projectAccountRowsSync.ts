@@ -301,8 +301,14 @@ export function createProjectAccountRowsSync(options: (Readonly<{
     }
     function assertAcknowledgement(request: ProjectAccountRowMutationRequestV1, result: Extract<ProjectAccountRowMutationResponseV1, { status: 'updated' }>) {
         if (result.rows.length !== request.mutations.length) throw failure('project_account_row_acknowledgement_invalid');
+        const acknowledgedByPhysicalKey = new Map<string, ProjectAccountRowV1>();
+        for (const row of result.rows) {
+            const physicalKey = buildProjectAccountRowPhysicalKeyV1(row.key);
+            if (acknowledgedByPhysicalKey.has(physicalKey)) throw failure('project_account_row_acknowledgement_invalid');
+            acknowledgedByPhysicalKey.set(physicalKey, row);
+        }
         for (const intent of request.mutations) {
-            const acknowledged = result.rows.find(row => buildProjectAccountRowPhysicalKeyV1(row.key) === buildProjectAccountRowPhysicalKeyV1(intent.key));
+            const acknowledged = acknowledgedByPhysicalKey.get(buildProjectAccountRowPhysicalKeyV1(intent.key));
             if (!acknowledged || acknowledged.revision !== (intent.expectedRevision === 'absent' ? 0 : intent.expectedRevision + 1)
                 || !areAccountSettingsJsonValuesEqual(acknowledged.content, intent.content)) throw failure('project_account_row_acknowledgement_invalid');
         }

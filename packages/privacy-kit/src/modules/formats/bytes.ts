@@ -43,7 +43,9 @@ export function padBytes(value: Bytes, length: number): Bytes {
     if (value.length >= length) {
         throw new Error('Value is too long');
     }
-    return concatBytes(value, new Uint8Array(length - value.length));
+    const result = new Uint8Array(length);
+    result.set(value, 0);
+    return result;
 }
 
 /**
@@ -65,32 +67,34 @@ export function lengthPrefixed(data: Bytes): Bytes {
 
     if (length <= 0x7F) {
         // 1 byte: 0xxxxxxx
-        const prefix = new Uint8Array([length]);
-        return concatBytes(prefix, data);
+        const out = new Uint8Array(1 + length);
+        out[0] = length;
+        out.set(data, 1);
+        return out;
     } else if (length <= 0x3FFF) {
         // 2 bytes: 10xxxxxx xxxxxxxx
-        const prefix = new Uint8Array([
-            0x80 | (length >> 8),
-            length & 0xFF
-        ]);
-        return concatBytes(prefix, data);
+        const out = new Uint8Array(2 + length);
+        out[0] = 0x80 | (length >> 8);
+        out[1] = length & 0xFF;
+        out.set(data, 2);
+        return out;
     } else if (length <= 0x1FFFFF) {
         // 3 bytes: 110xxxxx xxxxxxxx xxxxxxxx
-        const prefix = new Uint8Array([
-            0xC0 | (length >> 16),
-            (length >> 8) & 0xFF,
-            length & 0xFF
-        ]);
-        return concatBytes(prefix, data);
+        const out = new Uint8Array(3 + length);
+        out[0] = 0xC0 | (length >> 16);
+        out[1] = (length >> 8) & 0xFF;
+        out[2] = length & 0xFF;
+        out.set(data, 3);
+        return out;
     } else if (length <= 0xFFFFFFF) {
         // 4 bytes: 1110xxxx xxxxxxxx xxxxxxxx xxxxxxxx
-        const prefix = new Uint8Array([
-            0xE0 | (length >> 24),
-            (length >> 16) & 0xFF,
-            (length >> 8) & 0xFF,
-            length & 0xFF
-        ]);
-        return concatBytes(prefix, data);
+        const out = new Uint8Array(4 + length);
+        out[0] = 0xE0 | (length >> 24);
+        out[1] = (length >> 16) & 0xFF;
+        out[2] = (length >> 8) & 0xFF;
+        out[3] = length & 0xFF;
+        out.set(data, 4);
+        return out;
     } else {
         throw new Error('Length exceeds maximum value (268435455)');
     }
@@ -122,20 +126,24 @@ export class ByteReader {
     }
 
     readUInt32BE(): number {
-        if (this.#offset + 4 > this.#bytes.length) {
+        const off = this.#offset;
+        if (off + 4 > this.#bytes.length) {
             throw new Error('EOF');
         }
-        const value = decodeUInt32(this.#bytes.slice(this.#offset, this.#offset + 4));
-        this.#offset += 4;
+        const b = this.#bytes;
+        const value = (b[off]! << 24) | (b[off + 1]! << 16) | (b[off + 2]! << 8) | b[off + 3]!;
+        this.#offset = off + 4;
         return value;
     }
 
     readUInt32LE(): number {
-        if (this.#offset + 4 > this.#bytes.length) {
+        const off = this.#offset;
+        if (off + 4 > this.#bytes.length) {
             throw new Error('EOF');
         }
-        const value = decodeUInt32(this.#bytes.slice(this.#offset, this.#offset + 4).reverse());
-        this.#offset += 4;
+        const b = this.#bytes;
+        const value = (b[off + 3]! << 24) | (b[off + 2]! << 16) | (b[off + 1]! << 8) | b[off]!;
+        this.#offset = off + 4;
         return value;
     }
 
@@ -149,10 +157,12 @@ export class ByteReader {
     }
 
     readString(length: number): string {
-        if (this.#offset + length > this.#bytes.length) {
+        const off = this.#offset;
+        if (off + length > this.#bytes.length) {
             throw new Error('EOF');
         }
-        return decodeUTF8(this.readBytes(length));
+        this.#offset = off + length;
+        return decodeUTF8(this.#bytes.subarray(off, off + length));
     }
 
     skip(length: number): void {

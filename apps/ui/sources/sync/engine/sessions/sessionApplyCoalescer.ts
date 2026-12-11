@@ -90,32 +90,43 @@ export function createSessionApplyCoalescer(params: Readonly<{
 
     function applyImmediate(sessions: SessionApplyCoalescerSession[], maxBatchSize: number, options?: SessionApplyOptions): void {
         if (options?.shouldContinue && !options.shouldContinue()) return;
+        const apply = options?.apply ?? params.applyBatch;
+        const telemetryEnabled = syncPerformanceTelemetry.isEnabled();
         for (let i = 0; i < sessions.length; i += maxBatchSize) {
             const batch = sessions.slice(i, i + maxBatchSize);
-            syncPerformanceTelemetry.measure(
-                'sync.socket.sessions.coalesce.immediate',
-                { sessions: batch.length },
-                () => (options?.apply ?? params.applyBatch)(batch),
-            );
+            if (telemetryEnabled) {
+                syncPerformanceTelemetry.measure(
+                    'sync.socket.sessions.coalesce.immediate',
+                    { sessions: batch.length },
+                    () => apply(batch),
+                );
+            } else {
+                apply(batch);
+            }
         }
     }
 
     function applyQueuedBatch(batch: QueuedSession[]): void {
         const current = batch.filter((entry) => entry.shouldContinue());
         if (current.length === 0) return;
-        syncPerformanceTelemetry.measure(
-            'sync.socket.sessions.coalesce.flush',
-            { sessions: current.length, remaining: queuedSessions.size },
-            () => {
-                // One call per callback, in queue order.
-                let start = 0;
-                for (let index = 1; index <= current.length; index += 1) {
-                    if (index < current.length && current[index]!.apply === current[start]!.apply) continue;
-                    current[start]!.apply(current.slice(start, index).map((entry) => entry.session));
-                    start = index;
-                }
-            },
-        );
+        const runFlush = () => {
+            // One call per callback, in queue order.
+            let start = 0;
+            for (let index = 1; index <= current.length; index += 1) {
+                if (index < current.length && current[index]!.apply === current[start]!.apply) continue;
+                current[start]!.apply(current.slice(start, index).map((entry) => entry.session));
+                start = index;
+            }
+        };
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.measure(
+                'sync.socket.sessions.coalesce.flush',
+                { sessions: current.length, remaining: queuedSessions.size },
+                runFlush,
+            );
+            return;
+        }
+        runFlush();
     }
 
     function upsertQueued(sessions: readonly SessionApplyCoalescerSession[], options?: SessionApplyOptions): void {
@@ -151,8 +162,36 @@ export function createSessionApplyCoalescer(params: Readonly<{
     function flushSessionIds(sessionIds: readonly string[]): void {
         if (sessionIds.length === 0 || queuedSessions.size === 0) return;
 
-        const ids = new Set(sessionIds.filter((sessionId) => sessionId.length > 0));
+        if (sessionIds.length === 1) {
+            const sessionId = sessionIds[0]!;
+            if (sessionId.length === 0) return;
+            const entry = queuedSessions.get(sessionId);
+            if (!entry) return;
+            queuedSessions.delete(sessionId);
+            applyQueuedBatch([entry]);
+            if (queuedSessions.size === 0) {
+                clearFlushTimer();
+            }
+            return;
+        }
+
+        const ids = new Set<string>();
+        for (let i = 0; i < sessionIds.length; i += 1) {
+            const sessionId = sessionIds[i]!;
+            if (sessionId.length > 0) ids.add(sessionId);
+        }
         if (ids.size === 0) return;
+        if (ids.size === 1) {
+            const sessionId = ids.values().next().value!;
+            const entry = queuedSessions.get(sessionId);
+            if (!entry) return;
+            queuedSessions.delete(sessionId);
+            applyQueuedBatch([entry]);
+            if (queuedSessions.size === 0) {
+                clearFlushTimer();
+            }
+            return;
+        }
 
         const maxBatchSize = clampPositiveInt(params.getConfig().maxBatchSize);
         let batch: QueuedSession[] = [];
@@ -183,10 +222,12 @@ export function createSessionApplyCoalescer(params: Readonly<{
         }
         if (dropped === 0) return;
 
-        syncPerformanceTelemetry.count('sync.socket.sessions.coalesce.dropped', {
-            sessions: dropped,
-            queued: queuedSessions.size,
-        });
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.count('sync.socket.sessions.coalesce.dropped', {
+                sessions: dropped,
+                queued: queuedSessions.size,
+            });
+        }
         if (queuedSessions.size === 0) {
             clearFlushTimer();
         }
@@ -198,11 +239,13 @@ export function createSessionApplyCoalescer(params: Readonly<{
         const config = params.getConfig();
         const maxBatchSize = clampPositiveInt(config.maxBatchSize);
         const windowMs = Math.max(0, Math.trunc(config.windowMs));
-        syncPerformanceTelemetry.count('sync.socket.sessions.coalesce.enqueue', {
-            sessions: sessions.length,
-            windowMs,
-            maxBatchSize,
-        });
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.count('sync.socket.sessions.coalesce.enqueue', {
+                sessions: sessions.length,
+                windowMs,
+                maxBatchSize,
+            });
+        }
 
         if (!config.enabled || windowMs <= 0) {
             applyImmediate(sessions, maxBatchSize, options);
@@ -210,12 +253,14 @@ export function createSessionApplyCoalescer(params: Readonly<{
         }
 
         upsertQueued(sessions, options);
-        syncPerformanceTelemetry.count('sync.socket.sessions.coalesce.queued', {
-            sessions: sessions.length,
-            queued: queuedSessions.size,
-            windowMs,
-            maxBatchSize,
-        });
+        if (syncPerformanceTelemetry.isEnabled()) {
+            syncPerformanceTelemetry.count('sync.socket.sessions.coalesce.queued', {
+                sessions: sessions.length,
+                queued: queuedSessions.size,
+                windowMs,
+                maxBatchSize,
+            });
+        }
 
         if (queuedSessions.size >= maxBatchSize) {
             applyQueuedBatch(takeQueuedBatch(maxBatchSize));
