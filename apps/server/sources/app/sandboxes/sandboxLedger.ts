@@ -145,6 +145,17 @@ export async function recordSandboxCreditEntryInTx(tx: Tx, input: Readonly<{
     return await tx.sandboxCreditEntry.create({ data: { ...input, bucket } });
 }
 
+/** Reuse the hold for a pending provision only while its reservation remains live. */
+export async function readPendingHostedSandboxReservation(managedMachineId: string, now: () => Date) {
+    const lease = await db.hostedSandboxLease.findUnique({
+        where: { managedMachineId },
+        select: { id: true, fenceToken: true, status: true, expiresAt: true },
+    });
+    if (!lease) return null;
+    if (lease.status !== 'reserved' || lease.expiresAt <= now()) throw new SandboxCreditError('lease_unavailable');
+    return { id: lease.id, fenceToken: lease.fenceToken };
+}
+
 export async function reserveHostedSandboxLease(input: Readonly<{
     funding: Extract<SandboxFunding, { kind: 'happierCredits' }>;
     accountId: string;
@@ -315,7 +326,7 @@ export async function beginHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     startedAt: Date;
 }>) {
     const changed = await tx.hostedSandboxLease.updateMany({ where: {
-        id: input.leaseId, fenceToken: input.fenceToken, status: 'reserved',
+        id: input.leaseId, fenceToken: input.fenceToken, status: 'reserved', expiresAt: { gt: input.startedAt },
     }, data: { status: 'running', providerResourceId: input.providerResourceId,
         resource: input.resource, startedAt: input.startedAt } });
     if (changed.count !== 1) throw new SandboxCreditError('lease_unavailable');

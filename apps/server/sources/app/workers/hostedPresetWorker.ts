@@ -20,6 +20,7 @@ import { destroyHostedPresetMachine, openHostedPresetSnapshotForTeardown, settle
 import { readAccountsPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import {
     beginHostedSandboxLeaseInTx,
+    readPendingHostedSandboxReservation,
     recordHostedSandboxResourceInTx,
     reserveHostedSandboxLease,
     resolveSandboxResourceTier,
@@ -1507,8 +1508,8 @@ export function startHostedPresetWorker(options: Readonly<{
                                 });
                             }
                             vmWoken = true;
-                            // Unconditionally begin billing after wake/restore succeeds (even if signal aborted mid-wake)
-                            // so running compute is never left unbilled, and reset archiveAt/deleteAt only on success.
+                            // Attempt billing even if the signal aborted mid-wake. If the lease has expired,
+                            // the failed-start path stops the resource and releases the hold.
                             const startedAt = clockNow();
                             await inTx(async tx => {
                                 const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: lease.id } });
@@ -1638,10 +1639,9 @@ export function startHostedPresetWorker(options: Readonly<{
                     const parsedPreset = ManagedMachinePresetStoredContentV1Schema.safeParse(admitted.presetContent.content);
                     const presetValue = parsedPreset.success && parsedPreset.data.t === 'plain' ? parsedPreset.data.v : undefined;
                     if (presetValue?.funding?.kind === 'happierCredits') {
-                        const existingLease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: admitted.machine.id } });
+                        const existingLease = await readPendingHostedSandboxReservation(admitted.machine.id, clockNow);
                         if (existingLease) {
-                            if (existingLease.status !== 'reserved') throw new SandboxCreditError('lease_unavailable');
-                            reservedLease = { id: existingLease.id, fenceToken: existingLease.fenceToken };
+                            reservedLease = existingLease;
                         } else {
                             const launch = presetValue.launch;
                             if (!launch || !isJsonObject(launch.choices)) throw new SandboxCreditError('lease_unavailable');
@@ -1677,9 +1677,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     });
                     if (reservedLease) {
                         const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: reservedLease.id } });
-                        if (!currentLease || currentLease.status !== 'reserved' || currentLease.fenceToken !== reservedLease.fenceToken) {
-                            throw new SandboxCreditError('lease_unavailable');
-                        }
+                        if (!currentLease) throw new SandboxCreditError('lease_unavailable');
                         const providerResourceId = currentLease.providerResourceId
                             ?? extractHostedSandboxProviderResourceId(provisioned.nativeResource, admitted.machine.id);
                         if (currentLease.providerResourceId === null) {

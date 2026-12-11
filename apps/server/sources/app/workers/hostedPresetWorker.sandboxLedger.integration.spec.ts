@@ -6,9 +6,10 @@ import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-de
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
-import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
+import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
+import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { startHostedPresetWorker } from './hostedPresetWorker';
@@ -139,6 +140,65 @@ async function admitRunForPreset(accountId: string, presetId: string) {
 }
 
 describe('hostedPresetWorker sandboxLedger metering wiring', () => {
+    it.each([
+        { timing: 'stays live through enrollment', expiredBeforeProvision: false, expiredDuringProvision: false },
+        { timing: 'expires before provisioning', expiredBeforeProvision: true, expiredDuringProvision: false },
+        { timing: 'expires during provisioning', expiredBeforeProvision: false, expiredDuringProvision: true },
+    ])('enforces a pending reservation deadline when it $timing', async ({ expiredBeforeProvision, expiredDuringProvision }) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const reservedAt = new Date();
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, {
+            key: `grant:${account.id}`, accountId: account.id, kind: 'included', credits: 2_000, createdAt: reservedAt,
+        }));
+        const presetId = randomUUID();
+        await createCreditsHostedPreset({ accountId: account.id, presetId, effect: 'delete' });
+        const { run } = await admitRunForPreset(account.id, presetId);
+        const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, requesterAccountId: account.id, requestId: run.id, presetId,
+        }));
+        const { machine } = await admitHostedPresetSandbox({ job });
+        const sandboxPool = { globalDailyLimitUsd: 5, providerRates: { e2b: 0.4 } };
+        const lease = await reserveHostedSandboxLease({
+            ...sandboxPool, accountId: account.id, managedMachineId: machine.id,
+            funding: { kind: 'happierCredits', meter: 'awakeSeconds' },
+            provider: 'e2b', resourceTier: 'standard_2vcpu_4gb', now: reservedAt, maxLeaseSeconds: 3600,
+        });
+
+        let now = new Date(lease.expiresAt.getTime() - (expiredBeforeProvision ? 0 : 1));
+        process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL = 'https://sandbox.example';
+        const provision = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
+            expect(url).toBe('https://sandbox.example/v1/hosted-presets/provision');
+            if (expiredDuringProvision) now = lease.expiresAt;
+            return Response.json({
+                nativeResource: { sandboxId: `sbx-${machine.id}` },
+                installationPublicKey: Buffer.from(tweetnacl.sign.keyPair().publicKey).toString('base64'),
+            });
+        });
+        const worker = startHostedPresetWorker({
+            redisEnabled: false,
+            sandboxPool: { ...sandboxPool, now: () => now },
+            fetch: provision,
+        });
+
+        try {
+            await worker.settled();
+            expect(provision).toHaveBeenCalledTimes(expiredBeforeProvision ? 0 : 1);
+            const managed = await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } });
+            const leaseAfter = await db.hostedSandboxLease.findUniqueOrThrow({ where: { id: lease.id } });
+            if (expiredBeforeProvision || expiredDuringProvision) {
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } }))
+                    .toMatchObject({ state: 'failed', errorCode: 'lease_unavailable' });
+                expect(managed.enrolledMachineId).toBeNull();
+                expect(leaseAfter).toMatchObject({ status: 'failed', startedAt: null, settledCredits: 0 });
+            } else {
+                expect(managed.enrolledMachineId).toEqual(expect.any(String));
+                expect(leaseAfter).toMatchObject({ status: 'running', fenceToken: lease.fenceToken });
+            }
+        } finally {
+            await worker.stop();
+        }
+    });
+
     it('reserves before provisioning, records resource and begins billing on enroll, and settles on stop and delete', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
