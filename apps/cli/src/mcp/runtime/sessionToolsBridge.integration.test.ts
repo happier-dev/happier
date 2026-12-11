@@ -49,7 +49,7 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
       expect(fixture.profile.mcpServers).not.toHaveProperty('records');
       const codeMode = connection.client.getServerCapabilities()?.experimental?.[SESSION_MCP_CODE_MODE_CAPABILITY];
       expect(codeMode).toEqual({ scriptRunner: true });
-      expect(fixture.profile.codeMode?.scriptRunner).toBe(codeMode?.scriptRunner);
+      expect(fixture.profile.codeMode?.scriptRunner).toBe(true);
       expect((await connection.client.listTools()).tools.map(tool => tool.name)
         .filter(name => bootstrapNames.includes(name)).sort()).toEqual(bootstrapNames);
       const invoke = (name: string, args: Record<string, unknown>) =>
