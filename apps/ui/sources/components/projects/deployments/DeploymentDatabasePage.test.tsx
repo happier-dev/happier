@@ -2545,12 +2545,13 @@ describe('Environment → Data → Database page (P9)', () => {
       await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
       await view.screen.pressByTestIdAsync('project-deployments.connect.review');
       expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
-      // D4 + r3 N1: Credentials row shows literal values as-is and names Saved Secrets explicitly as Saved Secrets.
+      // D4 + r3 N1 + r4 D3: Credentials row shows literal values as-is and names Saved Secrets explicitly with the product noun.
       await waitForHomeGovernance(() => {
         const credReviewText = view.screen.getTextContent();
         expect(credReviewText).not.toContain('happier:shared-secret:v1:');
         expect(credReviewText).toContain('DB_USER = happier');
-        expect(credReviewText).toContain('DB_PASSWORD = Saved secret “QA Connect PostgreSQL password”');
+        expect(credReviewText).toContain('DB_PASSWORD = Saved Secret “QA Connect PostgreSQL password”');
+        expect(credReviewText).not.toContain('DB_PASSWORD = Saved secret “QA Connect PostgreSQL password”');
         expect(credReviewText).not.toContain('DB_PASSWORD = QA Connect PostgreSQL password');
         expect(credReviewText).toContain('DATABASE_URL · shop-net · port 5432');
       });
@@ -2598,7 +2599,7 @@ describe('Environment → Data → Database page (P9)', () => {
     } finally { await view.dispose(); }
   });
 
-  it('returns to the choose step with no Back: the review step\u2019s way back does not outlive it (r4 D1)', async () => {
+  it('publishes the choose step again and drops the stale Back button on return from review', async () => {
     await homes.reset();
     const serverId = await homes.addHome({
       name: 'Connect back',
@@ -2650,6 +2651,7 @@ describe('Environment → Data → Database page (P9)', () => {
     // The host merges what the sheet publishes the way CustomModal does, so the last chrome is what the person sees.
     let shown: Parameters<NonNullable<NonNullable<React.ComponentProps<typeof ModalChromeHost>['onChrome']>>>[0] = null;
     const backOf = () => (shown?.kind === 'card' ? shown.back : undefined);
+    const screenKeyOf = () => (shown?.kind === 'card' ? shown.screenKey : undefined);
     const screen = await renderScreen(
       <ModalChromeHost onChrome={(chrome) => { shown = chrome; }}>
         {(setChrome) => (
@@ -2666,13 +2668,16 @@ describe('Environment → Data → Database page (P9)', () => {
     );
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.destination:environment-web')).not.toBeNull());
     expect(backOf()).toBeUndefined();
+    expect(screenKeyOf()).toBe('choose');
     await screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
     await screen.pressByTestIdAsync('project-deployments.connect.review');
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.reviewCard')).not.toBeNull());
     expect(backOf()?.testID).toBe('project-deployments.connect.back');
+    expect(screenKeyOf()).toBe('review');
     await act(async () => { backOf()!.onPress(); });
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.connect.reviewCard')).toBeNull());
     expect(backOf()).toBeUndefined();
+    expect(screenKeyOf()).toBe('choose');
   });
 
   it('says so when the database is no longer in the Environment and leads back to Overview', async () => {
