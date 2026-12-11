@@ -2,7 +2,7 @@ import type * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createSessionSurfaceNoteDocumentV1, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
-import { HEALTH_BUILTIN_WIDGET_IDS_V1, HOME_BUILTIN_WIDGET_IDS_V1, MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, isProjectSurfaceBuiltinWidgetIdV1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1 } from '@happier-dev/protocol/widgets';
+import { HEALTH_BUILTIN_WIDGET_IDS_V1, HOME_BUILTIN_WIDGET_IDS_V1, MACHINE_BUILTIN_WIDGET_IDS_V1, PROJECT_BUILTIN_WIDGET_IDS_V1, isProjectSurfaceBuiltinWidgetIdV1, SESSION_COMPANION_BUILTIN_ITEM_IDS, USAGE_BUILTIN_WIDGET_IDS_V1, type WidgetInputBindingsV1 } from '@happier-dev/protocol/widgets';
 
 import { selectBuiltinWidgetCandidates, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { projectSessionBoard } from '@/sync/domains/session/board';
@@ -445,12 +445,12 @@ describe('built-in widgets by host surface', () => {
         });
         const entry = sections.flatMap(section => section.entries).find(entry => entry.id === `plugin-builtin:${widgetId}`);
         const setup = entry?.setup?.();
-        if (!setup) throw new Error(`Missing setup for ${widgetId}`);
+        if (!setup?.resolve) throw new Error(`Missing locally resolved setup for ${widgetId}`);
         if (style !== undefined) {
             const styleField = setup.fields.find(entry => entry.field.path === 'style')?.field;
             expect(styleField?.options).toContainEqual(expect.objectContaining({ value: style }));
         }
-        const bindings = style === undefined ? {} : { style: { kind: 'value' as const, value: style } };
+        const bindings: WidgetInputBindingsV1 = style === undefined ? {} : { style: { kind: 'value', value: style } };
         const draft = { ...setup.initial, bindings };
         expect(setup.resolve(draft)).toEqual({ status: 'ready', input: style === undefined ? {} : { style } });
         await setup.submit(draft);
