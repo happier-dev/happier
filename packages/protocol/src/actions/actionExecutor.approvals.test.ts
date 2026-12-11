@@ -1600,9 +1600,11 @@ describe('createActionExecutor (approvals)', () => {
     if (!executionOriginV1) throw new Error('Expected signed shared origin');
     let request = ApprovalRequestV2Schema.parse({ ...original, requestedSurface: 'agent', executionOriginV1, requesterConfirmation });
     const sessionSendMessage = vi.fn(async () => ({ status: 'accepted' as const, localId: 'must-not-send' }));
+    const failureCause = { phase: 'home.authorization.source_after_principal', errorClass: 'HttpStatusError',
+      errorCode: 'action_forbidden', httpStatus: 401 };
     const executor = createExecutor({
       isApprovalExecutionOriginCurrent: async ({ reportStale }) => {
-        reportStale?.('credential_changed');
+        reportStale?.('session_changed', failureCause);
         return false;
       },
       approvalsGet: async () => request,
@@ -1622,7 +1624,7 @@ describe('createActionExecutor (approvals)', () => {
       { artifactId: 'shared-bot-stale-approval', decision: 'approve' }, context);
 
     expect(decided).toMatchObject({ ok: false,
-      effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'credential_changed' },
+      effectAttempted: false, errorCode: 'approval_stale', details: { reason: 'session_changed' }, failureCause,
     });
     expect(request).toMatchObject({ status: 'approved', decision: {
       kind: 'approve', authority: 'present_user', decidingAccountId: 'bob',

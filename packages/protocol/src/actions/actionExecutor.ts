@@ -255,7 +255,7 @@ import { AccountHomeContinuationInputV1Schema } from './accountHomeContinuationV
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js';
 import { resolveProjectActionMachineV1 } from './executor/projectActionPlacement.js';
 import type { AdmittedActionInputById } from './actionSpecs.js';
-import type { ApprovalStaleReason } from '../approvals/approvalExecutionFailure.js';
+import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../approvals/approvalExecutionFailure.js';
 import type { SessionResumeRequestV1 } from '../sessions/control/sessionResumeRequestV1.js';
 import type { SessionGoalSetRequestV1 } from '../sessions/work/state/sessionWorkStateRpc.js';
 import { WaitActionInputV1Schema } from './specs/wait.js';
@@ -1625,7 +1625,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     expectedOriginServerId?: string | null;
     expectedServerIdentityId?: string | null;
     signal?: AbortSignal;
-    reportStale?: (reason: ApprovalStaleReason) => void;
+    reportStale?: ReportApprovalOriginStale;
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
   }>): Promise<boolean> {
     const stale = (reason: ApprovalStaleReason) => { args.reportStale?.(reason); return false; };
@@ -1657,7 +1657,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (currentness.status === 'requester_home_unavailable' || currentness.status === 'read_failed') {
       throw currentness.error;
     }
-    if (currentness.status === 'stale') return stale(currentness.reason);
+    if (currentness.status === 'stale') {
+      if (!currentness.failureCause) return stale(currentness.reason);
+      args.reportStale?.(currentness.reason, currentness.failureCause);
+      return false;
+    }
     // The person approved the exact Action and input. A later Run input
     // occurrence does not withdraw that approval; the requester admission above does.
     return true;
@@ -1970,7 +1974,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       && !args.ctx.externalActionExecutionAuthorization && !args.ctx.externalActionCredential
       ? { context: args.ctx, lifetime } : null;
     let replayHome: string | undefined;
-    const isOriginCurrent = async (request: ApprovalRequest, reportStale: (reason: ApprovalStaleReason) => void) => {
+    const isOriginCurrent = async (request: ApprovalRequest, reportStale: ReportApprovalOriginStale) => {
       if (retainsHostOperation && args.ctx.actionCaller?.kind === 'workflowRun') {
         const current = args.ctx.signal?.aborted === false;
         if (!current) reportStale('live_invocation_unavailable');
@@ -2147,22 +2151,27 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (request.v === 2) {
       const admission = await admitApprovalRequesterDecisionV1({ request, context: args.ctx });
       if (!admission.ok) return await persistExecutionFailure(request, admission);
-      let staleReason: ApprovalStaleReason | undefined;
+      const approvalOrigin = ApprovalExecutionOriginV1Schema.safeParse(request.executionOriginV1);
+      const isSessionActionApproval = approvalOrigin.success && approvalOrigin.data.caller.kind === 'session'
+        && !request.requesterConfirmation;
+      let staleFailure: ActionExecuteFailure | undefined;
       let originIsCurrentBeforeClaim: boolean;
       try {
-        originIsCurrentBeforeClaim = await isOriginCurrent(request, reason => { staleReason = reason; });
+        originIsCurrentBeforeClaim = await isOriginCurrent(request, (reason, cause) => {
+          const failure = buildApprovalOriginFailure(reason, cause);
+          // A stopped source or revoked PAT credential settles its own Action
+          // here. Shared requester consent retains its separate admission lifecycle.
+          const isApiCredentialRevoked = approvalOrigin.success && approvalOrigin.data.surface === 'api'
+            && reason === 'credential_changed' && !request.requesterConfirmation;
+          staleFailure = (isSessionActionApproval && reason === 'session_changed' || isApiCredentialRevoked)
+            ? { ...failure, effectAttempted: false } : failure;
+        });
       } catch (error) {
         return await settleApprovalDecisionFailure({ error, effectMayHaveStarted: false,
           settle: failure => persistExecutionFailure(request, failure) });
       }
       if (!originIsCurrentBeforeClaim) {
-        const failure = staleReason ? buildApprovalOriginFailure(staleReason) : approvalContextUnavailable();
-        // A stopped source or revoked PAT credential settles its own Action
-        // here. Shared requester consent retains its separate admission lifecycle.
-        const settlePreExecutionStale = !request.requesterConfirmation
-          && ((staleReason === 'session_changed' && request.executionOriginV1.caller.kind === 'session')
-            || (staleReason === 'credential_changed' && request.executionOriginV1.surface === 'api'));
-        return await persistExecutionFailure(request, settlePreExecutionStale ? { ...failure, effectAttempted: false } : failure);
+        return await persistExecutionFailure(request, staleFailure ?? approvalContextUnavailable());
       }
     }
     const claimExecution = async (): Promise<
@@ -2238,14 +2247,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const origin = request.v === 2
       ? ApprovalExecutionOriginV1Schema.safeParse(request.executionOriginV1)
       : null;
-    let staleReason: ApprovalStaleReason | undefined;
+    let staleFailure: ActionExecuteFailure | undefined;
     // A V2 request's requester and origin were admitted once, before its
     // executing claim; the claim, replay preparation and effect consume that.
     // Other versions have no replayable origin and settle as stale here.
     let originIsCurrent = request.v === 2;
     if (!originIsCurrent) {
       try {
-        originIsCurrent = await isOriginCurrent(request, reason => { staleReason = reason; });
+        originIsCurrent = await isOriginCurrent(request, (reason, cause) => { staleFailure = buildApprovalOriginFailure(reason, cause); });
       } catch (error) {
         const failure = normalizeActionExecutorThrownError(error);
         return await persistExecutionFailure(request, {
@@ -2722,9 +2731,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (claimOutcome) return claimOutcome;
     const exec = await (async (): Promise<ActionExecuteResult> => {
       if (!originIsCurrent) {
-        return staleReason
-          ? buildApprovalOriginFailure(staleReason)
-          : approvalContextUnavailable();
+        return staleFailure ?? approvalContextUnavailable();
       }
       if (!actionId) {
         return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };

@@ -36,7 +36,7 @@ import type { SessionMessagePinsInputSchema } from '../sessionMessagePinActionSp
 import type { QualifiedConnectedAccountPurposeV1 } from '../../connect/connectedAccountPurposeIdentity.js';
 import type { QualifiedConnectedAccountPurposeTeamResourceSelectionV1 } from '../../connect/connectedAccountPurposeBindings.js';
 import type { SessionMessageSendAuthoredInput } from '../actionSpecs.js';
-import type { ApprovalStaleReason } from '../../approvals/approvalExecutionFailure.js';
+import type { ReportApprovalOriginStale } from '../../approvals/approvalExecutionFailure.js';
 import type { NpmRegistryProfileActionIdV1 } from '../npmRegistryProfileActionFamily.js';
 import type { PluginAccountAdministrationActionId } from '../pluginAccountAdministrationActionFamily.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
@@ -3288,7 +3288,7 @@ export type ActionExecutorDeps = Readonly<{
     origin: ApprovalExecutionOriginV1;
     request: ApprovalRequest;
     signal?: AbortSignal;
-    reportStale?: (reason: ApprovalStaleReason) => void;
+    reportStale?: ReportApprovalOriginStale;
     /** The daemon reports this only when a portable Home passed its own currentness check. */
     onVerifiedDaemonReplayHome?: (homeId: string) => void;
   }>) => Promise<boolean>;

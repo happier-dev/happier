@@ -16,7 +16,7 @@ import { projectApprovalExecutionForObservation } from '../actionApprovalPresent
 import { projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
 import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
-import type { ApprovalStaleReason } from '../../approvals/approvalExecutionFailure.js';
+import type { ApprovalStaleReason, ReportApprovalOriginStale } from '../../approvals/approvalExecutionFailure.js';
 import { normalizeActionExecutorThrownError } from './resultProjection.js';
 import { ActionExecuteResultSchema, isActionOutcomeUnknownErrorCodeV1, withActionAutomationNoticesV1 } from '../actionExecutionResult.js';
 import { RpcError } from '../../rpc/errors.js';
@@ -246,11 +246,14 @@ export function projectApprovalRequestPluginCaller(
   return { pluginId: pluginId.data, contributionLocalId: contributionLocalId.data };
 }
 
+type StaleApprovalOrigin = Readonly<{ status: 'stale'; reason: ApprovalStaleReason;
+  failureCause?: Parameters<ReportApprovalOriginStale>[1] }>;
+
 export async function classifyApprovalExecutionOriginCurrentness(args: Readonly<{
-  check: (reportStale: (reason: ApprovalStaleReason) => void) => Promise<boolean>;
+  check: (reportStale: ReportApprovalOriginStale) => Promise<boolean>;
 }>): Promise<Readonly<
   { status: 'current' }
-  | { status: 'stale'; reason: ApprovalStaleReason }
+  | StaleApprovalOrigin
   | { status: 'requester_home_unavailable'; error: unknown }
   | { status: 'read_failed'; error: unknown; failure: Readonly<{
       errorCode: string;
@@ -258,13 +261,15 @@ export async function classifyApprovalExecutionOriginCurrentness(args: Readonly<
       details?: unknown;
     }> }
 >> {
-  let reason: ApprovalStaleReason | undefined;
+  let stale: StaleApprovalOrigin | undefined;
   try {
-    const current = await args.check(value => { reason = value; });
+    const current = await args.check((reason, failureCause) => {
+      stale = { status: 'stale', reason, ...(failureCause ? { failureCause } : {}) };
+    });
     if (current) return { status: 'current' };
     // An adapter that supplied no failed fact did not establish staleness.
-    if (!reason) throw new RpcError('approval_context_unavailable', 'approval_context_unavailable');
-    return { status: 'stale', reason };
+    if (!stale) throw new RpcError('approval_context_unavailable', 'approval_context_unavailable');
+    return stale;
   } catch (error) {
     const failure = normalizeActionExecutorThrownError(error);
     if (failure.errorCode === 'project_requester_home_unavailable') {

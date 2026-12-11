@@ -930,29 +930,17 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
     const replay = await executor.execute('approval.request.decide', {
       artifactId: 'pat-membership-approval', decision: 'approve',
     }, approverContext);
-    if (scenario === 'changed resolved target') {
-      expect(replay).toMatchObject({
+    if (scenario === 'changed resolved target' || scenario === 'changed stored input' || scenario === 'different machine key') {
+      const execution = {
         ok: false, errorCode: 'approval_stale', effectAttempted: false,
         details: { reason: 'credential_changed' },
-      });
+      };
+      expect(replay).toMatchObject({ ok: true, result: { status: 'failed', execution } });
+      expect(storedRequest).toMatchObject({ status: 'failed', execution });
       expect(homeDomainAction).not.toHaveBeenCalled();
-      expect(verifiedTargets).toEqual([{ kind: 'session', sessionId: 'session-substituted' }]);
-      expect(storedRequest).toMatchObject({
-        status: 'approved',
-      });
-      expect(storedRequest).not.toHaveProperty('execution');
-      return;
-    }
-    if (scenario === 'changed stored input' || scenario === 'different machine key') {
-      expect(replay).toMatchObject({
-        ok: false, errorCode: 'approval_stale', effectAttempted: false,
-        details: { reason: 'credential_changed' },
-      });
-      expect(homeDomainAction).not.toHaveBeenCalled();
-      expect(storedRequest).toMatchObject({
-        status: 'approved',
-      });
-      expect(storedRequest).not.toHaveProperty('execution');
+      if (scenario === 'changed resolved target') {
+        expect(verifiedTargets).toEqual([{ kind: 'session', sessionId: 'session-substituted' }]);
+      }
       return;
     }
     expect(replay).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
@@ -1661,13 +1649,10 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
       serverId: decidingServerId,
       serverIdentityId: observedServerIdentityId,
     });
-    expect(result).toMatchObject({
-      ok: false,
-      errorCode: 'approval_stale',
-      effectAttempted: false,
-      details: { reason: checksCurrentness ? 'credential_changed' : 'home_changed' },
-    });
     if (checksCurrentness) {
+      const execution = { ok: false, errorCode: 'approval_stale', effectAttempted: false,
+        details: { reason: 'credential_changed' } };
+      expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution } });
       expect(isApprovalExecutionOriginCurrent).toHaveBeenCalledWith(expect.objectContaining({
         origin: expect.objectContaining({
           accountId: 'account-1',
@@ -1676,12 +1661,16 @@ describe('createActionExecutor (durable plugin approval caller provenance)', () 
           target: { kind: 'session', sessionId: 'session-1' },
         }),
       }));
+      expect(approvalsUpdate.mock.calls.map(([{ request }]) => request.status)).toEqual(['approved', 'failed']);
+      expect(storedRequest).toMatchObject({ status: 'failed', execution });
     } else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'approval_stale', effectAttempted: false,
+        details: { reason: 'home_changed' } });
       expect(isApprovalExecutionOriginCurrent).not.toHaveBeenCalled();
+      expect(approvalsUpdate.mock.calls.map(([{ request }]) => request.status)).toEqual(['approved']);
+      expect(storedRequest).toEqual(approvalsUpdate.mock.calls[0]?.[0].request);
+      expect(storedRequest.execution).toBeUndefined();
     }
-    expect(approvalsUpdate.mock.calls.map(([{ request }]) => request.status)).toEqual(['approved']);
-    expect(storedRequest.execution).toBeUndefined();
-    expect(storedRequest).toEqual(approvalsUpdate.mock.calls[0]?.[0].request);
     expect(sessionStateFieldSet).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,4 @@
-import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import type { ActionExecuteFailure, ActionFailureCauseV1 } from '../actions/actionExecutionResult.js';
 import * as z from '../zodRuntimePolicy.js';
 
 /** Failed authority/custody facts only: no ids, policy values or credential content. */
@@ -14,10 +14,11 @@ export const ApprovalStaleReasonSchema = z.enum([
   'directory_approval_missing', 'directory_changed', 'live_invocation_unavailable',
 ]);
 export type ApprovalStaleReason = z.infer<typeof ApprovalStaleReasonSchema>;
+export type ReportApprovalOriginStale = (reason: ApprovalStaleReason, failureCause?: ActionFailureCauseV1) => void;
 export const ApprovalStaleFailureDetailsSchema = z.strictObject({ reason: ApprovalStaleReasonSchema });
 
 /** Lost private custody is availability; changed authority or subject facts are staleness. */
-export function buildApprovalOriginFailure(reason: ApprovalStaleReason): ActionExecuteFailure {
+export function buildApprovalOriginFailure(reason: ApprovalStaleReason, failureCause?: ActionFailureCauseV1): ActionExecuteFailure {
   const errorCode = reason === 'live_invocation_unavailable' ? 'approval_origin_unavailable' : 'approval_stale';
-  return { ok: false, errorCode, error: errorCode, details: { reason } };
+  return { ok: false, errorCode, error: errorCode, details: { reason }, ...(failureCause ? { failureCause } : {}) };
 }
