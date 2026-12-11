@@ -1,3 +1,4 @@
+import { reviewReviewersForEngineIdsV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { describe, expect, it } from 'vitest';
 import { projectMachineAgent, projectMachineAgentForCredential, reconcileMachineAgents, resolveMachineAgentSignIn } from './machineAgentModel';
 import type { MachineAgent } from './machineAgentTypes';
@@ -81,7 +82,7 @@ describe('machine agent projection', () => {
         expect(projectMachineAgentForCredential(withAccount, { credentialBindings: { v: 2,
             bindingsByServiceId: { [serviceId]: { source: 'native' } } } })?.state).toBe('ready');
         expect(resolveReviewWalkthroughPlan({ engines: [{ engineId: 'local-review', label: 'Local review',
-            enabled: true, structuredNarration: true, machineAgent: native }], selectedEngineIds: ['local-review'],
+            enabled: true, structuredNarration: true }], reviewers: reviewReviewersForEngineIdsV1(['local-review']),
             walkthrough: false, narratorEngineId: null })).toMatchObject({ canStart: true, blocked: null });
         expect(projectMachineAgentForCredential(withAccount, { credentialBindings })?.state).toBe('needsSignIn');
         expect(projectMachineAgentForCredential(agent, { credentialBindings: null, providerRoute: {
