@@ -43,7 +43,8 @@ export { createMachineFirewallTransitionObservationStepV1, readMachineFirewallTr
     type MachineFirewallTransitionMaterializationV1 } from './nativeFirewallTransition.js';
 export { nativeCaddyProfile, createNativeCaddySetupInput, createCaddyContainerSetupSteps, ensureNativeCaddyContainer, readCaddyContainerFirewallExposures, nativeCaddyImage, nativeCaddyTelemetryNetwork,
     checkNativeCaddyPortAvailability,
-    createNativeCaddyBindings, observeNativeCaddyContainer, observeNativeCaddyFirewallBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks,
+    createNativeCaddyBindings, observeNativeCaddyContainer, readNativeCaddyServiceDeclaration, nativeCaddyContainerMatchesDeclaration,
+    observeNativeCaddyFirewallBindings, connectNativeCaddyNetworks, disconnectNativeCaddyNetworks,
     observeNativeCaddyRetainedNetwork, type NativeCaddyObservationResult,
     createNativeCaddyAdminExchange, hashNativeCaddyPassword, type NativeCaddyAdminExchange,
     type NativeCaddyPublishedEndpoint, type NativeCaddyServerObservation,

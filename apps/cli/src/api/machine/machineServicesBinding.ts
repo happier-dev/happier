@@ -1,5 +1,6 @@
 import type { ApiMachineClient } from '../apiMachine';
 import type { MachineMetadataFieldPortV1, MachineMetadataFieldReadV1 } from '@happier-dev/protocol';
+import { nativeCaddyProfile } from '@happier-dev/cli-common/machineSetup';
 import { createMachineServicesRuntime } from '@/daemon/local/services/launch/machineServices';
 import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/machineServiceFailure';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -7,6 +8,9 @@ import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { MachineServiceActionDirectTargetInvocation } from '@/session/actions/createCliActionDeps';
 import type { MachineMetadataChange } from './machineMetadataPublication';
 import { logger } from '@/ui/logger';
+import { observeInstalledCaddyDeclarationChanges, readInstalledCaddyService } from '@/daemon/local/services/launch/installedCaddyObservation';
+import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { attachInfrastructureServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 
 /** One ApiMachine façade lifetime; observation custody and pending dedupe remain
  * in the incumbent semanticEntries owner, not in this lifecycle binding. */
@@ -18,11 +22,17 @@ export function createApiMachineServicesBinding(input: Readonly<{
     readMetadata(): MachineMetadataFieldReadV1;
     captureMetadataPort(): MachineMetadataFieldPortV1;
     restoreEnvironmentServices?: Parameters<typeof createMachineServicesRuntime>[0]['restoreEnvironmentServices'];
+    readInstalledRuntime?: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['readInstalledRuntime'];
 }>) {
     let disposed = false;
     let started = false;
     let releaseConnection: (() => void) | undefined;
     let unsubscribe: (() => void) | null = null;
+    let unsubscribeCaddy: (() => void) | undefined;
+    const lifetime = new AbortController();
+    let infrastructureNoticeOwner: Parameters<typeof attachInfrastructureServiceHealthNotices>[0]['owner'] | undefined;
+    let infrastructureNoticeSubscription: ReturnType<typeof attachInfrastructureServiceHealthNotices> | undefined;
+    let infrastructurePending = Promise.resolve();
     let initialization: Promise<ReturnType<typeof createMachineServicesRuntime> | null> | null = null;
     async function acquire() {
         if (disposed) return null;
@@ -52,10 +62,37 @@ export function createApiMachineServicesBinding(input: Readonly<{
         // explicit Actions and disposal retain their original fallible promises.
         void reconcile().catch(() => logger.warn('[API MACHINE] Machine service observation reconciliation failed'));
     };
+    const wakeInfrastructure = () => {
+        infrastructurePending = infrastructurePending.catch(() => {}).then(async () => {
+            if (lifetime.signal.aborted) return;
+            const serverId = await resolveServerProfileHomeIdentityId(input.profileId);
+            const lease = !lifetime.signal.aborted && serverId ? tryAcquireAuthoritativePluginRuntimeRegistryLease() : null;
+            if (!lease || !serverId) return;
+            try {
+                const target = { serverId, machineId: input.machineId };
+                const owner = lease.registry.projectManagedServices;
+                if (input.readInstalledRuntime && infrastructureNoticeOwner !== owner) {
+                    infrastructureNoticeSubscription?.dispose();
+                    infrastructureNoticeOwner = owner;
+                    infrastructureNoticeSubscription = attachInfrastructureServiceHealthNotices({ owner, target, signal: lifetime.signal,
+                        readInstalledRuntime: input.readInstalledRuntime });
+                }
+                const caddy = await readInstalledCaddyService(input.machineId, lifetime.signal);
+                if (lifetime.signal.aborted || caddy.status === 'unavailable') return;
+                await owner.reconcileInfrastructureServices({ ...target, sourceId: nativeCaddyProfile.id }, caddy.status === 'ready' ? [caddy.declaration] : []);
+            } finally { await lease.release(); }
+        });
+        void infrastructurePending.catch(() => {
+            if (!lifetime.signal.aborted) logger.warn('[API MACHINE] Infrastructure service observation reconciliation failed');
+        });
+    };
     function start() {
         if (disposed || started) return;
         started = true;
-        unsubscribe = pluginReloadController.subscribe(wake);
+        unsubscribe = pluginReloadController.subscribe(() => { wake(); wakeInfrastructure(); });
+        unsubscribeCaddy = observeInstalledCaddyDeclarationChanges(machineId => {
+            if (machineId === input.machineId) wakeInfrastructure();
+        });
         releaseConnection = input.onConnectionStateChange?.(state => {
             if (state.phase !== 'online') return;
             void acquire().then(runtime => {
@@ -64,6 +101,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
             }).catch(() => logger.warn('[API MACHINE] Machine service summary publication failed'));
         });
         wake();
+        wakeInfrastructure();
     }
     return {
         start,
@@ -90,9 +128,13 @@ export function createApiMachineServicesBinding(input: Readonly<{
         async dispose() {
             if (disposed) return;
             disposed = true;
+            lifetime.abort();
+            infrastructureNoticeSubscription?.dispose();
             releaseConnection?.();
             unsubscribe?.();
+            unsubscribeCaddy?.();
             unsubscribe = null;
+            await infrastructurePending.catch(() => {});
             await (await initialization)?.dispose();
         },
     };

@@ -2,6 +2,7 @@ import type { ProjectManagedServiceHandle, WorkspaceProjectManagedServiceHandle,
 import { selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { InfrastructureManagedServiceHandle } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 
 /** Captured host-private reads, never serialized service or reboot operands. */
 export type MachineServiceDisclosureRequest = Readonly<{
@@ -15,7 +16,17 @@ export type MachineServiceDisclosureRequest = Readonly<{
 type DisclosableProjectService = Pick<ProjectManagedServiceHandle, 'serviceId' | 'isCurrent' | 'retirementSignal'> & (
     Pick<WorkspaceProjectManagedServiceHandle, 'kind' | 'workspace' | 'requester'>
     | Pick<EnvironmentProjectManagedServiceHandle, 'kind' | 'serverId' | 'machineId' | 'environmentId'>
+    | Pick<InfrastructureManagedServiceHandle, 'kind' | 'serverId' | 'machineId'>
 );
+
+export async function isMachineServiceCustodian(target: Readonly<{ serverId: string; machineId: string }>, request: MachineServiceDisclosureRequest): Promise<boolean> {
+    const custody = readRequesterAccountActionContext(request.context?.externalActionExecutionAuthorization);
+    const binding = custody?.authorization.binding;
+    return custody !== null && binding !== undefined && binding.accountId === request.requesterAccountId
+        && binding.accountId === binding.custodianAccountId
+        && binding.machineId === target.machineId && binding.serverIdentityId === target.serverId
+        && await custody.isCustodyCurrent?.() === true;
+}
 
 export async function selectVisibleMachineProjectServices<T extends DisclosableProjectService>(
     target: Readonly<{ serverId: string; machineId: string }>,
@@ -23,12 +34,7 @@ export async function selectVisibleMachineProjectServices<T extends DisclosableP
     request: MachineServiceDisclosureRequest,
     serviceId?: string,
 ): Promise<readonly T[]> {
-    const custody = readRequesterAccountActionContext(request.context?.externalActionExecutionAuthorization);
-    const binding = custody?.authorization.binding;
-    const custodian = custody !== null && binding !== undefined && binding.accountId === request.requesterAccountId
-        && binding.accountId === binding.custodianAccountId
-        && binding.machineId === target.machineId && binding.serverIdentityId === target.serverId
-        && await custody.isCustodyCurrent?.() === true;
+    const custodian = await isMachineServiceCustodian(target, request);
     const candidates = services.flatMap(handle => {
         // Narrow through the constraint: a generic `T` does not narrow on its `kind`.
         const disclosable: DisclosableProjectService = handle;
@@ -45,5 +51,5 @@ export async function selectVisibleMachineProjectServices<T extends DisclosableP
     return projects.filter(handle => handle.isCurrent() && !handle.retirementSignal.aborted
         && (handle.kind === 'workspace'
             ? custodian || !!request.requesterAccountId && handle.requester.accountId === request.requesterAccountId
-            : readable?.has(handle.environmentId) === true));
+            : handle.kind === 'infrastructure' ? custodian : readable?.has(handle.environmentId) === true));
 }

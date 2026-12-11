@@ -19,11 +19,12 @@ import { preserveUnconfirmedNativeProcess } from '@/plugins/runtime/lifecycle/co
 import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId, selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
 import { createMachineServiceRowProjection, projectMachineServiceName } from './machineServiceRowProjection';
 import { createMachineServicePreflightMatcher, projectMachineServicePreflightRow, readMachineServicePreflightNativeMatches } from './machineServicePreflightSelection';
-import { selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
+import { isMachineServiceCustodian, selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from './machineServiceDisclosure';
 import { machineServiceAdmissionFailure } from './machineServiceFailure';
 
 type Invocation = Parameters<NonNullable<ActionExecutorDeps['machineServiceAction']>>[0] & MachineServiceDisclosureRequest;
-type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle;
+type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle
+    | import('@/plugins/runtime/invocation/services/infrastructureManagedServices').InfrastructureManagedServiceHandle;
 type ServiceSelection = Pick<MachineServicesListInputV1, 'environmentId' | 'composeService' | 'preflight'>;
 function matchesServiceSelection(handle: Pick<ServiceHandle, 'kind'> & { environmentId?: string; composeService?: string }, selection: ServiceSelection): boolean {
     return !selection.environmentId || handle.kind === 'environment' && handle.environmentId === selection.environmentId
@@ -68,7 +69,7 @@ export function createMachineServicesRuntime(input: Readonly<{
         if (!input.onSummary || summaryOwner === owner) return;
         summarySubscription?.dispose();
         summaryOwner = owner;
-        const handles = () => [...owner.listMachineServices(), ...owner.listProjectServices()].filter(handle => {
+        const handles = () => [...owner.listMachineServices(), ...owner.listProjectServices(), ...owner.listInfrastructureServices()].filter(handle => {
             const address = handle.kind === 'workspace' ? handle.workspace : handle;
             return address.machineId === target.machineId
                 && (address.serverId === target.serverId || handle.homeServerIdentityId === target.serverId)
@@ -248,7 +249,7 @@ export function createMachineServicesRuntime(input: Readonly<{
             // Unavailable rows spend the same disclosure decision as retained
             // handles. A failed source never grants another Account its identity.
             const visible = await selectVisibleMachineProjectServices(target,
-                [...owner.listProjectServices(), ...failed].filter(handle => matchesServiceSelection(handle, selection)
+                [...owner.listProjectServices(), ...owner.listInfrastructureServices(), ...failed].filter(handle => matchesServiceSelection(handle, selection)
                     && (!selection.preflight || !('row' in handle) && matchesPreflight(owner.machineServiceRows.read(handle), readContainerNames(handle)))), request, serviceId);
             const failedRows: MachineServiceRowV1[] = [];
             for (const candidate of visible) {
@@ -482,12 +483,15 @@ export function createMachineServicesRuntime(input: Readonly<{
                                 ? handle.readNativeContainers?.()?.flatMap(container => container.containerName ? [container.containerName] : [])
                                 : undefined;
                         // Demand-time baseline only. Subscribe before the admitted read so creation/retirement cannot fall in a read→watch gap.
-                        const initial = [...owner.listMachineServices(), ...owner.listProjectServices()].filter(handle =>
+                        const includesInfrastructure = !environmentId && await isMachineServiceCustodian(target, request);
+                        const initial = [...owner.listMachineServices(), ...owner.listProjectServices(),
+                            ...(includesInfrastructure ? owner.listInfrastructureServices() : [])].filter(handle =>
                             (handle.kind === 'workspace' ? handle.workspace.machineId : handle.machineId) === target.machineId
                             && matchesServiceSelection(handle, selection)
                             && (!preflight || matchesPreflight(owner.machineServiceRows.read(handle), readContainerNames(handle))));
                         const selectedPreflightHandles = preflight ? new Set(initial) : null;
                         const subscription = owner.machineServiceRows.subscribe(target.machineId, initial, change => {
+                            if (change.handle.kind === 'infrastructure' && !includesInfrastructure) return;
                             const wasSelected = selectedPreflightHandles?.has(change.handle) === true;
                             const selected = matchesServiceSelection(change.handle, selection) && matchesPreflight(change.row, readContainerNames(change.handle));
                             if (selected) selectedPreflightHandles?.add(change.handle);

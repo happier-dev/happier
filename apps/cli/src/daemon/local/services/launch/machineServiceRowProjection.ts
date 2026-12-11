@@ -4,9 +4,10 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { managedServiceEndpointHostPolicyForMode, readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import type { MachineManagedServiceHandle } from '@/plugins/runtime/invocation/services/machineManagedServices';
+import type { InfrastructureManagedServiceHandle } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 import type { SavedMachineServiceHealthResult } from '@/deployments/healthChecks/savedHealthChecks';
 
-type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle;
+type ServiceHandle = ProjectManagedServiceHandle | MachineManagedServiceHandle | InfrastructureManagedServiceHandle;
 type RetainedHealthResult = { result: SavedMachineServiceHealthResult; detach(): void };
 export type MachineServiceRowChange = Readonly<{
     serverId: string; homeServerIdentityId: string | null; machineId: string; handle: ServiceHandle; row: MachineServiceRowV1 | null;
@@ -58,9 +59,10 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
         read(handle: ServiceHandle): MachineServiceRowV1 {
             const snapshot = handle.snapshot();
             const previous = observed.get(handle);
-            const identity = previous?.identity ?? (handle.kind === 'environment' ? handle.identity
+            const identity = previous?.identity ?? (handle.kind === 'environment' || handle.kind === 'infrastructure' ? handle.identity
                 : handle.kind === 'adopted' ? watchIdentity(handle.watch, handle.machineId) : undefined);
             const name = handle.kind === 'adopted' ? handle.watch.name : handle.kind === 'environment' ? handle.composeService
+                : handle.kind === 'infrastructure' ? handle.name
                 : handle.declaration.selection.kind === 'manifest' ? handle.declaration.selection.name : handle.declaration.selection.source.target;
             const endpoint = readManagedServiceEndpointUrl(snapshot.baseUrl, {
                 hostPolicy: managedServiceEndpointHostPolicyForMode(snapshot.mode),
@@ -101,7 +103,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
             for (const { result } of healthResults.get(handle)?.values() ?? []) {
                 if (!checkResult || statusRank[result.result.status] > statusRank[checkResult.result.status]) checkResult = result;
             }
-            const dependencyFailure = handle.kind !== 'adopted' ? handle.readDependencyFailure?.() : undefined;
+            const dependencyFailure = handle.kind === 'environment' || handle.kind === 'workspace' ? handle.readDependencyFailure?.() : undefined;
             const health: NonNullable<MachineServiceRowV1['health']> = nativeHealth.status === 'down' ? nativeHealth : dependencyFailure
                 ? { ...nativeHealth, status: 'down', reason: dependencyFailure.errorCode }
                 : checkResult
@@ -114,7 +116,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
             const stableHealth = prior && prior.status === health.status && prior.freshness === health.freshness
                 && prior.reason === health.reason && prior.expectedDown === health.expectedDown && prior.since === health.since ? prior : Object.freeze(health);
             const configuration = facts ? facts.configuration ? { ports: facts.configuration.ports } : null : undefined;
-            const capabilities = handle.kind === 'adopted' ? handle.capabilities : {
+            const capabilities = handle.kind === 'adopted' || handle.kind === 'infrastructure' ? handle.capabilities : {
                 exec: Boolean(handle.executeServiceCommand),
                 start: handle.kind === 'environment' && handle.nativeControlCapabilities?.start === true,
                 stop: handle.kind === 'environment' && handle.nativeControlCapabilities?.stop === true,
@@ -124,7 +126,7 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
             const row: MachineServiceRowV1 = {
                 serviceId: handle.serviceId,
                 ...projectMachineServiceName({ name, ...(handle.kind === 'adopted' ? { adapter: handle.instance.adapter } : {}) }, { name, identity }),
-                authority: handle.kind === 'adopted' ? 'machine' : 'project',
+                authority: handle.kind === 'adopted' ? 'machine' : handle.kind === 'infrastructure' ? 'infrastructure' : 'project',
                 lifecyclePurpose: handle.lifecyclePurpose, generation: handle.instanceId, state: snapshot.state,
                 baseUrl: endpoint.ok ? endpoint.endpoint.baseUrl : null,
                 port: endpoint.ok ? endpoint.endpoint.port : null,

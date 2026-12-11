@@ -7,11 +7,15 @@ import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } fro
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { readDeploymentNoticeMachineLabels } from '@/deployments/deploymentNoticeLabels';
 import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
-import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
-import { attachDeploymentServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
+import { createManagedServicesOwner, type ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
+import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import { attachDeploymentServiceHealthNotices, attachInfrastructureServiceHealthNotices, notifyDeploymentServiceHealthNoticesSettled } from '@/deployments/deploymentServiceHealthNotices';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import type { InfrastructureServiceDeclaration } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 
 type EnvironmentHandle = Extract<ProjectManagedServiceHandle, { kind: 'environment' }>;
 type ServiceHealthStatus = NonNullable<MachineServiceRowV1['health']>['status'];
@@ -223,6 +227,51 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
     const accountId = 'account-owner';
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const serverHttpBaseUrl = 'http://health-boot-contract.test';
+
+    it('retains the exact infrastructure notice when a stopped native process recovers', async () => {
+        const http = createHttpHarness(accountId);
+        const channel = await createRequesterCurrentnessSocketHarness();
+        const account = acquireRequesterAccountEncryptionCurrentness({ accountId, token, serverBaseUrl: serverHttpBaseUrl });
+        const owner = createManagedServicesOwner({ processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+            dependencies: Object.freeze({}) as never, resolveScope: scope => scope });
+        const target = { serverId: 'home', machineId: 'machine-a' };
+        const lifetime = new AbortController();
+        const running = { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null };
+        let push: Parameters<InfrastructureServiceDeclaration['lifecycle']['observe']>[0] | undefined;
+        const declaration: InfrastructureServiceDeclaration = {
+            identity: { kind: 'infrastructure', machineId: target.machineId, serviceId: 'caddy', declarationRevision: 'installed-recipe-1' },
+            name: 'Caddy', signal: lifetime.signal,
+            lifecycle: { async inspect() { return running; }, async observe(listener) {
+                push = listener;
+                return { async dispose() { push = undefined; } };
+            } },
+        };
+        const attachment = attachInfrastructureServiceHealthNotices({ owner, target, signal: lifetime.signal,
+            readInstalledRuntime: async () => ({ accountId, credentials: { token, encryption: null }, serverHttpBaseUrl, isCurrent: async () => true }) });
+        try {
+            await account.read();
+            await owner.reconcileInfrastructureServices({ ...target, sourceId: 'caddy-recipe' }, [declaration]);
+            push?.({ phase: 'stopped', readiness: 'not_ready', endpoint: null });
+            await vi.waitFor(() => expect(http.readStoredHeaders()).toEqual([expect.objectContaining({
+                source: { kind: 'host', topic: 'service_health', subject: declaration.identity },
+                page: { kind: 'host', page: 'machine_service', machine: target, service: declaration.identity },
+                type: 'update', healthPhase: 'open', resolved: false,
+            })]));
+            const [id] = http.stored.keys();
+            push?.(running);
+            await vi.waitFor(() => expect(http.readStoredHeaders()).toEqual([expect.objectContaining({ healthPhase: 'recovered' })]));
+            expect([...http.stored.keys()]).toEqual([id]);
+            const [handle] = owner.listInfrastructureServices();
+            expect(owner.machineServiceRows.read(handle)).toMatchObject({ native: { phase: 'running', readiness: 'not_reported' } });
+        } finally {
+            lifetime.abort();
+            attachment.dispose();
+            await owner.dispose();
+            await account.dispose();
+            await channel.close();
+            http.restore();
+        }
+    });
 
     it('issues zero writeNotice, 404 GET, machine-label, and alert-source calls when attaching 25 healthy services with no open alert', async () => {
         const http = createHttpHarness(accountId);

@@ -3694,6 +3694,10 @@ export class ApiMachineClient {
     private getMachineServicesBinding() {
         return this.machineServicesBinding ??= createApiMachineServicesBinding({ profileId: this.machineRuntimeServerId,
             machineId: this.machine.id, readMetadata: () => this.getMachineMetadataSnapshot(),
+            readInstalledRuntime: async signal => {
+                const runtime = await this.resolveInstalledAccountRuntime(signal);
+                return runtime ? { ...runtime, isCurrent: runtime.isCustodyCurrent } : null;
+            },
             captureMetadataPort: () => this.captureMachineMetadataFieldPort(),
             onConnectionStateChange: listener => this.onConnectionStateChange(listener),
             publishSummary: managedServices => {

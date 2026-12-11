@@ -54,6 +54,7 @@ import { privateServiceForwardAcquisitionError, projectDeploymentFailure } from 
 import { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost, prepareOwnServerBackupRepositoryOperandsForHost } from './backupDestination';
 import { materializeCaddyInitialConfigV1 } from './caddyRouteMaterialization';
 import { enrollOwnServerAppServices } from './appEnrollment';
+import { notifyInstalledCaddyDeclarationChanged } from '@/daemon/local/services/launch/installedCaddyObservation';
 export { openDeploymentBackupDestinationForHost, prepareOwnServerPreMigrationBackupOperandsForHost, prepareOwnServerBackupRunOperandsForHost } from './backupDestination';
 
 type LaunchInput = Parameters<typeof prepareEnvironmentSecretBindingsForLaunch>[0];
@@ -794,11 +795,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                         if (!applied) return refuse('outcome_unknown');
                         if ((input.privateBinding || input.publicBindings?.length) && !setup.settleCaddyFirewall) return refuse('private_scope_unenforceable');
                         const setupResult = applied;
-                        return machineNativeEffectAdmission.runStage(native, () => ensureNativeCaddyContainer(input, { run, signal, setupResult,
+                        const result = await machineNativeEffectAdmission.runStage(native, () => ensureNativeCaddyContainer(input, { run, signal, setupResult,
                             settleBindings: async () => {
                                 if (input.privateBinding || input.publicBindings?.length) await setup.settleCaddyFirewall!({ machineId: host.machineId, installationId,
                                     operationId, basis, caddy: input, native, elevation, signal });
                             } }));
+                        notifyInstalledCaddyDeclarationChanged(host.machineId);
+                        return result;
                     });
                 } };
 

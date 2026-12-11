@@ -185,7 +185,7 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         } else {
             const service = await host.readService(subject, input.signal);
             if (!service || service.serviceId !== subject.serviceId || service.unavailableReason) return unavailable();
-            const identity = service.deployment?.service ?? (service.authority === 'machine' && service.watchId && service.watchRevision
+            const identity = service.identity ?? service.deployment?.service ?? (service.authority === 'machine' && service.watchId && service.watchRevision
                 ? { kind: 'adopted' as const, machineId: subject.machineId, serviceId: subject.serviceId,
                     watchId: service.watchId, watchRevision: service.watchRevision } : null);
             if (!identity) return unavailable();
@@ -222,6 +222,68 @@ export function createConfiguredHealthCheckNotices(host: ConfiguredHealthCheckNo
         }
         return { kind: 'consumed' as const, changed: committed.changed, artifactId: committed.artifactId };
     };
+}
+
+/** Projects the native occurrence's admitted liveness through the same C1
+ * condition. Running clears a stopped condition; application readiness stays
+ * with the configured check and Domain authorities. */
+export function attachInfrastructureServiceHealthNotices(input: Readonly<{
+    owner: Pick<ReturnType<typeof import('@/plugins/runtime/invocation/services/managedServicesOwner').createManagedServicesOwner>, 'machineServiceRows' | 'listInfrastructureServices'>;
+    target: Readonly<{ serverId: string; machineId: string }>;
+    signal: AbortSignal;
+    readInstalledRuntime(signal: AbortSignal): Promise<Readonly<{
+        accountId: string; credentials: StoredCredentials; serverHttpBaseUrl: string; isCurrent(): Promise<boolean>;
+    }> | null>;
+}>) {
+    const { owner, target, signal } = input;
+    const initial = owner.listInfrastructureServices().filter(handle => handle.serverId === target.serverId && handle.machineId === target.machineId);
+    function currentPhase(row: MachineServiceRowV1) {
+        const phase = row.native?.phase;
+        return row.health?.freshness === 'current' && row.health.expectedDown !== 'stop'
+            && (phase === 'running' || phase === 'stopped') ? phase : undefined;
+    }
+    const observedPhases = new WeakMap<(typeof initial)[number], ReturnType<typeof currentPhase>>();
+    let pending = Promise.resolve();
+    function observe(handle: (typeof initial)[number], row: MachineServiceRowV1) {
+        if (handle.serverId !== target.serverId || handle.machineId !== target.machineId) return;
+        const phase = currentPhase(row);
+        if (observedPhases.get(handle) === phase) return;
+        observedPhases.set(handle, phase);
+        if (!phase) return;
+        const recovered = phase === 'running';
+        const joined = AbortSignal.any([signal, handle.retirementSignal]);
+        const isCurrent = () => !joined.aborted && handle.isCurrent() && currentPhase(owner.machineServiceRows.read(handle)) === phase;
+        pending = pending.catch(() => {}).then(async () => {
+            if (!isCurrent()) return;
+            const runtime = await input.readInstalledRuntime(joined);
+            if (!runtime || !isCurrent() || !await runtime.isCurrent()) return;
+            const { accountId, credentials, serverHttpBaseUrl } = runtime;
+            const store = createCredentialedAccountArtifactStore(credentials);
+            if (recovered) {
+                const open = await readCoalescedOpenServiceHealthNoticeKeys({ store, accountId, credentials,
+                    serverHttpBaseUrl, subjects: [handle.identity], signal: joined });
+                if (!open?.has(serviceHealthSubjectKey(handle.identity))) return;
+            }
+            if (!isCurrent()) return;
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.writeNotice({ accountId,
+                source: { kind: 'host', topic: 'service_health', subject: handle.identity },
+                page: { kind: 'host', page: 'machine_service', machine: target, service: handle.identity },
+                title: `${row.name} ${recovered ? 'is running again' : 'is stopped'}`,
+                type: 'update', healthPhase: recovered ? 'recovered' : 'open', resolved: false,
+                body: `${row.name} on this Machine is ${phase}.`, signal: joined,
+            }));
+        });
+        void pending.catch(error => {
+            if (!joined.aborted) logger.warnLocalFile('[deploymentHealth] Infrastructure notice write failed', {
+                failureCause: projectActionFailureCauseV1(error, 'deployment.notice.infrastructure_write', { allowUnknownErrorCode: false }),
+            });
+        });
+    }
+    const subscription = owner.machineServiceRows.subscribe(target.machineId, initial, change => {
+        if (change.handle.kind === 'infrastructure' && change.row) observe(change.handle, change.row);
+    });
+    for (const handle of initial) observe(handle, owner.machineServiceRows.read(handle));
+    return subscription;
 }
 
 export type DeploymentServiceHealthNoticeInput = Readonly<{

@@ -33,7 +33,7 @@ const unavailable = lazyZodSchema(() => z.strictObject({ kind: z.literal('unavai
 export const MachineServiceRowV1Schema = lazyZodSchema(() => z.strictObject({
   /** The admitted identity for service-subject consumers; Workspace services have no such identity. */
   identity: z.optional(MachineServiceIdentityV1Schema),
-  serviceId: id(), name: id(), authority: z.enum(['project', 'machine', 'plugin']),
+  serviceId: id(), name: id(), authority: z.enum(['project', 'machine', 'plugin', 'infrastructure']),
   nameResolution: z.optional(z.literal('unresolved_environment')),
   lifecyclePurpose: MachineServiceWatchV1Schema.shape.lifecyclePurpose,
   generation: z.nullable(id()), state: z.enum(['starting', 'running', 'detecting', 'healthy', 'unhealthy', 'stopping', 'stopped', 'failed', 'unknown']),
@@ -64,6 +64,13 @@ export const MachineServiceRowV1Schema = lazyZodSchema(() => z.strictObject({
 }).check(z.superRefine((row, ctx) => {
   if (row.authority === 'machine' && (!row.watchId || !row.watchRevision)) {
     ctx.addIssue({ code: 'custom', path: ['watchId'], message: 'An adopted service carries its current watch identity and revision.' });
+  }
+  if ((row.authority === 'infrastructure' || row.identity?.kind === 'infrastructure')
+    && (row.authority !== 'infrastructure' || row.identity?.kind !== 'infrastructure' || row.identity.serviceId !== row.serviceId
+      || row.lifecyclePurpose !== 'infrastructure' || row.watchId !== undefined || row.watchRevision !== undefined
+      || row.environmentId !== undefined || row.deployment !== undefined
+      || row.capabilities.exec || row.capabilities.start || row.capabilities.stop || row.capabilities.restart)) {
+    ctx.addIssue({ code: 'custom', path: ['identity'], message: 'Infrastructure carries its exact owner declaration identity.' });
   }
   if (row.deployment && (row.environmentId !== row.deployment.service.environmentId || row.serviceId !== row.deployment.service.serviceId)) {
     ctx.addIssue({ code: 'custom', path: ['deployment'], message: 'The deployment witness belongs to this exact service row.' });

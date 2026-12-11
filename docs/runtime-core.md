@@ -2774,6 +2774,13 @@ entries. Built-in Project services do not fabricate plugin identities. Their
 actual supervisor-issued instance id, not the stable declaration id, identifies
 current controls; feed and preview consumers project the same handle and snapshot.
 
+Machine Services observes the installed Caddy recipe through the same
+supervisor. The recipe owner confirms the exact container declaration and the
+existing Docker engine event stream updates its process state. The Machine
+custodian sees the read-only infrastructure row and its C1 notice after an
+observed stop. A running process recovers that notice. Domain observations own
+endpoint readiness. Detaching the observation leaves the native service running.
+
 In unreleased 0.3, the managed-service runtime assigns closed reasons to its
 `plugin_managed_service_unavailable` failures. Service Start carries the reason
 in the existing Action cause's `nativeErrorReason`. The Services row uses the

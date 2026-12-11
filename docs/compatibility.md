@@ -13612,6 +13612,16 @@ union member, wire epoch, capability or adapter changes. The inspected 0.2
 frontier `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has no counterpart at
 `packages/protocol/src/actions/specs/machine/services.ts`.
 
+Unreleased 0.3 Machine Services rows and service-health notice subjects add a
+closed `infrastructure` identity arm with the Machine ID, declared service ID
+and declaration revision. Machine Services uses the revision to identify the
+current observation, and C1 joins incidents by Machine and declared service
+across revision changes. Existing deployment and adopted identities retain
+their shapes and keys. Matching 0.3 daemon, Protocol and UI readers understand
+the new arm. Earlier strict development readers refuse it. The inspected 0.2
+frontier `6b38678be9e` has no corresponding Machine Services row or notice
+identity. The infrastructure row grants observation only.
+
 Unreleased 0.3 Session capability writes and Session-trigger PR-link availability
 add optional `diagnostic: { reason }` to their closed failure outputs. They use
 Protocol's shared Action refusal vocabulary; omitted diagnostics remain valid.

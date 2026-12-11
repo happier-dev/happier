@@ -21,7 +21,7 @@ const machineServicePage = lazyZodSchema(() => z.strictObject({
   machine: ServiceHealthNoticeMachineV1Schema,
   service: MachineServiceIdentityV1Schema, environment: z.optional(DeploymentEnvironmentRefV1Schema),
 }).check(z.refine(value => value.machine.machineId === value.service.machineId
-  && (value.service.kind === 'adopted' ? value.environment === undefined
+  && (value.service.kind !== 'deployment' ? value.environment === undefined
     : !value.environment || value.environment.environmentId === value.service.environmentId
       && value.environment.serverId === value.machine.serverId))));
 export const ServiceHealthNoticePageV1Schema = lazyZodSchema(() => z.discriminatedUnion('page', [

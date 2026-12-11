@@ -46,6 +46,7 @@ import { createMachineServiceRowProjection } from '@/daemon/local/services/launc
 import type { LiveWorkProducerV1, LiveWorkInventoryV1, LiveWorkItemV1 } from '@/daemon/lifecycle/managedActivity';
 import type { HappierProcessRootSource, NativeContainerProcessSource } from '@/daemon/processes/roots/listHappierProcessRoots';
 import { MachineDeploymentServiceIdentityV1Schema, type MachineDeploymentServiceIdentityV1, type MachineServiceIdentityV1 } from '@happier-dev/protocol/local/services/serviceIdentityV1';
+import { createInfrastructureManagedServices, type InfrastructureServiceDeclaration, type InfrastructureServiceSource, type InfrastructureManagedServiceHandle } from './infrastructureManagedServices';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import type { ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
 import type { MachineNativeEffectKey, MachineNativeEffectOperation } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
@@ -2660,6 +2661,14 @@ export type ManagedServiceSemanticEntry = {
         project: ProjectManagedServiceWitness & { handle: ProjectManagedServiceHandle | null; identity?: MachineDeploymentServiceIdentityV1 };
     }>
     | Readonly<{
+        authority: 'infrastructure';
+        occurrenceId?: never;
+        pluginId?: never;
+        project?: never;
+        scope: ProjectManagedServicesScope;
+        infrastructure: InfrastructureServiceSource & { identity: InfrastructureManagedServiceHandle['identity']; handle: InfrastructureManagedServiceHandle | null };
+    }>
+    | Readonly<{
         authority: 'machine';
         occurrenceId?: never;
         pluginId?: never;
@@ -2672,6 +2681,7 @@ export type ManagedServiceSemanticEntry = {
 
 function managedServiceLifecyclePurpose(entry: ManagedServiceSemanticEntry): NonNullable<LiveWorkItemV1['lifecyclePurpose']> {
     if (entry.authority === 'machine') return entry.machine.watch.lifecyclePurpose;
+    if (entry.authority === 'infrastructure') return 'infrastructure';
     return entry.authority === 'project' && entry.project.kind === 'environment' ? 'deployment' : 'development';
 }
 
@@ -2807,7 +2817,7 @@ function isProjectManagedServiceSemanticEntry(
 
 function isRetainedHostServiceEntry(
     entry: ManagedServicesSemanticEntry,
-): entry is ManagedServiceSemanticEntry & { authority: 'project' | 'machine' } {
+): entry is ManagedServiceSemanticEntry & { authority: 'project' | 'machine' | 'infrastructure' } {
     return isManagedServiceSemanticEntry(entry) && entry.authority !== 'plugin';
 }
 
@@ -2989,6 +2999,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     superviseProject(input: EnvironmentProjectManagedServiceSupervisionInput): Promise<EnvironmentProjectManagedServiceHandle>;
     superviseProject(input: ProjectManagedServiceSupervisionInput): Promise<ProjectManagedServiceHandle>;
     superviseMachine(input: MachineManagedServiceSupervisionInput): Promise<MachineManagedServiceHandle>;
+    listInfrastructureServices(): readonly InfrastructureManagedServiceHandle[];
+    reconcileInfrastructureServices(target: InfrastructureServiceSource, declarations: readonly InfrastructureServiceDeclaration[]): Promise<void>;
     listMachineServices(): readonly MachineManagedServiceHandle[];
     retireMachineServices(input: Readonly<{ serverId: string; machineId: string;
         retainWatches?: readonly MachineManagedServiceSupervisionInput['watch'][] }>): Promise<void>;
@@ -3078,7 +3090,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     const activityListeners = new Set<() => void>();
     const machineServiceRows = createMachineServiceRowProjection(watch => createHash('sha256').update(JSON.stringify(watch)).digest('hex'));
     const serviceRowHandle = (entry: ManagedServiceSemanticEntry) => entry.authority === 'project' ? entry.project.handle
-        : entry.authority === 'machine' ? entry.machine.handle : null;
+        : entry.authority === 'machine' ? entry.machine.handle : entry.authority === 'infrastructure' ? entry.infrastructure.handle : null;
     const publishServiceRow = (entry: ManagedServiceSemanticEntry) => {
         const handle = serviceRowHandle(entry);
         if (handle) machineServiceRows.publish(handle);
@@ -3113,6 +3125,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     attribution: entry.authority === 'project' ? entry.project.kind === 'workspace' ? entry.project.requester : { kind: 'unknown' }
                         : entry.authority === 'plugin' ? entry.scope.requesterWorkAttributionV1 ?? { kind: 'unknown' } : { kind: 'unknown' },
                     ...(entry.authority === 'project' && entry.project.identity ? { serviceIdentity: entry.project.identity } : {}),
+                    ...(entry.authority === 'infrastructure' ? { serviceIdentity: entry.infrastructure.identity } : {}),
                     lifecyclePurpose: managedServiceLifecyclePurpose(entry),
                     serviceActivity: transitioning || !snapshot || snapshot.nativePhase === 'unknown' ? 'transition' : 'residency',
                     // Native exit does not settle an owner's in-flight establishment or cleanup.
@@ -3219,7 +3232,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         const handle = entry.processHandle;
         if (!handle) return;
         try {
-            if (attemptStop && entry.authority !== 'machine' && !(entry.authority === 'project' && entry.project.kind === 'environment')) {
+            if (attemptStop && (entry.authority === 'plugin' || entry.authority === 'project' && entry.project.kind === 'workspace')) {
                 await stopInvalidatedManagedService(handle);
             } else {
                 await handle.dispose();
@@ -5073,7 +5086,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         let adopted: ManagedNativeServiceReference | null = null;
         let pending: ManagedNativeServiceReference | null = null;
         for (const entry of semanticEntries.values()) {
-            if (!isManagedServiceSemanticEntry(entry) || entry.terminal || entry.establishmentAbort.signal.aborted
+            if (!isManagedServiceSemanticEntry(entry) || entry.authority === 'infrastructure' || entry.terminal || entry.establishmentAbort.signal.aborted
                 || !readsCurrent(entry.scope.isOccurrenceCurrent) || !entry.nativeServiceId
                 || !entry.nativeInstances?.some(candidate => machineServiceNativeIdentityKeyV1(candidate) === identity)) continue;
             if (entry.authority === 'machine') {
@@ -5094,10 +5107,13 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         }
         return adopted ?? pending;
     };
-    const machineServices = createMachineManagedServices({ entries: semanticEntries,
+    const nativeObservationPorts = { entries: semanticEntries,
         supervisorHost: () => input.processSupervisorHost, isRetired: () => retainedHostRetirementStarted,
         wrapHandle, waitForEstablishment: waitForManagedServiceEstablishment, retireEntry,
-        removeEntry: removeSemanticEntry, observeProcess: observeServiceProcess, notifyActivity, resolveNativeService,
+        removeEntry: removeSemanticEntry, observeProcess: observeServiceProcess, notifyActivity };
+    const machineServices = createMachineManagedServices({ ...nativeObservationPorts, resolveNativeService,
+        publishServiceRow: machineServiceRows.publish, retireServiceRow: machineServiceRows.retire });
+    const infrastructureServices = createInfrastructureManagedServices({ ...nativeObservationPorts,
         publishServiceRow: handle => machineServiceRows.publish(handle),
         retireServiceRow: handle => machineServiceRows.retire(handle) });
     const readResourceTargets = (): readonly ManagedServiceResourceTarget[] => {
@@ -5170,9 +5186,10 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 if (!entry.establishmentSettled || entry.retirement) coverage = 'unknown';
                 if (entry.authority === 'plugin') { coverage = 'unknown'; continue; }
                 const target = entry.authority === 'machine' ? entry.machine
-                    : entry.project.kind === 'workspace' ? entry.project.workspace : entry.project;
+                    : entry.authority === 'infrastructure' ? entry.infrastructure
+                        : entry.project.kind === 'workspace' ? entry.project.workspace : entry.project;
                 if (target.machineId !== request.machineId || !await isServerProfileHomeIdentity(request.serverId, target.serverId)) continue;
-                const serviceId = entry.authority === 'machine' ? entry.machine.handle?.serviceId : entry.project.handle?.serviceId;
+                const serviceId = serviceRowHandle(entry)?.serviceId;
                 if (!serviceId) { coverage = 'unknown'; continue; }
                 if (!snapshot) { coverage = 'unknown'; continue; }
                 // Spawn/attach state is its incumbent supervisor's evidence,
@@ -5222,6 +5239,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             return resolveSetupScriptServiceEffects(request, listProjectServices(), () => !retainedHostRetirementStarted);
         },
         ...machineServices,
+        ...infrastructureServices,
         resolveNativeService,
         resolveProjectService(target: Extract<LocalServiceActionTargetV1, { kind: 'managed_service' }>) {
             return resolveProjectManagedService(target, listProjectServices());

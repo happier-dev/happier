@@ -18,9 +18,16 @@ export const MachineDeploymentServiceIdentityV1Schema = lazyZodSchema(() => z.st
 })));
 export type MachineDeploymentServiceIdentityV1 = z.infer<typeof MachineDeploymentServiceIdentityV1Schema>;
 
-/** Adopted identity comes from the same admitted Machine-service list/detail row. */
+/** An exact service declaration of a Machine recipe or access provider. */
+export const MachineInfrastructureServiceIdentityV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('infrastructure'), machineId: id, serviceId: id, declarationRevision: id,
+}));
+export type MachineInfrastructureServiceIdentityV1 = z.infer<typeof MachineInfrastructureServiceIdentityV1Schema>;
+
+/** Identity comes from the admitted Machine-service list/detail row. */
 export const MachineServiceIdentityV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   MachineDeploymentServiceIdentityV1Schema,
+  MachineInfrastructureServiceIdentityV1Schema,
   z.strictObject({ kind: z.literal('adopted'), machineId: id, serviceId: id, watchId: id, watchRevision: id }),
 ]));
 export type MachineServiceIdentityV1 = z.infer<typeof MachineServiceIdentityV1Schema>;
@@ -28,5 +35,6 @@ export type MachineServiceIdentityV1 = z.infer<typeof MachineServiceIdentityV1Sc
 /** C1 owns occurrence encoding; this owner supplies only the canonical service tuple. */
 export function machineServiceIdentityTupleV1(identity: MachineServiceIdentityV1): readonly string[] {
   if (identity.kind === 'adopted') return [identity.kind, identity.machineId, identity.serviceId, identity.watchId];
+  if (identity.kind === 'infrastructure') return [identity.kind, identity.machineId, identity.serviceId];
   return [identity.kind, identity.machineId, identity.environmentId, identity.environmentInstanceId, identity.composeService, identity.serviceId];
 }

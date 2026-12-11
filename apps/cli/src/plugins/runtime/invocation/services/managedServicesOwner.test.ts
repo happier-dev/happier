@@ -1136,6 +1136,43 @@ describe('managed-services SVC09 owner', () => {
             expect(released).toBe(1);
         } finally { await owner.dispose(); }
     });
+    it('publishes an exact infrastructure declaration through the same owner without adopting or stopping it', async () => {
+        const { owner } = createLifecycleHarness([], 'daemon');
+        const target = { serverId: 'home', machineId: 'machine', sourceId: 'ingress-recipe' };
+        const running = { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null };
+        const stopped = { phase: 'stopped' as const, readiness: 'not_ready' as const, endpoint: null };
+        let push: ((observation: typeof running | typeof stopped) => void) | undefined;
+        const detachPush = vi.fn(async () => { push = undefined; });
+        const declaration = { identity: { kind: 'infrastructure' as const, machineId: target.machineId,
+            serviceId: 'ingress', declarationRevision: 'recipe-revision' }, name: 'Ingress', signal: new AbortController().signal,
+            lifecycle: { async inspect() { return running; },
+                async observe(listener: NonNullable<typeof push>) { push = listener; listener(running); return { dispose: detachPush }; } } };
+        const changes: Array<string | null> = [];
+        const subscription = owner.machineServiceRows.subscribe(target.machineId, [], change => changes.push(change.row?.state ?? null));
+        try {
+            // The same harness already observes a native adopted service. An
+            // owning infrastructure declaration must require no watch at all.
+            await owner.reconcileInfrastructureServices(target, [declaration]);
+            const [handle] = owner.listInfrastructureServices();
+            expect(handle).toBeDefined();
+            expect(owner.listMachineServices()).toEqual([]);
+            expect(owner.machineServiceRows.read(handle!)).toMatchObject({ serviceId: declaration.identity.serviceId, identity: declaration.identity,
+                authority: 'infrastructure', lifecyclePurpose: 'infrastructure', native: { phase: 'running' }, capabilities: { start: false, stop: false, restart: false } });
+            expect(owner.activity.read().items).toEqual([expect.objectContaining({ serviceIdentity: declaration.identity,
+                lifecyclePurpose: 'infrastructure', serviceActivity: 'residency' })]);
+            await owner.reconcileInfrastructureServices(target, [{ ...declaration }]);
+            expect(owner.listInfrastructureServices()).toEqual([handle]);
+            expect(changes).toEqual(['running']);
+            push?.(stopped);
+            await vi.waitFor(() => expect(owner.machineServiceRows.read(handle!)).toMatchObject({ native: { phase: 'stopped' } }));
+            expect(changes).toEqual(['running', 'stopped']);
+            await owner.retireMachineServices(target);
+            expect(owner.listInfrastructureServices()).toEqual([handle]);
+            await owner.reconcileInfrastructureServices(target, []);
+            expect(changes).toEqual(['running', 'stopped', null]);
+            expect(detachPush).toHaveBeenCalledOnce();
+        } finally { subscription.dispose(); await owner.dispose(); }
+    });
     it.each(['account', 'team', 'native Environment aggregate', 'first rollout', 'later joining member'] as const)('projects current deployment health into one retained C1 item and recovers after reattachment for %s', async ownership => {
         const aggregate = ownership === 'native Environment aggregate';
         const joining = ownership === 'first rollout' || ownership === 'later joining member';

@@ -245,7 +245,7 @@ export async function observeNativeCaddyRetainedNetwork(input: ContainerInput & 
 }
 
 const ownerLabel = 'dev.happier.machine-setup.recipe';
-const ownerValue = 'caddy@1';
+const ownerValue = `${nativeCaddyProfile.id}@${nativeCaddyProfile.revision}`;
 const command = ['caddy', 'run', '--resume', '--config', '/etc/caddy/happier.json'];
 function object(value: unknown): Record<string, unknown> | undefined {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -300,11 +300,17 @@ async function inspectOwnedContainer(input: ContainerInput, run: ReturnType<type
     if (inspected.code !== 0) return caddyFactUnavailable('caddyContainer', inspected.errorCode);
     let raw: unknown;
     try { raw = JSON.parse(inspected.stdout); } catch { return unavailable; }
-    const state = Array.isArray(raw) && raw.length === 1 ? object(raw[0]) : undefined;
+    return parseOwnedCaddyContainer(Array.isArray(raw) && raw.length === 1 ? raw[0] : undefined);
+}
+
+function parseOwnedCaddyContainer(raw: unknown): OwnedContainer | Readonly<{
+    status: 'unavailable'; reason: 'required_fact_unavailable' | 'foreign_effect_conflict'; details?: NativeCaddyFailureDetails;
+}> {
+    const state = object(raw);
     const config = object(state?.Config), host = object(state?.HostConfig), status = object(state?.State);
     const nativeNetwork = object(state?.NetworkSettings), networks = object(nativeNetwork?.Networks);
     if (!state || typeof state.Id !== 'string' || typeof state.Name !== 'string' || !state.Name.startsWith('/') || state.Name.length === 1
-        || !config || !host || !status || typeof status.Running !== 'boolean' || !networks) return unavailable;
+        || !config || !host || !status || typeof status.Running !== 'boolean' || !networks) return caddyFactUnavailable('caddyContainer');
     if (object(config.Labels)?.[ownerLabel] !== ownerValue || config.Image !== nativeCaddyImage
         || JSON.stringify(config.Cmd) !== JSON.stringify(command)
         || object(host.RestartPolicy)?.Name !== 'unless-stopped' || Array.isArray(host.Binds) && host.Binds.length > 0
@@ -312,6 +318,17 @@ async function inspectOwnedContainer(input: ContainerInput, run: ReturnType<type
     return { status: 'observed', containerId: state.Id, containerName: state.Name.slice(1), config, host,
         running: status.Running, created: status.Status === 'created',
         networks, ports: nativeNetwork?.Ports };
+}
+
+/** Recover the recipe-owned occurrence without querying application readiness. */
+export async function readNativeCaddyServiceDeclaration(input: ContainerInput, options: NativeOptions = {}) {
+    const observed = await inspectOwnedContainer(input, nativeDocker(input, options));
+    if (observed.status !== 'observed') return observed;
+    return { status: 'declared' as const, recipeId: ownerValue, containerId: observed.containerId, running: observed.running };
+}
+
+export function nativeCaddyContainerMatchesDeclaration(raw: unknown): boolean {
+    return parseOwnedCaddyContainer(raw).status === 'observed';
 }
 
 function mountedPath(host: Record<string, unknown>, containerPath: string): string | undefined {
