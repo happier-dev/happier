@@ -1014,38 +1014,18 @@ export function isObservedCompletionTransition(params: Readonly<{
     return params.nextState === 'succeeded';
 }
 
-/**
- * Calm, honest single-line summary for quiet `skipped` Runs (PLAN-D1 FD1-4):
- * Discloses placement using the Run facts available to this presenter.
- */
+/** Shared copy for a quiet outcome. The summary records no compute acquisition. */
 export function formatQuietSkippedRunRowSubtitle(params: Readonly<{
     skippedReason?: string | null;
     skippedSummary?: string | null;
-    machineLabel?: string | null;
-    usesSandbox?: boolean;
 }>): string {
-    const placement = params.usesSandbox
-        ? 'uses sandbox compute'
-        : params.machineLabel?.trim()
-            ? `runs on ${params.machineLabel.trim()}`
-            : null;
-    const suffix = placement ? ` · ${placement}` : '';
-
     switch (params.skippedReason) {
-        case 'unchanged':
-            return `Unchanged since last run${suffix}`;
-        case 'overlap_coalesced':
-            return `Coalesced while previous run was active${suffix}`;
-        case 'stale':
-            return `Already answered${suffix}`;
-        case 'abstain':
-            return `Abstained · left open for you${suffix}`;
-        case 'source_unavailable':
-            return 'Source unavailable · check connection';
+        case 'unchanged': return 'Unchanged since last run';
+        case 'overlap_coalesced': return 'Coalesced while previous run was active';
+        case 'stale': return 'Already answered';
+        case 'abstain': return 'Abstained · left open for you';
+        case 'source_unavailable': return 'Source unavailable · check connection';
         case 'no_work':
-        default: {
-            const lead = params.skippedSummary?.trim() ? params.skippedSummary.trim() : 'Nothing to do';
-            return `${lead}${suffix}`;
-        }
+        default: return params.skippedSummary?.trim() || 'Nothing to do';
     }
 }

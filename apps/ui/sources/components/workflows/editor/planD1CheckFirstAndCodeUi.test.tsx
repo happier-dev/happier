@@ -52,21 +52,15 @@ describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run
         expect(sandboxText.toLowerCase()).not.toContain('free');
     });
 
-    it('formats calm quiet skipped run history rows with honest placement and no unsupported Agent turn count', () => {
+    it('formats quiet outcomes from the settled reason and the recorded summary', () => {
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'no_work',
-            machineLabel: 'mac-studio',
-        })).toBe('Nothing to do · runs on mac-studio');
-
-        expect(formatQuietSkippedRunRowSubtitle({
-            skippedReason: 'no_work',
-            usesSandbox: true,
-        })).toBe('Nothing to do · uses sandbox compute');
+            skippedSummary: 'All checks are healthy',
+        })).toBe('All checks are healthy');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'unchanged',
-            machineLabel: 'dev-box',
-        })).toBe('Unchanged since last run · runs on dev-box');
+        })).toBe('Unchanged since last run');
 
         expect(formatQuietSkippedRunRowSubtitle({
             skippedReason: 'overlap_coalesced',

@@ -206,8 +206,6 @@ export type WorkflowRunContentProps = Readonly<{
     notificationOperation?: React.ReactNode;
     /** The same start controller's pending/refusal, retained when its composer is dismissed. */
     runAgainStatus?: React.ReactNode;
-    /** Whether the accepted Run targets sandbox compute rather than direct Machine execution. */
-    usesSandbox?: boolean;
     /** Bypasses observationFingerprint deduplication on a skipped run ("Run again anyway"). */
     onRunAgainAnyway?: () => void;
     /** Opens a failed Run in Side Chat (Plan F UF4) for interactive debugging. */
@@ -1588,8 +1586,6 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                             {formatQuietSkippedRunRowSubtitle({
                                 skippedReason: props.run.skippedReason ?? props.run.errorCode,
                                 skippedSummary: resolvedSkippedSummary,
-                                machineLabel: props.machineName ?? props.run.machineId,
-                                usesSandbox: props.usesSandbox,
                             })}
                         </Text>
                         {props.onRunAgainAnyway ? (

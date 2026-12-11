@@ -29,7 +29,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { createWorkflowDefinitionRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
 import { formatWorkflowRunMissedCause } from '../presentation/workflowProblemPresentation';
-import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowSkippedReasonV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresentation';
 import { useWorkflowInlineRunControls } from '../run/useWorkflowInlineRunControls';
 
 type DispositionFilterKey = 'all' | 'ran' | 'skipped' | 'failed' | 'gaps';
@@ -39,6 +40,12 @@ const WIDE_DISPOSITION_ROW_MIN_WIDTH = 560;
 /** Two sentences of one note, the cause first. */
 function joinSentences(...sentences: readonly (string | null)[]): string {
     return sentences.filter((sentence): sentence is string => Boolean(sentence)).join(' ');
+}
+
+function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1): string | undefined {
+    if (entry.disposition !== 'no_matching_event' || !entry.runId) return undefined;
+    const reason = WorkflowSkippedReasonV1Schema.safeParse(entry.reasonCode);
+    if (reason.success) return formatQuietSkippedRunRowSubtitle({ skippedReason: reason.data });
 }
 
 /** One concise outcome per disposition, read down a fixed column (lab events-history). */
@@ -69,7 +76,7 @@ type DispositionChainStep = Readonly<{
  * Where a trigger arrival went: Source → Match → Decision → Effect, from the disposition the admission owner
  * recorded. The step it stopped at says why; the steps after it were never reached.
  */
-function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1): readonly DispositionChainStep[] {
+function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quietOutcome?: string): readonly DispositionChainStep[] {
     const copy = (key: 'observed' | 'unavailable' | 'matched' | 'filteredOut' | 'noMatch' | 'tooOld' | 'admitted' | 'ran' | 'failed' | 'notReached') =>
         t(`workflows.triggers.activity.history.${key}`);
     const step = (key: DispositionChainStep['key'], note: string, state: DispositionChainStepState): DispositionChainStep => ({
@@ -80,6 +87,8 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1): read
         case 'source_unavailable':
             return [step('source', copy('unavailable'), 'gap'), notReached('match'), notReached('decision'), notReached('effect')];
         case 'no_matching_event':
+            if (quietOutcome) return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),
+                step('decision', copy('admitted'), 'done'), step('effect', quietOutcome, 'stopped')];
             return [step('source', copy('observed'), 'done'),
                 step('match', entry.reasonCode === 'outsideFreshness' ? copy('tooOld') : copy('noMatch'), 'stopped'),
                 notReached('decision'), notReached('effect')];
@@ -373,9 +382,9 @@ function chainStepInk(theme: ReturnType<typeof useUnistyles>['theme'], state: Di
 }
 
 /** The Source → Match → Decision → Effect chain of one opened disposition row. */
-function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionEntryV1; testID: string }>) {
+function DispositionChain(props: Readonly<{ entry: AutomationTriggerDispositionEntryV1; testID: string; quietOutcome?: string }>) {
     const { theme } = useUnistyles();
-    const steps = React.useMemo(() => buildDispositionChain(props.entry), [props.entry]);
+    const steps = React.useMemo(() => buildDispositionChain(props.entry, props.quietOutcome), [props.entry, props.quietOutcome]);
     return (
         <View style={dispositionStyles.chain} testID={props.testID}>
             {steps.map((step) => (
@@ -594,7 +603,8 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
 
                 <View style={dispositionStyles.listSheet}>
                     {filteredDispositions.map((entry, index) => {
-                        const outcomeTitle = formatTriggerDispositionTitle(entry);
+                        const quietOutcome = formatQuietDisposition(entry);
+                        const outcomeTitle = quietOutcome ?? formatTriggerDispositionTitle(entry);
                         const excerpt = splitDispositionExcerpt(entry);
                         const timeLabel = formatObservedTime(entry.observedAt);
                         const iconColor = entry.disposition === 'failed'
@@ -668,7 +678,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                                         {excerpt.subject}
                                                     </Text>
                                                 ) : null}
-                                                {excerpt.detail ? (
+                                                {excerpt.detail && !quietOutcome ? (
                                                     <Text style={dispositionStyles.detailText} numberOfLines={2}>
                                                         {excerpt.detail}
                                                     </Text>
@@ -690,7 +700,7 @@ export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTrig
                                 </Pressable>
                                 {open ? (
                                     <View style={[dispositionStyles.why, isWide ? dispositionStyles.whyWide : null]}>
-                                        <DispositionChain entry={entry} testID={`${rowTestId}-chain`} />
+                                        <DispositionChain entry={entry} quietOutcome={quietOutcome} testID={`${rowTestId}-chain`} />
                                         {failedRun !== null && read.accountLifetime !== null ? (
                                             <DispositionFailedRecovery
                                                 run={failedRun}

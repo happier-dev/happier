@@ -423,3 +423,23 @@ it('opens a disposition row into its Source → Match → Decision → Effect ch
   await screen.pressByTestIdAsync(`${rowId('filtered')}-toggle`);
   expect(screen.findByTestId(`${rowId('filtered')}-chain`)).toBeNull();
 });
+
+it('presents quiet Run dispositions even when private event content is locked', async () => {
+  const reasons = ['unchanged', 'stale', 'abstain'] as const;
+  answerDispositions(reasons.map(reason => ({
+    v: 1, id: reason, triggerId, automationId: 'hourly', disposition: 'no_matching_event',
+    observedAt: 10_000, runId: `run-${reason}`, contentLocked: true, reasonCode: reason,
+  })));
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() => {
+    expect(screen.getTextContent()).toContain('Unchanged since last run');
+    expect(screen.getTextContent()).toContain('Already answered');
+    expect(screen.getTextContent()).toContain('Abstained · left open for you');
+    expect(screen.getTextContent()).not.toContain(t('workflows.triggers.activity.history.noMatch'));
+  });
+  const row = 'session-work-trigger-history:hourly-disposition:stale';
+  await screen.pressByTestIdAsync(`${row}-toggle`);
+  expect(screen.findByTestId(`${row}-chain`)?.findAll(
+    node => typeof node.type === 'string' && node.props.children === t('workflows.triggers.activity.history.admitted'),
+  ).length).toBeGreaterThan(0);
+});

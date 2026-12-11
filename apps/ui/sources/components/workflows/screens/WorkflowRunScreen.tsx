@@ -118,7 +118,6 @@ import {
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
 import { projectAcceptedWorkflowRunTarget } from '../run/projectAcceptedWorkflowRunTarget';
-import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowRunAgentOverrideField, type WorkflowRunAgentChoice } from '../run/WorkflowRunAgentOverrideField';
 import { WorkflowStartRefusal } from '../run/WorkflowStartRefusal';
@@ -2490,7 +2489,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                         serverId={activeAccountScope.serverId} /> : undefined}
                 run={summary}
                 machineName={runMachineName}
-                usesSandbox={isWorkflowSandboxSessionPlacement(visibleAcceptedContext?.workspaceTarget.project.sessionPlacement)}
                 machineNamePending={runMachineName === undefined}
                 machineLastSeenAt={runMachineLastSeenAt}
                 machineStatus={runMachineStatus}
