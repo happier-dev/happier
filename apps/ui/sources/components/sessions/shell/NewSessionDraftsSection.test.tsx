@@ -882,6 +882,35 @@ describe('NewSessionDraftsSection', () => {
         await screen.unmount();
     });
 
+    it('shows a failed launch as the Session rows\' danger mark at every density, and no mark on a quiet or launching row', async () => {
+        const failed = draft();
+        const launching = draft({ draftId: '00000000-0000-4000-8000-000000000002' }, 'Second');
+        const markId = (draftId: string) => `session-row-attention-indicator-dot-draft-${draftId}`;
+        for (const density of ['minimal', 'default'] as const) {
+            const screen = await renderScreen(
+                <NewSessionDraftsSectionView
+                    drafts={[failed, launching]}
+                    density={density}
+                    launchStateByDraftId={new Map([[failed.draftId, 'failed'], [launching.draftId, 'launching']])}
+                    onContinue={vi.fn()}
+                    onDelete={vi.fn(async () => false)}
+                />,
+            );
+            expect(screen.findByTestId(markId(failed.draftId))).not.toBeNull();
+            // The pending spinner keeps the trailing control's place; it is not a failure.
+            expect(screen.findByTestId(markId(launching.draftId))).toBeNull();
+            expect(screen.findByTestId(`session-draft-launching:new-session:${launching.draftId}`)).not.toBeNull();
+            // A failed draft can still be deleted: the cue sits beside the control, never in its place.
+            expect(screen.findByTestId(`session-draft-delete:new-session:${failed.draftId}`)).not.toBeNull();
+            await screen.unmount();
+        }
+        const quiet = await renderScreen(
+            <NewSessionDraftsSectionView drafts={[failed]} density="minimal" onContinue={vi.fn()} onDelete={vi.fn(async () => false)} />,
+        );
+        expect(quiet.findByTestId(markId(failed.draftId))).toBeNull();
+        await quiet.unmount();
+    });
+
     it('restores focus to the nearest surviving row, then the canonical list fallback', async () => {
         const first = draft();
         const second = { ...draft(), draftId: '00000000-0000-4000-8000-000000000002', updatedAt: 19 };

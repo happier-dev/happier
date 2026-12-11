@@ -14,6 +14,8 @@ import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/App
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
+import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { isNewSessionDraftDeletionBlocked, resolveRunnerDraftActivation } from '@/components/sessions/drafts/newSessionDraftDeletion';
 import {
     resolveNewSessionDraftLaunchState,
@@ -113,7 +115,9 @@ export function resolveNewSessionDraftMachineUnavailable(input: Readonly<{
         && !input.onlineMachineIds.has(machineId);
 }
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
+    // The row's trailing group: the status mark (only while one is due) beside the one draft action.
+    trailing: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
     actionSlot: { width: 24, alignItems: 'flex-end' },
     // Web shows the delete on row hover or keyboard focus only; it stays in the tab order.
     actionSlotHidden: { opacity: 0 },
@@ -206,6 +210,12 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
             : baseSubtitleTextMetrics),
         [baseSubtitleTextMetrics, dangerStatus, theme.colors.state.danger.foreground],
     );
+    // A launch that could not start (or a draft that could not sync) is an attention state, not a detail: it gets the
+    // Session rows' own failed mark at every density, beside the status line a detailed row also draws.
+    const failureStatus = React.useMemo(
+        () => dangerStatus && status ? resolveWorkStatusTone({ kind: 'health_notice', facts: { word: status } }) : null,
+        [dangerStatus, status],
+    );
     const accessibleSummary = [
         presentation.title, status, t('sessionDrafts.continueEditing'),
     ].filter(Boolean).join(', ');
@@ -245,6 +255,10 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
             accessibilityRole="button"
             accessibilityLabel={accessibleSummary}
             rightElement={(
+                <View style={stylesheet.trailing}>
+                {failureStatus ? (
+                    <WorkStatusRowMark status={failureStatus} testIDSuffix={`draft-${draftId}`} />
+                ) : null}
                 <View
                     testID={`session-draft-action-slot:new-session:${draftId}`}
                     style={[
@@ -300,6 +314,7 @@ const NewSessionDraftRow = React.memo(function NewSessionDraftRow(props: Readonl
                         />
                     </HappierPressable>
                     )}
+                </View>
                 </View>
             )}
             rightElementOutsidePressable

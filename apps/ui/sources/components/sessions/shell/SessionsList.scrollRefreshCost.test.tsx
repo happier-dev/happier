@@ -9,6 +9,12 @@ vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () =
 const virtualizedListState = vi.hoisted(() => ({
     current: null as null | { props: Record<string, any> },
 }));
+// The Account-scope lifetime owner is a storage boundary here: it answers with one current lifetime
+// whenever a caller asks for it, so the draft observer's demand is what the list decides.
+const draftLifetime = vi.hoisted(() => ({
+    scope: { serverId: 'home-a', accountId: 'account-a' },
+    current: null as null | { scope: { serverId: string; accountId: string }; isCurrent: () => boolean },
+}));
 
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -126,7 +132,10 @@ vi.mock('@/components/markdown/enriched/preloadEnrichedMarkdownRuntime', () => (
 }));
 vi.mock('@/sync/domains/state/storage', async importOriginal => ({
     ...(await importOriginal<typeof import('@/sync/domains/state/storage')>()),
-    useActiveServerAccountScopeLifetime: () => null,
+    useActiveServerAccountScopeLifetime: (enabled: boolean) => {
+        draftLifetime.current ??= { scope: draftLifetime.scope, isCurrent: () => true };
+        return enabled ? draftLifetime.current : null;
+    },
 }));
 vi.mock('@/hooks/session/sessionListLayoutIntent', () => ({
     useSessionListLayoutChoice: () => 'recent_activity',
@@ -136,11 +145,12 @@ vi.mock('@/sync/sync', () => ({
         fetchMoreSessions: vi.fn(async () => undefined),
         refreshSessions: vi.fn(async () => undefined),
         markSessionListScrollActivity: vi.fn(),
-        observeSessionDraftCollection: () => () => {},
+        observeSessionDraftCollection: vi.fn(() => () => {}),
     },
 }));
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { sync } from '@/sync/sync';
 import { SessionsListViewWithFilterController } from './SessionsList';
 
 declare global {
@@ -421,6 +431,42 @@ describe('SessionsList Home scroll & refresh request cost contracts', () => {
             });
             expect(queryLoadNext).toHaveBeenCalledTimes(1);
             expect(workflowLoadMore).toHaveBeenCalledTimes(1);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('keeps the Drafts section and its observer for an Account with no Sessions yet, under the empty body', async () => {
+        const emptyPane = {
+            summary: { sessionsReady: true, sessionCount: 0 },
+            visibleSessionListIndex: [],
+            hasHiddenInactiveSessions: false,
+            folderFeatureEnabledServerIds: [],
+            showLoading: false,
+            showEmptyState: true,
+            query: undefined,
+            workflowRunWindow: undefined,
+        } as any;
+        const emptyBody = React.createElement('EmptyBody');
+        const screen = await renderScreen(
+            <SessionsListViewWithFilterController
+                storageKind="persisted"
+                corpusStorage="active"
+                filterController={makeFilterController('all')}
+                paneState={emptyPane}
+                emptyBody={emptyBody}
+                surfaceOwnership={{ visible: true, interactive: true, dataActive: true }}
+            />,
+        );
+        try {
+            const listProps = virtualizedListState.current?.props;
+            expect(listProps?.emptyBody).toBe(emptyBody);
+            expect(listProps?.showDrafts).toBe(true);
+            expect(sync.observeSessionDraftCollection).toHaveBeenCalledWith(draftLifetime.scope);
+            // Upcoming work and the Sessions-only affordances still wait for a first Session.
+            expect(listProps?.showReminders).toBe(false);
+            expect(listProps?.scheduledSection).toBeUndefined();
+            expect(listProps?.onEndReached).toBeUndefined();
         } finally {
             await screen.unmount();
         }

@@ -377,9 +377,11 @@ function VisibleSessionsListViewContent(
     const safeArea = useChromeSafeAreaInsets();
     const sourceScopeKey = props.filterController.retentionScopeKey;
     const surfaceOwnership = props.surfaceOwnership;
-    const showSessionSections = props.emptyBody == null && props.corpusStorage === 'active'
+    // Drafts are the Account's own, so a first failed or pending launch shows here even before a first Session
+    // exists; Scheduled waits for the empty body to give way to rows.
+    const showDrafts = props.corpusStorage === 'active'
         && !runsPresentation && !props.filterController.filterControlsRequired;
-    const draftLifetime = useActiveServerAccountScopeLifetime(surfaceOwnership.dataActive && showSessionSections);
+    const draftLifetime = useActiveServerAccountScopeLifetime(surfaceOwnership.dataActive && showDrafts);
     React.useEffect(() => {
         if (!draftLifetime?.isCurrent()) return;
         return sync.observeSessionDraftCollection(draftLifetime.scope);
@@ -415,7 +417,7 @@ function VisibleSessionsListViewContent(
         surfaceOwnership,
         projectOlderRows: props.filterController.corpusStorage === 'active',
     });
-    const scheduledApplies = showSessionSections && surfaceOwnership.dataActive
+    const scheduledApplies = showDrafts && props.emptyBody == null && surfaceOwnership.dataActive
         && props.filterController.viewContext.kind === 'global';
     const scheduledRead = useScheduledWorkflowRows(undefined, { enabled: scheduledApplies });
     const scheduledSection = React.useMemo(() => scheduledApplies
@@ -697,7 +699,7 @@ function VisibleSessionsListViewContent(
                         onRegisterTreeRowBounds={viewState.onRegisterTreeRowBounds}
                         onUnregisterTreeRowBounds={viewState.onUnregisterTreeRowBounds}
                         onStopScrollEventPropagationOnWeb={handleStopScrollEventPropagationOnWeb}
-                        showDrafts={showSessionSections}
+                        showDrafts={showDrafts}
                         showReminders={props.emptyBody == null && props.filterController.displayFilters.show !== 'runs'}
                         scheduledSection={scheduledSection}
                         scheduledRead={scheduledApplies ? scheduledRead : undefined}
