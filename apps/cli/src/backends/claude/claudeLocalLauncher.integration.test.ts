@@ -439,6 +439,51 @@ describe('claudeLocalLauncher', () => {
     );
   });
 
+  it.each(['provider crashed', 'spawn failed'] as const)('handles the explicit first prompt on retry after %s', async (failure) => {
+    const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
+    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    const stdinWasPaused = process.stdin.isPaused();
+    const { session } = createLocalHarness();
+    session.initialPrompt = 'Fix the tests';
+    session.claudeArgs = ['more details', '--', '--literal tail'];
+    const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
+    mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
+    const launches: string[][] = [];
+    vi.mocked(childProcess.spawn)
+      .mockImplementationOnce((_command, args) => {
+        launches.push(Array.isArray(args) ? [...args] : []);
+        const child = new ChildProcess();
+        queueMicrotask(() => {
+          if (failure === 'provider crashed') child.emit('exit', null, 'SIGKILL');
+          else child.emit('error', Object.assign(new Error('spawn failed'), { code: 'ENOENT' }));
+        });
+        return child;
+      })
+      .mockImplementationOnce((_command, args) => {
+        launches.push(Array.isArray(args) ? [...args] : []);
+        const child = new ChildProcess();
+        queueMicrotask(() => child.emit('exit', 0, null));
+        return child;
+      });
+    const firstPrompt = 'Fix the tests more details --literal tail';
+    try {
+      const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+      await expect(claudeLocalLauncher(session)).resolves.toEqual({ type: 'exit', code: 0 });
+      expect(launches).toHaveLength(2);
+      expect(launches[0]).toContain(firstPrompt);
+      if (failure === 'spawn failed') {
+        expect(launches[1]).toContain(firstPrompt);
+      } else {
+        expect(launches[1]).not.toContain(firstPrompt);
+        expect(launches[1]).not.toContain('more details');
+        expect(launches[1]).not.toContain('--literal tail');
+      }
+    } finally {
+      env.restore();
+      if (stdinWasPaused) process.stdin.pause();
+    }
+  });
+
   it('offers Runtime Activity only after the local transcript observer installs', async () => {
     const order: string[] = [];
     const providerTasks = {

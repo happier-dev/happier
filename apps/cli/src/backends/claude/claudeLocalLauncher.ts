@@ -516,7 +516,11 @@ export async function claudeLocalLauncher(
                         path: session.path,
                         sessionId: resumeFromSessionId,
                         onSessionFound: handleSessionStart,
-                        onProcessExit: result => { providerStopped = result.providerStopped; },
+                        onProcessExit: result => {
+                            providerStopped = result.providerStopped;
+                            // Once the provider owned the argv, replay on crash could repeat the first turn.
+                            if (providerStopped) session.consumeInitialPrompt();
+                        },
                         onThinkingChange: applyFd3ThinkingFallback,
                         onLifecycleGapDetected: (event) => emitClaudeUnifiedLifecycleGapDetected(unifiedTelemetry, event),
                         abort: processAbortController.signal,

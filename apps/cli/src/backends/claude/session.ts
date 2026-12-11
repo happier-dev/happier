@@ -40,6 +40,7 @@ import {
     stripClaudeSessionOptions,
     readExplicitClaudeResumeSessionIdFromArgs,
 } from './utils/claudeResumeArgs';
+import { extractClaudeTerminalInitialPrompt } from './cli/terminalInitialPrompt';
 import {
     createClaudeProviderActivityLedger,
 } from './providerActivity/createClaudeProviderActivityLedger';
@@ -1136,12 +1137,19 @@ export class Session {
         this.sessionIdMustBeResumed = cleared.mustResume;
     }
 
+    consumeInitialPrompt = (): void => {
+        if (this.initialPrompt === undefined) return;
+        const { claudeArgs } = extractClaudeTerminalInitialPrompt(this.claudeArgs, this.initialPrompt, { keepPrintMode: true });
+        this.claudeArgs = claudeArgs.length > 0 ? claudeArgs : undefined;
+        this.initialPrompt = undefined;
+    }
+
     /**
      * Consume one-time Claude flags from claudeArgs after Claude spawn
      * Handles: --resume (with or without session ID), --continue
      */
     consumeOneTimeFlags = (): void => {
-        this.initialPrompt = undefined;
+        this.consumeInitialPrompt();
         if (!this.claudeArgs) return;
         const filteredArgs = stripClaudeSessionOptions(this.claudeArgs, [
             ...CLAUDE_CONTINUE_FLAGS, ...CLAUDE_RESUME_FLAGS, ...CLAUDE_SESSION_ID_FLAGS,
