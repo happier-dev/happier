@@ -1,5 +1,5 @@
 import { isMachineProvisionerCreateRefusal, buildMachineProvisionerPreparationInstallScript, quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
@@ -29,6 +29,9 @@ const detailSchema = defineProtocolObject({ ...templateFields, builds: definePro
 const reservationSchema = defineProtocolObject({ templateID: text, buildID: text, names: defineProtocolArray(text), public: boolean }, open);
 const aliasSchema = defineProtocolObject({ templateID: text, public: boolean }, open);
 const statusSchema = defineProtocolObject({ templateID: text, buildID: text, status: text }, open);
+const buildFailureSchema = defineProtocolObject({
+  reason: defineProtocolObject({ step: defineProtocolString({ pattern: '^\\d+$' }), message: defineProtocolString() }, open),
+}, open);
 const uploadSchema = defineProtocolObject({ present: boolean, url: text.optional(),
   headers: defineProtocolObject({}, { policy: 'additive-open/preserve', additionalProperties: defineProtocolString() }).optional() }, open);
 const named = (names: readonly string[], name: string) => names.some(value => value === name || value.split('/').length === 2 && value.split('/')[1] === name);
@@ -102,7 +105,8 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
       operation = native.operation;
       const response = await http('/templates/' + encodeURIComponent(operation.templateId!) + '/builds/' + encodeURIComponent(operation.buildId!) + '/status?limit=0');
       // A missing build is not proof that its allocated template is gone.
-      const parsed = statusSchema.safeParse(await json(response));
+      const body = await json(response);
+      const parsed = statusSchema.safeParse(body);
       if (!parsed.success) throw new PreparationError('e2b_template_invalid_response');
       const status = parsed.data;
       if (status.templateID !== operation.templateId || status.buildID !== operation.buildId) throw new PreparationError('e2b_template_identity_mismatch');
@@ -115,7 +119,14 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
         // infra template_build_status.go: waiting means reserved but not started.
         // No producer advances that state after an interrupted reservation.
         case 'waiting': return { kind: 'failed', code: 'e2b_template_build_not_started', nativeOperationRef: reference(operation) };
-        case 'error': return { kind: 'failed', code: 'e2b_template_build_failed', nativeOperationRef: reference(operation) };
+        case 'error': {
+          const failure = buildFailureSchema.safeParse(body);
+          const reason = failure.data?.reason;
+          const code = reason
+            ? `e2b_template_build_step_${reason.step}_${/fork\/exec [^\r\n:]+: argument list too long/i.test(reason.message) ? 'argument_too_long' : 'failed'}`
+            : 'e2b_template_build_failed';
+          return { kind: 'failed', code, nativeOperationRef: reference(operation) };
+        }
         default: return { kind: 'unknown', code: 'e2b_template_state_unsupported', nativeOperationRef: reference(operation) };
       }
     } catch (error) {
@@ -136,28 +147,37 @@ export function createE2bPreparationClient(request: typeof fetch, signal?: Abort
       owned(parsed.data, operation);
       operation = { ...operation, templateId: parsed.data.templateID, buildId: parsed.data.buildID };
       const directory = '/tmp/happier-preparation-' + encodeURIComponent(input.operationId);
-      const steps: { type: string; args: string[]; filesHash?: string }[] = [];
-      if (definition.cli.files.length) {
-        const context = createE2bBuildContext(definition.cli.files);
-        const upload = uploadSchema.safeParse(await json(await http('/templates/' + encodeURIComponent(operation.templateId!) + '/files/' + context.hash)));
-        if (!upload.success) throw new PreparationError('e2b_template_invalid_response');
-        if (!upload.data.present) {
-          if (!upload.data.url || URL.parse(upload.data.url)?.protocol !== 'https:') {
-            throw new PreparationError('e2b_template_invalid_response');
-          }
-          signal?.throwIfAborted();
-          // Vendor-issued signed storage URL: no API-key materialization here.
-          // A byte body supplies its exact Content-Length, as required by S3.
-          const uploaded = await fetch(upload.data.url, { method: 'PUT', redirect: 'error', signal, headers: upload.data.headers, body: context.bytes });
-          if (!uploaded.ok) throw new PreparationError('e2b_template_upload_http_' + uploaded.status, uploaded.status);
-        }
-        steps.push({ type: 'COPY', args: ['.', directory + '/', 'root', ''], filesHash: context.hash });
+      const stageDirectory = directory + '/payload';
+      const runScript = (name: string) => 'exec sh -e ' + quote(directory + '/' + name);
+      const setupScript = definition.setupScript;
+      const prepareScript = 'set -eu\ntrap ' + quote('rm -rf -- ' + quote(directory)) + ' EXIT\nmkdir -p ' + quote(stageDirectory) + '\n'
+        + buildMachineProvisionerPreparationInstallScript({
+          cli: { binaryPath: definition.cli.binaryPath, installScript: runScript('install.sh') },
+          stageDirectory,
+          setupScript: setupScript === undefined ? undefined : runScript('setup.sh'),
+        });
+      const encoder = new TextEncoder();
+      const scriptFile = (path: string, script: string) => ({ path, contentsBase64: encodeBase64(encoder.encode(script)) });
+      // Keep every script out of argv, including the install and setup shells.
+      const scripts = [scriptFile('prepare.sh', prepareScript), scriptFile('install.sh', definition.cli.installScript)];
+      if (setupScript !== undefined) scripts.push(scriptFile('setup.sh', setupScript));
+      const context = createE2bBuildContext([...scripts, ...definition.cli.files.map(file => ({ ...file, path: 'payload/' + file.path }))]);
+      const upload = uploadSchema.safeParse(await json(await http('/templates/' + encodeURIComponent(operation.templateId!) + '/files/' + context.hash)));
+      if (!upload.success) throw new PreparationError('e2b_template_invalid_response');
+      if (!upload.data.present) {
+        if (!upload.data.url || URL.parse(upload.data.url)?.protocol !== 'https:') throw new PreparationError('e2b_template_invalid_response');
+        signal?.throwIfAborted();
+        // Vendor-issued signed storage URL: no API-key materialization here.
+        // A byte body supplies its exact Content-Length, as required by S3.
+        const uploaded = await fetch(upload.data.url, { method: 'PUT', redirect: 'error', signal, headers: upload.data.headers, body: context.bytes });
+        if (!uploaded.ok) throw new PreparationError('e2b_template_upload_http_' + uploaded.status, uploaded.status);
       }
-      const script = 'set -eu\nmkdir -p ' + quote(directory) + '\ntrap ' + quote('rm -rf -- ' + quote(directory)) + ' EXIT\n'
-        + buildMachineProvisionerPreparationInstallScript({ cli: definition.cli, stageDirectory: directory, setupScript: definition.setupScript });
-      steps.push({ type: 'RUN', args: ['sh -c ' + quote(script), 'root'] });
       const started = await http('/v2/templates/' + encodeURIComponent(operation.templateId!) + '/builds/' + encodeURIComponent(operation.buildId!), 'POST', {
-        fromTemplate: operation.launch.templateId, steps,
+        fromTemplate: operation.launch.templateId,
+        steps: [
+          { type: 'COPY', args: ['.', directory + '/', 'root', ''], filesHash: context.hash },
+          { type: 'RUN', args: ['sh -e ' + quote(directory + '/prepare.sh'), 'root'] },
+        ],
       });
       if (!started.ok) throw new PreparationError('e2b_http_' + started.status, started.status);
       return { kind: 'pending', nativeOperationRef: reference(operation) };

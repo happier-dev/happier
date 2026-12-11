@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { quoteMachineProvisionerShellArgument as quote } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +29,7 @@ function vendor(uploadUrl = 'https://storage.example/context?signed=private') {
   let templateId = operation.templateId, names = ['qa-team/' + name], publicTemplate = false;
   let refusal: PluginError | undefined;
   let status = 200, startStatus = 202;
+  let buildFailure = { message: 'private-vendor-detail' };
   const template = () => ({ templateID: templateId, buildID: state === 'ready' ? operation.buildId : '00000000-0000-0000-0000-000000000000',
     names, public: publicTemplate, buildStatus: state, builds: [{ buildID: operation.buildId, status: state }] });
   const request: typeof fetch = async (value, init) => {
@@ -58,7 +60,7 @@ function vendor(uploadUrl = 'https://storage.example/context?signed=private') {
     }
     if (!exists) return Response.json({ message: 'not found' }, { status: 404 });
     if (url.pathname.endsWith('/status')) return Response.json({ templateID: templateId, buildID: operation.buildId, status: state,
-      logs: [], logEntries: [{ message: 'private-vendor-detail' }], reason: { message: 'private-vendor-detail' } });
+      logs: [], logEntries: [{ message: 'private-vendor-detail' }], reason: buildFailure });
     return Response.json(template());
   };
   const uploads: { bytes: Uint8Array; headers: Headers }[] = [];
@@ -78,7 +80,8 @@ function vendor(uploadUrl = 'https://storage.example/context?signed=private') {
     loseReservation() { loseReservation = true; }, loseStart() { loseStart = true; }, deferDelete() { deferredDelete = true; },
     identity(value: string, valueNames = names) { templateId = value; names = valueNames; },
     makePublic() { publicTemplate = true; }, disappear() { exists = false; },
-    refuse(error?: PluginError) { refusal = error; }, httpStatus(value: number) { status = value; }, failStart(value: number) { startStatus = value; } };
+    refuse(error?: PluginError) { refusal = error; }, httpStatus(value: number) { status = value; }, failStart(value: number) { startStatus = value; },
+    reportBuildFailure(reason: { step: string; message: string }) { exists = true; state = 'error'; buildFailure = reason; } };
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -96,7 +99,7 @@ describe('E2B native preparation through admitted public Actions', () => {
         { path: '/v2/templates/template-one/builds/build-one', method: 'POST', body: {
           fromTemplate: 'base', steps: [
             { type: 'COPY', args: ['.', expect.any(String), 'root', ''], filesHash: expect.stringMatching(/^[a-f0-9]{64}$/) },
-            { type: 'RUN', args: [expect.stringContaining(input.input.cli.installScript.replaceAll("'", "'\\''")), 'root'] },
+            { type: 'RUN', args: ["sh -e '/tmp/happier-preparation-operation-one/prepare.sh'", 'root'] },
           ],
         } },
       ]);
@@ -108,10 +111,11 @@ describe('E2B native preparation through admitted public Actions', () => {
       try {
         const archive = join(dir, 'context.tar'); writeFileSync(archive, v.uploads[0]!.bytes);
         expect(spawnSync('tar', ['-xf', archive, '-C', dir]).status).toBe(0);
-        expect(readFileSync(join(dir, 'payload/cli'))).toEqual(Buffer.from([0, 1, 2, 255]));
+        expect(readFileSync(join(dir, 'payload/payload/cli'))).toEqual(Buffer.from([0, 1, 2, 255]));
+        expect(readFileSync(join(dir, 'install.sh'), 'utf8')).toBe(input.input.cli.installScript);
       } finally { rmSync(dir, { recursive: true, force: true }); }
       const started = JSON.stringify(v.calls.at(-1)?.body);
-      expect(started).toContain(input.input.setupScript);
+      expect(started).not.toContain(input.input.setupScript);
       expect(started).not.toContain('private-api-key');
       v.setState('ready');
       expect(await kit.invokeAction('prepare-inspect', { nativeOperation: reference(operation) }, { surface: 'plugin' }))
@@ -150,15 +154,44 @@ describe('E2B native preparation through admitted public Actions', () => {
     } finally { await kit.dispose(); }
   });
 
-  it('uses the canonical signed installer without a context upload when the supplier has no files', async () => {
+  it('passes a valid large setup through a build-context file when the supplier has no files', async () => {
     const v = vendor();
     const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
+    const dir = mkdtempSync(join(tmpdir(), 'e2b-large-preparation-'));
     try {
-      expect(await kit.invokeAction('prepare-build', { ...input, input: { ...input.input, cli: { ...input.input.cli, files: [] } } }, { surface: 'plugin' }))
+      // The observed Linux vendor cap applies to each process argument, not the setup script itself.
+      const setupScript = 'printf large-setup-marker\n' + '# Valid setup content\n'.repeat(7000);
+      const binaryPath = join(dir, 'happier');
+      expect(await kit.invokeAction('prepare-build', { ...input, input: {
+        ...input.input, setupScript,
+        cli: { ...input.input.cli, binaryPath, files: [], installScript: 'touch ' + quote(binaryPath) + '\nchmod +x ' + quote(binaryPath) },
+      } }, { surface: 'plugin' }))
         .toEqual({ kind: 'pending', nativeOperationRef: reference(operation) });
-      expect(v.calls.some(call => call.path.includes('/files/'))).toBe(false);
-      expect(v.uploads).toHaveLength(0);
-      expect(v.calls.filter(call => call.method === 'POST')).toHaveLength(2);
+      expect(JSON.stringify(v.calls.at(-1)?.body)).not.toContain('large-setup-marker');
+      expect(v.uploads).toHaveLength(1);
+      const archive = join(dir, 'context.tar');
+      const stage = mkdtempSync(join(dir, 'stage-'));
+      writeFileSync(archive, v.uploads[0]!.bytes);
+      expect(spawnSync('tar', ['-xf', archive, '-C', stage]).status).toBe(0);
+      expect(readFileSync(join(stage, 'setup.sh'), 'utf8')).toBe(setupScript);
+      const prepare = join(stage, 'prepare.sh');
+      writeFileSync(prepare, readFileSync(prepare, 'utf8').replaceAll('/tmp/happier-preparation-operation-one', stage));
+      const run = spawnSync('sh', ['-e', prepare], { encoding: 'utf8' });
+      expect(run.status).toBe(0);
+      expect(run.stdout).toBe('large-setup-marker');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await kit.dispose();
+    }
+  });
+
+  it('preserves the observed RUN argument refusal without returning the vendor log', async () => {
+    const v = vendor();
+    v.reportBuildFailure({ step: '1', message: 'failed to run command: fork/exec /bin/bash: argument list too long (private-vendor-detail)' });
+    const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: v.services });
+    try {
+      expect(await kit.invokeAction('prepare-inspect', { nativeOperation: reference(operation) }, { surface: 'plugin' }))
+        .toEqual({ kind: 'failed', code: 'e2b_template_build_step_1_argument_too_long', nativeOperationRef: reference(operation) });
     } finally { await kit.dispose(); }
   });
 
