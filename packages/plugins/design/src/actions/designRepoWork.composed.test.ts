@@ -488,6 +488,50 @@ it('opens the exact admitted checkout through the daemon Action and preserves ty
     } finally { await kit.dispose(); }
 });
 
+it('FC4: opens an available checkout and a Home Work while the selected checkout stays unavailable', async () => {
+    const online = { ...ref, machineId: 'other-machine' };
+    const io = await checkout();
+    await copyDesignWorkToRepo(io.port, { ref: online, title: 'Other checkout', work, media: { assets: [image] } });
+    const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+        worktreeEnvironment: {
+            readDotenv: async () => undefined,
+            listDotenv: async () => undefined,
+            admitCheckout: async ({ machineId, workspaceId, access }) =>
+                machineId === online.machineId && workspaceId === online.workspaceId && access === 'read' ? io.port : undefined,
+        },
+    } });
+    const accountScope = { serverId: 'home', accountId: 'requester' };
+    const machineReads: (string | undefined)[] = [];
+    const actions = {
+        async execute(id: string | { localId: string }, input: JsonValue, options?: ActionExecutionOptions) {
+            if (typeof id === 'string') {
+                if (id !== 'artifact.get') throw new Error(`Unexpected Home Action ${id}`);
+                return { artifact: { artifactId: 'home-work', revision: { headerVersion: 1, bodyVersion: 1 },
+                    header: { kind: work.kind, title: 'Home Work' }, body: JSON.stringify(work) } };
+            }
+            if (id.localId !== DESIGN_ACTION_IDS.repoRead) throw new Error(`Unexpected Machine Action ${id.localId}`);
+            machineReads.push(options?.machineId);
+            if (options?.machineId !== online.machineId) throw new PluginError({ code: 'machine_offline' });
+            return daemon.invokeAction(id.localId, input, {
+                surface: 'plugin', requesterAccount: { accountId: accountScope.accountId },
+            });
+        },
+    } as ActionsService;
+    const storage = { account: { kv: { async get() { return null; } } } } as import('@happier-dev/plugin-sdk/storage').StorageService;
+    const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions, storage } });
+    try {
+        const signal = new AbortController().signal;
+        const invoke = (id: string, input: JsonValue) => account.invokeAction(id, input, { surface: 'ui', accountScope });
+        await expect(readRepoDesignEditor(invoke, online, signal)).resolves.toMatchObject({ title: 'Other checkout' });
+        io.reads.length = 0;
+        await expect(readRepoDesignEditor(invoke, ref, signal)).rejects.toMatchObject({ code: 'source_unavailable' });
+        await expect(invoke(DESIGN_ACTION_IDS.read, { ref: { serverId: accountScope.serverId, artifactId: 'home-work' },
+            includeAssets: false })).resolves.toMatchObject({ header: { title: 'Home Work' } });
+        expect(machineReads).toEqual([online.machineId, ref.machineId]);
+        expect(io.reads).toEqual([]);
+    } finally { await account.dispose(); await daemon.dispose(); }
+});
+
 it('returns a checkout acknowledgement for the file that published a Work, with no receipt for a no-op', async () => {
     const io = await checkout();
     const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
