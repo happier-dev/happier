@@ -9,7 +9,11 @@ import {
 // Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
 // Positional groups keep composed patterns compatible with the native regex transform.
 const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
-const codePattern = /`([^`]+)`/;
+// The delimiter is group 3 after the link's two groups. Consume complete backtick
+// runs and leave unmatched runs to the legacy single-backtick syntax.
+const multiBacktickCode = '(`{2,})(?!`)((?:[^`]+`+(?!`))*?[^`]+)\\3(?!`)';
+const singleBacktickCode = /`*`([^`]+)`/;
+const codeSyntax = `${multiBacktickCode}|${singleBacktickCode.source}|${/`+/.source}`;
 const emphasisTokens = [
     [String.raw`\*\*`, /.+?/],
     [String.raw`\*`, /[^\s*](?:[^*]*[^\s*])?/],
@@ -29,7 +33,7 @@ function autoLinkSyntax(asterisk: string): string {
     return `(${autoLinkPrefix.source}(?:${urlCharacters.source}|${asterisk})+)`;
 }
 
-const inlineSyntax = `${linkPattern.source}|${codePattern.source}`;
+const inlineSyntax = `${linkPattern.source}|${codeSyntax}`;
 const plainAutoLink = autoLinkSyntax(String.raw`\*`);
 // Markdown emphasis can start directly after a URL. An asterisk in raw text
 // (including a URL path) remains literal when Markdown is not being parsed.
@@ -146,7 +150,7 @@ function emitInlineSpans(
     let append: EmitSpan;
     if (emphasis) {
         append = (span, start) => {
-            if (span.url !== null) {
+            if (span.url !== null || span.styles.includes('code')) {
                 if (styledText) {
                     emit({ styles, text: styledText, url: null }, styledTextStart);
                     styledText = '';
@@ -174,25 +178,28 @@ function emitInlineSpans(
     pattern.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(markdown)) !== null) {
-        if (match.index > lastIndex) {
-            append({ styles, text: markdown.slice(lastIndex, match.index), url: null }, sourceStart + lastIndex);
-        }
-        const label = match[1];
-        const destination = match[2];
-        const code = match[3];
-        const autoLink = hasAutoLink ? match[4] : undefined;
-        const bold = hasAutoLink ? match[5] : match[4];
-        const italic = hasAutoLink ? match[6] : match[5];
-        const start = sourceStart + match.index;
+        const [token, label, destination, delimiter, multiCode, singleCode, first, second, third] = match;
+        if (token[0] === '`' && multiCode === undefined && singleCode === undefined) continue;
+        const autoLink = hasAutoLink ? first : undefined;
+        const bold = hasAutoLink ? second : first;
+        const italic = hasAutoLink ? third : second;
+        const code = multiCode ?? singleCode;
         const codeUrl = code && options.workspaceFileLinks ? policy.readInlineCodeWorkspaceFileReference(code) : null;
+        const renderCode = code !== undefined && (!emphasis || multiCode !== undefined || codeUrl !== null);
+        const leading = renderCode && singleCode !== undefined ? token.length - singleCode.length - 2 : 0;
+        const plainEnd = match.index + leading;
+        if (plainEnd > lastIndex) {
+            append({ styles, text: markdown.slice(lastIndex, plainEnd), url: null }, sourceStart + lastIndex);
+        }
+        const start = sourceStart + match.index;
         if (bold || italic) {
             const savedLastIndex = pattern.lastIndex;
             emitInlineSpans(bold || italic, start + (bold ? 2 : 1), header, options, policy, emit, header ? EMPTY_STYLES : [bold ? 'bold' : 'italic']);
             pattern.lastIndex = savedLastIndex;
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination, options, policy) }, start + 1);
-        } else if (code && (!emphasis || codeUrl)) {
-            append({ styles: [...styles, 'code'], text: code, url: codeUrl }, start + 1);
+        } else if (renderCode) {
+            append({ styles: [...styles, 'code'], text: code, url: codeUrl }, start + (delimiter?.length ?? leading + 1));
         } else if (autoLink) {
             emitAutoLink(autoLink, start, styles, append);
         } else {

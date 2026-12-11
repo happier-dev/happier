@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { useHappierCopyFeedback, type FindTextRange } from '@happier-dev/plugin-ui/presentation';
+import { CopiedPill } from '@/components/ui/copy/CopiedPill';
+import { isClipboardWriteCopied, writeWebClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { isAssistantMarkdownProfile } from './MarkdownRenderingProfile';
@@ -27,7 +30,6 @@ import { reuseUnchangedMarkdownRenderSegments } from './reuseUnchangedMarkdownRe
 import { splitMarkdownRenderSegments } from './splitMarkdownRenderSegments';
 import { StaticMarkdownRenderPlaceholder } from './StaticMarkdownRenderPlaceholder';
 import { useDelayedStaticMarkdownRenderPlaceholder } from './useDelayedStaticMarkdownRenderPlaceholder';
-import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 
 type MarkdownViewRendererProps = Readonly<{
     testID?: string;
@@ -223,6 +225,7 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
                     </MarkdownCodeBlockWrapKeyProvider>
                 ))}
             </View>
+            {Platform.OS === 'web' ? <MarkdownInlineCodeCopy contentRef={contentRef} /> : null}
             {staticRenderPlaceholder.visible ? <StaticMarkdownRenderPlaceholder /> : null}
         </View>
         </MarkdownWorkspaceFileLinksContext.Provider>
@@ -230,11 +233,53 @@ export const MarkdownViewRenderer = React.memo((props: MarkdownViewRendererProps
     );
 });
 
+function MarkdownInlineCodeCopy({ contentRef }: Readonly<{ contentRef: React.RefObject<View | null> }>) {
+    const { copiedKey, markCopied } = useHappierCopyFeedback();
+    const [copiedTop, setCopiedTop] = React.useState(0);
+
+    React.useEffect(() => {
+        const content = contentRef.current as unknown as HTMLElement | null;
+        if (!content?.addEventListener) return;
+
+        // RN Web's View does not forward an onDoubleClick prop.
+        const copyInlineCode = (event: MouseEvent) => {
+            if (!(event.target instanceof Element)) return;
+            const code = event.target.closest('code, [data-markdown-inline-code]');
+            if (!code || !content.contains(code) || code.closest('pre, a, button, [role="link"], [role="button"]')) return;
+            const text = code.textContent;
+            if (!text) return;
+
+            const top = code.getBoundingClientRect().top - content.getBoundingClientRect().top;
+            event.stopPropagation();
+            void writeWebClipboardStringFromUi(text).then((result) => {
+                if (!isClipboardWriteCopied(result) || !content.isConnected) return;
+                setCopiedTop(top);
+                markCopied();
+            });
+        };
+
+        content.addEventListener('dblclick', copyInlineCode);
+        return () => content.removeEventListener('dblclick', copyInlineCode);
+    }, [contentRef, markCopied]);
+
+    return copiedKey === null ? null : (
+        <CopiedPill
+            visible
+            testID="markdown-inline-code-copied"
+            style={[styles.copyFeedback, { top: copiedTop }]}
+        />
+    );
+}
+
 const styles = {
     root: {
         width: '100%' as const,
     },
     content: {
         width: '100%' as const,
+    },
+    copyFeedback: {
+        position: 'absolute' as const,
+        right: 0,
     },
 };

@@ -25,6 +25,7 @@ export type MarkdownSpansViewProps = {
     findRanges?: readonly FindTextRange[];
 };
 
+const INLINE_CODE_DATA_SET = { markdownInlineCode: 'true' } as const;
 const linkedCodeStyle = { textDecorationLine: 'underline' } as const;
 
 export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
@@ -105,7 +106,8 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                 }
 
                 const spanStyle = [props.baseStyle, span.styles.map(resolveSpanStyle)];
-                if (props.streamingReveal === true && !span.styles.includes('code') && !ranges?.length) {
+                const isCode = span.styles.includes('code');
+                if (props.streamingReveal === true && !isCode && !ranges?.length) {
                     return (
                         <StreamingTextReveal
                             key={index}
@@ -123,6 +125,7 @@ export const MarkdownSpansView = React.memo((props: MarkdownSpansViewProps) => {
                         key={index}
                         selectable={inlineTextSelectable}
                         style={spanStyle}
+                        {...(Platform.OS === 'web' && isCode ? { dataSet: INLINE_CODE_DATA_SET } : {})}
                     >
                         {text}
                     </Text>
