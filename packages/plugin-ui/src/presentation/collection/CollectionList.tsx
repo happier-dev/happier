@@ -1,5 +1,13 @@
-import { createContext, memo, useCallback, useContext, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
-import { CollectionFoldedSearchContext, useHappierSearchDisclosure } from './searchDisclosure.js';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { CollectionFoldedSearchContext, useHappierSearchDisclosure, type HappierSearchDisclosureToggle } from './searchDisclosure.js';
+import {
+  HappierColumnLeadContext,
+  HappierColumnScrollHeadContext,
+  useClaimHappierColumnOffer,
+  useHappierColumnOfferClaims,
+  type HappierColumnOffer,
+  type HappierColumnScrollHeadParts,
+} from './columnScrollHead.js';
 import { Platform, View, type ViewStyle } from 'react-native';
 
 import { happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
@@ -54,6 +62,12 @@ export type HappierCollectionListHost = Readonly<{
   }>>;
   /** Scrolls the rows (the host's grouped list surface). */
   Scroller: ComponentType<Readonly<{ style: HappierStyleProp; children: ReactNode }>>;
+  /**
+   * Set for a navigation column (the app shell's): on the web its head scrolls with its rows in the one scroller, the
+   * title row sticking at the top on the column's paint, with a rule under it only once rows pass beneath (owner,
+   * 2026-12-10). Lists whose rows own their scrolling (`scrollContent`) keep the head above them.
+   */
+  scrollHead?: Readonly<{ useStyle: () => Readonly<{ surface: HappierStyleProp; ruleColor: string }> }>;
   /** The host's search field. */
   SearchField: ComponentType<Readonly<{
     value: string;
@@ -66,13 +80,25 @@ export type HappierCollectionListHost = Readonly<{
     anchorRef?: RefObject<unknown>;
     /** Focus on mount: only a field the person just opened from its magnifier. */
     autoFocus?: boolean;
+    /** A field standing in the title row (opened from its magnifier): Escape folds it away. */
+    onKeyPress?: (event: Readonly<{ nativeEvent?: Readonly<{ key?: string }> }>) => void;
+    onBlur?: (event: unknown) => void;
+    /** A field standing in the title row draws its close inside the well, after `trailing`. */
+    onClose?: () => void;
     style: HappierStyleProp;
   }>>;
   /**
    * The host's magnifier for a collapsible search (the Sessions header's Search icon). A host without
    * one always shows the field.
    */
-  SearchToggle?: ComponentType<Readonly<{ open: boolean; onPress: () => void; accessibilityLabel: string; testID?: string }>>;
+  SearchToggle?: ComponentType<Readonly<{
+    open: boolean;
+    onPress: () => void;
+    accessibilityLabel: string;
+    testID?: string;
+    /** Receives the magnifier, so closing the field hands focus back to it. */
+    controlRef?: (instance: HappierSearchDisclosureToggle | null) => void;
+  }>>;
   /** The list's own ground (theme-bound). */
   surfaceStyle: HappierStyleProp;
   /**
@@ -102,6 +128,11 @@ export type HappierCollectionListSearch = Readonly<{
    * header), so the header is one row. A query keeps it open; closing it clears the query.
    */
   collapsible?: boolean;
+  /**
+   * A collapsible field stays open while what it carries is in use: its funnel's menu, opened from elsewhere (View
+   * options' Filter…), stands on the field it ends.
+   */
+  held?: boolean;
 }>;
 
 export type HappierCollectionListFilters = Readonly<{
@@ -131,8 +162,16 @@ export type HappierCollectionListProps = Readonly<{
    * too narrow for both, the control yields to the band under the title.
    */
   titleAccessory?: ReactNode;
-  /** The add control ("+", or a menu when there is more than one way to add). */
+  /**
+   * The title row's other controls (the one view-options popover): they give the row to an open search, which
+   * fills it up to the New control.
+   */
   headerAction?: ReactNode;
+  /**
+   * The column's New (owner 2026-12-10): the last control of the title row, kept beside an open search field.
+   * Omitted when the list has nothing to create.
+   */
+  createAction?: ReactNode;
   /**
    * One quiet line under the title saying whose list this is and who sees it (a Home's Discussions:
    * "Acme · Only people you invite"), led by an optional 14px glyph.
@@ -188,7 +227,8 @@ const PHONE_COLUMN = Platform.OS === 'ios';
  */
 const COLUMN_TITLE_ROW_HEIGHT_PX = 36;
 /** A navigation row's floor and a group label's row (see `rowMinHeight`, `groupLabelHeight`). */
-const COLUMN_ROW_MIN_HEIGHT_PX = 32;
+// The sidebar's one row pitch: between Linear's 28 + 1 + 1 and Capy's 32 (owner, 2026-12-10: 32 read loose).
+const COLUMN_ROW_MIN_HEIGHT_PX = 30;
 const COLUMN_GROUP_LABEL_HEIGHT_PX = 28;
 /** A column row's fill gutter (see `rowInset`). */
 const COLUMN_ROW_INSET_PX = 8;
@@ -288,15 +328,22 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
     /** Air between a page directory's two columns. */
     directoryColumnGap: 40,
   }),
-  /** A column row's glyph: one 14 px glyph beside the 13 px row text (owner, 2026-12-10); the phone keeps its page row's mark. */
-  rowGlyph: PHONE_COLUMN ? 16 : 14,
-  /** The glyph column; on the phone it is the page row's (22 + 14), so a list glyph and a sheet glyph match. */
-  rowGlyphBox: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 20,
   /**
-   * Glyph box → title: a 16 px glyph centred in the 20 px box then stands 8 px from its label (owner, 2026-12-01: the
-   * 13 px icon→label gap read loose), for rows, group labels and folder headers alike.
+   * A column row's glyph: one 14 px glyph beside the 13 px row text (owner, 2026-12-10, as Linear's sidebar), the same
+   * size for every row's mark. The phone keeps its page row's mark.
    */
-  rowGlyphGap: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : 6,
+  rowGlyph: PHONE_COLUMN ? 16 : 14,
+  /**
+   * The glyph column. On a pointer platform it is the glyph itself, so a row's glyph ink starts on the text edge where
+   * the title and every group label start: one icon column and one text edge (owner, 2026-12-10). On the phone it is
+   * the page row's (22 + 14), so a list glyph and a sheet glyph match.
+   */
+  rowGlyphBox: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingColumnPx : 14,
+  /**
+   * Glyph box → title: the glyph stands 8 px from its label (owner, 2026-12-01: the 13 px icon→label gap read loose),
+   * for rows, group labels and folder headers alike.
+   */
+  rowGlyphGap: PHONE_COLUMN ? HAPPIER_PAGE_METRICS.rowLeadingGapPx : 8,
   /**
    * One tree level's indent in a column (a folder's rows, a Settings child page, a report under its lead): a short step
    * that only signals the level, well short of the parent's label, to save the column's width (owner, 2026-12-01, as
@@ -328,10 +375,12 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
   groupLabelHeight: COLUMN_GROUP_LABEL_HEIGHT_PX,
   /**
    * A section label (Needs you, Sessions, a named section) stands this far below the row before it and this far above
-   * its own first row, so a section reads as one block by proximity (owner, 2026-12-01; no rules between rows).
+   * its own first row, so a section reads as one block by proximity (owner, 2026-12-01; no rules between rows). The
+   * pause above is the group edge's 12, not a heading's 16 (owner, 2026-12-10: a following section sat ~1.4 rows away).
    */
-  groupLabelPaddingTop: HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx,
-  groupLabelPaddingBottom: HAPPIER_PAGE_METRICS.sectionHeadingGapBelowPx,
+  groupLabelPaddingTop: HAPPIER_PAGE_METRICS.groupSeparatorGapPx,
+  /** The label's text sits on its block's floor, this close above its first row (owner, 2026-12-10: 2–4 px). */
+  groupLabelPaddingBottom: 3,
   /**
    * A folder's label (`level: 'subgroup'`: a Project group, a subfolder) is one block with its rows: nothing between
    * it and its first row, and this much before it when it follows another folder's rows. Directly under its section's
@@ -349,7 +398,7 @@ export const HAPPIER_COLLECTION_LIST_METRICS = Object.freeze({
    * `HAPPIER_COLLECTION_ROW_METRICS.identity.touchCompact.markSize`), so the mark reads as big as theirs on their icon
    * column (owner, 2026-11-11: My work's Needs you, desktop and phone).
    */
-  groupLabelMarkGlyph: 16,
+  groupLabelMarkGlyph: PHONE_COLUMN ? 16 : 14,
   /** The box an identity mark sits in, so names align whatever the mark's shape. */
   markSize: 28,
   troubleDotSize: 6,
@@ -376,9 +425,9 @@ export const HAPPIER_COLLECTION_LIST_TEXT: Readonly<Record<HappierCollectionList
   count: collectionTextStep('body'),
   // The line under the title (whose list, who sees it): the quiet body step.
   subtitle: collectionTextStep('body'),
-  // A navigation column's group label is quiet by weight and ink (lab `clflat` `.ls-h`), at its rows' size: a
-  // smaller label read as a stray caption (owner, 2026-11-11). A phone column keeps its step.
-  groupTitle: PHONE_COLUMN ? collectionTextStep('meta', 'medium') : collectionTextStep('body', 'medium'),
+  // A navigation column's group label is a quiet title on the meta step in a muted ink (owner, 2026-12-10, as Linear's
+  // and Capy's section headers), a step under its 13 px rows, so the rows lead and the labels part them.
+  groupTitle: collectionTextStep('meta', 'medium'),
   // On a phone a list is the whole screen, so its group labels are section labels (phone-system lab D4): the
   // heading role, as a Settings section title. Hosts select it with the touch-compact row decision.
   groupTitleTouch: collectionTextStep('heading'),
@@ -632,6 +681,11 @@ const headerStyle: ViewStyle = {
 const headerActionStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center' };
 // The search toggle and the header action are one trailing cluster, so the magnifier never floats mid-row.
 const headerTrailingStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: M.headerActionGap, flexShrink: 0 };
+// The open search in the title row: it takes the title's place and the row's free width, up to New.
+const titleRowSearchSlotStyle: ViewStyle = { flexGrow: 1, flexBasis: 0, minWidth: 0 };
+const titleRowSearchBeforeNewStyle: ViewStyle = { marginRight: 8 };
+// A field is a box: it stands on the gutter, as the field under a title does, while the title's text stood on the text edge.
+const titleRowSearchStyle: HappierPortableStyle = { flexGrow: 1, marginLeft: -(M.contentInset - M.rowInset) };
 const HEADING_GAP = 8;
 const headingStyle: ViewStyle = { flexDirection: 'row', alignItems: 'baseline', gap: HEADING_GAP, flexShrink: 1 };
 // With a control beside it the heading takes the row's free width, so its measured width is the title's room.
@@ -683,19 +737,21 @@ const groupLabelRowStyle: ViewStyle = {
   alignItems: 'center',
   justifyContent: 'space-between',
 };
+const GROUP_LABEL_LINE_PX = HAPPIER_COLLECTION_LIST_TEXT.groupTitle.lineHeight;
 const groupLabelStyle: ViewStyle = {
   ...groupLabelRowStyle,
-  // The label's own row keeps its height; the gap to its first row comes after it.
-  minHeight: M.groupLabelHeight + M.groupLabelPaddingBottom,
+  // One block of the label's height, its line on the block's floor so the label sits close over its first row.
+  minHeight: M.groupLabelHeight,
   marginTop: M.groupLabelPaddingTop,
   paddingLeft: M.contentInset,
   // Hover actions end on the gutter, so their glyphs sit on the rows' trailing text edge.
   paddingRight: M.rowInset,
+  paddingTop: M.groupLabelHeight - GROUP_LABEL_LINE_PX - M.groupLabelPaddingBottom,
   paddingBottom: M.groupLabelPaddingBottom,
 };
 const groupLabelFirstStyle: ViewStyle = { marginTop: M.groupLabelFirstPaddingTop };
-const subgroupLabelStyle: ViewStyle = { marginTop: M.subgroupLabelPaddingTop, paddingBottom: 0, minHeight: M.groupLabelHeight };
-const subgroupLabelFirstStyle: ViewStyle = { marginTop: 0, paddingBottom: 0, minHeight: M.groupLabelHeight };
+const subgroupLabelStyle: ViewStyle = { marginTop: M.subgroupLabelPaddingTop, paddingTop: 0, paddingBottom: 0, minHeight: M.groupLabelHeight };
+const subgroupLabelFirstStyle: ViewStyle = { marginTop: 0, paddingTop: 0, paddingBottom: 0, minHeight: M.groupLabelHeight };
 const groupLabelMenuStyle: ViewStyle = {
   ...groupLabelRowStyle,
   paddingHorizontal: HAPPIER_MENU_ROW_METRICS.paddingHorizontalPx,
@@ -729,8 +785,11 @@ const groupLabelDisclosureMarkStyle: ViewStyle = { ...groupLabelMarkStyle, margi
 const GROUP_LABEL_SPACER_MIN_PX = 8;
 const groupLabelSpacerStyle: ViewStyle = { flex: 1, minWidth: GROUP_LABEL_SPACER_MIN_PX };
 const groupLabelEndCountStyle: ViewStyle = { marginRight: M.contentInset - M.rowInset };
-const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: 2 };
+// The hover actions keep the label's line: taller action targets overhang it rather than grow the block.
+const groupLabelActionsStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center', gap: 2, height: GROUP_LABEL_LINE_PX };
 const groupLabelActionsHiddenStyle: ViewStyle = { opacity: 0 };
+// A count or chevron waiting for the label's hover or focus keeps its place, so revealing it moves nothing.
+const groupLabelRevealHiddenStyle: ViewStyle = { opacity: 0 };
 const groupLabelChevronStyle: HappierPortableStyle = { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' };
 const markStyle: ViewStyle = {
   width: HAPPIER_COLLECTION_LIST_METRICS.markSize,
@@ -758,9 +817,12 @@ export const HAPPIER_COLLECTION_LIST_ROW_STYLE: HappierPortableStyle = Object.fr
 function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElement {
   const { host } = props;
   const { Text, Scroller, SearchField } = host;
+  // Web only: a native column keeps its head above its rows (no sticky positioning there).
+  const scrollHeadHost = Platform.OS === 'web' ? host.scrollHead ?? null : null;
   const showFilters = props.filters != null && props.filters.targetCount > 0;
   const tools = useToolsStyles(props.toolsInsetPx);
-  const showHeader = props.title !== undefined || props.titleControl != null || props.count != null || props.headerAction != null;
+  const showHeader = props.title !== undefined || props.titleControl != null || props.count != null || props.headerAction != null
+    || props.createAction != null;
   const hasAccessory = props.titleAccessory != null;
   // The title keeps its floor; the control beside it yields to the band below when the row cannot hold both.
   const [accessoryFits, setAccessoryFits] = useState(true);
@@ -804,7 +866,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const clearSearch = useCallback(() => onSearchChange?.(''), [onSearchChange]);
   // The one search-behind-a-magnifier rule, shared with every main screen's head.
   const searchDisclosure = useHappierSearchDisclosure(search?.value ?? '', searchCollapses ? clearSearch : undefined);
-  const searchOpen = !searchCollapses || searchDisclosure.open;
+  const searchOpen = !searchCollapses || searchDisclosure.open || search?.held === true;
   const listRef = useRef<View>(null);
   const revealSearch = searchDisclosure.reveal;
   const foldedSearch = useMemo(() => ({ listRef, reveal: revealSearch }), [revealSearch]);
@@ -814,23 +876,35 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
   const toolsLed = showHeader || (search !== null && searchOpen) || props.strip != null || props.stripLines != null;
   const SearchToggle = host.SearchToggle;
   const surfaceStyle = host.useSurfaceStyle ? host.useSurfaceStyle() : host.surfaceStyle;
+  // A collapsible search opens in the title row in place of the title (owner 2026-12-10, as Linear's sidebar): the field
+  // fills the row up to New, with its close in the well; Escape, the close, or leaving it empty gives the title back.
+  // The row keeps its height, so nothing under it moves.
+  const searchInTitleRow = searchCollapses && searchOpen;
+  const headerRef = useRef<View>(null);
+  const searchDisclosureBlur = searchDisclosure.onBlur;
+  const onSearchBlur = useCallback((event: unknown) => searchDisclosureBlur(event, headerRef.current), [searchDisclosureBlur]);
   const searchField = search === null || (!searchOpen && !retainSearchAction) ? null : (
     <SearchField
       value={search.value}
       onChangeText={search.onChangeText}
       placeholder={search.placeholder}
-      style={showHeader ? tools.search : tools.untitledSearch}
+      style={searchInTitleRow ? titleRowSearchStyle : showHeader ? tools.search : tools.untitledSearch}
       {...(search.trailing == null ? {} : { trailing: search.trailing })}
       {...(search.anchorRef === undefined ? {} : { anchorRef: search.anchorRef })}
       {...(search.testID === undefined ? {} : { testID: search.testID })}
       {...(searchCollapses && searchDisclosure.focusOnOpen ? { autoFocus: true } : {})}
+      {...(searchInTitleRow ? { onKeyPress: searchDisclosure.onKeyPress, onBlur: onSearchBlur, onClose: searchDisclosure.close } : {})}
     />
   );
-  return (
-    <HappierCollectionListRowContext.Provider value>
-    <View ref={listRef} testID={props.testID} style={[railStyle, surfaceStyle]}>
+  const titleRow = (<>
       {showHeader ? (
-        <View style={props.subtitle ? [headerStyle, headerWithSubtitleStyle] : bandOnGrid ? [headerStyle, headerWithBandStyle] : headerStyle}>
+        <View ref={headerRef} style={props.subtitle ? [headerStyle, headerWithSubtitleStyle] : bandOnGrid ? [headerStyle, headerWithBandStyle] : headerStyle}>
+          {searchInTitleRow ? (
+            <>
+              <View style={props.createAction != null ? [titleRowSearchSlotStyle, titleRowSearchBeforeNewStyle] : titleRowSearchSlotStyle}>{searchField}</View>
+              {props.createAction != null ? <View style={headerTrailingStyle}>{props.createAction}</View> : null}
+            </>
+          ) : (<>
           <View style={hasAccessory ? [headingStyle, headingWithAccessoryStyle] : headingStyle}
             {...(hasAccessory ? { onLayout: onHeadingLayout } : {})}>
             {props.titleControl != null ? (hasAccessory
@@ -842,17 +916,22 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
               : <Text role="count">{props.count}</Text>) : null}
           </View>
           {accessoryInRow ? <View style={titleAccessoryStyle} onLayout={onAccessoryLayout}>{props.titleAccessory}</View> : null}
-          {(searchCollapses && SearchToggle && search) || props.headerAction != null ? (
+          {(searchCollapses && SearchToggle && search) || props.headerAction != null || props.createAction != null ? (
             <View style={headerTrailingStyle}>
               {searchCollapses && SearchToggle && search ? (
                 <SearchToggle open={searchOpen} onPress={searchDisclosure.toggle} accessibilityLabel={search.placeholder}
+                  controlRef={searchDisclosure.toggleRef}
                   {...(search.testID === undefined ? {} : { testID: `${search.testID}:toggle` })} />
               ) : null}
               {props.headerAction != null ? <View style={headerActionStyle}>{props.headerAction}</View> : null}
+              {props.createAction ?? null}
             </View>
           ) : null}
+          </>)}
         </View>
       ) : null}
+  </>);
+  const belowTitle = (<>
       {showHeader && props.subtitle ? (
         <View style={subtitleStyle} {...(props.subtitle.testID === undefined ? {} : { testID: props.subtitle.testID })}>
           {props.subtitle.leading ?? null}
@@ -877,7 +956,7 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
       {band && bandOnGrid && props.strip != null && props.stripLines != null ? (
         <View style={bandLinesStyle}>{props.stripLines}</View>
       ) : null}
-      {retainSearchAction ? (
+      {searchInTitleRow ? null : retainSearchAction ? (
         <CollectionFoldedSearchContext.Provider value={searchOpen ? null : foldedSearch}>
           <View style={{ display: searchOpen ? 'contents' : 'none' }}>{searchField}</View>
         </CollectionFoldedSearchContext.Provider>
@@ -885,12 +964,46 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
       {/* What is on, said once under the toolbar it narrows, on the field's edges (DESIGN.md "One filter pattern"). */}
       {props.conditions != null ? <View style={toolsLed ? tools.filters : tools.untitledFilters}>{props.conditions}</View> : null}
       {showFilters ? <View style={toolsLed || props.conditions != null ? tools.filters : tools.untitledFilters}>{props.filters!.content}</View> : null}
-      {props.scrollContent !== undefined ? props.scrollContent : (
-        <Scroller style={[scrollerStyle, surfaceStyle]}>
-          {props.children}
-          <View style={footerStyle} />
-        </Scroller>
-      )}
+  </>);
+  // One scroll per navigation column (owner 2026-12-10): what stands above the title (the shell's destination rows in
+  // the `sidebarTop` placement) scrolls away, the title row sticks, and everything under it scrolls with the rows. A
+  // list scrolling its own rows draws its head in the host scroller; one whose rows own their scrolling offers the head
+  // to that virtualizer, and draws it above the rows itself only while nothing claims it.
+  const leadOffer = useContext(HappierColumnLeadContext);
+  const lead = useClaimHappierColumnOffer(leadOffer, scrollHeadHost !== null);
+  const sentinelRef = useRef<View>(null);
+  const [headClaimed, claimHead] = useHappierColumnOfferClaims();
+  const offersHead = scrollHeadHost !== null && props.scrollContent !== undefined;
+  const leadBlock = scrollHeadHost === null ? null : (<>{lead}<View ref={sentinelRef} style={stickyHeadSentinelStyle} /></>);
+  const renderHead = (pinned: boolean) => scrollHeadHost === null ? null : (
+    <HappierColumnStickyHead useStyle={scrollHeadHost.useStyle} sentinelRef={sentinelRef} pinned={pinned}>{titleRow}</HappierColumnStickyHead>
+  );
+  const headOffer: HappierColumnOffer<HappierColumnScrollHeadParts> | null = offersHead
+    ? { value: { lead: leadBlock, renderHead, below: belowTitle }, claim: claimHead } : null;
+  const body = scrollHeadHost !== null && !offersHead ? (
+    <Scroller style={[scrollerStyle, surfaceStyle]}>
+      {leadBlock}
+      {renderHead(true)}
+      {belowTitle}
+      {props.children}
+      <View style={footerStyle} />
+    </Scroller>
+  ) : (<>
+    {offersHead && headClaimed ? null : (<>{lead}{titleRow}{belowTitle}</>)}
+    {offersHead ? (
+      <HappierColumnScrollHeadContext.Provider value={headOffer}>{props.scrollContent}</HappierColumnScrollHeadContext.Provider>
+    ) : props.scrollContent !== undefined ? props.scrollContent : (
+      <Scroller style={[scrollerStyle, surfaceStyle]}>
+        {props.children}
+        <View style={footerStyle} />
+      </Scroller>
+    )}
+  </>);
+  return (
+    <HappierCollectionListRowContext.Provider value>
+    <View ref={listRef} testID={props.testID} style={[railStyle, surfaceStyle]}>
+      {/* The lead is this list's to draw: a list nested in its rows never draws it again. */}
+      {scrollHeadHost !== null ? <HappierColumnLeadContext.Provider value={null}>{body}</HappierColumnLeadContext.Provider> : body}
       {props.footer ?? null}
     </View>
     </HappierCollectionListRowContext.Provider>
@@ -898,6 +1011,53 @@ function HappierCollectionListImpl(props: HappierCollectionListProps): ReactElem
 }
 
 export const HappierCollectionList = memo(HappierCollectionListImpl);
+
+/** The scrolled distance over which the sticky head's rule fades in (Capy's recipe). */
+const STICKY_HEAD_RULE_FADE_PX = 12;
+const stickyHeadSentinelStyle: ViewStyle = { height: 0 };
+// React Native's types know no 'sticky'; react-native-web passes it to the DOM, and only the web draws this head.
+const stickyHeadStyle = { position: 'sticky', top: 0, zIndex: 1 } as unknown as ViewStyle;
+const stickyHeadRuleStyle: ViewStyle = { position: 'absolute', left: 0, right: 0, bottom: 0, height: 1, opacity: 0 };
+
+/**
+ * A column's title row at the top of the column's one scroller (web): stuck there by CSS when the list scrolls its own
+ * rows (`pinned`), or pinned by the virtualizer that claimed it. Its rule follows the distance the content has scrolled
+ * past the head's resting place (the sentinel at the end of the lead), written straight to the rule's style by a passive
+ * scroll listener: no React render per frame, and nothing at rest.
+ */
+function HappierColumnStickyHead(props: Readonly<{
+  useStyle: () => Readonly<{ surface: HappierStyleProp; ruleColor: string }>;
+  sentinelRef: RefObject<View | null>;
+  pinned: boolean;
+  children: ReactNode;
+}>): ReactElement {
+  const { useStyle, sentinelRef } = props;
+  const { surface, ruleColor } = useStyle();
+  const ruleRef = useRef<View>(null);
+  useEffect(() => {
+    const rule = ruleRef.current as unknown as HTMLElement | null;
+    if (!rule || typeof getComputedStyle !== 'function') return;
+    let scroller = rule.parentElement;
+    while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    if (!scroller) return;
+    const target = scroller;
+    const update = () => {
+      const sentinel = sentinelRef.current as unknown as HTMLElement | null;
+      const passed = sentinel ? target.getBoundingClientRect().top - sentinel.getBoundingClientRect().top : target.scrollTop;
+      rule.style.opacity = String(Math.min(1, Math.max(0, passed / STICKY_HEAD_RULE_FADE_PX)));
+    };
+    update();
+    target.addEventListener('scroll', update, { passive: true });
+    return () => target.removeEventListener('scroll', update);
+  }, [sentinelRef]);
+  return (
+    <View testID="collection-list-sticky-head" style={props.pinned ? [stickyHeadStyle, surface as ViewStyle] : surface as ViewStyle}>
+      {props.children}
+      <View ref={ruleRef} testID="collection-list-sticky-head:rule" pointerEvents="none"
+        style={[stickyHeadRuleStyle, { backgroundColor: ruleColor }]} />
+    </View>
+  );
+}
 
 /** A group heading inside the list: what the rows share, and how many there are. */
 export function HappierCollectionListGroupLabel(props: Readonly<{
@@ -972,6 +1132,17 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   const glyphColor = props.host.useGroupGlyphColor?.();
   const precisePointer = useHappierPrecisePointer();
   const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  // One section-header anatomy (owner, 2026-12-10): under a precise pointer the count and the fold chevron wait for the
+  // label's hover or keyboard focus; on touch nothing hovers, so they stay. Hidden, they keep their place and their
+  // words stay with assistive tech.
+  const revealed = !precisePointer || hovered || focused || props.actionsHeld === true;
+  const revealStyle = revealed ? null : groupLabelRevealHiddenStyle;
+  const count = props.count !== undefined ? (
+    <View style={revealStyle}>
+      <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text>
+    </View>
+  ) : null;
   const containerStyle = pageSection
     ? [groupLabelRowStyle, {
         paddingLeft: pageSection.rowInsetPx,
@@ -992,12 +1163,14 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
   const disclosure = pageSection || props.presentation === 'menu' ? undefined : props.disclosure;
   if (disclosure) {
     const chevron = glyphColor === undefined ? null : (
-      <HappierDisclosureChevron expanded={disclosure.expanded} color={glyphColor} size={12}
-        {...(disclosure.reducedMotion === undefined ? {} : { reducedMotion: disclosure.reducedMotion })} />
+      <View style={revealStyle} {...(props.testID === undefined ? {} : { testID: `${props.testID}:chevron` })}>
+        <HappierDisclosureChevron expanded={disclosure.expanded} color={glyphColor} size={12}
+          {...(disclosure.reducedMotion === undefined ? {} : { reducedMotion: disclosure.reducedMotion })} />
+      </View>
     );
     const opens = disclosure.onOpen !== undefined;
     // Under a precise pointer the actions come with it; on touch nothing hovers, so they stay.
-    const actionsShown = !precisePointer || hovered || props.actionsHeld === true;
+    const actionsShown = revealed;
     // Siblings, never nested: the lead, the fold control and each action are their own targets.
     return (
       <View
@@ -1018,8 +1191,11 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
             tabIndex: disclosure.roving.isTabStop ? 0 : -1,
             controlRef: disclosure.roving.register,
             onKeyDown: disclosure.roving.onKeyDown,
-            onFocusChange: (focused: boolean) => { if (focused) disclosure.roving?.onFocus?.(); },
           })}
+          onFocusChange={(next: boolean) => {
+            setFocused(next);
+            if (next) disclosure.roving?.onFocus?.();
+          }}
           {...(disclosure.accessibilityActions ? { accessibilityActions: disclosure.accessibilityActions } : {})}
           {...(disclosure.onAccessibilityAction ? { onAccessibilityAction: disclosure.onAccessibilityAction } : {})}
           {...(disclosure.disabled ? { disabled: true } : {})}
@@ -1029,7 +1205,7 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
           {props.mark !== undefined ? <View style={groupLabelDisclosureMarkStyle}>{props.mark}</View> : null}
           <Text role={titleRole} numberOfLines={1}>{props.title}</Text>
           {detail}
-          {props.count !== undefined ? <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text> : null}
+          {count}
           {opens ? null : chevron}
         </HappierPressable>
         {opens && chevron ? (
@@ -1060,6 +1236,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
       style={containerStyle}
       accessibilityRole="header"
       aria-level={2}
+      onPointerEnter={() => setHovered(true)}
+      onPointerLeave={() => setHovered(false)}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     >
       <View style={groupLabelLeadStyle}>
@@ -1067,8 +1245,8 @@ export function HappierCollectionListGroupLabel(props: Readonly<{
         <Text role={pageSection ? 'groupHeading' : titleRole} numberOfLines={1}>{props.title}</Text>
         {detail}
         {/* One group-label anatomy (owner 2026-11-17): the count sits beside its title ("Your machines 4"), as a
-            disclosure's does with its chevron ("Needs you 17 ⌄"). */}
-        {props.count !== undefined ? <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text> : null}
+            disclosure's does with its chevron ("Needs you 17 ⌄"); a page section's sheet and a menu keep it at rest. */}
+        {pageSection || props.presentation === 'menu' ? (props.count !== undefined ? <Text role="groupCount" {...(props.countTestID === undefined ? {} : { testID: props.countTestID })}>{props.count}</Text> : null) : count}
       </View>
       {/* A trailing state ends on the rows' trailing text edge too, so it shares their one end column. */}
       {props.trailing != null ? <View style={pageSection || props.presentation === 'menu' ? null : groupLabelEndCountStyle}>{props.trailing}</View> : null}

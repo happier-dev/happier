@@ -1,4 +1,5 @@
 import { createContext, useCallback, useRef, useState, type RefObject } from 'react';
+import { Platform } from 'react-native';
 
 /** A mounted, folded search has no visible funnel anchor until the disclosure opens. */
 export const CollectionFoldedSearchContext = createContext<Readonly<{
@@ -33,7 +34,26 @@ export type HappierSearchDisclosure = Readonly<{
     event: Readonly<{ nativeEvent?: Readonly<{ key?: string }> }>,
   ) => void;
   toggleRef: (instance: HappierSearchDisclosureToggle | null) => void;
+  /**
+   * The field lost focus. An empty field folds away and gives the title its place back (owner 2026-12-10), unless
+   * focus moved to a control inside `container` (the field's own filter or close). Web only: a native blur is the
+   * keyboard going away, not the person leaving the search.
+   */
+  onBlur: (event: unknown, container: unknown) => void;
 }>;
+
+/**
+ * Whether a field's blur left the header that holds it: focus went to nothing, or to an element outside `container`.
+ * Only the web reports where focus went; elsewhere the blur never counts as leaving.
+ */
+export function happierSearchBlurLeftContainer(event: unknown, container: unknown): boolean {
+  if (Platform.OS !== 'web') return false;
+  const next = (event as { nativeEvent?: { relatedTarget?: unknown }; relatedTarget?: unknown } | null | undefined);
+  const target = next?.nativeEvent?.relatedTarget ?? next?.relatedTarget ?? null;
+  if (target == null) return true;
+  const holder = container as { contains?: (node: unknown) => boolean } | null | undefined;
+  return holder?.contains?.(target) !== true;
+}
 
 /**
  * A search behind a magnifier, the one rule for every main screen's head (core's `MainScreenHeader`, a phone
@@ -48,9 +68,14 @@ export function useHappierSearchDisclosure(
   const [opened, setOpened] = useState<'search' | 'action' | null>(null);
   const open = opened !== null || value.length > 0;
   const toggleInstance = useRef<HappierSearchDisclosureToggle | null>(null);
+  // A field standing in the title row replaces its magnifier while open: focus goes back once the magnifier returns.
+  const focusOnReturn = useRef(false);
   const toggleRef = useCallback(
     (instance: HappierSearchDisclosureToggle | null) => {
       toggleInstance.current = instance;
+      if (instance === null || !focusOnReturn.current) return;
+      focusOnReturn.current = false;
+      instance.focus?.();
     },
     [],
   );
@@ -58,7 +83,8 @@ export function useHappierSearchDisclosure(
     clear?.();
     setOpened(null);
     // The field that held focus is gone: hand focus back to the control that opened it.
-    toggleInstance.current?.focus?.();
+    if (toggleInstance.current) toggleInstance.current.focus?.();
+    else focusOnReturn.current = true;
   }, [clear]);
   const toggle = useCallback(() => {
     if (open) close();
@@ -71,6 +97,9 @@ export function useHappierSearchDisclosure(
     },
     [close],
   );
+  const onBlur = useCallback((event: unknown, container: unknown) => {
+    if (value.length === 0 && happierSearchBlurLeftContainer(event, container)) setOpened(null);
+  }, [value]);
   return {
     open,
     focusOnOpen: opened === 'search' && value.length === 0,
@@ -79,5 +108,6 @@ export function useHappierSearchDisclosure(
     close,
     onKeyPress,
     toggleRef,
+    onBlur,
   };
 }

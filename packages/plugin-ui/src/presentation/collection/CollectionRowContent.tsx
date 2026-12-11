@@ -63,16 +63,16 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
     touchCompact: 32,
     /**
      * A sidebar's own one-line row (the session list's Sessions and Runs, its destinations, its folder trees): the
-     * control height, as Linear's and Capy's sidebars breathe (owner, 2026-12-02: 28 read cramped). Its lined rows keep
-     * the detail-line pitch. Its own role, so the sidebar can be tuned apart from content lists.
+     * column's one row pitch (`HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight`), so every sidebar row shares it. Its lined
+     * rows keep the detail-line pitch.
      */
-    sidebar: HAPPIER_PAGE_METRICS.controlHeightPx,
+    sidebar: HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight,
   }),
   /** The leading identity column and the mark inside it. */
   identity: Object.freeze({
     // The column's glyph box, so a work row's title starts on the same line as every navigation row's and group
     // label's beside it (owner, 2026-12-01: one set of sidebar lines).
-    compact: Object.freeze({ slotSize: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, markSize: 15 }),
+    compact: Object.freeze({ slotSize: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, markSize: HAPPIER_COLLECTION_LIST_METRICS.rowGlyph }),
     comfortable: Object.freeze({ slotSize: 30, markSize: 23 }),
     detailed: Object.freeze({ slotSize: 48, markSize: 37 }),
     // A phone row's identity column is the page row's leading column, so its title shares one edge with group
@@ -509,7 +509,7 @@ export function HappierCollectionRowContent(
     identity: props.identity,
     title: props.title,
     children: props.children,
-  }, lines?.length ? titleRowWithDetailLines : titleRow);
+  }, lines ? titleRowWithDetailLines : titleRow);
   // Its own control can hold focus (a Session's request peek). Keyboard focus there engages the row, but the
   // status stays: hiding it would leave focus on a control that is invisible and out of the accessibility tree.
   const [restingFocused, setRestingFocused] = useState(false);
@@ -532,10 +532,13 @@ export function HappierCollectionRowContent(
     const linePx = Math.max(M.detailLine.minHeight, Math.ceil(resolveHappierTypeScale(M.detailLine.role, Platform.OS).lineHeight * scale));
     const linesPx = lines.length * (linePx + M.detailLine.gap);
     const topPad = Math.max(0, Math.floor((height - titleLinePx) / 2));
+    const bottomPad = Math.max(0, height - titleLinePx - topPad);
     // The title line is at least one line tall and grows when large text wraps the title; the detail lines take a
     // reserved band under it, so they always start below the title as drawn (B1-LISTS-REVIEW-1120 F1).
+    // The air above and below the title line lies inside the press target, so a row with no lines is the one-line
+    // row's height and its target is the whole row (owner 2026-12-10: a 30 px pitch with a target of at least 28).
     const linedContent = (
-      <View style={linedStack}>
+      <View style={[linedStack, { paddingTop: topPad, paddingBottom: bottomPad }]}>
         <View style={[linedTitleRow, { minHeight: titleLinePx }]}>{content}</View>
         {linesPx > 0 ? <View style={{ height: linesPx }} /> : null}
       </View>
@@ -547,9 +550,6 @@ export function HappierCollectionRowContent(
       <View
         style={[rowBase, linedRow, {
           paddingHorizontal: M.padding[props.density],
-          paddingTop: topPad,
-          // The title line keeps the one-line row's air above and below it; each detail line adds its pitch.
-          paddingBottom: Math.max(0, height - titleLinePx - topPad),
         }, fill ? { backgroundColor: paintColor(fill) } : null, props.style]}
         onLayout={props.onLayout}
       >
@@ -558,7 +558,7 @@ export function HappierCollectionRowContent(
           {/* The press target spans every line; the status slot stays on the title line. */}
           <View style={linedBody}>
             {linedMain}
-            <View {...props.trailingProps} style={[trailingBase, linedTrailing, { height: titleLinePx }]}>
+            <View {...props.trailingProps} style={[trailingBase, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
               <View
                 testID={restingTestID}
                 style={engaged ? restingTrailingHidden : restingTrailing}
@@ -578,7 +578,7 @@ export function HappierCollectionRowContent(
             aria-hidden
             accessibilityElementsHidden
             importantForAccessibility="no-hide-descendants"
-            style={[linedLines, { height: linesPx }]}
+            style={[linedLines, { height: linesPx, bottom: bottomPad }]}
           >
             {lines.map((line) => (
               <View key={line.key} style={[detailLineRow, { height: linePx, marginTop: M.detailLine.gap }]}>

@@ -129,10 +129,11 @@ export const HappierCollectionTitleButton = React.memo(function HappierCollectio
     style={({ pressed }) => [styles.trigger, pressed ? styles.triggerPressed : null]}>
     {hitArea.frame}
     <View style={styles.labelRow}>
-      {/* A Space's name is authored: it wraps under a large title rather than being cut (FIN-QA-LARGETEXT T1).
+      {/* A Space's name is authored: it wraps under a large title rather than being cut (FIN-QA-LARGETEXT T1). In a
+          column's title row it keeps one line and ends in an ellipsis, never breaking inside a word (owner 2026-12-10).
           The measuring copy below keeps one line, so the row still yields its controls first. */}
       <View style={styles.labelBox} onLayout={heroStep ? handleLabelLayout : undefined}>
-        <Text style={labelStyle}>{props.label}</Text>
+        <Text {...(heroStep ? {} : { numberOfLines: 1 })} style={labelStyle}>{props.label}</Text>
       </View>
       {props.chevron}
       {props.trailing ?? null}

@@ -11,9 +11,10 @@ export const HAPPIER_ICON_BUTTON_WELL_SIZE = 34;
 /**
  * `plain` is a rounded square with no resting fill (toolbars, rails, headers, menus); `outlined` is a round
  * bordered well; `well` is a round resting fill whose fill is its own edge (a call's Mute · End, a phone
- * toolbar's Filters and ⋯).
+ * toolbar's Filters and ⋯); `raised` is a column's one create control (owner 2026-12-10, as Linear's sidebar New): a
+ * round fill a step lighter than its plane inside a hairline ring, the adapter adding its control-level shadow.
  */
-export type HappierIconButtonVariant = 'plain' | 'outlined' | 'well';
+export type HappierIconButtonVariant = 'plain' | 'outlined' | 'well' | 'raised';
 
 /**
  * An icon button's corner: a `plain` button (toolbars, rails, headers, menus) is a rounded square whose
@@ -82,7 +83,7 @@ export function resolveHappierIconButtonChrome(input: Readonly<{
         : input.hovered ? input.colors.hover
           : input.selected && input.selectedBackground !== false ? input.colors.selected
             : input.variant === 'plain' ? undefined : input.colors.background,
-      ...(input.variant === 'outlined' ? { borderWidth: 1, borderColor: input.colors.border } : {}),
+      ...(input.variant === 'outlined' || input.variant === 'raised' ? { borderWidth: 1, borderColor: input.colors.border } : {}),
       ...happierFocusRingStyle({ visible: input.focused, color: input.colors.focus }),
       // The fill lives here, not on the press frame: it takes the shared hover timing (in at once, out over the fade).
       ...happierHoverPaintTransitionStyle(input.hovered || input.pressed, input.reducedMotion === true),

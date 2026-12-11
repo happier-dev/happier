@@ -1,11 +1,12 @@
 import { act, type ReactNode } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { HappierUiPlatformProvider } from '../../environment/context.js';
 import { createHappierCollectionDraftTitleStore } from './collectionModel.js';
 import { readHitAreaReach } from '../interaction/hitArea.testSupport.js';
+import { NATIVE_COLLECTION_VIRTUALIZER } from './nativeCollectionVirtualizer.js';
 import {
   HAPPIER_COLLECTION_LIST_METRICS,
   HappierCollectionList,
@@ -88,6 +89,72 @@ describe('HappierCollectionList (list presentation)', () => {
     mount.unmount();
   });
 
+  it('scrolls a column head with its rows: one scroller under a sticky title row, with a rule only once rows pass under it', () => {
+    const columnHost: HappierCollectionListHost = {
+      ...host,
+      scrollHead: { useStyle: () => ({ surface: { backgroundColor: 'rgb(1, 2, 3)' }, ruleColor: 'rgb(4, 5, 6)' }) },
+    };
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionList host={columnHost} title="Boards" createAction={<View testID="new" />}
+        strip={<Text testID="band">band</Text>} filters={{ targetCount: 1, content: <Text testID="filter">filter</Text> }}>
+        <Text testID="row">row</Text>
+      </HappierCollectionList>,
+    );
+    const scroller = mount.container.querySelector('[data-testid="scroller"]')!;
+    // Everything under the title row scrolls with the rows in the one scroller.
+    for (const id of ['text-title', 'new', 'band', 'filter', 'row']) {
+      expect(scroller.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
+    }
+    // The title row (title, New) sticks at the scroller's top, painted, so it stays one click away.
+    const head = scroller.querySelector('[data-testid="collection-list-sticky-head"]') as HTMLElement;
+    expect(head.contains(scroller.querySelector('[data-testid="new"]'))).toBe(true);
+    expect(head.contains(scroller.querySelector('[data-testid="band"]'))).toBe(false);
+    expect(getComputedStyle(head).position).toBe('sticky');
+    expect(getComputedStyle(head).top).toBe('0px');
+    expect(getComputedStyle(head).backgroundColor).toBe('rgb(1, 2, 3)');
+    // No rule at rest.
+    const rule = head.querySelector('[data-testid="collection-list-sticky-head:rule"]') as HTMLElement;
+    expect(getComputedStyle(rule).opacity).toBe('0');
+    mount.unmount();
+  });
+
+  it('hands its head to the React Native list that scrolls its rows: drawn once, the title row sticking over the whole list', () => {
+    const columnHost: HappierCollectionListHost = {
+      ...host,
+      scrollHead: { useStyle: () => ({ surface: { backgroundColor: 'rgb(1, 2, 3)' }, ruleColor: 'rgb(4, 5, 6)' }) },
+    };
+    const rows = NATIVE_COLLECTION_VIRTUALIZER.render({
+      kind: 'sections',
+      sections: [{ key: 'recent', data: [{ id: 'a' }, { id: 'b' }] }],
+      renderSectionHeader: () => <Text testID="group-label">Recent</Text>,
+      keyForItem: (item: { id: string }) => item.id,
+      renderItem: (item: { id: string }) => <Text testID={`row-${item.id}`}>{item.id}</Text>,
+      role: 'list', testID: 'column-rows', onHandle: () => undefined,
+    });
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionList host={columnHost} title="Reviews" createAction={<View testID="new" />}
+        strip={<Text testID="band">band</Text>} scrollContent={rows} />,
+    );
+    const list = mount.container.querySelector('[data-testid="column-rows"]')!;
+    // One scroller: the title row, the band and the rows all scroll in the list; nothing is drawn above it.
+    expect(mount.container.querySelectorAll('[data-testid="collection-list-sticky-head"]')).toHaveLength(1);
+    expect(mount.container.querySelectorAll('[data-testid="text-title"]')).toHaveLength(1);
+    for (const id of ['text-title', 'new', 'band', 'row-a']) {
+      expect(list.querySelector(`[data-testid="${id}"]`), id).not.toBeNull();
+    }
+    const head = list.querySelector('[data-testid="collection-list-sticky-head"]') as HTMLElement;
+    expect(getComputedStyle(head).position).toBe('sticky');
+    // Its list-header cell takes no box, so the title row sticks against the whole list, not inside its own cell.
+    expect(getComputedStyle(head.parentElement!).display).toBe('contents');
+    // A group label pinned at the top would slide under the title row: under a column head, labels scroll.
+    let label: HTMLElement | null = list.querySelector('[data-testid="group-label"]');
+    while (label && label !== list) {
+      expect(getComputedStyle(label).position).not.toBe('sticky');
+      label = label.parentElement;
+    }
+    mount.unmount();
+  });
+
   it('shows filters only while they have something to act on', async () => {
     const filters = (targetCount: number) => ({ targetCount, content: <Text testID="show-archived">Show archived</Text> });
     const mount = mountThroughReactNativeWeb(
@@ -133,6 +200,13 @@ describe('HappierCollectionList (list presentation)', () => {
     const searchHost: HappierCollectionListHost = {
       ...host,
       SearchToggle: (props) => <Pressable testID={props.testID} accessibilityState={{ selected: props.open }} onPress={props.onPress}><Text>find</Text></Pressable>,
+      // The field opens in the title row in place of the title, with its own close.
+      SearchField: (props) => (
+        <View>
+          <TextInput testID={props.testID ?? 'search'} value={props.value} placeholder={props.placeholder} />
+          {props.onClose ? <Pressable testID="search:close" onPress={props.onClose}><Text>close</Text></Pressable> : null}
+        </View>
+      ),
     };
     const list = () => (
       <HappierCollectionList host={searchHost} title="Discussions"
@@ -148,9 +222,10 @@ describe('HappierCollectionList (list presentation)', () => {
     act(() => { toggle()!.click(); });
     expect(mount.container.querySelector('[data-testid="search"]')).not.toBeNull();
 
+    expect(textOf(mount.container, 'text-title')).toBeNull();
     query = 'release';
     await mount.render(list());
-    act(() => { toggle()!.click(); });
+    act(() => { mount.container.querySelector<HTMLElement>('[data-testid="search:close"]')!.click(); });
     expect(query).toBe('');
     await mount.render(list());
     expect(mount.container.querySelector('[data-testid="search"]')).toBeNull();
@@ -217,6 +292,53 @@ describe('HappierCollectionList (list presentation)', () => {
       disclosure={{ expanded: true, onToggle: () => {} }} />);
     expect(level()).toBe('2');
     mount.unmount();
+  });
+
+  // One section-header anatomy (owner 2026-12-10): under a precise pointer the count and the fold chevron wait for the
+  // label's hover or keyboard focus, so the column's labels read as quiet titles at rest; they keep their place and
+  // stay in the accessibility tree while hidden.
+  it('reveals a label\'s count and chevron only while it is hovered or focused under a precise pointer', async () => {
+    const previousMatchMedia = globalThis.matchMedia;
+    // Browser input capability is the boundary; the label owner stays real.
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)' || query === '(hover: hover)',
+      addEventListener: () => {}, removeEventListener: () => {} }));
+    const glyphHost: HappierCollectionListHost = { ...host, useGroupGlyphColor: () => '#000' };
+    const mount = mountThroughReactNativeWeb(
+      <HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Pinned" count={7} countTestID="count"
+        disclosure={{ expanded: true, onToggle: () => {} }} />,
+    );
+    try {
+      const hiddenFrom = (testID: string) => {
+        const target = mount.container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+        expect(target).not.toBeNull();
+        for (let node: HTMLElement | null = target; node && node !== mount.container; node = node.parentElement) {
+          if (getComputedStyle(node).opacity === '0') return true;
+        }
+        return false;
+      };
+      const label = mount.container.querySelector<HTMLElement>('[data-testid="group"]')!;
+      expect(hiddenFrom('text-groupCount')).toBe(true);
+      expect(hiddenFrom('group:chevron')).toBe(true);
+      act(() => { label.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+      expect(hiddenFrom('text-groupCount')).toBe(false);
+      expect(hiddenFrom('group:chevron')).toBe(false);
+      act(() => { label.dispatchEvent(new Event('pointerout', { bubbles: true })); });
+      expect(hiddenFrom('text-groupCount')).toBe(true);
+      const press = mount.container.querySelector<HTMLElement>('[data-testid="group:open"]')!;
+      act(() => { press.focus(); });
+      expect(hiddenFrom('text-groupCount')).toBe(false);
+      act(() => { press.blur(); });
+      expect(hiddenFrom('text-groupCount')).toBe(true);
+
+      // A plain label says its count the same way.
+      await mount.render(<HappierCollectionListGroupLabel host={glyphHost} testID="group" title="Library" count={343} countTestID="count" />);
+      expect(hiddenFrom('text-groupCount')).toBe(true);
+      act(() => { mount.container.querySelector<HTMLElement>('[data-testid="group"]')!.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+      expect(hiddenFrom('text-groupCount')).toBe(false);
+    } finally {
+      mount.unmount();
+      vi.stubGlobal('matchMedia', previousMatchMedia);
+    }
   });
 
   it('labels a group with its title and count', () => {

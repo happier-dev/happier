@@ -45,10 +45,24 @@ export {
   resolveHappierCollectionRowTextStartPx,
   resolveHappierListRowRuleShown,
 } from './collection/CollectionList.js';
+// Host-only: one scroll per navigation column. The shell offers its destination rows above a column's title, and a
+// column list offers its head to the virtualizer that scrolls its rows; each is drawn once, by whoever claims it.
+export {
+  HAPPIER_COLUMN_HEAD_LIST_HEADER_STYLE,
+  HappierColumnLeadContext,
+  HappierColumnScrollHeadContext,
+  renderHappierColumnHeadListHeader,
+  useClaimHappierColumnOffer,
+  useHappierColumnOfferClaims,
+  useHappierColumnScrollHead,
+  type HappierColumnOffer,
+  type HappierColumnScrollHeadParts,
+} from './collection/columnScrollHead.js';
 // Host-only: the one search-behind-a-magnifier rule a core main screen's head shares with a plugin collection page.
 export {
   CollectionFoldedSearchContext,
   useHappierSearchDisclosure,
+  happierSearchBlurLeftContainer,
   type HappierSearchDisclosure,
 } from './collection/searchDisclosure.js';
 // Host-only: how a shrink-wrapping container (a popover, a capture window) places a sized state.

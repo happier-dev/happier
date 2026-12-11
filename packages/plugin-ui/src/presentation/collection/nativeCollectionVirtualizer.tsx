@@ -5,6 +5,7 @@ import { useContainingHappierMaterialRole } from '../layout/Surface.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import { PluginUiScrollActivityProvider, useOptionalPluginUiScrollActivityTracker } from '../../presentationHost/scrollActivity.js';
 import type { CollectionVirtualizer, CollectionVirtualizerHandle, CollectionVirtualizerRequest } from './collectionVirtualizer.js';
+import { HAPPIER_COLUMN_HEAD_LIST_HEADER_STYLE, HappierColumnScrollHeadContext, renderHappierColumnHeadListHeader, useHappierColumnScrollHead } from './columnScrollHead.js';
 
 // RN treats <=16 as unthrottled. The viewport owner needs the latest offset
 // before a content-size transition; this is a platform adapter fact.
@@ -132,7 +133,11 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
   ), [renderItem, sectionIndices]);
   // A heading stays pinned only where it can paint its ground: a translucent material (a glass dialog) owns its
   // plane, so there the heading scrolls with its rows rather than letting them print through it.
-  const stickyHeaders = useContainingHappierMaterialRole() === undefined;
+  const materialPlane = useContainingHappierMaterialRole() !== undefined;
+  // In a navigation column on the web, the column's head scrolls with these rows, its title row pinned (owner
+  // 2026-12-10). Its group labels then scroll too: a label pinned at the top would slide under the title.
+  const columnHead = useHappierColumnScrollHead(Platform.OS === 'web');
+  const stickyHeaders = !materialPlane && columnHead === null;
   const renderHeader = request.kind === 'sections' ? request.renderSectionHeader : undefined;
   const renderSectionHeader = useCallback(({ section }: Readonly<{ section: Readonly<{ key: string; data: readonly Item[] }> }>) => (
     <>{renderHeader?.(sectionIndices.get(section) ?? 0)}</>
@@ -153,6 +158,8 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
     // Keep overscan below the platform default; mounted work is characterized
     // against collection size, including the platform's retained initial batch.
     windowSize: 3,
+    ListHeaderComponent: columnHead === null ? undefined : renderHappierColumnHeadListHeader(columnHead),
+    ListHeaderComponentStyle: columnHead === null ? undefined : HAPPIER_COLUMN_HEAD_LIST_HEADER_STYLE,
     ListFooterComponent: endContent === undefined || lastWebSection !== undefined ? undefined : <>{endContent}</>,
     maintainVisibleContentPosition: request.preserveVisibleContentPositionOnPrepend && Platform.OS !== 'web'
       ? { minIndexForVisible: 0 } : undefined,
@@ -191,7 +198,10 @@ function NativeCollectionVirtualizer<Item>({ request }: Readonly<{ request: Coll
       role={request.role} renderItem={renderFlatItem} />
   );
   // Keep the row tree stable when scroll demand changes, preserving the inherited context where it already applied.
-  const content = <PluginUiScrollActivityProvider tracker={tracker ?? inheritedTracker}>{list}</PluginUiScrollActivityProvider>;
+  // The rows never claim the column's head again (a nested list inside a row).
+  const content = <PluginUiScrollActivityProvider tracker={tracker ?? inheritedTracker}>
+    <HappierColumnScrollHeadContext.Provider value={null}>{list}</HappierColumnScrollHeadContext.Provider>
+  </PluginUiScrollActivityProvider>;
   // This list is its rows' one vertical scroller: a disclosed diff windows against it (QB-81). A flat/grouped switch
   // mounts a new scroller, so the scope that binds it is keyed with it.
   return renderScrollRoot === undefined ? content

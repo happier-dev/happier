@@ -516,7 +516,8 @@ export const HAPPIER_FRESHNESS_LINE_METRICS = Object.freeze({
   /** Block padding: a stacked line keeps air above and below; one line still makes the 32 pt minimum. */
   paddingVerticalPx: 6,
   gapPx: 8,
-  glyphPx: 13,
+  /** The column rows' own glyph, so a notice among them sits on their icon column (owner 2026-12-10). */
+  glyphPx: HAPPIER_COLLECTION_LIST_METRICS.rowGlyph,
   text: Object.freeze({ fontSize: 12, lineHeight: 16 }),
   /** The inline chip (resources lab `.rs-live`): a 6 pt dot or the 13 pt glyph, then the words, 6 pt apart. */
   chip: Object.freeze({ minHeightPx: 24, gapPx: 6, dotPx: 6 }),
