@@ -136,7 +136,7 @@ function buildCharges(offers: PlanOffers | null): readonly Charge[] {
 /**
  * Settings › Plans › How Happier is funded (C3, lab arFunding b): what Happier charges for, the
  * referral-link preference with the services that have one, and the offers that only help the person.
- * Cloud only; the route sends a self-hosted server back to Plans.
+ * The Plans feature decision controls entry to this route.
  */
 export function PlanFundingScreen() {
   const { theme } = useUnistyles();
@@ -301,7 +301,7 @@ function FundingServiceRow(props: Readonly<{ offer: PublicProviderOfferV1 }>) {
   );
 }
 
-/** Settings › Plans: the row that opens How Happier is funded (lab arFunding bEntry), Cloud only. */
+/** Settings › Plans: the row that opens How Happier is funded (lab arFunding bEntry). */
 export function PlanFundingEntry(props: Readonly<{ onPress: () => void }>) {
   const { theme } = useUnistyles();
   return (

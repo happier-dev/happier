@@ -673,7 +673,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
 
-            {paidPlans && isOfficialCloud ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
+            {paidPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
 
             {paidPlans ? (
                 <View style={[styles.foot, contentWidth]} testID="plan-philosophy-foot">

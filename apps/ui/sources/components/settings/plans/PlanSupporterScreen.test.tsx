@@ -110,6 +110,7 @@ describe('PlanSupporterScreen', () => {
         await flush();
         expect(texts(screen.root as never)).toContain(paid ? 'You’re on Free' : 'Support Happier');
         expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
+        expect(screen.findAllHostsByTestId('plan-funding-entry').length > 0).toBe(paid);
         await screen.unmount();
     });
 
