@@ -852,10 +852,15 @@ describe('concurrent session cache socket routing', () => {
             let expectedSessionReads = 0;
             h.setSessions(h.homeB, [h.session({ id: 'newly-visible-team-session' })]);
             await wake(['account'], [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]);
-            expect(h.requests('/v2/sessions').length - sessionReads).toBe(++expectedSessionReads);
-            expect(rows()?.['newly-visible-team-session']).toBeDefined();
-            for (const kinds of [['session'], ['share'], ['account'], undefined, [], ['future-kind']]) {
-                await wake(kinds);
+            // A Team roster wake stays off the Session list (2e6fc272eac): Team admission rides Home governance.
+            expect(h.requests('/v2/sessions').length - sessionReads).toBe(expectedSessionReads);
+            expect(rows()?.['newly-visible-team-session']).toBeUndefined();
+            // Account currentness ('self') carries Team admission; other Account entities stay off the list.
+            const sessionAffectingWakes: ReadonlyArray<readonly [string[] | undefined, string[]?]> = [
+                [['session']], [['share']], [['account'], ['self']], [undefined], [[]], [['future-kind']],
+            ];
+            for (const [kinds, entityIds] of sessionAffectingWakes) {
+                await wake(kinds, entityIds);
                 expect(h.requests('/v2/sessions').length - sessionReads).toBe(++expectedSessionReads);
             }
         } finally { vi.useRealTimers(); }
@@ -956,7 +961,10 @@ describe('concurrent session cache socket routing', () => {
         const { createSessionDisplayCrypto } = await import('@/sync/encryption/sessionDisplayCrypto');
         // Observe the real owner so accidental content demand is visible at
         // every batch size, including batches below the Worker threshold.
+        // An exact-demand Session open uses the single-envelope opener; list reads must use neither.
         const decryptDataKeys = vi.spyOn(Encryption.prototype, 'decryptEncryptionKeys');
+        const decryptDataKey = vi.spyOn(Encryption.prototype, 'decryptEncryptionKey');
+        const openedDataKeys = () => decryptDataKey.mock.calls.length + decryptDataKeys.mock.calls.flatMap(([values]) => values).length;
         const secret = new Uint8Array(32).fill(7);
         const encryption = await Encryption.create(secret);
         await h.network.addHome(h.homeB.serverUrl, h.homeB.accountId, {
@@ -1003,7 +1011,7 @@ describe('concurrent session cache socket routing', () => {
         });
         try {
             await h.start(); await h.ready();
-            expect(decryptDataKeys.mock.calls.flatMap(([values]) => values).length).toBe(0);
+            expect(openedDataKeys()).toBe(0);
             expect(Object.keys(rows() ?? {})).toEqual(encryptedRows.map(row => row.id));
             for (const row of encryptedRows) {
                 // The canonical locked-owner projection admits the Account-encrypted
@@ -1030,12 +1038,12 @@ describe('concurrent session cache socket routing', () => {
                 log: { log() {} },
             });
             for (const row of encryptedRows) expect((await readDemandedSession(row.id)).ok).toBe(true);
-            expect(decryptDataKeys.mock.calls.flatMap(([values]) => values).length).toBe(encryptedRows.length);
+            expect(openedDataKeys()).toBe(encryptedRows.length);
             expect(rows()?.['encrypted-session-0']?.metadata?.name).toBe('Encrypted 0');
             expect(rows()?.['encrypted-session-0']?.metadata?.path).toBe('/repo');
-            decryptDataKeys.mockClear();
+            decryptDataKeys.mockClear(); decryptDataKey.mockClear();
             for (const row of encryptedRows) expect((await readDemandedSession(row.id)).ok).toBe(true);
-            expect(decryptDataKeys.mock.calls.flatMap(([values]) => values).length).toBe(0);
+            expect(openedDataKeys()).toBe(0);
             const demandedRows = rows();
             await h.refresh();
             for (const [index, row] of encryptedRows.entries()) {
@@ -1043,7 +1051,7 @@ describe('concurrent session cache socket routing', () => {
                 expect(rows()?.[row.id]?.metadata?.name).toBe('Encrypted ' + index);
                 expect(rows()?.[row.id]?.encryptedContentAvailability).toBe(demandedRows?.[row.id]?.encryptedContentAvailability);
             }
-            expect(decryptDataKeys.mock.calls.flatMap(([values]) => values).length).toBe(0);
+            expect(openedDataKeys()).toBe(0);
             // The first lean refresh binds owner provenance to the concurrent
             // runtime's retained credentials; identical later refreshes reuse it.
             const initialRows = rows();
@@ -1057,9 +1065,9 @@ describe('concurrent session cache socket routing', () => {
                 .map(request => request.url.origin))
                 .toEqual([h.homeB.serverUrl, h.homeB.serverUrl]);
             expect(h.storage.getState().sessionListRowsByServerId[h.homeA.id]?.['encrypted-session-0']).toBeUndefined();
-            expect(decryptDataKeys.mock.calls.flatMap(([values]) => values).length).toBe(0);
+            expect(openedDataKeys()).toBe(0);
         } finally {
-            decryptDataKeys.mockRestore();
+            decryptDataKeys.mockRestore(); decryptDataKey.mockRestore();
         }
     });
 
