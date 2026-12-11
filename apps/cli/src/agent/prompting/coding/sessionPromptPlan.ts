@@ -133,6 +133,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
   directory: string;
   serverId?: string;
   memoryRecallGuidanceEnabled: boolean;
+  codeMode?: Parameters<typeof resolveEffectiveCodingPromptPlan>[0]['codeMode'];
   readNativeSessionId: () => string | null;
   readSessionSkills?: () => Readonly<{ plan: SessionSkillPlanV1; indexItems: readonly SkillLibraryItemV1[] }> | null;
   resolveRoleContext?: (signal?: AbortSignal) => Promise<SessionRolePromptContextV1 | null>;
@@ -286,6 +287,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
       executionRunsFeatureEnabled,
       agentId: params.agentId,
       toolDelivery,
+      codeMode: params.codeMode,
       toolDeliverySessionId: toolDelivery === 'shell_bridge'
         ? params.session.sessionId : params.readNativeSessionId(),
       toolDeliveryDirectory: params.directory,

@@ -62,6 +62,7 @@ export type ResolveEffectiveCodingPromptArgs = Omit<CliPromptStackSystemAppendIn
   toolDelivery: AgentToolsDelivery;
   toolDeliverySessionId?: string | null;
   toolDeliveryDirectory?: string | null;
+  codeMode?: Parameters<typeof resolveCodingToolDeliveryBlocks>[0]['codeMode'];
   projectComputeGuidance?: ProjectComputeAgentGuidanceInputV1 | null;
   memoryMachineId?: string | null;
   sessionTitleToolAvailable?: boolean;
@@ -362,6 +363,7 @@ export async function resolveEffectiveCodingPromptPlan(
       delivery: toolDelivery,
       sessionId,
       directory,
+      codeMode: args.codeMode,
       projectComputeGuidance: args.projectComputeGuidance,
       settings: promptSettings,
       sessionTitleToolAvailable,
