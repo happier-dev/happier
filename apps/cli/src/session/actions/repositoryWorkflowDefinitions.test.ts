@@ -26,7 +26,9 @@ async function fixture() {
   await mkdir(join(rootPath, '.happier/workflows'), { recursive: true });
   await writeFile(join(rootPath, path), initial);
   const rows = new Map<string, unknown>();
-  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+  vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+    mode: 'plain', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+  } });
   vi.spyOn(axios, 'post').mockImplementation(async (url, body: { content?: unknown }, options) => {
     const bearer = String(options?.headers?.Authorization);
     if (String(url).endsWith('/read')) return { status: 200, data: rows.has(bearer)
