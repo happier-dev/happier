@@ -20902,6 +20902,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "没有其他可连接的 Environment",
       databaseConnectEmptyBody: "请先创建应用的 Environment。",
       databaseConnectRefused: "无法连接应用",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `连接应用前，请先在此数据库的变量中将 ${variable} 保存为已保存的密钥。`,
       restoreChooseTitle: "还原点",
       restoreChooseLead: ({ name }: { name: string }) => `选择要还原到 ${name} 的备份。确认之前不会替换任何内容。`,
       restoreChooseFailed: "无法列出备份",

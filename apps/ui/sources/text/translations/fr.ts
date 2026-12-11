@@ -21157,6 +21157,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "Aucun autre Environment à connecter",
       databaseConnectEmptyBody: "Crée d’abord l’Environment de l’app.",
       databaseConnectRefused: "Impossible de connecter l’app",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Enregistrez ${variable} en tant que secret enregistré dans les variables de cette base de données avant de connecter une app.`,
       restoreChooseTitle: "Points de restauration",
       restoreChooseLead: ({ name }: { name: string }) => `Choisis la sauvegarde à restaurer dans ${name}. Rien n’est remplacé avant ta confirmation.`,
       restoreChooseFailed: "Impossible de lister les sauvegardes",

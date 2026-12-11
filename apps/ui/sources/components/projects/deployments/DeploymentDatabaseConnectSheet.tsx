@@ -170,20 +170,34 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     return [happierNetwork, ...joined];
   }, [networks]);
 
-  // Copy the full credential set the database declares (values AND secret refs), keeping secrets as refs (P45:408).
-  const credentialBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(() => {
-    if (!sourceContent) return [];
-    const names = new Set(
-      [data.variables?.username, data.variables?.password, data.variables?.database].filter(
-        (name): name is string => Boolean(name),
+  // Copy declared username/database (value or secret ref) and password (secret ref only).
+  // A plain-value password is never copied or shown on review; Connect refuses until it is saved as a Saved Secret.
+  const { credentialBindings, plainPasswordVariable } = React.useMemo<{
+    credentialBindings: readonly EnvironmentVariableBindingInputV1[];
+    plainPasswordVariable: string | null;
+  }>(() => {
+    if (!sourceContent) return { credentialBindings: [], plainPasswordVariable: null };
+    const passwordName = data.variables?.password ?? null;
+    const publicNames = new Set(
+      [data.variables?.username, data.variables?.database].filter(
+        (name): name is string => Boolean(name) && name !== passwordName,
       ),
     );
-    return sourceContent.bindings.flatMap((binding) =>
-      binding.purpose === 'variable' && names.has(binding.name)
-        && (binding.source.kind === 'secret' || binding.source.kind === 'value')
-        ? [{ purpose: 'variable' as const, name: binding.name, phase: 'runtime' as const, source: binding.source }]
-        : [],
-    );
+    const copied: EnvironmentVariableBindingInputV1[] = [];
+    let plainPassword: string | null = null;
+    for (const binding of sourceContent.bindings) {
+      if (binding.purpose !== 'variable') continue;
+      if (passwordName !== null && binding.name === passwordName) {
+        if (binding.source.kind === 'secret') {
+          copied.push({ purpose: 'variable', name: binding.name, phase: 'runtime', source: binding.source });
+        } else if (binding.source.kind === 'value') {
+          plainPassword = binding.name;
+        }
+      } else if (publicNames.has(binding.name) && (binding.source.kind === 'secret' || binding.source.kind === 'value')) {
+        copied.push({ purpose: 'variable', name: binding.name, phase: 'runtime', source: binding.source });
+      }
+    }
+    return { credentialBindings: copied, plainPasswordVariable: plainPassword };
   }, [sourceContent, data.variables]);
 
   const effectiveExportKey = needsShare ? data.service : exportKey;
@@ -241,11 +255,12 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     && destinationRevision !== null
     && VARIABLE_NAME.test(variable)
     && canShareOrShared
+    && plainPasswordVariable === null
     && controllerMachineId !== null;
   const busy = starting || workflow.pending;
 
   const buildInput = React.useCallback((): Omit<DeploymentConnectWorkflowInputV1, 'requestId'> | null => {
-    if (!selectedId || destinationRevision === null) return null;
+    if (!selectedId || destinationRevision === null || plainPasswordVariable !== null) return null;
     const dataTargetLinkId = source.runtimeTargetLink?.id;
     const consumerTargetLinkId = destinationDetail?.runtimeTargetLink?.id;
     return {
@@ -283,7 +298,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
         },
       } : {}),
     };
-  }, [selectedId, destinationRevision, source, destinationDetail, serverId, privateSharePatch, consumerBindings]);
+  }, [selectedId, destinationRevision, plainPasswordVariable, source, destinationDetail, serverId, privateSharePatch, consumerBindings]);
 
   const confirm = async () => {
     if (busy || !controllerMachineId) return;
@@ -465,6 +480,15 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
             kind="unavailable"
             title={t('projects.deployments.databaseNotShared')}
             reason={sharingBlocked}
+          />
+        ) : null}
+        {plainPasswordVariable ? (
+          <SurfaceStateCard
+            testID="project-deployments.connect.passwordMustBeSecret"
+            size="line"
+            kind="unavailable"
+            title={t('projects.deployments.databaseConnectRefused')}
+            reason={t('projects.deployments.databaseConnectPasswordMustBeSecret', { variable: plainPasswordVariable })}
           />
         ) : null}
         <DeploymentEnvironmentChooser

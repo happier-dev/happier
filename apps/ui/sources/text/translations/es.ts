@@ -21282,6 +21282,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "No hay otro Environment que conectar",
       databaseConnectEmptyBody: "Crea primero el Environment de la app.",
       databaseConnectRefused: "No se pudo conectar la app",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Guarda ${variable} como un secreto guardado en las variables de esta base de datos antes de conectar una app.`,
       restoreChooseTitle: "Puntos de restauración",
       restoreChooseLead: ({ name }: { name: string }) => `Elige la copia que quieres restaurar en ${name}. No se reemplaza nada hasta que confirmes.`,
       restoreChooseFailed: "No se pudieron listar las copias",

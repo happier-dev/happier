@@ -181,6 +181,8 @@ async function renderDatabase(
     publicExportOnly?: boolean;
     /** Source database declares both DB_USER (value) and DB_PASSWORD (secret ref) bindings. */
     databaseCredentials?: boolean;
+    /** Source database declares DB_USER (value) and DB_PASSWORD as a plain value (must be refused by Connect). */
+    plainPasswordCredential?: boolean;
     /** Register workflow.run.start for Cross-Machine Connect tests. */
     connectWorkflow?: boolean;
     moveDestination?: boolean;
@@ -268,7 +270,7 @@ async function renderDatabase(
       ] } } : input.publicExportOnly ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
         { key: 'public-db', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'public' as const },
       ] } } : {}),
-      ...(input.databaseRuntimeName || input.databaseCredentials ? { bindings: [
+      ...(input.databaseRuntimeName || input.databaseCredentials || input.plainPasswordCredential ? { bindings: [
         ...base.content.bindings,
         ...(input.databaseRuntimeName ? [createDeploymentVariableBindingV1({
           name: 'POSTGRES_DB', phase: 'runtime', source: { kind: 'value', value: input.databaseRuntimeName },
@@ -276,6 +278,10 @@ async function renderDatabase(
         ...(input.databaseCredentials ? [
           createDeploymentVariableBindingV1({ name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'happier' } }),
           createDeploymentSecretVariableBindingV1({ name: 'DB_PASSWORD', phase: 'runtime', resourceId: 'db-pass', resourceRevision: 2 }),
+        ] : []),
+        ...(input.plainPasswordCredential ? [
+          createDeploymentVariableBindingV1({ name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'happier' } }),
+          createDeploymentVariableBindingV1({ name: 'DB_PASSWORD', phase: 'runtime', source: { kind: 'value', value: 'plain-clear-password-never-copy' } }),
         ] : []),
       ] } : {}),
       template: {
@@ -296,9 +302,9 @@ async function renderDatabase(
           version: '17',
           service: 'postgres',
           port: 5432,
-          ...(input.databaseRuntimeName || input.databaseCredentials ? { variables: {
+          ...(input.databaseRuntimeName || input.databaseCredentials || input.plainPasswordCredential ? { variables: {
             ...(input.databaseRuntimeName ? { database: 'POSTGRES_DB' } : {}),
-            ...(input.databaseCredentials ? { username: 'DB_USER', password: 'DB_PASSWORD' } : {}),
+            ...(input.databaseCredentials || input.plainPasswordCredential ? { username: 'DB_USER', password: 'DB_PASSWORD' } : {}),
           } } : {}),
         }, ...(input.movePickerScope ? [] : [{ engine: 'mysql' as const, service: 'mysql', port: 3306 }])],
       },
@@ -2514,6 +2520,27 @@ describe('Environment → Data → Database page (P9)', () => {
         expect.objectContaining({ name: 'DB_USER', source: { kind: 'value', value: 'happier' } }),
         expect.objectContaining({ name: 'DB_PASSWORD', source: expect.objectContaining({ kind: 'secret' }) }),
       ]));
+    } finally { await view.dispose(); }
+  });
+
+  it('refuses Connect when DB_PASSWORD is a plain value so the plaintext password is never copied or shown on review (N2)', async () => {
+    const view = await renderDatabase({ shared: true, plainPasswordCredential: true, connectWorkflow: true });
+    try {
+      expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
+      await view.settle(`${page}.connect`);
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      expect(view.screen.findByTestId('project-deployments.connect.passwordMustBeSecret')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(true);
+      const sheetText = view.screen.getTextContent();
+      expect(sheetText).toContain('DB_PASSWORD');
+      expect(sheetText).toContain('Saved Secret');
+      expect(sheetText).not.toContain('plain-clear-password-never-copy');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(view.screen.findByTestId('project-deployments.connect.reviewCard')).toBeNull();
+      expect(view.screen.getTextContent()).not.toContain('plain-clear-password-never-copy');
+      expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(false);
     } finally { await view.dispose(); }
   });
 

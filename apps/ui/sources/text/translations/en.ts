@@ -24110,6 +24110,7 @@ const enProjects = {
       databaseConnectEmptyTitle: "No other Environment to connect",
       databaseConnectEmptyBody: "Create the app’s Environment first.",
       databaseConnectRefused: "Couldn’t connect the app",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Save ${variable} as a Saved Secret in this database’s Variables before connecting an app.`,
       restoreChooseTitle: "Restore points",
       restoreChooseLead: ({ name }: { name: string }) => `Choose the backup to restore into ${name}. Nothing is replaced until you confirm.`,
       restoreChooseFailed: "Couldn’t list the backups",

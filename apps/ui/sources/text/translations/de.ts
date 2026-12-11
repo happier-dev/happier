@@ -21379,6 +21379,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "Kein anderes Environment zum Verbinden",
       databaseConnectEmptyBody: "Erstelle zuerst das Environment der App.",
       databaseConnectRefused: "App konnte nicht verbunden werden",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Speichere ${variable} zuerst als gespeichertes Geheimnis in den Variablen dieser Datenbank, bevor du eine App verbindest.`,
       restoreChooseTitle: "Wiederherstellungspunkte",
       restoreChooseLead: ({ name }: { name: string }) => `Wähle das Backup, das in ${name} wiederhergestellt wird. Nichts wird ersetzt, bevor du bestätigst.`,
       restoreChooseFailed: "Backups konnten nicht aufgelistet werden",

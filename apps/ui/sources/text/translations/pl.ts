@@ -21111,6 +21111,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "Brak innego Environment do połączenia",
       databaseConnectEmptyBody: "Najpierw utwórz Environment aplikacji.",
       databaseConnectRefused: "Nie udało się połączyć aplikacji",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Zapisz ${variable} jako zapisany sekret w zmiennych tej bazy danych przed połączeniem aplikacji.`,
       restoreChooseTitle: "Punkty przywracania",
       restoreChooseLead: ({ name }: { name: string }) => `Wybierz kopię do przywrócenia w ${name}. Nic nie zostanie zastąpione, dopóki nie potwierdzisz.`,
       restoreChooseFailed: "Nie udało się wyświetlić kopii",

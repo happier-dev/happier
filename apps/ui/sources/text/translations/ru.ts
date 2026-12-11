@@ -21241,6 +21241,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "Нет другого Environment для подключения",
       databaseConnectEmptyBody: "Сначала создайте Environment приложения.",
       databaseConnectRefused: "Не удалось подключить приложение",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `Сохраните ${variable} как сохранённый секрет в переменных этой базы данных перед подключением приложения.`,
       restoreChooseTitle: "Точки восстановления",
       restoreChooseLead: ({ name }: { name: string }) => `Выберите копию для восстановления в ${name}. Ничего не заменится, пока вы не подтвердите.`,
       restoreChooseFailed: "Не удалось получить список копий",

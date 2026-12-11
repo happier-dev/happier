@@ -21196,6 +21196,7 @@ settingsSession: {
       databaseConnectEmptyTitle: "接続できる他の Environment がありません",
       databaseConnectEmptyBody: "先にアプリの Environment を作成してください。",
       databaseConnectRefused: "アプリに接続できませんでした",
+      databaseConnectPasswordMustBeSecret: ({ variable }: { variable: string }) => `アプリを接続する前に、このデータベースの変数で ${variable} を保存済みシークレットとして保存してください。`,
       restoreChooseTitle: "復元ポイント",
       restoreChooseLead: ({ name }: { name: string }) => `${name} に復元するバックアップを選んでください。確定するまで何も置き換えられません。`,
       restoreChooseFailed: "バックアップを一覧表示できませんでした",
