@@ -15082,6 +15082,10 @@ settingsSession: {
             disabledCount: ({ count }: { count: string | number }) => `${count} 項檢查已關閉`,
             summary_unused_mcp_binding_observed: "已包含的 MCP 連線未被使用",
         }, plans: {
+            alertsDescription: "所有提醒預設關閉，選擇後才會啟用。訂閱即將結束提醒需要供應商回報自動續訂已關閉。",
+            alertResetSubtitle: "新的額度時段已開始",
+            alertUnusedTitle: "重設時未用完的額度",
+            alertUnusedSubtitle: "時段重設時還有剩餘額度",
             capacityNextKnownRetry: ({ account }: { account: string }) => `最先恢復：${account}`,
             heldBackOwnership: "確認歸屬前暫不顯示",
             approvalDeclined: '這項請求未獲核准，因此沒有任何變更。',
