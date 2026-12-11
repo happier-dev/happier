@@ -109,11 +109,12 @@ export function serializeDesignSvgDocument(input: FrameExport, css: string, styl
 }
 
 export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExport & Readonly<{ nodeId?: string }>) {
+    const referenceScope = globalThis.crypto.randomUUID();
     if (format === 'react-inline' || format === 'react-tailwind') {
-        return { format, ...codeInfo[format], code: generateDesignCode(input.frame, format, input.tokens, input) };
+        return { format, ...codeInfo[format], code: generateDesignCode(input.frame, format, input.tokens, { ...input, referenceScope }) };
     }
     const { viewport, tokens } = input;
-    const frame = projectDesignFrameReferences(input.frame, undefined, input.nodeId);
+    const frame = projectDesignFrameReferences(input.frame, referenceScope, input.nodeId);
     const css = serializeDesignFontFaces(input) + frame.stylesheet;
     const style = serializeDesignInlineStyles({
         width: `${viewport.width}px`, height: `${viewport.height}px`, position: 'relative', 'container-type': 'size',

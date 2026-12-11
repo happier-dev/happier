@@ -178,6 +178,8 @@ describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
     const assets = new Map<string, ReturnType<typeof createDesignPackageAssetV1>>();
     if (tag === 'img' && source.kind === 'element') {
       const asset = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+      source.styles['object-fit'] = 'cover';
+      source.styles['object-position'] = '100% 0%';
       source.assetId = asset.assetId;
       work.assets.push(asset.assetId);
       assets.set(asset.assetId, asset);
@@ -193,7 +195,10 @@ describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
     expect(markup).toContain(`url(#${definition})`);
     if (tag === 'div') expect(markup).toMatch(/<mask[^>]+><rect/u);
     if (tag === 'h1') expect(markup).toMatch(/<mask[^>]+><text[^>]+>Masked<\/text>/u);
-    if (tag === 'img') expect(markup).toMatch(/<mask[^>]+><image[^>]+href="data:image\/png;base64,/u);
+    if (tag === 'img') {
+      expect(markup).toMatch(/<mask[^>]+><image[^>]+href="data:image\/png;base64,/u);
+      expect(markup).toContain('preserveAspectRatio="xMaxYMin slice"');
+    }
     expect(DesignWorkV1Schema.safeParse(masked.work).success).toBe(true);
     expect(editDesignWorkLayers(masked.work, 'card', releaseDesignLayerMask(tree, id)!, 3).work.frames.card!.layerTree).toEqual(before);
   });
@@ -210,7 +215,9 @@ describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
     for (const format of DESIGN_CODE_EXPORT_FORMATS) {
       const { code } = exportDesignCode(format, input);
       expect(code).not.toContain('#mask-m1');
-      expect(code).toContain('#sc-card-m1');
+      const definition = /id=(?:\{)?"(sc-[\w-]+-m1)"/u.exec(code)?.[1];
+      expect(definition).toBeDefined();
+      expect(code).toContain(`#${definition}`);
       expect(code).toContain('0.6');
     }
     const document = compileDesignRenderDocument(input);

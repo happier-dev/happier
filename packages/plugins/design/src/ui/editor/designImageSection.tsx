@@ -4,12 +4,12 @@
  * then Replace (one `set_asset` through the host's image path, so bindings, alt text, focal point and locks stay).
  */
 import { useState } from 'react';
+import { designFocalCell, type DesignFocalCell as Cell } from '../../artifacts/designImageFocalPoint.js';
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
 
 type Styles = Readonly<Record<string, string>>;
 type Size = Readonly<{ width: number; height: number }>;
-type Cell = Readonly<{ x: 0 | 1 | 2; y: 0 | 1 | 2 }>;
 export type DesignImageFit = 'cover' | 'contain';
 export type DesignImageBackgroundRemoval = Readonly<{
   busy?: boolean;
@@ -21,32 +21,6 @@ export type DesignImageBackgroundRemoval = Readonly<{
 
 const ROWS = ['Top', 'Middle', 'Bottom'] as const;
 const COLUMNS = ['left', 'center', 'right'] as const;
-
-const snap = (percent: number): 0 | 1 | 2 =>
-  percent < 100 / 3 ? 0 : percent > 200 / 3 ? 2 : 1;
-
-/** The pad cell nearest an `object-position` (keywords or percentages); unset is the centre, as CSS draws it. */
-export function designFocalCell(value: string | undefined): Cell {
-  let x: 0 | 1 | 2 | undefined;
-  let y: 0 | 1 | 2 | undefined;
-  const rest: string[] = [];
-  for (const part of (value ?? '').trim().split(/\s+/u).filter(Boolean)) {
-    if (part === 'left' || part === 'right') x = part === 'left' ? 0 : 2;
-    else if (part === 'top' || part === 'bottom') y = part === 'top' ? 0 : 2;
-    else rest.push(part);
-  }
-  for (const part of rest) {
-    const cell =
-      part === 'center'
-        ? 1
-        : part.endsWith('%')
-          ? snap(Number.parseFloat(part))
-          : 1;
-    if (x === undefined) x = cell;
-    else if (y === undefined) y = cell;
-  }
-  return { x: x ?? 1, y: y ?? 1 };
-}
 
 /** What the readout calls a focal point: "Center", "Right", "Top left". */
 function focalName({ x, y }: Cell): string {

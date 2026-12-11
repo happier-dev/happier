@@ -1,4 +1,5 @@
 import type { DesignLayerTreeV1, DesignStylesV1 } from './designMarkup.js';
+import { designFocalCell } from './designImageFocalPoint.js';
 
 /**
  * SVG masks paint native SVG geometry. An HTML element inside a foreignObject does not paint as
@@ -35,10 +36,14 @@ export function projectDesignMaskLayers(
         delete cleanAttrs.alt;
         const asSvg = { kind: 'element' as const, namespace: 'svg' as const, styles: paint };
         if (source.tag === 'img') {
-            const fit = styles['object-fit'];
+            const fit = styles['object-fit']?.replace(/\s*!important\s*$/iu, '').trim();
+            const { x, y } = designFocalCell(styles['object-position']);
+            const alignment = ['Min', 'Mid', 'Max'] as const;
+            const alignmentMode = `x${alignment[x]}Y${alignment[y]}`;
             nodes[id] = {
                 ...asSvg, tag: 'image', attributes: {
-                    ...cleanAttrs, preserveAspectRatio: fit === 'cover' ? 'xMidYMid slice' : fit === 'contain' ? 'xMidYMid meet' : 'none',
+                    ...cleanAttrs, preserveAspectRatio: fit === 'cover' ? `${alignmentMode} slice`
+                        : fit === 'contain' ? `${alignmentMode} meet` : 'none',
                 },
                 ...(source.assetId === undefined ? {} : { assetId: source.assetId }), children: [],
             };

@@ -314,15 +314,18 @@ describe('Design export through the registered Actions', () => {
         snapshot.frames.frame!.layerTree = layerTree;
         const { kit } = await startFixture({ snapshot });
         try {
-            for (const format of ['html-css', 'react-inline', 'react-tailwind', 'vue', 'svelte', 'svg']) {
+            const definitions = new Set<string>();
+            for (const format of ['html-css', 'react-inline', 'react-tailwind', 'vue', 'svelte', 'svg', 'html-css']) {
                 const { code } = await kit.invokeAction(DESIGN_ACTION_IDS.exportCode, {
                     ref: workRef, frameId: 'frame', nodeId: layerTree.roots[0], format,
                 }, { accountScope, surface: 'ui' }) as { code: string };
                 const reference = /url\(#([\w-]+)\)/u.exec(code)?.[1];
-                expect(reference, format).toBeTruthy();
+                if (!reference) throw new Error(`The ${format} export lost the local reference.`);
                 expect(code, format).toMatch(new RegExp(`id=(?:\\{)?"${reference}"`, 'u'));
                 expect(code, format).toContain('feColorMatrix');
                 expect(code, format).not.toContain('Unrelated');
+                expect(definitions.has(reference), format).toBe(false);
+                definitions.add(reference);
             }
         } finally { await kit.dispose(); }
     });
