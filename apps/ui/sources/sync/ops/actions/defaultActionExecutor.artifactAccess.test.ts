@@ -291,7 +291,6 @@ describe('UI mounted and retained Artifact package custody', () => {
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
             if (target.pathname === '/v1/account/encryption') return Response.json({ mode, updatedAt: 0 });
-        if (target.pathname === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
             if (target.pathname === '/v1/account/encryption/currentness') return Response.json(mode === 'plain'
                 ? createPlainAccountEncryptionCurrentnessFixture()
                 : createDataKeyAccountEncryptionCurrentnessFixture({ machineKey: recipientSecret, publicKey: recipientPublicKey }));
