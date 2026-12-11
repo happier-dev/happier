@@ -712,12 +712,24 @@ it('suspends Storage, Processes, Guard and Activity through their retained desti
             platform: 'linux', evidenceModel: 'fenced', owners: [], leftBehind: [],
             totals: { happier: { processCount: 0, memoryBytes: 0 }, leftBehind: { processCount: 0, memoryBytes: 0 } } });
         const activity = MachineGuardActivityListV1Schema.parse({ entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() });
+        // Demanded Guard and Activity views take their baseline and cursor from the watch (5859e39124f, 8416dee452e);
+        // the watch that follows with a cursor stays parked.
+        const baselines = new Set<MachineCall>();
+        const baseline = async (call: MachineCall, answer: unknown) => {
+            if ((call.params as { since?: number }).since !== undefined) return;
+            baselines.add(call);
+            await call.reply(answer);
+        };
+        const guard = MachineGuardViewV1Schema.parse(createMachineGuardViewFixture());
         home.setAnswer(async call => {
             if (call.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) await call.reply(storage);
             if (call.method === 'machines.processes.list') await call.reply(processes);
-            if (call.method === 'machines.guard.get') await call.reply(MachineGuardViewV1Schema.parse(createMachineGuardViewFixture()));
+            if (call.method === 'machines.guard.get') await call.reply(guard);
             if (call.method === 'machines.guard.activity.list') await call.reply(activity);
+            if (call.method === RPC_METHODS.DAEMON_GUARD_WATCH) await baseline(call, { changed: true, view: guard, since: 1 });
+            if (call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) await baseline(call, { changed: true, list: activity, since: 1 });
         });
+        const parkedWatches = () => home.calls.filter(call => call.method.endsWith('.watch') && !baselines.has(call));
         const content = (visible: boolean) => React.createElement(DestinationInstanceHost, {
             tabId: 'retained-resources', ref: { kind: 'settings', params: {} }, pathname: '/settings', visible, focused: false,
             children: React.createElement(OtherResourcesProbe, { serverId: home.serverId }),
@@ -730,16 +742,16 @@ it('suspends Storage, Processes, Guard and Activity through their retained desti
                 const state = screen.findByType('OtherResourcesProbe').props;
                 expect([state.storage.status, state.processes.status, state.guard.status, state.activity.status, state.fleetActivity[0].status])
                     .toEqual(['ready', 'ready', 'ready', 'ready', 'ready']);
-                expect(home.calls.filter(call => call.method.endsWith('.watch')).map(call => call.method).sort()).toEqual(watchMethods);
+                expect(parkedWatches().map(call => call.method).sort()).toEqual(watchMethods);
             }); });
-            const watches = home.calls.filter(call => call.method.endsWith('.watch'));
+            const watches = parkedWatches();
             await screen.update(content(false));
             await vi.waitFor(() => expect(watches.every(call => home.cancellations.includes(call.requestId))).toBe(true));
             const count = home.calls.length;
             await screen.update(content(false));
             expect(home.calls).toHaveLength(count);
             await screen.update(content(true));
-            await act(async () => { await vi.waitFor(() => expect(home.calls.filter(call => call.method.endsWith('.watch'))
+            await act(async () => { await vi.waitFor(() => expect(parkedWatches()
                 .map(call => call.method).sort()).toEqual([...watchMethods, ...watchMethods].sort())); });
         } finally { await screen.unmount(); }
     });
