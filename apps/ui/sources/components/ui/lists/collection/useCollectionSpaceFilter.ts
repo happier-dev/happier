@@ -39,7 +39,9 @@ export function createCollectionSpaceDraftStore<K extends CollectionEntityKindV1
             listeners.add(listener);
             return () => {
                 listeners.delete(listener);
-                if (listeners.size === 0) value = null;
+                // A remounting reader (a responsive crossing) unsubscribes before its successor subscribes in the
+                // same commit, so the draft is dropped only if no reader has taken it over by then.
+                if (listeners.size === 0) queueMicrotask(() => { if (listeners.size === 0) value = null; });
             };
         },
     };
