@@ -135,11 +135,16 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount, approach
   const flights = [],
     waits = new Map();
   let maxFlightEnd = -Infinity;
-  const landOf = (k) => cells[k].frontS + 0.04 + 0.1 * h(k, 55);
+  const lands = new Float64Array(cells.length);
   let lastLand = -Infinity;
-  for (let k = 0; k < cells.length; k++) lastLand = Math.max(lastLand, landOf(k));
-  cells.forEach((c, k) => {
-    const land = landOf(k);
+  for (let k = 0; k < cells.length; k++) {
+    const land = cells[k].frontS + 0.04 + 0.1 * h(k, 55);
+    lands[k] = land;
+    if (land > lastLand) lastLand = land;
+  }
+  for (let k = 0; k < cells.length; k++) {
+    const c = cells[k];
+    const land = lands[k];
     const D = 0.45 + 0.3 * h(k, 52);
     const fullX = box.x + c.x,
       fullY = box.y + c.y;
@@ -174,11 +179,13 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount, approach
     });
     if (land + 0.05 > maxFlightEnd) maxFlightEnd = land + 0.05;
     waits.set(c.j * 40 + c.i, land);
-  });
+  }
   const origins = new Map();
+  let maxOriginEnd = -Infinity;
   const originOf = (index, cycle, emitS) => {
     const key = index * 16 + cycle;
-    if (origins.has(key)) return origins.get(key).box;
+    const existing = origins.get(key);
+    if (existing) return existing.box;
     const f = gather(index, cycle);
     const fx = box.x + f.from.x,
       fy = box.y + f.from.y;
@@ -199,6 +206,7 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount, approach
       box: { x: ax - box.x, y: ay - box.y },
     };
     origins.set(key, o);
+    if (emitS + 0.2 > maxOriginEnd) maxOriginEnd = emitS + 0.2;
     return o.box;
   };
   for (let index = 0; index < gatherCount; index++)
@@ -207,6 +215,7 @@ export function markFeed({ cells, box, mark, W, H, gather, gatherCount, approach
   return {
     flights,
     maxFlightEnd,
+    maxOriginEnd,
     waits,
     gatherFrom: originOf,
     origins: [...origins.values()],
@@ -258,8 +267,19 @@ export function createIntroField(plan) {
     parts.push({ p, baseX: p.bx * spanW, baseY: p.by * spanH, gather: g, remnant: false });
   }
 
+  let cachedTheme = '';
+  let cachedDpr = -1;
+  let cachedSheet = null;
+
   return function draw(ctx, o) {
-    const sheet = sheetFor(o.theme, o.dpr);
+    if (o.theme !== cachedTheme || o.dpr !== cachedDpr || !cachedSheet) {
+      cachedSheet = sheetFor(o.theme, o.dpr);
+      if (cachedSheet) {
+        cachedTheme = o.theme;
+        cachedDpr = o.dpr;
+      }
+    }
+    const sheet = cachedSheet;
     if (!sheet) return -1;
     const sheetCanvas = sheet.c;
     const cw = sheet.cw;
@@ -276,7 +296,11 @@ export function createIntroField(plan) {
     const qLine = q.line;
     const qMark = q.mark;
     const qMarkR = qMark ? 1.6 * qMark.R : 0;
-    const invQ = 1 / q.Q;
+    const qMarkR2 = qMarkR * qMarkR;
+    const qQ = q.Q;
+    const qQ2 = qQ * qQ;
+    const qMarkOuter2 = qMark ? (qMarkR + qQ) * (qMarkR + qQ) : 0;
+    const invQ = 1 / qQ;
     const free = o.free;
 
     let drawn = 0;
@@ -311,14 +335,29 @@ export function createIntroField(plan) {
       } else {
         const dx = x < qLine.x0 ? qLine.x0 - x : x > qLine.x1 ? x - qLine.x1 : 0;
         const dy = y < qLine.y0 ? qLine.y0 - y : y > qLine.y1 ? y - qLine.y1 : 0;
-        const dLine = Math.hypot(dx, dy);
-        let dMin = dLine;
-        if (qMark) {
-          const dMark = Math.hypot(x - qMark.cx, y - qMark.cy) - qMarkR;
-          if (dMark < dMin) dMin = dMark > 0 ? dMark : 0;
+        if (dx === 0 && dy === 0) continue;
+        let dMin;
+        if (dx === 0) dMin = dy;
+        else if (dy === 0) dMin = dx;
+        else {
+          const d2 = dx * dx + dy * dy;
+          dMin = d2 >= qQ2 ? qQ : Math.sqrt(d2);
         }
-        a *= smooth(dMin * invQ);
-        if (a < 0.01) continue;
+        if (qMark) {
+          const mx = x - qMark.cx;
+          const my = y - qMark.cy;
+          const m2 = mx * mx + my * my;
+          if (m2 <= qMarkR2) continue;
+          const cap = dMin < qQ ? qMarkR + dMin : qMarkR + qQ;
+          if (m2 < cap * cap && m2 < qMarkOuter2) {
+            const dMark = Math.sqrt(m2) - qMarkR;
+            if (dMark < dMin) dMin = dMark > 0 ? dMark : 0;
+          }
+        }
+        if (dMin < qQ) {
+          a *= smooth(dMin * invQ);
+          if (a < 0.01) continue;
+        }
       }
 
       let lv = level(p, pt);
@@ -349,7 +388,7 @@ export function createIntroField(plan) {
     if (feed) {
       const t = o.t;
       const markAlpha = o.markAlpha;
-      if (markAlpha > 0.001 && t >= -1) {
+      if (markAlpha > 0.001 && t >= -1 && (feed.maxOriginEnd === undefined || t < feed.maxOriginEnd)) {
         const origins = feed.origins;
         for (let i = 0; i < origins.length; i++) {
           const g = origins[i];

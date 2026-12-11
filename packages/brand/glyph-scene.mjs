@@ -1,4 +1,4 @@
-import { PLANET_BREATH_SECONDS, PLANET_PALETTES, PLANET_SAMPLER, PLANET_SCENE_RENDERER, planetBreathAt, shadePlanetDot } from './planet.mjs';
+import { PLANET_BREATH_SECONDS, PLANET_PALETTES, PLANET_SAMPLER, PLANET_SCENE_RENDERER, planetBreathAt, shadePlanetDot, shadePlanetDotDual } from './planet.mjs';
 import { orderedFade, rippleRingGeometry } from './atmosphere.mjs';
 import { createGlyphFieldSampler, glyphDotRadii } from './glyph-field.mjs';
 export { fieldDotLayer, glyphFieldDurationS, glyphDotRadii, glyphFieldPhase, glyphFieldTrailCell, glyphFieldTrailLifeS, glyphFieldRippleLifeS } from './glyph-field.mjs';
@@ -11,7 +11,7 @@ const mix = (a, b, progress) => a + (b - a) * progress;
 const smooth = (value) => { const k = clamp(value); return k * k * (3 - 2 * k); };
 const fadeBetween = (value, from, to) => smooth((value - from) / (to - from));
 /** A radial assembly's front, in planet radii, at assembly progress 0..1 (eased out, a little past the limb). */
-const assemblyFront = (progress) => 1.2 * (1 - (1 - clamp(progress)) ** 2);
+const assemblyFront = (progress) => { const om = 1 - clamp(progress); return 1.2 * (1 - om * om); };
 const intensityLook = { quiet: [0.42, 0.7], calm: [0.66, 0.8], full: [1, 0.95] };
 const homeFieldLook = { quiet: 0.5, calm: 0.7, full: 1 };
 
@@ -21,6 +21,7 @@ export function homeFieldStrength(intensity, { phone = false } = {}) {
 }
 const restLight = lightForReveal(1);
 const glyphPitch = [8, 16];
+const HALF_PITCH_DIAG = Math.hypot(glyphPitch[0], glyphPitch[1]) / 2;
 export const glyphDigitStepS = 2;
 
 export const planetGlyphLayer = (options) => ({ kind: 'planet', ...options, intensity: options.intensity ?? 'full' });
@@ -81,14 +82,40 @@ export function loadingGatheringFlight(index, cycle, origin = loadingMarkOrigin)
     const into = angle + 0.35 + 0.25 * seed;
     // Along its bearing, the first point inside the mark: in its smile and between its ears a digit lands deeper. It
     // lands on the cell holding that point, so it keeps half a cell's diagonal clear of the outline.
-    const clear = 0.05 + Math.hypot(...glyphPitch) / 2 / R;
+    const clear = 0.05 + HALF_PITCH_DIAG / R;
+    const cosInto = Math.cos(into), sinInto = Math.sin(into);
     let reach = 0.9;
-    while (reach > 0.2 && outlineDepthMark1(Math.cos(into) * reach, Math.sin(into) * reach) < clear) reach -= 0.05;
+    while (reach > 0.2 && outlineDepthMark1(cosInto * reach, sinInto * reach) < clear) reach -= 0.05;
     return {
         from: { x: origin.cx + Math.cos(angle) * from, y: origin.cy + Math.sin(angle) * from },
-        into: { x: origin.cx + Math.cos(into) * R * reach, y: origin.cy + Math.sin(into) * R * reach },
+        into: { x: origin.cx + cosInto * R * reach, y: origin.cy + sinInto * R * reach },
         offsetS: offset, periodS: period, emitS, landS, durationS, seed,
     };
+}
+
+function writeGatheringFlight(particles, at, index, cycle, origin) {
+    const seed = cellHash(index, 32);
+    const period = gatheringPeriods[index];
+    const offset = gatheringOffsets[index];
+    const emitS = offset + cycle * period;
+    const durationS = period * 0.8;
+    const landS = emitS + durationS * planetTravellerLanding;
+    const R = loadingMarkRadiusAt(origin, landS);
+    const angle = Math.PI * 2 * (index * 0.618 + cycle * 0.382 + seed * 0.1);
+    const from = origin.R * (1.5 + 0.3 * cellHash(index, cycle + 7));
+    const into = angle + 0.35 + 0.25 * seed;
+    const clear = 0.05 + HALF_PITCH_DIAG / R;
+    const cosInto = Math.cos(into), sinInto = Math.sin(into);
+    let reach = 0.9;
+    while (reach > 0.2 && outlineDepthMark1(cosInto * reach, sinInto * reach) < clear) reach -= 0.05;
+    particles[at] = origin.cx + Math.cos(angle) * from;
+    particles[at + 1] = origin.cy + Math.sin(angle) * from;
+    particles[at + 2] = origin.cx + cosInto * R * reach;
+    particles[at + 3] = origin.cy + sinInto * R * reach;
+    particles[at + 4] = emitS;
+    particles[at + 5] = durationS;
+    particles[at + 6] = 0;
+    particles[at + 7] = seed;
 }
 
 /** The Loading mark's radius `since` its clock started: its resting radius, grown by the breath. */
@@ -102,7 +129,8 @@ export function loadingMarkRadiusAt(origin, since) {
  * glyph grid rather than its raster scaling.
  */
 export function loadingMarkApproachAt(from, to, k) {
-    const e = 1 - (1 - clamp(k)) ** 2;
+    const om = 1 - clamp(k);
+    const e = 1 - om * om;
     if (e >= 1) return { cx: to.cx, cy: to.cy, R: to.R };
     return { cx: mix(from.cx, to.cx, e), cy: mix(from.cy, to.cy, e), R: mix(from.R, to.R, e) };
 }
@@ -144,16 +172,7 @@ export function createLoadingMarkScene(rhythm, options) {
             const cycle = Math.max(0, Math.floor((since - gatheringOffsets[index]) / gatheringPeriods[index]));
             if (cycle === cachedCycles[index]) continue;
             cachedCycles[index] = cycle;
-            const at = index * 8;
-            const flight = loadingGatheringFlight(index, cycle, origin);
-            particles[at] = flight.from.x;
-            particles[at + 1] = flight.from.y;
-            particles[at + 2] = flight.into.x;
-            particles[at + 3] = flight.into.y;
-            particles[at + 4] = flight.emitS;
-            particles[at + 5] = flight.durationS;
-            particles[at + 6] = 0;
-            particles[at + 7] = flight.seed;
+            writeGatheringFlight(particles, index * 8, index, cycle, origin);
         }
         const geometry = { ...origin, R, rotate: -1.5, halo: loadingMarkHalo, light: loadingMarkLight, glow: 1 + 0.25 * breath };
         const decoding = decodeFromS !== undefined && since < decodeS;
@@ -662,31 +681,106 @@ const mixRgb = (a, b, k) => [Math.round(mix(a[0], b[0], k)), Math.round(mix(a[1]
 /** How strongly the lightness leads: it has moved `1 − (1 − k)^lead` of the way while the hue has moved `k`. */
 const blendLightLead = 4;
 const blendFrom = [0, 0, 0], blendTo = [0, 0, 0];
-const srgbToLinear = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
-const linearToSrgb = (c) => Math.round(255 * clamp(c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+const SRGB_INT_TO_LINEAR = Float64Array.from({ length: 256 }, (_, i) => {
+    const c = i / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+});
+const srgbToLinear = (c) => {
+    const ci = c | 0;
+    if (ci === c && ci >= 0 && ci <= 255) return SRGB_INT_TO_LINEAR[ci];
+    c /= 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+};
+const exactLinearToSrgb = (c) => Math.round(255 * clamp(c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+const LINEAR_TO_SRGB_BUCKETS = 8192;
+const LINEAR_TO_SRGB_LUT = new Int16Array(LINEAR_TO_SRGB_BUCKETS);
+for (let i = 0; i < LINEAR_TO_SRGB_BUCKETS; i++) {
+    const lo = exactLinearToSrgb(i / LINEAR_TO_SRGB_BUCKETS);
+    const hi = exactLinearToSrgb((i + 1) / LINEAR_TO_SRGB_BUCKETS);
+    LINEAR_TO_SRGB_LUT[i] = lo === hi ? lo : -1;
+}
+const linearToSrgb = (c) => {
+    if (!(c > 0)) return 0;
+    if (c >= 1) return 255;
+    const mapped = LINEAR_TO_SRGB_LUT[(c * LINEAR_TO_SRGB_BUCKETS) | 0];
+    if (mapped >= 0) return mapped;
+    return Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
+};
+const oklabIntKeys = new Int32Array(256).fill(-1);
+const oklabIntLab = new Float64Array(256 * 3);
 function toOklab(rgb, out) {
-    const r = srgbToLinear(rgb[0]), g = srgbToLinear(rgb[1]), b = srgbToLinear(rgb[2]);
-    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
-    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
-    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    const r0 = rgb[0], g0 = rgb[1], b0 = rgb[2];
+    const ri = r0 | 0, gi = g0 | 0, bi = b0 | 0;
+    if (ri === r0 && gi === g0 && bi === b0 && (ri | gi | bi) >= 0 && ri <= 255 && gi <= 255 && bi <= 255) {
+        const key = (ri << 16) | (gi << 8) | bi;
+        const slot = (Math.imul(key, 2654435761) >>> 24) & 255;
+        const o = slot * 3;
+        if (oklabIntKeys[slot] === key) {
+            out[0] = oklabIntLab[o];
+            out[1] = oklabIntLab[o + 1];
+            out[2] = oklabIntLab[o + 2];
+            return out;
+        }
+        const r = SRGB_INT_TO_LINEAR[ri], g = SRGB_INT_TO_LINEAR[gi], b = SRGB_INT_TO_LINEAR[bi];
+        let l, m, s;
+        if (ri === gi && gi === bi) {
+            l = m = s = Math.cbrt(r);
+        } else {
+            l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+            m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+            s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+        }
+        out[0] = oklabIntLab[o] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+        out[1] = oklabIntLab[o + 1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+        out[2] = oklabIntLab[o + 2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+        oklabIntKeys[slot] = key;
+        return out;
+    }
+    const r = srgbToLinear(r0);
+    let l, m, s;
+    if (r0 === g0 && g0 === b0) {
+        l = m = s = Math.cbrt(r);
+    } else {
+        const g = srgbToLinear(g0), b = srgbToLinear(b0);
+        l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+        m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+        s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    }
     out[0] = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
     out[1] = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
     out[2] = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
     return out;
 }
-/** Blends `grey` toward `colour` by `k` (0..1) into `into` (integer sRGB): the one grey → colour path of the Loading mark. */
-export function blendTone(grey, colour, k, into) {
-    if (!(k > 0)) { into[0] = grey[0]; into[1] = grey[1]; into[2] = grey[2]; return into; }
-    if (k >= 1) { into[0] = colour[0]; into[1] = colour[1]; into[2] = colour[2]; return into; }
-    toOklab(grey, blendFrom);
-    toOklab(colour, blendTo);
+function blendOklabValues(Lg, Ag, Bg, Lc, Ac, Bc, k, into) {
     const kL = 1 - (1 - k) ** blendLightLead;
-    const L = mix(blendFrom[0], blendTo[0], kL), A = mix(blendFrom[1], blendTo[1], k), B = mix(blendFrom[2], blendTo[2], k);
-    const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3, m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3, s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
+    const L = Lg + (Lc - Lg) * kL;
+    const A = Ag + (Ac - Ag) * k;
+    const B = Bg + (Bc - Bg) * k;
+    const l = (L + 0.3963377774 * A + 0.2158037573 * B) ** 3;
+    const m = (L - 0.1055613458 * A - 0.0638541728 * B) ** 3;
+    const s = (L - 0.0894841775 * A - 1.291485548 * B) ** 3;
     into[0] = linearToSrgb(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
     into[1] = linearToSrgb(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
     into[2] = linearToSrgb(-0.0041960017 * l - 0.7034186807 * m + 1.707614701 * s);
     return into;
+}
+let lastGreyR = NaN, lastGreyG = NaN, lastGreyB = NaN;
+let lastColR = NaN, lastColG = NaN, lastColB = NaN;
+/** Blends `grey` toward `colour` by `k` (0..1) into `into` (integer sRGB): the one grey → colour path of the Loading mark. */
+export function blendTone(grey, colour, k, into) {
+    if (!(k > 0)) { into[0] = grey[0]; into[1] = grey[1]; into[2] = grey[2]; return into; }
+    if (k >= 1) { into[0] = colour[0]; into[1] = colour[1]; into[2] = colour[2]; return into; }
+    const gr = grey[0], gg = grey[1], gb = grey[2];
+    if (gr !== lastGreyR || gg !== lastGreyG || gb !== lastGreyB) {
+        lastGreyR = gr; lastGreyG = gg; lastGreyB = gb;
+        toOklab(grey, blendFrom);
+    }
+    const cr = colour[0], cg = colour[1], cb = colour[2];
+    if (cr !== lastColR || cg !== lastColG || cb !== lastColB) {
+        lastColR = cr; lastColG = cg; lastColB = cb;
+        toOklab(colour, blendTo);
+    }
+    return blendOklabValues(blendFrom[0], blendFrom[1], blendFrom[2], blendTo[0], blendTo[1], blendTo[2], k, into);
 }
 /**
  * A glyph drawn twice while it changes ink (its grey copy fading as its colour copy rises by `k`): the grey copy's
@@ -700,6 +794,72 @@ export function blendToneGreyWeight(theme, k) {
 const blendRgb = (a, b, k) => blendTone(a, b, k, [0, 0, 0]);
 const greyPalettes = new WeakMap();
 const tonedPalettes = new WeakMap();
+const tonedStopCaches = new WeakMap();
+const TONED_STOP_COUNT = 25;
+function precomputeStopPairs(fromStops, toStops) {
+    const greyRgb = new Array(TONED_STOP_COUNT);
+    const colRgb = new Array(TONED_STOP_COUNT);
+    const greyLab = new Float64Array(TONED_STOP_COUNT * 3);
+    const colLab = new Float64Array(TONED_STOP_COUNT * 3);
+    const tmpLab = [0, 0, 0];
+    for (let n = 0; n < TONED_STOP_COUNT; n++) {
+        const pos = n / 24;
+        const g = gradient(fromStops, pos);
+        const c = gradient(toStops, pos);
+        greyRgb[n] = [g[0], g[1], g[2]];
+        colRgb[n] = [c[0], c[1], c[2]];
+        toOklab(g, tmpLab);
+        greyLab[n * 3] = tmpLab[0]; greyLab[n * 3 + 1] = tmpLab[1]; greyLab[n * 3 + 2] = tmpLab[2];
+        toOklab(c, tmpLab);
+        colLab[n * 3] = tmpLab[0]; colLab[n * 3 + 1] = tmpLab[1]; colLab[n * 3 + 2] = tmpLab[2];
+    }
+    return { greyRgb, colRgb, greyLab, colLab };
+}
+function getTonedStopCache(theme, ink, grey, colour) {
+    let byTheme = tonedStopCaches.get(ink);
+    if (!byTheme) tonedStopCaches.set(ink, byTheme = {});
+    if (byTheme[theme]) return byTheme[theme];
+    const labPair = (g, c) => ({
+        gRgb: [g[0], g[1], g[2]],
+        cRgb: [c[0], c[1], c[2]],
+        gLab: toOklab(g, [0, 0, 0]),
+        cLab: toOklab(c, [0, 0, 0]),
+    });
+    const cached = {
+        body: precomputeStopPairs(grey.body, colour.body),
+        halo: precomputeStopPairs(grey.halo, colour.halo),
+        background: labPair(grey.background, colour.background),
+        rose: labPair(grey.rose, colour.rose),
+        rim: labPair(grey.rim, colour.rim),
+    };
+    byTheme[theme] = cached;
+    return cached;
+}
+function blendCachedLabPair(pair, k) {
+    if (!(k > 0)) return pair.gRgb;
+    if (k >= 1) return pair.cRgb;
+    return blendOklabValues(pair.gLab[0], pair.gLab[1], pair.gLab[2], pair.cLab[0], pair.cLab[1], pair.cLab[2], k, [0, 0, 0]);
+}
+function resampleCachedStops(stops, progress) {
+    const out = new Array(TONED_STOP_COUNT);
+    const { greyRgb, colRgb, greyLab, colLab } = stops;
+    const base = progress * (1 + colourSweep);
+    for (let n = 0; n < TONED_STOP_COUNT; n++) {
+        const pos = n / 24;
+        const k = smooth(base - pos * colourSweep);
+        let rgb;
+        if (!(k > 0)) {
+            rgb = greyRgb[n];
+        } else if (k >= 1) {
+            rgb = colRgb[n];
+        } else {
+            const o = n * 3;
+            rgb = blendOklabValues(greyLab[o], greyLab[o + 1], greyLab[o + 2], colLab[o], colLab[o + 1], colLab[o + 2], k, [0, 0, 0]);
+        }
+        out[n] = [pos, rgb];
+    }
+    return out;
+}
 /** The grey mark's palette: body from primary ink on its lit side; halo, shading rose and rim in ink too. */
 function greyPalette(theme, ink) {
     let known = greyPalettes.get(ink);
@@ -732,16 +892,17 @@ function tonedPalette(theme, tone) {
     const last = tonedPalettes.get(tone.ink);
     if (last?.theme === theme && last.progress === progress) return last.palette;
     const colour = PLANET_PALETTES[theme];
-    const at = (position) => smooth(progress * (1 + colourSweep) - position * colourSweep);
-    const resample = (from, to) => Array.from({ length: 25 }, (_, n) => [n / 24, blendRgb(gradient(from, n / 24), gradient(to, n / 24), at(n / 24))]);
+    const cached = getTonedStopCache(theme, tone.ink, grey, colour);
+    const pSmooth = smooth(progress);
+    const base = progress * (1 + colourSweep);
     const palette = {
         ...colour,
-        background: blendRgb(grey.background, colour.background, smooth(progress)),
-        body: resample(grey.body, colour.body),
-        halo: resample(grey.halo, colour.halo),
-        rose: blendRgb(grey.rose, colour.rose, at(0.5)),
-        rim: blendRgb(grey.rim, colour.rim, at(0)),
-        markWash: mix(grey.markWash, markBodyWash, smooth(progress)),
+        background: blendCachedLabPair(cached.background, pSmooth),
+        body: resampleCachedStops(cached.body, progress),
+        halo: resampleCachedStops(cached.halo, progress),
+        rose: blendCachedLabPair(cached.rose, smooth(base - 0.5 * colourSweep)),
+        rim: blendCachedLabPair(cached.rim, smooth(base)),
+        markWash: mix(grey.markWash, markBodyWash, pSmooth),
     };
     tonedPalettes.set(tone.ink, { theme, progress, palette });
     return palette;
@@ -884,12 +1045,11 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
     const shadeMixedAt = (rx, ry, i, j, targetOut, minLight) => {
         if (colour <= 0) return shadePlanetDot(rx, ry, i, j, sample, targetOut, minLight);
         if (colour >= 1) return shadePlanetDot(rx, ry, i, j, coloured, targetOut, minLight);
-        const grey = shadePlanetDot(rx, ry, i, j, sample, targetOut, minLight);
+        const grey = shadePlanetDotDual(rx, ry, i, j, sample, colourPalette, targetOut, shadeOutFull, minLight);
         if (!grey) return null;
-        const full = shadePlanetDot(rx, ry, i, j, coloured, shadeOutFull, -2);
         const ends = shadeMixed;
         ends.grey[0] = grey.rgb[0]; ends.grey[1] = grey.rgb[1]; ends.grey[2] = grey.rgb[2];
-        ends.full[0] = full.rgb[0]; ends.full[1] = full.rgb[1]; ends.full[2] = full.rgb[2];
+        ends.full[0] = shadeOutFull.rgb[0]; ends.full[1] = shadeOutFull.rgb[1]; ends.full[2] = shadeOutFull.rgb[2];
         blendTone(ends.grey, ends.full, colour, shadeMixed.rgb);
         shadeMixed.light = grey.light;
         return shadeMixed;
@@ -925,14 +1085,14 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
 
     // Only the cells within the halo's active reach of the body are shaded (`haloReach` past the disc, the mark's
     // active halo past its outline); the rest of the grid stays empty, so a body in a large surface costs what it does
-    // in its own box.
-    const maxMarkExtent = markIsOne && !look
+    // in its own box. `look` only modifies colour, presence (<= 1), and wash (<= 1), never geometry or light.
+    const maxMarkExtent = markIsOne
         ? Math.min(2.4, markTraceExtent * markFit + Math.max(edge, maxHaloActiveDist - 1) + 0.05)
-        : markIsZero && !look
+        : markIsZero
             ? Math.min(reach(0), Math.max(1 + edge, maxHaloActiveDist) + 0.05)
             : reach(mark);
     const haloReach2 = haloReach * haloReach;
-    const outerDiscSkipR2 = markIsZero && !look
+    const outerDiscSkipR2 = markIsZero
         ? Math.max((1 + edge) * (1 + edge), maxHaloActiveDist * maxHaloActiveDist)
         : Infinity;
     const rLimit2 = haloReach2 < outerDiscSkipR2 ? haloReach2 : outerDiscSkipR2;
@@ -1164,14 +1324,26 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 cellMinLight = side === 1 ? minBayerThreshold : minBayerThreshold / side - 1e-12;
             }
             const rx = sx * cosine - sy * sine, ry = sx * sine + sy * cosine;
-            const shade = look
-                ? shadeMixedAt(rx, ry, i, j, shadeOut, cellMinLight)
-                : shadePlanetDot(rx, ry, i, j, sample, shadeOut, cellMinLight);
-            if (!shade) continue;
-            if (shade === shadeMixed) {
-                // The cell's own two ends, kept for its glyph: its lattice dots below reuse the mixed shade.
-                cellInkGrey[0] = shadeMixed.grey[0]; cellInkGrey[1] = shadeMixed.grey[1]; cellInkGrey[2] = shadeMixed.grey[2];
-                cellInkFull[0] = shadeMixed.full[0]; cellInkFull[1] = shadeMixed.full[1]; cellInkFull[2] = shadeMixed.full[2];
+            const skipCenterShade = crossesLimb && depth < washMinDepth && depth <= glyphMinDepth;
+            let shade = null;
+            let amount = 0;
+            let shadeBlended = false;
+            if (!skipCenterShade) {
+                if (look && colour > 0 && colour < 1) {
+                    const dual = shadePlanetDotDual(rx, ry, i, j, sample, colourPalette, shadeOut, shadeOutFull, cellMinLight);
+                    if (!dual) continue;
+                    cellInkGrey[0] = shadeOut.rgb[0]; cellInkGrey[1] = shadeOut.rgb[1]; cellInkGrey[2] = shadeOut.rgb[2];
+                    cellInkFull[0] = shadeOutFull.rgb[0]; cellInkFull[1] = shadeOutFull.rgb[1]; cellInkFull[2] = shadeOutFull.rgb[2];
+                    shadeMixed.light = shadeOut.light;
+                    shade = shadeMixed;
+                    amount = shadeOut.light * side;
+                } else {
+                    shade = look
+                        ? shadePlanetDot(rx, ry, i, j, colour >= 1 ? coloured : sample, shadeOut, cellMinLight)
+                        : shadePlanetDot(rx, ry, i, j, sample, shadeOut, cellMinLight);
+                    if (!shade) continue;
+                    amount = shade.light * side;
+                }
             }
             const appearance = assembly === 1 ? 1 : radial
                 // Behind a front leaving the centre: a cell resolves as the front passes it, the halo with the limb.
@@ -1186,13 +1358,19 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
             if (depth >= washMinDepth) {
                 // Extend the phone's surface ink into the texture samples straddling the limb.
                 // The painter clips the circle after filtering. Halo ink here would bleed back into the body.
-                let bodyRgb = shade.rgb;
+                let bodyRgb;
                 if (soft && !inside && mark === 0) {
                     const limbSample = (1 - 0.5 / (R * dpr)) / distance;
                     const lrx = rx * limbSample, lry = ry * limbSample;
                     bodyRgb = (look
                         ? shadeMixedAt(lrx, lry, i, j, shadeAuxOut, -2)
                         : shadePlanetDot(lrx, lry, i, j, sample, shadeAuxOut, -2)).rgb;
+                } else {
+                    if (shade === shadeMixed && !shadeBlended) {
+                        blendTone(cellInkGrey, cellInkFull, colour, shadeMixed.rgb);
+                        shadeBlended = true;
+                    }
+                    bodyRgb = shade.rgb;
                 }
                 const n4 = n * 4;
                 if (washLift > 0) {
@@ -1208,7 +1386,6 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 washArr[n] = washVal;
                 rgba[n4 + 3] = Math.round(255 * washVal * initialOpacity);
             }
-            const amount = shade.light * side;
             // A phone cell crossing the circle, or any cell crossing the mark's outline, contains surface and halo
             // dots. Sample them at their own positions so the density transition follows the outline at the lattice pitch.
             if (amount < 0.04 && !crossesLimb) continue;
@@ -1221,6 +1398,10 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 const dxEnd = cellColDxEnd[ci];
                 if (!crossesLimb) {
                     if (amount > minBayerThreshold) {
+                        if (shade === shadeMixed && !shadeBlended) {
+                            blendTone(cellInkGrey, cellInkFull, colour, shadeMixed.rgb);
+                            shadeBlended = true;
+                        }
                         const sRgb = shade.rgb;
                         let d0, d1, d2;
                         if (isLight) {
@@ -1348,7 +1529,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         }
                         limbRowReady = true;
                     }
-                    const canSkipDot = !look || colour <= 0 || colour >= 1;
+                    const limbBlend = look && colour > 0 && colour < 1;
+                    const limbSample = look && colour >= 1 ? coloured : sample;
                     for (let k = 0; k < limbDyCount; k++) {
                         const dy = dyStart + k;
                         const dotFy = limbDotFy[k];
@@ -1361,7 +1543,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         for (let dx = dxStart; dx < dxEnd; dx++) {
                             const bIdx = bayerRow + (dx & 3);
                             const threshold = bayerThreshold[bIdx];
-                            const maxDotDist = canSkipDot ? maxHaloDistByBayer[bIdx] : Infinity;
+                            const maxDotDist = maxHaloDistByBayer[bIdx];
                             let dotFx, dotDepth, dotDist, pxRound;
                             if (markIsOne) {
                                 const di = dx - dotColBase;
@@ -1378,22 +1560,27 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                                 dotDist = spherePointDistance(dotFx, dotFy, dotDepth, mark, at, maxDotDist);
                                 pxRound = Math.round(dotX * dpr);
                             }
-                            if (canSkipDot && dotDist > maxDotDist) continue;
+                            if (dotDist > maxDotDist) continue;
                             const sxDot = at[0], syDot = at[1];
                             const dotSide = haloUniform || dotDist < 1 ? 1
                                 : ((sxDot < 0 ? haloLeft : haloRight) * sxDot * sxDot + (syDot < 0 ? haloTop : haloBottom) * syDot * syDot) / (dotDist * dotDist);
-                            if (canSkipDot && dotSide <= 0) continue;
-                            const dotMinLight = canSkipDot
-                                ? (dotSide === 1 ? threshold : threshold / dotSide - 1e-12)
-                                : -2;
+                            if (dotSide <= 0) continue;
+                            const dotMinLight = dotSide === 1 ? threshold : threshold / dotSide - 1e-12;
                             const drx = sxDot * cosine - syDot * sine, dry = sxDot * sine + syDot * cosine;
-                            const dotSample = look
-                                ? shadeMixedAt(drx, dry, dx, dy, shadeLimbOut, dotMinLight)
-                                : shadePlanetDot(drx, dry, dx, dy, sample, shadeLimbOut, dotMinLight);
-                            if (!dotSample) continue;
-                            const dotLight = dotSample.light * dotSide;
-                            if (dotLight < 0.04 || dotLight <= threshold) continue;
-                            const dRgb = dotSample.rgb;
+                            let dRgb;
+                            if (limbBlend) {
+                                const dual = shadePlanetDotDual(drx, dry, dx, dy, sample, colourPalette, shadeLimbOut, shadeOutFull, dotMinLight);
+                                if (!dual) continue;
+                                const dotLight = dual.light * dotSide;
+                                if (dotLight < 0.04 || dotLight <= threshold) continue;
+                                dRgb = blendTone(shadeLimbOut.rgb, shadeOutFull.rgb, colour, shadeMixed.rgb);
+                            } else {
+                                const dotSample = shadePlanetDot(drx, dry, dx, dy, limbSample, shadeLimbOut, dotMinLight);
+                                if (!dotSample) continue;
+                                const dotLight = dotSample.light * dotSide;
+                                if (dotLight < 0.04 || dotLight <= threshold) continue;
+                                dRgb = dotSample.rgb;
+                            }
                             let d0, d1, d2;
                             if (isLight) {
                                 const p0 = dRgb[0], p1 = dRgb[1], p2 = dRgb[2];
@@ -1778,17 +1965,33 @@ function sampleFront(out, grid, layer, time, palette) {
     const endRow = Math.min(grid.rows, Math.ceil((area.y + area.height) * out.dpr / dh + 0.5));
     const firstCol = Math.max(0, Math.floor(area.x * out.dpr / dw - 0.5));
     const endCol = Math.min(grid.cols, Math.ceil((area.x + area.width) * out.dpr / dw + 0.5));
+    const circleRing = shape === 'circle' && !cover && climbProgress === undefined && !sparse;
+    const ringMargin = band + 0.5 * ragged + 1e-9;
+    const ringOuter = front + ringMargin;
+    const ringOuter2 = ringOuter > 0 ? ringOuter * ringOuter : -1;
+    const ringInner = front - ringMargin;
+    const ringInner2 = ringInner > 0 ? ringInner * ringInner : -1;
+    const areaRight = area.x + area.width;
+    const areaBottom = area.y + area.height;
     for (let j = firstRow; j < endRow; j++) {
         const y = (j + 0.5) * dh / out.dpr;
-        if (y < area.y || y >= area.y + area.height) continue;
+        if (y < area.y || y >= areaBottom) continue;
+        const absDy = Math.abs(y - oy);
+        if (circleRing && absDy >= ringOuter) continue;
+        const dy2 = absDy * absDy;
         for (let i = firstCol; i < endCol; i++) {
             const x = (i + 0.5) * dw / out.dpr;
-            if (x < area.x || x >= area.x + area.width) continue;
+            if (x < area.x || x >= areaRight) continue;
+            if (circleRing) {
+                const absDx = Math.abs(x - ox);
+                const d2 = absDx * absDx + dy2;
+                if (d2 >= ringOuter2 || (ringInner2 > 0 && d2 <= ringInner2)) continue;
+            }
             const mapped = inkMap && j < inkMap.rows && i < inkMap.cols ? inkMap.rgba[(j * inkMap.cols + i) * 4 + 3] / 255 : 0;
             const inkWeight = inkMap ? mapped : 1;
             if (inkWeight === 0 && !cover) continue;
             const edge = shape === 'horizontal' ? front - y + (cellHash(i, j) - 0.5) * ragged
-                : frontEdge(shape, Math.abs(x - ox), Math.abs(y - oy), front, ragged, i, j);
+                : frontEdge(shape, Math.abs(x - ox), absDy, front, ragged, i, j);
             if (mode === 'decode' && cover && edge >= 0) writeSprite(out, x * out.dpr, y * out.dpr, 20, cover, (cover[3] ?? 255) / 255);
             if (inkWeight === 0) continue;
             if (climbProgress !== undefined && inkWeight > 0 && cellHash(i, j) < 0.42) {

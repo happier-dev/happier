@@ -96,24 +96,35 @@ const mix = (a, b, t) => a + (b - a) * t;
 const mixRgb = (a, b, t) => [mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)];
 
 const flatGradientCache = new WeakMap();
+let lastGradStopsA = null;
+let lastGradFlatA = null;
+let lastGradStopsB = null;
+let lastGradFlatB = null;
 function getFlatGradient(stops) {
+  if (stops === lastGradStopsA) return lastGradFlatA;
+  if (stops === lastGradStopsB) return lastGradFlatB;
   let flat = flatGradientCache.get(stops);
-  if (flat !== undefined) return flat;
-  const len = stops.length;
-  const pos = new Float64Array(len);
-  const r = new Float64Array(len);
-  const g = new Float64Array(len);
-  const b = new Float64Array(len);
-  for (let i = 0; i < len; i += 1) {
-    const stop = stops[i];
-    pos[i] = stop[0];
-    const rgb = stop[1];
-    r[i] = rgb[0];
-    g[i] = rgb[1];
-    b[i] = rgb[2];
+  if (flat === undefined) {
+    const len = stops.length;
+    const pos = new Float64Array(len);
+    const r = new Float64Array(len);
+    const g = new Float64Array(len);
+    const b = new Float64Array(len);
+    for (let i = 0; i < len; i += 1) {
+      const stop = stops[i];
+      pos[i] = stop[0];
+      const rgb = stop[1];
+      r[i] = rgb[0];
+      g[i] = rgb[1];
+      b[i] = rgb[2];
+    }
+    flat = { len, pos, r, g, b };
+    flatGradientCache.set(stops, flat);
   }
-  flat = { len, pos, r, g, b };
-  flatGradientCache.set(stops, flat);
+  lastGradStopsB = lastGradStopsA;
+  lastGradFlatB = lastGradFlatA;
+  lastGradStopsA = stops;
+  lastGradFlatA = flat;
   return flat;
 }
 
@@ -319,6 +330,150 @@ export function shadePlanetDot(px, py, dx, dy, sample, into, minLight = -1) {
     return into;
   }
   return { rgb, lit, light: lightVal };
+}
+
+/**
+ * Dual-palette variant of `shadePlanetDot` for grey -> colour blends: computes sphere geometry,
+ * lighting, surface detail, and `minLight` rejection once, then shades `sample.palette` into `into1`
+ * and `palette2` into `into2` with bit-identical IEEE 754 operations.
+ */
+export function shadePlanetDotDual(px, py, dx, dy, sample, palette2, into1, into2, minLight = -1) {
+  const distanceSquared = px * px + py * py;
+  const palette1 = sample.palette;
+  const light = sample.light;
+  const l0 = light[0], l1 = light[1];
+  const reveal = sample.reveal;
+  if (distanceSquared >= 1) {
+    const r = Math.sqrt(distanceSquared);
+    const altitude = r - 1;
+    const facingRaw = ((px * l0 + py * l1) / r) * 0.8 + 0.35;
+    const facing = facingRaw < 0 ? 0 : facingRaw > 1 ? 1 : facingRaw;
+    const rev14Raw = reveal * 1.4;
+    const rev14 = rev14Raw < 0 ? 0 : rev14Raw > 1 ? 1 : rev14Raw;
+    const reach = sample.reach;
+    if (minLight >= 0 && reach >= 0 && sample.glow * facing * 0.9 * rev14 + 1e-12 <= minLight) return null;
+    const density = sample.glow * facing * Math.exp(-altitude * reach) * 0.9 * rev14;
+    const lightVal = density < 0 ? 0 : density > 1 ? 1 : density;
+    if (minLight >= 0 && lightVal <= minLight) return null;
+    const haloPos = (py + 1) / 2 - px * 0.2;
+    const haloT = 0.45 + 0.55 * Math.exp(-altitude * 5);
+    const rgb1 = into1.rgb;
+    gradient(palette1.halo, haloPos, rgb1);
+    const bg1 = palette1.background;
+    rgb1[0] = bg1[0] + (rgb1[0] - bg1[0]) * haloT;
+    rgb1[1] = bg1[1] + (rgb1[1] - bg1[1]) * haloT;
+    rgb1[2] = bg1[2] + (rgb1[2] - bg1[2]) * haloT;
+    const rgb2 = into2.rgb;
+    gradient(palette2.halo, haloPos, rgb2);
+    const bg2 = palette2.background;
+    rgb2[0] = bg2[0] + (rgb2[0] - bg2[0]) * haloT;
+    rgb2[1] = bg2[1] + (rgb2[1] - bg2[1]) * haloT;
+    rgb2[2] = bg2[2] + (rgb2[2] - bg2[2]) * haloT;
+    const lit = minLight === -1 ? density > BAYER[(dy & 3) * 4 + (dx & 3)] + 0.02 : false;
+    into1.lit = lit;
+    into1.light = lightVal;
+    into2.lit = lit;
+    into2.light = lightVal;
+    return into1;
+  }
+  const pz = Math.sqrt(1 - distanceSquared);
+  const xyDot = px * l0 + py * l1;
+  const lambert = xyDot + pz * light[2];
+  const dayT = (lambert + 0.42) / 1.05;
+  const dt = dayT < 0 ? 0 : dayT > 1 ? 1 : dayT;
+  const day0 = dt * dt * dt * (dt * (dt * 6 - 15) + 10);
+  const full = sample.full;
+  const day = full ? day0 + (0.6 + 0.4 * day0 - day0) * full : day0;
+  const rimDenom = distanceSquared > 0.04 ? Math.sqrt(distanceSquared) : 0.2;
+  const rimFacingRaw = (xyDot / rimDenom) * 1.2 + 0.1;
+  const rimFacing = rimFacingRaw < 0 ? 0 : rimFacingRaw > 1 ? 1 : rimFacingRaw;
+  const detailK = sample.detail === undefined ? 1 : sample.detail;
+  const bandStrength = sample.bandStrength === undefined ? 0.07 : sample.bandStrength;
+  const canBound = minLight >= 0 && detailK >= 0 && bandStrength >= 0;
+  const maxDayLight = canBound ? day * 0.68 * (1 + (0.5 * bandStrength + 0.06) * detailK) : 0;
+  let rim = 0;
+  if (rimFacing > 0) {
+    const omz = 1 - pz;
+    const rimReveal = 0.6 + 0.4 * reveal;
+    if (canBound && maxDayLight + omz * omz * rimFacing * rimReveal * 1.4 + 1e-12 <= minLight) return null;
+    rim = omz ** 2.6 * rimFacing * rimReveal;
+  }
+  if (canBound && maxDayLight + rim * 1.4 + 1e-12 <= minLight) return null;
+  const qy = py * COS_TILT - px * SIN_TILT;
+  const qx = px * COS_TILT + py * SIN_TILT;
+  const longitude = Math.atan2(qx, pz) + sample.spin;
+  const latitude = Math.asin(qy < -1 ? -1 : qy > 1 ? 1 : qy);
+  const bands = Math.sin(latitude * 7 + Math.sin(longitude * 2 + latitude * 3) * 0.9) * 0.5 + 0.5;
+  const grain = hash(Math.floor((longitude / TWO_PI) * 180 + 1000), Math.floor(latitude * 40 + 100));
+  const detail = 1 + ((bands - 0.5) * bandStrength + (grain - 0.5) * 0.12) * detailK;
+  const lightRaw = day * 0.68 * detail + rim * 1.4;
+  const lightVal = lightRaw < 0 ? 0 : lightRaw > 1 ? 1 : lightRaw;
+  if (minLight >= 0 && lightVal <= minLight) return null;
+  const dusk = sample.dusk;
+  const bodyPos = dusk ? 0.44 + py * 0.6 - px * 0.12 + dusk * 0.3 : 0.44 + py * 0.6 - px * 0.12;
+  let roseT = 0;
+  if (px < 0) {
+    const rRaw = -px * 0.35;
+    roseT = (rRaw > 1 ? 1 : rRaw) * (1 - (py < 0 ? -py : py));
+  }
+  const breath = sample.breath;
+  const shadeRaw = breath ? day * detail * (1 + 0.08 * breath) : day * detail;
+  const shadeClamped = shadeRaw < 0 ? 0 : shadeRaw > 1 ? 1 : shadeRaw;
+  const gamma = sample.gamma;
+  const shadeT = gamma === undefined || gamma === 1 ? shadeClamped : shadeClamped ** gamma;
+  let rimT = 0;
+  if (rim > 0) {
+    const rimRaw = rim * 1.1;
+    rimT = rimRaw > 1 ? 1 : rimRaw;
+  }
+
+  const rgb1 = into1.rgb;
+  gradient(palette1.body, bodyPos, rgb1);
+  let c1r = rgb1[0], c1g = rgb1[1], c1b = rgb1[2];
+  if (roseT > 0) {
+    const rose1 = palette1.rose;
+    c1r += (rose1[0] - c1r) * roseT;
+    c1g += (rose1[1] - c1g) * roseT;
+    c1b += (rose1[2] - c1b) * roseT;
+  }
+  const bg1 = palette1.background;
+  c1r = bg1[0] + (c1r - bg1[0]) * shadeT;
+  c1g = bg1[1] + (c1g - bg1[1]) * shadeT;
+  c1b = bg1[2] + (c1b - bg1[2]) * shadeT;
+  if (rimT > 0) {
+    const rimRgb1 = palette1.rim;
+    c1r += (rimRgb1[0] - c1r) * rimT;
+    c1g += (rimRgb1[1] - c1g) * rimT;
+    c1b += (rimRgb1[2] - c1b) * rimT;
+  }
+  rgb1[0] = c1r; rgb1[1] = c1g; rgb1[2] = c1b;
+
+  const rgb2 = into2.rgb;
+  gradient(palette2.body, bodyPos, rgb2);
+  let c2r = rgb2[0], c2g = rgb2[1], c2b = rgb2[2];
+  if (roseT > 0) {
+    const rose2 = palette2.rose;
+    c2r += (rose2[0] - c2r) * roseT;
+    c2g += (rose2[1] - c2g) * roseT;
+    c2b += (rose2[2] - c2b) * roseT;
+  }
+  const bg2 = palette2.background;
+  c2r = bg2[0] + (c2r - bg2[0]) * shadeT;
+  c2g = bg2[1] + (c2g - bg2[1]) * shadeT;
+  c2b = bg2[2] + (c2b - bg2[2]) * shadeT;
+  if (rimT > 0) {
+    const rimRgb2 = palette2.rim;
+    c2r += (rimRgb2[0] - c2r) * rimT;
+    c2g += (rimRgb2[1] - c2g) * rimT;
+    c2b += (rimRgb2[2] - c2b) * rimT;
+  }
+  rgb2[0] = c2r; rgb2[1] = c2g; rgb2[2] = c2b;
+
+  into1.lit = false;
+  into1.light = lightVal;
+  into2.lit = false;
+  into2.light = lightVal;
+  return into1;
 }
 
 export function createPlanetFrame(options = {}) {

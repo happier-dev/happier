@@ -66,7 +66,8 @@ const mix = (a: number, b: number, k: number): number => a + (b - a) * k;
 const sine = (k: number): number => (1 - Math.cos(Math.PI * k)) / 2;
 const cubicOut = (k: number): number => 1 - (1 - k) ** 3;
 const smooth = (k: number): number => { const c = Math.max(0, Math.min(1, k)); return c * c * (3 - 2 * c); };
-const damped = (k: number): number => (1 - (1 + 6 * k) * Math.exp(-6 * k)) / (1 - 7 * Math.exp(-6));
+const dampedDenom = 1 - 7 * Math.exp(-6);
+const damped = (k: number): number => (1 - (1 + 6 * k) * Math.exp(-6 * k)) / dampedDenom;
 
 function variation(index: number, salt: number): number {
     let bits = Math.imul((index + 1) * 2654435761 ^ (salt + 7) * 40503, 1597334677);
@@ -82,18 +83,34 @@ function edgeOrigin(width: number, height: number, x: number, y: number, index: 
     return { x: width / 2 + cos * distance, y: height / 2 + sin * distance };
 }
 
-type Travel = Readonly<{
-    origin: GlyphPoint;
-    destination: GlyphPoint;
+type GatherTravel = {
+    originX: number;
+    originY: number;
+    targetX: number;
+    targetY: number;
+    dx: number;
+    dy: number;
+    spreadOverLen: number;
+    destinationX: number;
+    destinationY: number;
     emit: number;
     arrival: number;
     arc: number;
     spread: number;
     tone: number;
-    live: boolean;
     alpha: number;
-    /** Where it lands: a flyer on the cell the growing mark holds its point at its arrival (`destination` for live ones). */
-    target: GlyphPoint;
+};
+
+type LiveTravel = Readonly<{
+    originX: number;
+    originY: number;
+    targetX: number;
+    targetY: number;
+    emit: number;
+    arrival: number;
+    arc: number;
+    tone: number;
+    alpha: number;
 }>;
 
 /** Where the mark stands and how the planet falls to the pose and look the Welcome draws in this window. */
@@ -171,7 +188,10 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
     const departureOf = (position: number) => turnStart + 0.7 * variation(position, 31);
     let lastArrival = firstLandingS;
     const sources: Array<Readonly<{ point: GlyphPoint; tone: number; departure: number }>> = [];
-    const travels: Travel[] = [];
+    const gatherTravels: GatherTravel[] = [];
+    const liveTravels: LiveTravel[] = [];
+    let gatherMinEmit = Infinity, gatherMaxArrival = -Infinity;
+    let liveMinEmit = Infinity, liveMaxArrival = -Infinity;
     const launch = cursor ?? (phone ? { x: width / 2, y: height + 12 } : undefined);
     // The traveller layer accepts the brand's packed start/end/emit/duration/arc/tone tuples.
     for (let index = 0; index < markCells.length; index++) {
@@ -197,39 +217,48 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
                 : edgeOrigin(width, height, copy === 0 ? nx : -nx, ny, index + copy * 9000);
             const flight = gatherStretch * (copy === 1 ? 0.75 + 0.3 * variation(index, 42)
                 : fromLaunch ? 0.55 + 0.15 * variation(index, 14) : 0.7 + 0.25 * variation(index, 14));
-            travels.push({
-                origin, destination: point, emit: Math.max(0.02, at - flight), arrival: at,
+            const emitAt = Math.max(0.02, at - flight);
+            if (emitAt < gatherMinEmit) gatherMinEmit = emitAt;
+            if (at > gatherMaxArrival) gatherMaxArrival = at;
+            gatherTravels.push({
+                originX: origin.x, originY: origin.y,
+                targetX: point.x, targetY: point.y,
+                dx: 0, dy: 0, spreadOverLen: 0,
+                destinationX: point.x, destinationY: point.y,
+                emit: emitAt, arrival: at,
                 arc: fromLaunch ? 0.3 + 0.1 * variation(index, 17) : (variation(index, 17) - 0.5) * 0.35,
-                spread: fromLaunch ? (variation(index, 18) - 0.5) * 90 : 0, tone, live: false,
+                spread: fromLaunch ? (variation(index, 18) - 0.5) * 90 : 0, tone,
                 // The second copy is quieter, as the lab's gather.
                 alpha: copy === 1 ? 0.55 + 0.3 * variation(index, 45) : fromLaunch ? 0.95 : 0.65 + 0.3 * variation(index, 19),
-                target: point,
             });
         }
     }
+    let totalTravels = gatherTravels.length;
     for (let y = -radius + cell[1] / 2; y < radius && sources.length > 0; y += cell[1]) {
         for (let x = -radius + cell[0] / 2; x < radius; x += cell[0]) {
             if (Math.hypot(x, y) >= radius) continue;
-            const index = travels.length;
+            const index = totalTravels;
             const arrival = planetStartS + (2.38 - 1.55) * variation(index, 35) ** 0.9;
             for (let copy = 0; copy < 2; copy++) {
                 const source = sources[Math.floor(variation(index, 33 + copy) * sources.length)];
                 const at = Math.max(planetStartS, arrival - copy * 0.08 * variation(index, 37));
-                const emit = source.departure <= at - 0.3
+                const emitAt = source.departure <= at - 0.3
                     ? source.departure : Math.max(turnStart, at - 0.3 - 0.25 * variation(index, 36 + copy));
                 // It leaves its mark cell where the falling, turning mark held it at that moment.
-                const leaves = Math.min(emit, source.departure);
+                const leaves = Math.min(emitAt, source.departure);
                 const flip = Math.cos(sine(progress(leaves, turnStart, turnEnd)) * 0.9);
                 const from = fallAt(leaves);
-                travels.push({
-                    origin: {
-                        x: from.cx + (source.point.x - centre.x) * flip * from.R / radius,
-                        y: from.cy + (source.point.y - centre.y) * from.R / radius,
-                    },
-                    destination: { x: x / radius, y: y / radius }, emit, arrival: at,
-                    arc: (variation(index, 17) - 0.5) * 0.5, spread: 0, tone: source.tone, live: true,
-                    alpha: 0.92 + 0.08 * variation(index, 19), target: { x: x / radius, y: y / radius },
+                if (emitAt < liveMinEmit) liveMinEmit = emitAt;
+                if (at > liveMaxArrival) liveMaxArrival = at;
+                liveTravels.push({
+                    originX: from.cx + (source.point.x - centre.x) * flip * from.R / radius,
+                    originY: from.cy + (source.point.y - centre.y) * from.R / radius,
+                    targetX: x / radius, targetY: y / radius,
+                    emit: emitAt, arrival: at,
+                    arc: (variation(index, 17) - 0.5) * 0.5, tone: source.tone,
+                    alpha: 0.92 + 0.08 * variation(index, 19),
                 });
+                totalTravels++;
             }
         }
     }
@@ -297,11 +326,16 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
     const approachTo = { cx: centre.x, cy: centre.y, R: markBase };
     const approachAt = (seconds: number) => loadingMarkApproachAt(approachFrom, approachTo, seconds / lastArrival);
     // A flyer lands on the cell where the growing mark holds its point when it arrives.
-    for (let n = 0; n < travels.length; n++) {
-        const travel = travels[n];
-        if (travel.live || travel.arrival >= lastArrival) continue;
-        const at = approachAt(travel.arrival), scale = at.R / markBase;
-        travels[n] = { ...travel, target: { x: at.cx + (travel.destination.x - centre.x) * scale, y: at.cy + (travel.destination.y - centre.y) * scale } };
+    for (let n = 0; n < gatherTravels.length; n++) {
+        const travel = gatherTravels[n];
+        if (travel.arrival < lastArrival) {
+            const at = approachAt(travel.arrival), scale = at.R / markBase;
+            travel.targetX = at.cx + (travel.destinationX - centre.x) * scale;
+            travel.targetY = at.cy + (travel.destinationY - centre.y) * scale;
+        }
+        travel.dx = travel.targetX - travel.originX;
+        travel.dy = travel.targetY - travel.originY;
+        travel.spreadOverLen = travel.spread === 0 ? 0 : travel.spread / (Math.hypot(travel.dx, travel.dy) || 1);
     }
     // The one pass reaches the mark's foot as the last flyer lands; whatever the curtain had in flight settles first.
     const loadingMark = createLoadingMarkScene(loadingMarkRhythm, {
@@ -309,14 +343,16 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
     });
     const markColourAt = (seconds: number) => smooth((seconds - markColourFromS) / markColourS);
     let lookAt = 0;
+    let lookColour = 0;
+    let lookWash = 1;
     const look: GlyphCellLook = (fx, fy, cellLook) => {
         // The body point in the mark's landing frame, whatever the breath, growth or fall has done to it since.
         const x = centre.x + fx * markRadius, y = centre.y + fy * markRadius;
         // Every cell at the same progress, each toward its own place on the brand's run.
-        if (ink) cellLook.colour = markColourAt(lookAt);
+        if (ink) cellLook.colour = lookColour;
         cellLook.presence = lookAt < departureOf(cellIndex(x, y)) ? 1 : 0;
         // The fill fades over the turn's first part, before the planet it falls into takes the frame's body.
-        cellLook.wash = 1 - smooth(progress(lookAt, turnStart, planetStartS));
+        cellLook.wash = lookWash;
     };
     return (seconds) => {
         const layers: GlyphLayer[] = [];
@@ -326,55 +362,80 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
             layers.push(fieldDotLayer({ mode: 'animated', strength: 0.85 * fadeIn * fadeOut, ripples: impact }));
         }
         const { cx, cy, R } = fallAt(seconds);
+        const markColour = markColourAt(seconds);
         if (seconds >= 0 && seconds < markGoneS) {
             // The Loading mark rides the falling planet's frame, so it falls and widens with it.
             const scale = R / radius;
             const origin = seconds < lastArrival ? approachAt(seconds) : { cx, cy, R: markBase * scale };
             const gathering = 1 - smooth(progress(seconds, turnStart, turnEnd - 0.2));
             lookAt = seconds;
+            lookColour = markColour;
+            lookWash = 1 - smooth(progress(seconds, turnStart, planetStartS));
             const pose = seconds >= turnStart ? { turn: sine(progress(seconds, turnStart, turnEnd)), cells: look } : undefined;
             layers.push(...loadingMark(sinceAtZero + seconds, origin, gathering, 0, markTone, pose, sinceAtZero));
         }
         const planetLayer = planet ? planetAt(seconds) : null;
         if (planetLayer) layers.push(planetLayer);
-        for (const bucket of buckets) bucket.offset = 0;
-        for (const travel of travels) {
-            if (seconds < travel.emit || seconds >= travel.arrival) continue;
-            const targetX = travel.live ? cx + travel.target.x * R : travel.target.x;
-            const targetY = travel.live ? cy + travel.target.y * R : travel.target.y;
-            const u = progress(seconds, travel.emit, travel.arrival);
-            const p = travel.live ? sine(u) : damped(u ** 1.4);
-            const dx = targetX - travel.origin.x, dy = targetY - travel.origin.y;
-            const length = Math.hypot(dx, dy) || 1;
-            const bend = 2 * (1 - p) * p * travel.arc + travel.spread / length * Math.sin(Math.PI * p);
-            const atX = mix(travel.origin.x, targetX, p) - dy * bend;
-            const atY = mix(travel.origin.y, targetY, p) + dx * bend;
-            const snap = progress(u, 0.8, 1);
-            const x = mix(atX, (Math.floor(atX / cell[0]) + 0.5) * cell[0], snap);
-            const y = mix(atY, (Math.floor(atY / cell[1]) + 0.5) * cell[1], snap);
-            const alpha = travel.alpha * (1 - progress(u, 0.93, 1));
-            if (!travel.live) {
+        for (let b = 0; b < buckets.length; b++) buckets[b].offset = 0;
+        if (seconds >= gatherMinEmit && seconds < gatherMaxArrival) {
+            for (let n = 0; n < gatherTravels.length; n++) {
+                const travel = gatherTravels[n];
+                if (seconds < travel.emit || seconds >= travel.arrival) continue;
+                const u = progress(seconds, travel.emit, travel.arrival);
+                const p = damped(u ** 1.4);
+                const bend = travel.spreadOverLen === 0
+                    ? 2 * (1 - p) * p * travel.arc
+                    : 2 * (1 - p) * p * travel.arc + travel.spreadOverLen * Math.sin(Math.PI * p);
+                const atX = mix(travel.originX, travel.targetX, p) - travel.dy * bend;
+                const atY = mix(travel.originY, travel.targetY, p) + travel.dx * bend;
+                const snap = progress(u, 0.8, 1);
+                const x = mix(atX, (Math.floor(atX / cell[0]) + 0.5) * cell[0], snap);
+                const y = mix(atY, (Math.floor(atY / cell[1]) + 0.5) * cell[1], snap);
+                const alpha = travel.alpha * (1 - progress(u, 0.93, 1));
                 emit(x, y, travel.tone, markGreyInk, alpha);
-                continue;
             }
-            // A character leaving for the planet takes its colour with the mark.
-            const k = markColourAt(seconds);
-            if (k < 1) emit(x, y, travel.tone, markGreyInk, alpha * blendToneGreyWeight(theme, k));
-            if (k > 0) emit(x, y, travel.tone, sunriseInk, alpha * k);
+        }
+        if (seconds >= liveMinEmit && seconds < liveMaxArrival) {
+            const greyWeight = markColour < 1 ? blendToneGreyWeight(theme, markColour) : 0;
+            for (let n = 0; n < liveTravels.length; n++) {
+                const travel = liveTravels[n];
+                if (seconds < travel.emit || seconds >= travel.arrival) continue;
+                const targetX = cx + travel.targetX * R;
+                const targetY = cy + travel.targetY * R;
+                const u = progress(seconds, travel.emit, travel.arrival);
+                const p = sine(u);
+                const dx = targetX - travel.originX, dy = targetY - travel.originY;
+                const bend = 2 * (1 - p) * p * travel.arc;
+                const atX = mix(travel.originX, targetX, p) - dy * bend;
+                const atY = mix(travel.originY, targetY, p) + dx * bend;
+                const snap = progress(u, 0.8, 1);
+                const x = mix(atX, (Math.floor(atX / cell[0]) + 0.5) * cell[0], snap);
+                const y = mix(atY, (Math.floor(atY / cell[1]) + 0.5) * cell[1], snap);
+                const alpha = travel.alpha * (1 - progress(u, 0.93, 1));
+                // A character leaving for the planet takes its colour with the mark.
+                if (markColour < 1) emit(x, y, travel.tone, markGreyInk, alpha * greyWeight);
+                if (markColour > 0) emit(x, y, travel.tone, sunriseInk, alpha * markColour);
+            }
         }
         const gathered = progress(seconds, turnEnd - 0.2, turnEnd + 0.3);
         const climbed = seconds - openingClimbSeconds;
         if (gathered > 0 && climbed < 0.7) {
-            for (const digit of halo) {
+            const haloFade = gathered * (1 - progress(climbed, 0.05, 0.6));
+            const minHaloR2 = (R * 1.04) * (R * 1.04);
+            const liftScale = climbed > 0 ? 1100 * climbed * climbed : 0;
+            for (let n = 0; n < halo.length; n++) {
+                const digit = halo[n];
                 const angle = digit.angle + digit.speed * seconds;
-                const lift = climbed > 0 ? 1100 * digit.lift * climbed * climbed : 0;
+                const lift = liftScale * digit.lift;
                 const x = cx + Math.cos(angle) * digit.r * R;
                 const y = cy + Math.sin(angle) * digit.r * R * 0.92 - lift;
-                if (Math.hypot(x - cx, y - cy) < R * 1.04) continue;
-                emit(x, y, digit.tone, floatInk, digit.alpha * gathered * (1 - progress(climbed, 0.05, 0.6)));
+                const hx = x - cx, hy = y - cy;
+                if (hx * hx + hy * hy < minHaloR2) continue;
+                emit(x, y, digit.tone, floatInk, digit.alpha * haloFade);
             }
         }
-        for (const digit of floaters) {
+        for (let n = 0; n < floaters.length; n++) {
+            const digit = floaters[n];
             if (seconds < digit.born || seconds >= digit.end) continue;
             const looseTime = Math.min(seconds, digit.join);
             const angle = digit.angle + digit.speed * looseTime;
@@ -409,18 +470,21 @@ export function createOpeningTimeline({ width, height, theme, ink, continueFrom,
             }
             // Grey while it circles or settles into the mark; joining the planet it takes the planet's colour on the way.
             const k = (digit.kind === 'settle' || seconds < digit.join ? 0 : smooth(progress(seconds, digit.join, digit.join + 0.6 * (digit.end - digit.join))))
-                * markColourAt(seconds);
+                * markColour;
             if (k < 1) emit(x, y, digit.tone, markGreyInk, alpha * blendToneGreyWeight(theme, k));
             if (k > 0) emit(x, y, digit.tone, digit.grey ? floatInk : sunriseInk, alpha * k);
         }
-        buckets.forEach((bucket, n) => {
-            if (bucket.offset === 0) return;
+        for (let n = 0; n < buckets.length; n++) {
+            const bucket = buckets[n];
+            if (bucket.offset === 0) continue;
             const looseInk = Math.floor(n / alphaSteps);
-            layers.push(travellerGlyphLayer({
-                particles: bucket.particles.subarray(0, bucket.offset), ink: looseInk === floatInk ? greyFloatInk : 'sunrise',
-                alpha: ((n % alphaSteps) + 1) / alphaSteps, ...(looseInk === markGreyInk && markTone ? { tone: markTone } : {}),
-            }));
-        });
+            const particles = bucket.particles.subarray(0, bucket.offset);
+            const inkChoice = looseInk === floatInk ? greyFloatInk : 'sunrise';
+            const alpha = ((n % alphaSteps) + 1) / alphaSteps;
+            layers.push(looseInk === markGreyInk && markTone
+                ? travellerGlyphLayer({ particles, ink: inkChoice, alpha, tone: markTone })
+                : travellerGlyphLayer({ particles, ink: inkChoice, alpha }));
+        }
         return layers;
     };
 }

@@ -44,7 +44,8 @@ const mix = (a, b, k) => a + (b - a) * k;
 const inOutSine = (u) => 0.5 - 0.5 * Math.cos(Math.PI * u);
 const outCubic = (u) => 1 - (1 - u) ** 3;
 const smooth = (u) => u * u * (3 - 2 * u);
-const crit = (u, w = 6) => (1 - (1 + w * u) * Math.exp(-w * u)) / (1 - (1 + w) * Math.exp(-w));
+const CRIT_DENOM_6 = 1 - 7 * Math.exp(-6);
+const crit = (u, w = 6) => (1 - (1 + w * u) * Math.exp(-w * u)) / (w === 6 ? CRIT_DENOM_6 : 1 - (1 + w) * Math.exp(-w));
 const bez = (a, c, b, p) => (1 - p) * (1 - p) * a + 2 * (1 - p) * p * c + p * p * b;
 const h = (i, k) => { let x = Math.imul((i + 1) * 2654435761 ^ (k + 7) * 40503, 1597334677); x ^= x >>> 15; x = Math.imul(x, 2246822519); x ^= x >>> 13; return (x >>> 0) / 4294967296; };
 
@@ -199,7 +200,8 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     return (id, sx, sy, dep, rank, from) => {
       const q = targets[Math.min(targets.length - 1, Math.floor(rank * targets.length))] || { lx: 0, ly: -0.9 };
       const lx = q.lx + (h(id, 71) - 0.5) * 0.04, ly = q.ly + (h(id, 72) - 0.5) * 0.03;
-      fly.push({ id, sx, sy, dep, dur: T.fly + T.flyVar * h(id, 73), lx, ly, arc: (h(id, 74) - 0.5) * 0.22, tone: rampRow(ly), d: from ? from.d : Math.floor(h(id, 75) * 10), a: 0.78 + 0.2 * h(id, 76), from: from && from.tone ? from.tone : 0, planet: true });
+      const dur = T.fly + T.flyVar * h(id, 73);
+      fly.push({ id, sx, sy, dep, dur, invDur: 1 / dur, lx, ly, arc: (h(id, 74) - 0.5) * 0.22, tone: rampRow(ly), d: from ? from.d : Math.floor(h(id, 75) * 10), a: 0.78 + 0.2 * h(id, 76), from: from && from.tone ? from.tone : 0, planet: true });
     };
   }
 
@@ -329,7 +331,11 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     washCanvas.width = digitCanvas.width; washCanvas.height = digitCanvas.height; washCanvas.style.opacity = '0'; const wx = washCanvas.getContext('2d'); wx.globalAlpha = dark ? 0.16 : 0.12;
     wx.setTransform(dpr, 0, 0, dpr, 0, 0); wx.font = L.font; wx.textAlign = 'center'; wx.textBaseline = 'middle'; wx.fillStyle = `rgb(${ink.join(',')})`; try { wx.letterSpacing = `${L.track}px`; } catch {}
     L.lines.forEach((l, i) => wx.fillText(l, VW / 2, top + L.px * 0.5 + (i + 0.5) * L.lh));
-    const S = { VW, VH, dpr, fr, cw, ch, cells, fly, glass, O, maxR, width, lineBottom: top + L.px * 0.5 + rows * L.lh, sheet: glyphs, sheetCell: [cw, ch], overlay: true, carry: null, dark };
+    let maxCellDep = -Infinity;
+    for (let i = 0; i < cells.length; i++) if (cells[i].dep > maxCellDep) maxCellDep = cells[i].dep;
+    let maxFlyEnd = -Infinity;
+    for (let i = 0; i < fly.length; i++) { const end = fly[i].dep + fly[i].dur; if (end > maxFlyEnd) maxFlyEnd = end; }
+    const S = { VW, VH, dpr, fr, cw, ch, cells, maxCellDep, fly, maxFlyEnd, glass, O, maxR, width, lineBottom: top + L.px * 0.5 + rows * L.lh, sheet: glyphs, sheetCell: [cw, ch], overlay: true, carry: null, dark };
     if (!carry) {
       // The mark's centre while the lock-up stands; the feed plan is made there once.
       const markCy = (dy) => iy0 + dy - gap - MARK_R;
@@ -350,7 +356,11 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     const line1Els = copy.line1();
     S.line1Set = new Set(line1Els);
     // With the carried line, the words under it wait until it has (nearly) landed, so it never glides across them.
-    S.radius = radius; S.when = new Map([...copy.rest, copy.line2, ...line1Els].map((el) => [el, carry && copy.rest.includes(el) ? Math.max(reach(el), T.glide[1] - 0.15) : reach(el)]));
+    S.radius = radius;
+    const whenEntries = [...copy.rest, copy.line2, ...line1Els].map((el) => [el, carry && copy.rest.includes(el) ? Math.max(reach(el), T.glide[1] - 0.15) : reach(el)]);
+    S.when = new Map(whenEntries);
+    S.whenLastK = new Float64Array(whenEntries.length).fill(NaN);
+    S.whenList = whenEntries;
     return S;
   }
 
@@ -382,37 +392,39 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
     const sheetImg = S.sheet;
     const cells = S.cells;
     let lastAlpha = -1;
-    for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      if (tt >= c.dep || tt < c.emit) continue;
-      if (tt >= c.at) {
-        if (c.a > 0.01) {
-          if (c.a !== lastAlpha) { ctx2.globalAlpha = c.a; lastAlpha = c.a; }
-          ctx2.drawImage(sheetImg, c.d * sw, 0, sw, sh, c.x - halfGw, c.y - halfGh, gw, gh);
+    if (tt < S.maxCellDep) {
+      for (let i = 0; i < cells.length; i++) {
+        const c = cells[i];
+        if (tt >= c.dep || tt < c.emit) continue;
+        if (tt >= c.at) {
+          if (c.a > 0.01) {
+            if (c.a !== lastAlpha) { ctx2.globalAlpha = c.a; lastAlpha = c.a; }
+            ctx2.drawImage(sheetImg, c.d * sw, 0, sw, sh, c.x - halfGw, c.y - halfGh, gw, gh);
+          }
+          continue;
         }
-        continue;
-      }
-      const u = (tt - c.emit) * c.invFlyDur, qq = crit(u ** 1.4);
-      const om = 1 - qq;
-      const X = om * om * c.sx + 2 * om * qq * c.ctrlX + qq * qq * c.x;
-      const Y = om * om * c.sy + 2 * om * qq * c.ctrlY + qq * qq * c.y;
-      // A glyph from the field cross-fades in over 0.3 s while its particle fades out (the cell size changes under it).
-      const a = c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, c.g ? 0.3 : 0.06);
-      if (a > 0.01) {
-        if (a !== lastAlpha) { ctx2.globalAlpha = a; lastAlpha = a; }
-        ctx2.drawImage(sheetImg, c.d * sw, 0, sw, sh, X - halfGw, Y - halfGh, gw, gh);
+        const u = (tt - c.emit) * c.invFlyDur, qq = crit(u ** 1.4);
+        const om = 1 - qq;
+        const X = om * om * c.sx + 2 * om * qq * c.ctrlX + qq * qq * c.x;
+        const Y = om * om * c.sy + 2 * om * qq * c.ctrlY + qq * qq * c.y;
+        // A glyph from the field cross-fades in over 0.3 s while its particle fades out (the cell size changes under it).
+        const a = c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, c.g ? 0.3 : 0.06);
+        if (a > 0.01) {
+          if (a !== lastAlpha) { ctx2.globalAlpha = a; lastAlpha = a; }
+          ctx2.drawImage(sheetImg, c.d * sw, 0, sw, sh, X - halfGw, Y - halfGh, gw, gh);
+        }
       }
     }
     // Into the planet, in the frame's pixels.
     const fly = S.fly;
-    if (fly.length > 0 && tt > T.leave0) {
+    if (fly.length > 0 && tt > T.leave0 && tt < S.maxFlyEnd) {
       ctx2.setTransform(dpr, 0, 0, dpr, S.fr.left * dpr, S.fr.top * dpr);
       const Q = planetAt(tt);
       const qCx = Q.cx, qCy = Q.cy, qR = Q.R;
       const sg0 = STAGE_GRID[0], sg1 = STAGE_GRID[1];
       for (let i = 0; i < fly.length; i++) {
         const f = fly[i];
-        const u = (tt - f.dep) / f.dur; if (u <= 0 || u >= 1) continue;
+        const u = (tt - f.dep) * f.invDur; if (u <= 0 || u >= 1) continue;
         const ex = qCx + f.lx * qR, ey = qCy + f.ly * qR;
         const qq = inOutSine(u);
         const cx = (f.sx + ex) * 0.5 - (ey - f.sy) * f.arc;
@@ -489,7 +501,16 @@ export function createIntro({ frame, copy, stage, theme, hooks }) {
 
   function paintOverlayCopy(tt) {
     const S = set;
-    for (const [el, at] of S.when) { if (S.carry && el === copy.line2) continue; const k = outCubic(seg(tt, at - 0.15, at + 0.4)); if (S.line1Set.has(el)) el.style.opacity = k.toFixed(3); else rise(el, k); }
+    const whenList = S.whenList, lastK = S.whenLastK;
+    for (let i = 0; i < whenList.length; i++) {
+      const el = whenList[i][0];
+      if (S.carry && el === copy.line2) continue;
+      const k = outCubic(seg(tt, whenList[i][1] - 0.15, whenList[i][1] + 0.4));
+      if (k === lastK[i]) continue;
+      lastK[i] = k;
+      if (S.line1Set.has(el)) el.style.opacity = k.toFixed(3);
+      else rise(el, k);
+    }
     if (S.carry) {
       const { el, from, to } = S.carry; const k = inOutSine(seg(tt, T.glide[0], T.glide[1])), inK = outCubic(seg(tt, T.tailIn[0], T.tailIn[1]));
       if (k >= 1) { if (el.isConnected) { el.remove(); copy.line2.style.opacity = '1'; copy.line2.style.transform = ''; } }
