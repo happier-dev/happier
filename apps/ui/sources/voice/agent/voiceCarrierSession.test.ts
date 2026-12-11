@@ -306,6 +306,25 @@ describe('voiceConversationSession', () => {
     };
   });
 
+  it('does not reuse an active Voice Home carrier without a Machine target', async () => {
+    const { readLastVoiceConversationAddress } = await import('@/voice/binding/resolveVoiceConversationSelection');
+    const { resolvePersistedDaemonConversationSessionId } = await import('./voiceAgentRunState');
+
+    state.sessions.machineLessVoice = {
+      id: 'machineLessVoice',
+      active: true,
+      metadata: {
+        path: '/voice',
+        host: 'voice.test',
+        systemSessionV1: { v: 1, key: 'voice_conversation', hidden: true },
+      },
+    };
+
+    await publishCarrierFixture();
+    expect(readLastVoiceConversationAddress()?.sessionId).toBe('machineLessVoice');
+    expect(resolvePersistedDaemonConversationSessionId()).toBeNull();
+  });
+
   it.each([false, true])('ensureVoiceConversationSessionId spawns and marks a hidden conversation after retained Machine recovery (%s)', async recovered => {
     const { ensureVoiceConversationSessionId } = await import('@/voice/persistence/voiceConversationSession');
 

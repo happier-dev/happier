@@ -1,6 +1,7 @@
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import type { BackendTargetRefV1 } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import { sessionExecutionRunStop } from '@/sync/ops/sessionExecutionRuns';
+import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolveSessionAddressFromLocalState } from '@/sync/domains/session/resolveSessionAddressFromLocalState';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { storage } from '@/sync/domains/state/storage';
@@ -14,8 +15,8 @@ import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSes
 import {
     readPersistedVoiceConversationRuntimeState,
     resolvePersistedVoiceConversationMetadataSessionId,
-    resolvePersistedDaemonConversationSessionId as resolvePersistedDaemonConversationSessionIdFromBindingPersistence,
 } from '@/voice/binding/voiceConversationBindingPersistence';
+import { readLastVoiceConversationAddress } from '@/voice/binding/resolveVoiceConversationSelection';
 import { voiceConversationBindingResolver } from '@/voice/binding/VoiceConversationBindingResolver';
 import { normalizeNonEmptyString } from '@/voice/shared/normalizeNonEmptyString';
 import {
@@ -111,22 +112,6 @@ export function resolveBoundConversationSessionId(controlSessionId: string): str
     );
 }
 
-function isReusableDaemonConversationSessionId(sessionId: string | null): sessionId is string {
-    if (!sessionId) return false;
-    const session = resolveVoiceAgentSessionFromState(sessionId);
-    if (session?.active !== true) return false;
-
-    const machineId = normalizeNonEmptyString(
-        readVoiceSessionOwnerMetadataFromState(storage.getState() as any, sessionId)?.machineId,
-    );
-    if (!machineId) return true;
-
-    const machine: any = resolveMachineForActiveServerFromState(storage.getState(), machineId);
-    if (!machine) return false;
-
-    return isMachineReachable(captureActiveServerAccountScopeLifetime()?.scope, machine);
-}
-
 /** The bound target keeps its Home: one resolution owner, projected for bare-id callers below. */
 export function resolveBoundTargetSessionAddress(sessionId: string): SessionAddress | null {
     const address = voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: sessionId })?.targetSessionAddress
@@ -140,8 +125,17 @@ export function resolveBoundTargetSessionId(sessionId: string): string | null {
 }
 
 export function resolvePersistedDaemonConversationSessionId(): string | null {
-    const persistedConversationSessionId = resolvePersistedDaemonConversationSessionIdFromBindingPersistence();
-    return isReusableDaemonConversationSessionId(persistedConversationSessionId) ? persistedConversationSessionId : null;
+    const address = readLastVoiceConversationAddress();
+    if (!address || resolveVoiceAgentSessionFromState(address)?.active !== true) return null;
+
+    // Reuse must resolve the same Machine that the Run Action will target.
+    const target = readMachineControlTargetForSession(address);
+    if (!target) return null;
+
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), target.machineId, address);
+    return machine && isMachineReachable(captureActiveServerAccountScopeLifetime()?.scope, machine)
+        ? address.sessionId
+        : null;
 }
 
 export function resolveVoiceRunMetadataSessionId(

@@ -6,11 +6,12 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/control/contract';
 import { ExecutionRunTurnStreamStartV2RequestSchema } from '@happier-dev/protocol/execution/runs/streaming';
-import { ExecutionRunEnsureOrStartResponseSchema } from '@happier-dev/protocol/execution/runs/index';
+import { ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/index';
 
 import { createSessionFixture, flushHookEffects, renderHook, standardCleanup, waitForTestEvent } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -40,8 +41,8 @@ type StreamRequest = ReturnType<typeof ExecutionRunTurnStreamStartV2RequestSchem
 const turns: Array<{ sessionId: string; request: StreamRequest; foreground: typeof localSearchParamsState.current }> = [];
 let acceptTurn: Promise<void> | undefined;
 let releaseTurnAck: (() => void) | undefined;
-// Only the daemon transport is synthetic. Adapter, engine, execution transport,
-// transcript acceptance and Sync pending custody run through their real owners.
+// Home HTTP and daemon RPC are synthetic. Voice start still goes through
+// the shared Action with the admitted invocation returned by Home.
 installDisconnectedServerSocketBoundary(socket => {
   configureConnectedServerSocketBoundary(socket);
   socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload) => {
@@ -53,9 +54,6 @@ installDisconnectedServerSocketBoundary(socket => {
     const sessionId = payload.method.slice(0, separator);
     const method = payload.method.slice(separator + 1);
     if (method === SESSION_RPC_METHODS.EXECUTION_RUN_LIST) return { ok: true, result: { runs: [] } };
-    if (method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START || method === SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1) {
-      return { ok: true, result: ExecutionRunEnsureOrStartResponseSchema.parse({ ok: true, runId: 'foreground-voice-run', created: true }) };
-    }
     if (method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
       turns.push({ sessionId, request: ExecutionRunTurnStreamStartV2RequestSchema.parse(payload.params), foreground: localSearchParamsState.current });
       await acceptTurn;
@@ -68,6 +66,12 @@ installDisconnectedServerSocketBoundary(socket => {
     return { ok: true, result: { ok: false, error: 'not found', errorCode: 'execution_run_not_found' } };
   });
 });
+
+const voiceHome = {
+  key: 'voice', serverUrl: 'https://foreground-voice.test', accountId: 'account-a',
+  serverIdentityId: 'srv_foreground_voice', currentAccount: true,
+};
+const machineId = 'foreground-voice-machine';
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>>;
 let disconnect: (() => Promise<void>) | undefined;
@@ -84,7 +88,7 @@ function handledWrites() { return home.requests.filter(request => request.method
 async function activateAttempt(conversationSessionId: string, updatedAt = 1) {
   getStorage().setState(state => ({ sessions: { ...state.sessions,
     [conversationSessionId]: createSessionFixture({ id: conversationSessionId, serverId, active: true,
-      metadata: { path: '/voice', host: 'foreground-qa', flavor: 'claude' } }),
+      metadata: { path: '/voice', host: 'foreground-qa', flavor: 'claude', machineId } }),
   } }));
   bindVoiceRuntimeAttemptBinding({ binding: {
     adapterId: 'local_conversation', controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
@@ -93,6 +97,10 @@ async function activateAttempt(conversationSessionId: string, updatedAt = 1) {
   }, owner: createVoiceRuntimeAttemptBindingOwner() });
   await voiceAgentSessions.ensureRunning(VOICE_AGENT_GLOBAL_SESSION_ID);
   expect(voiceAgentSessions.isActive(VOICE_AGENT_GLOBAL_SESSION_ID)).toBe(true);
+  expect(voiceAgentSessions.readVoiceAgentHandle(VOICE_AGENT_GLOBAL_SESSION_ID)).toMatchObject({
+    rpcSessionId: conversationSessionId,
+    actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+  });
 }
 
 async function publishAttempt(status: 'connected' | 'disconnected', mode: 'idle' | 'listening' | 'speaking' = 'idle') {
@@ -125,13 +133,23 @@ describe('foreground Voice text-turn QA bridge', () => {
     features.capabilities.session.pendingInput = { protocolVersion: 1 };
     for (const id of ['voice', 'voice.agent', 'execution.runs'] as const) tryWriteServerEnabledBitInPlace(features, id, true);
     const sessionHttp = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
-    home = await serveAccountHomes({ homes: [{ key: 'voice', serverUrl: 'https://foreground-voice.test', accountId: 'account-a',
+    const startBoundary = await createExternalActionAccountHttpBoundary({
+      ...voiceHome, machineId, actionId: 'execution.run.start', tokenEpoch: 0,
+      execute: (_input, { invocation }) => {
+        const { caller, surface, authority } = invocation;
+        return ExecutionRunStartResponseSchema.parse({
+          runId: 'foreground-voice-run', callId: 'foreground-voice-call', sidechainId: 'foreground-voice-sidechain',
+          actionInvocation: { caller, surface, authority },
+        });
+      },
+    });
+    home = await serveAccountHomes({ homes: [{ ...voiceHome,
       settings: { experiments: true, featureToggles: { voice: true, 'voice.agent': true, 'execution.runs': true }, voice: {
         providerId: 'local_conversation', welcome: { enabled: false },
         providers: { local_conversation: { schemaVersion: 1, config: { conversationMode: 'agent',
           agent: { agentSource: 'session', prewarmOnConnect: false }, tts: { autoSpeakReplies: false }, streaming: { enabled: false } } } },
       } },
-    }], route: createSessionReadBatchHttpBoundary(request => {
+    }], route: createSessionReadBatchHttpBoundary(async request => {
       if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features);
       if (/^\/v2\/sessions\/[^/]+\/pending$/.test(request.path)) {
         if (request.method !== 'POST') return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
@@ -147,7 +165,8 @@ describe('foreground Voice text-turn QA bridge', () => {
         headers: request.headers,
         body: request.body === undefined ? undefined : JSON.stringify(request.body),
       };
-      return sessionHttp.handle(request.url, init)
+      return await startBoundary.handle(new URL(request.url), init)
+        ?? sessionHttp.handle(request.url, init)
         ?? createEmptyAccountBootstrapHttpResponse(request.path, init) ?? undefined;
     }).handle });
     serverId = home.homes.voice!.id;
@@ -215,6 +234,7 @@ describe('foreground Voice text-turn QA bridge', () => {
     const foregroundTriage = Object.freeze({ path: '/plugins/happier.triage/triage', issueTitle: 'Issue A' });
     localSearchParamsState.current = foregroundTriage;
     await activateAttempt('voice-carrier-for-triage');
+    await publishAttempt('connected');
     const { dispatchForegroundVoiceTextTurnQa } = await import('./foregroundVoiceTextTurnQaBridge');
     // Missing the actual conversation adapter must fail before pending custody
     // is acquired; a different registered adapter cannot receive this turn.
