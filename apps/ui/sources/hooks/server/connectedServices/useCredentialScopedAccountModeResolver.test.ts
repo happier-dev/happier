@@ -15,7 +15,9 @@ import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
-const credentials = { token: 'account-mode-token', secret: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url') };
+// A plaintext Account has no client E2EE material; a credential carrying `secret` is E2EE custody and the
+// shared mode admission correctly refuses a plain report for it.
+const credentials = { token: 'account-mode-token' };
 
 async function installModeBoundary(read: () => Response, readCurrentness = () => Response.json(createPlainAccountEncryptionCurrentnessFixture())) {
     await upsertAndActivateServer({ serverUrl: 'https://mode-resolver.test' });
