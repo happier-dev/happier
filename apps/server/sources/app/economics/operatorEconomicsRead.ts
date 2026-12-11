@@ -1,10 +1,9 @@
 import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
-import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { storageSql } from '@/storage/storageSql';
 
-import { dayBounds, isErasedEconomicsAccountId, normalizeCostMeasurementMask, readOperatorCostRateVersions } from './operatorCosts';
+import { dayBounds, isErasedEconomicsAccountId, measuredVoice, normalizeCostMeasurementMask, readOperatorCostRateVersions } from './operatorCosts';
 import { readVoiceDayCorrections } from './operatorEconomicsVoice';
 import { PENDING_POLAR_REFUND_REVERSAL } from '@/app/billing/revenueLedger';
 
@@ -32,16 +31,16 @@ function visibleAccountId(accountId: string | null): string | null {
 
 /** Complete indexed period projection for an Account, ranking or export. */
 export async function readOperatorEconomicsPeriod(
-    env: NodeJS.ProcessEnv, fromDay: string, toDay: string, accountId?: string,
+    fromDay: string, toDay: string, accountId?: string,
 ): Promise<OperatorEconomicsPeriod> {
-    return await readPeriod(env, fromDay, toDay, accountId);
+    return await readPeriod(fromDay, toDay, accountId);
 }
 
 /** Aggregate at the source without transporting per-Account rows to Overview. */
 export async function readOperatorEconomicsOverview(
-    env: NodeJS.ProcessEnv, fromDay: string, toDay: string,
+    fromDay: string, toDay: string,
 ): Promise<HomeEconomicsOverviewV1> {
-    const period = await readPeriod(env, fromDay, toDay, null);
+    const period = await readPeriod(fromDay, toDay, null);
     const [{ accountId: _accountId, ...cost } = { accountId: null }] = period.costs;
     return {
         revenue: period.revenue.map(({ accountId: _accountId, ...totals }) => totals),
@@ -51,9 +50,8 @@ export async function readOperatorEconomicsOverview(
 }
 
 async function readPeriod(
-    env: NodeJS.ProcessEnv, fromDay: string, toDay: string, accountId: string | null | undefined,
+    fromDay: string, toDay: string, accountId: string | null | undefined,
 ): Promise<OperatorEconomicsPeriod> {
-    if (!isServerFeatureEnabledForRequest('plans', env)) return { revenue: [], costs: [], fixedCosts: [] };
     // Match Voice corrections to the same rollups used for the period base sums.
     return await inReadSnapshot(tx => readPeriodInTx(tx, fromDay, toDay, accountId));
 }
@@ -122,7 +120,7 @@ async function readPeriodInTx(
             const key = overview ? '' : day.accountId;
             const existing = costs.get(key);
             if (day.dollars === null) {
-                if (day.incomplete && existing) existing.measuredMask &= ~1;
+                if (day.incomplete && existing) existing.measuredMask &= ~measuredVoice;
                 continue;
             }
             const previous = existing ?? {
@@ -133,7 +131,7 @@ async function readPeriodInTx(
             // Replace the known daily subtotal without double-counting or writing.
             const voiceCents = Math.round(day.dollars * 100) - (day.snapshotVoiceCents ?? 0);
             const measuredMask = day.snapshotVoiceCents === null ? 0
-                : day.incomplete ? previous.measuredMask & ~1 : previous.measuredMask;
+                : day.incomplete ? previous.measuredMask & ~measuredVoice : previous.measuredMask;
             costs.set(key, { ...previous, voiceCents: previous.voiceCents + voiceCents,
                 totalCents: previous.totalCents + voiceCents, measuredMask });
         }

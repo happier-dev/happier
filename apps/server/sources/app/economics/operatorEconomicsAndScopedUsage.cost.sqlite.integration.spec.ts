@@ -15,8 +15,6 @@ import type { ScopedUsageEvidenceRow } from "@/app/usage/query/scopedUsageEventR
 
 import { readOperatorEconomicsOverview, readOperatorEconomicsPeriod } from "./operatorEconomicsRead";
 
-const cloudEnv = { HAPPIER_PLANS__CONFIG: "cloud" };
-
 function countTableVerb(
     summary: NonNullable<Awaited<ReturnType<typeof captureSqlTelemetry>>["summary"]>,
     verb: string,
@@ -131,10 +129,10 @@ describe("Operator Economics & Scoped Usage replay cost contract (SQLite integra
         await db.voiceConversation.createMany({ data: voiceRows });
 
         const overviewCaptured = await captureSqlTelemetry(() =>
-            readOperatorEconomicsOverview(cloudEnv, "2026-02-01", "2026-03-01"),
+            readOperatorEconomicsOverview("2026-02-01", "2026-03-01"),
         );
         const periodCaptured = await captureSqlTelemetry(() =>
-            readOperatorEconomicsPeriod(cloudEnv, "2026-02-01", "2026-03-01"),
+            readOperatorEconomicsPeriod("2026-02-01", "2026-03-01"),
         );
 
         // Total voice cents = 50 * 28 * 20 + 20 (late) = 28,020; storage = 50 * 28 * 5 = 7,000; total = 35,020.

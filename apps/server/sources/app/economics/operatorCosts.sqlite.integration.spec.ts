@@ -37,10 +37,10 @@ describe('operator cost sources on SQLite', () => {
         } });
         expect(await db.accountDailyCostRollup.count({ where: { accountId: account.id } })).toBe(0);
         expect(await seedOperatorCostRateV1(cloudEnv)).toBe(true);
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06', account.id)).costs)
+        expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06', account.id)).costs)
             .toMatchObject([{ accountId: account.id, voiceCents: 315, totalCents: 315 }]);
         // A cold day remains visible in global Economics before the retention pass materializes it.
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06')).costs)
+        expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06')).costs)
             .toMatchObject([{ accountId: account.id, voiceCents: 315, totalCents: 315 }]);
         expect(await seedOperatorCostRateV1({ ...cloudEnv, HAPPIER_COST_RATES__CONFIG: JSON.stringify({
             v: 1, voice: { inputPerMillionTokens: 99, cachedInputPerMillionTokens: 99,
@@ -59,11 +59,11 @@ describe('operator cost sources on SQLite', () => {
                 sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false,
             },
         } });
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06', account.id)).costs)
+        expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06', account.id)).costs)
             .toMatchObject([{ accountId: account.id, voiceCents: 515, totalCents: 515 }]);
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06')).costs)
+        expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06')).costs)
             .toMatchObject([{ accountId: account.id, voiceCents: 515, totalCents: 515 }]);
-        expect((await readOperatorEconomicsOverview(cloudEnv, dayKey, '2026-02-06')).costs)
+        expect((await readOperatorEconomicsOverview(dayKey, '2026-02-06')).costs)
             .toMatchObject({ voiceCents: 515, totalCents: 515 });
         expect(await db.accountDailyCostRollup.findUniqueOrThrow({
             where: { accountId_dayKey: { accountId: account.id, dayKey } },
@@ -71,9 +71,9 @@ describe('operator cost sources on SQLite', () => {
         await db.voiceConversation.delete({ where: { id: late.id } });
         await inTx(tx => anonymizeAccountDailyCostsInTx(tx, account.id));
         await db.account.delete({ where: { id: account.id } });
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06')).costs)
+        expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06')).costs)
             .toMatchObject([{ accountId: null, voiceCents: 315, totalCents: 315 }]);
-        expect((await readOperatorEconomicsPeriod(cloudEnv, dayKey, '2026-02-06', account.id)).costs).toEqual([]);
+        expect((await readOperatorEconomicsPeriod(dayKey, '2026-02-06', account.id)).costs).toEqual([]);
     });
 
     it('does no rate or rollup work without the plans feature', async () => {
@@ -151,7 +151,7 @@ describe('operator cost sources on SQLite', () => {
             },
         } });
         async function readCostCells(accountId: string, fromDay = exportDay) {
-            const period = await readOperatorEconomicsPeriod(cloudEnv, fromDay, '2026-03-06', accountId);
+            const period = await readOperatorEconomicsPeriod(fromDay, '2026-03-06', accountId);
             const cells = buildOperatorEconomicsCsv(period).split('\n')
                 .find(line => line.startsWith(`${accountId},`))?.split(',');
             return { voice: cells?.[6], storage: cells?.[11], total: cells?.[14] };
@@ -229,7 +229,7 @@ describe('operator cost sources on SQLite', () => {
             { accountId: account.id, dayKey: '2026-02-05', storageCents: 2, totalCents: 2, measuredMask: 2 },
             { accountId: account.id, dayKey: '2026-02-06', storageCents: 3, totalCents: 3, measuredMask: 0 },
         ] });
-        const period = await readOperatorEconomicsPeriod(cloudEnv, '2026-02-05', '2026-02-07', account.id);
+        const period = await readOperatorEconomicsPeriod('2026-02-05', '2026-02-07', account.id);
         expect(period.costs).toMatchObject([{ storageCents: 5, measuredMask: 0 }]);
     });
 
@@ -238,7 +238,7 @@ describe('operator cost sources on SQLite', () => {
         await db.accountDailyCostRollup.create({ data: {
             accountId: account.id, dayKey: '2026-02-05', storageCents: 3, totalCents: 3, measuredMask: 6,
         } });
-        const period = await readOperatorEconomicsPeriod(cloudEnv, '2026-02-05', '2026-02-07', account.id);
+        const period = await readOperatorEconomicsPeriod('2026-02-05', '2026-02-07', account.id);
         expect(period.costs).toMatchObject([{ storageCents: 3, measuredMask: 0 }]);
     });
 
@@ -264,7 +264,7 @@ describe('operator cost sources on SQLite', () => {
         await db.accountDailyCostRollup.create({ data: {
             accountId: account.id, dayKey: '2026-02-05', voiceCents: 20, totalCents: 20, measuredMask: 1,
         } });
-        const period = await readOperatorEconomicsPeriod(cloudEnv, '2026-02-04', '2026-02-08', account.id);
+        const period = await readOperatorEconomicsPeriod('2026-02-04', '2026-02-08', account.id);
         expect(period.costs).toMatchObject([{ voiceCents: 90, totalCents: 90 }]);
         await materializeDailyAccountCosts(cloudEnv, '2026-02-05');
         expect(await db.accountDailyCostRollup.findUniqueOrThrow({
@@ -284,7 +284,7 @@ describe('operator cost sources on SQLite', () => {
         } });
         await inTx(tx => anonymizeAccountDailyCostsInTx(tx, erased.id));
         await db.account.delete({ where: { id: erased.id } });
-        expect((await readOperatorEconomicsPeriod(cloudEnv, '2026-01-15', '2026-01-16')).costs)
+        expect((await readOperatorEconomicsPeriod('2026-01-15', '2026-01-16')).costs)
             .toMatchObject([{ accountId: null, voiceCents: 20, totalCents: 20 }]);
     });
 
@@ -325,7 +325,7 @@ describe('operator cost sources on SQLite', () => {
                 where: { accountId_dayKey: { accountId: account.id, dayKey: yesterday } },
             });
             expect(prior).toMatchObject({ artifactBytes: 123n, vaultBytes: 456n, storageCents: 7 });
-            const period = await readOperatorEconomicsPeriod(cloudEnv, yesterday, today, account.id);
+            const period = await readOperatorEconomicsPeriod(yesterday, today, account.id);
             expect(period.costs[0]?.voiceCents).toBeGreaterThan(0);
             expect(period.costs[0]?.storageCents).toBe(7);
         } finally { worker.stop(); }
