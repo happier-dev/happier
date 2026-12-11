@@ -12,7 +12,11 @@ import {
 
 import { admitAutomationEventV1 } from "@/app/automations/automationEventAdmissionService";
 import type { AutomationRunAdmissionIneligibleReason } from "@/app/automations/automationRunAdmissionService";
+import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import {
     createInitialPluginWebhookCredentialV1,
     readPluginWebhookVerificationCredentialsBatchV1,
@@ -699,66 +703,121 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
         ? await readPluginWebhookVerificationCredentialsBatchV1({ routeIds: renewRouteIds, now }).catch(() => new Map())
         : new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
 
+    const pendingUpdates: Array<{ id: string; routingPolicy: unknown }> = [];
+    const renewableItems: Array<(typeof evaluated)[number]> = [];
     let renewed = 0;
     let warned = 0;
-    for (const { endpoint, accountId, meta, decision } of evaluated) {
-        if (decision.kind === "warnAndRenewOnNextMachineOnline") {
-            if (meta.warningCode !== decision.warningCode) {
-                await db.pluginWebhookEndpoint.update({
-                    where: { id: endpoint.id },
-                    data: {
-                        routingPolicy: {
-                            sep3415Subscription: {
-                                ...meta,
-                                warningCode: decision.warningCode,
-                            },
-                        } as never,
+
+    for (const item of evaluated) {
+        if (item.decision.kind === "warnAndRenewOnNextMachineOnline") {
+            if (item.meta.warningCode !== item.decision.warningCode) {
+                pendingUpdates.push({
+                    id: item.endpoint.id,
+                    routingPolicy: {
+                        sep3415Subscription: {
+                            ...item.meta,
+                            warningCode: item.decision.warningCode,
+                        },
                     },
-                    select: { id: true },
                 });
                 warned += 1;
             }
             continue;
         }
         if (params.renewSubscription) {
-            const verificationCredentials = credentialsByRouteId.get(endpoint.routeId) ?? [];
-            const activeSigningSecret = verificationCredentials[0]?.secret;
-            let renewedResult: Sep3415WebhookRenewalResultV1;
-            try {
-                renewedResult = await params.renewSubscription({
-                    endpointId: endpoint.id,
-                    accountId,
-                    subscriptionId: decision.subscriptionId,
-                    eventName: meta.eventName,
-                    callbackUrl: meta.callbackUrl,
-                    ...(activeSigningSecret ? { signingSecret: activeSigningSecret } : {}),
-                    ...(meta.mcpEndpointUrl ? { mcpEndpointUrl: meta.mcpEndpointUrl } : {}),
-                    ...(meta.inputArgs ? { inputArgs: meta.inputArgs } : {}),
-                    ...(meta.ttlMs !== undefined ? { ttlMs: meta.ttlMs } : {}),
-                });
-            } catch {
-                // Transient upstream renewal failure does not abort other endpoints in this sweep.
-                continue;
-            }
-            if (renewedResult.skipped) {
-                continue;
-            }
-            await db.pluginWebhookEndpoint.update({
-                where: { id: endpoint.id },
-                data: {
-                    routingPolicy: {
-                        sep3415Subscription: {
-                            ...meta,
-                            ...(renewedResult.expiresAt ? { expiresAt: renewedResult.expiresAt } : {}),
-                            warningCode: undefined,
-                            renewedAt: now.toISOString(),
+            renewableItems.push(item);
+        }
+    }
+
+    if (params.renewSubscription && renewableItems.length > 0) {
+        const renewFn = params.renewSubscription;
+        const workerCount = Math.min(6, renewableItems.length);
+        let nextIndex = 0;
+        const renewedUpdates: Array<{ id: string; routingPolicy: unknown } | null> = new Array(renewableItems.length).fill(null);
+
+        await Promise.all(
+            Array.from({ length: workerCount }, async () => {
+                while (true) {
+                    const index = nextIndex;
+                    nextIndex += 1;
+                    if (index >= renewableItems.length) return;
+                    const { endpoint, accountId, meta, decision } = renewableItems[index]!;
+                    const verificationCredentials = credentialsByRouteId.get(endpoint.routeId) ?? [];
+                    const activeSigningSecret = verificationCredentials[0]?.secret;
+                    let renewedResult: Sep3415WebhookRenewalResultV1;
+                    try {
+                        renewedResult = await renewFn({
+                            endpointId: endpoint.id,
+                            accountId,
+                            subscriptionId: decision.subscriptionId,
+                            eventName: meta.eventName,
+                            callbackUrl: meta.callbackUrl,
+                            ...(activeSigningSecret ? { signingSecret: activeSigningSecret } : {}),
+                            ...(meta.mcpEndpointUrl ? { mcpEndpointUrl: meta.mcpEndpointUrl } : {}),
+                            ...(meta.inputArgs ? { inputArgs: meta.inputArgs } : {}),
+                            ...(meta.ttlMs !== undefined ? { ttlMs: meta.ttlMs } : {}),
+                        });
+                    } catch {
+                        // Transient upstream renewal failure does not abort other endpoints in this sweep.
+                        continue;
+                    }
+                    if (renewedResult.skipped) {
+                        continue;
+                    }
+                    const { warningCode: _clearedWarningCode, ...restMeta } = meta;
+                    renewedUpdates[index] = {
+                        id: endpoint.id,
+                        routingPolicy: {
+                            sep3415Subscription: {
+                                ...restMeta,
+                                ...(renewedResult.expiresAt ? { expiresAt: renewedResult.expiresAt } : {}),
+                                renewedAt: now.toISOString(),
+                            },
                         },
-                    } as never,
-                },
-                select: { id: true },
-            });
+                    };
+                }
+            }),
+        );
+
+        for (const update of renewedUpdates) {
+            if (!update) continue;
+            pendingUpdates.push(update);
             renewed += 1;
         }
     }
+
+    if (pendingUpdates.length === 1) {
+        const only = pendingUpdates[0]!;
+        await db.pluginWebhookEndpoint.update({
+            where: { id: only.id },
+            data: { routingPolicy: only.routingPolicy as never },
+            select: { id: true },
+        });
+    } else if (pendingUpdates.length > 1) {
+        const { sql, raw, join } = getActivePrismaRuntime();
+        const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
+        const quote = dialect === "mysql" ? "`" : '"';
+        const identifier = (name: string) => raw(`${quote}${name}${quote}`);
+        const jsonValue = (payload: unknown) => {
+            const serialized = JSON.stringify(payload);
+            if (dialect === "postgres") return sql`CAST(${serialized} AS jsonb)`;
+            if (dialect === "mysql") return sql`CAST(${serialized} AS JSON)`;
+            return sql`${serialized}`;
+        };
+        const updatedAt = new Date();
+        await inTx(async (tx) => {
+            for (const chunk of portableQueryChunks({ values: pendingUpdates, bindingsPerValue: 3, fixedBindings: 2 })) {
+                const cases = join(chunk.map((item) => sql`WHEN ${item.id} THEN ${jsonValue(item.routingPolicy)}`), " ");
+                const ids = join(chunk.map((item) => sql`${item.id}`));
+                await tx.$executeRaw(sql`
+                    UPDATE ${identifier("PluginWebhookEndpoint")}
+                    SET ${identifier("routingPolicy")} = CASE ${identifier("id")} ${cases} END,
+                        ${identifier("updatedAt")} = ${updatedAt}
+                    WHERE ${identifier("id")} IN (${ids})
+                `);
+            }
+        });
+    }
+
     return { examined: endpoints.length, renewed, warned };
 }

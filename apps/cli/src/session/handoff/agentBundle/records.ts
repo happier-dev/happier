@@ -85,17 +85,52 @@ async function readJsonLinesFromFile(value: unknown): Promise<readonly unknown[]
 async function readGenericJsonLinesAgentBundleRecords(
   agentBundle: Readonly<Record<string, unknown>>,
 ): Promise<readonly unknown[]> {
-  const records = [
-    ...readJsonLinesFromBase64(agentBundle.transcriptBase64),
-    ...await readJsonLinesFromFile(agentBundle.transcriptFile),
-  ];
+  type BundleRecordSegment =
+    | Readonly<{ kind: 'base64'; value: unknown }>
+    | Readonly<{ kind: 'file'; value: unknown; fileIndex: number }>;
 
+  const segments: BundleRecordSegment[] = [];
+  const fileValues: unknown[] = [];
+  const pushSegment = (base64Value: unknown, fileValue: unknown) => {
+    segments.push({ kind: 'base64', value: base64Value });
+    const slice = readFileSlice(fileValue);
+    if (slice && slice.sizeBytes > 0) {
+      const fileIndex = fileValues.length;
+      fileValues.push(fileValue);
+      segments.push({ kind: 'file', value: fileValue, fileIndex });
+    }
+  };
+
+  pushSegment(agentBundle.transcriptBase64, agentBundle.transcriptFile);
   const files = Array.isArray(agentBundle.files) ? agentBundle.files : [];
   for (const file of files) {
     const fileRecord = asRecord(file);
     if (!fileRecord) continue;
-    records.push(...readJsonLinesFromBase64(fileRecord.contentBase64));
-    records.push(...await readJsonLinesFromFile(fileRecord.contentFile));
+    pushSegment(fileRecord.contentBase64, fileRecord.contentFile);
+  }
+
+  const fileRecordChunks: Array<readonly unknown[]> = new Array(fileValues.length);
+  if (fileValues.length > 0) {
+    const workerCount = Math.min(8, fileValues.length);
+    let nextIndex = 0;
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= fileValues.length) return;
+        fileRecordChunks[index] = await readJsonLinesFromFile(fileValues[index]);
+      }
+    }));
+  }
+
+  const records: unknown[] = [];
+  for (const segment of segments) {
+    const chunk = segment.kind === 'base64'
+      ? readJsonLinesFromBase64(segment.value)
+      : (fileRecordChunks[segment.fileIndex] ?? []);
+    for (const item of chunk) {
+      records.push(item);
+    }
   }
 
   return records;

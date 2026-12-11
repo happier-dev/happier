@@ -6,6 +6,7 @@ import { addSettledHostedUsageBucketInTx, MAX_HOSTED_USAGE_BUCKET_UNITS, settleH
 import { acquireAccountEncryptionTransitionFenceInTx } from '@/app/encryption/accountEncryptionTransition';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { inTx, type Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime } from '@/storage/prisma';
 import { workerLeaseActiveWhere } from '@/app/workers/workerLeaseContract';
 
@@ -109,6 +110,36 @@ export async function reconcileStoppedCloudSeoCrawlPages(attempt: CloudGrowthAtt
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
 }
 
+type ParsedCloudGrowthSettlement = Readonly<{
+    ownerKind: 'account' | 'team';
+    ownerId: string;
+    period: string;
+    metric: NonNullable<ReturnType<typeof selectVerifiedCloudGrowthJob>>['metric'];
+    reservedDelta: number;
+    settledDelta: number;
+    crawlUsedPages: number | null;
+}>;
+
+function parseCloudGrowthSettlement(
+    run: Readonly<{ cloudJobKind: string | null; cloudGrowthUsageReservation: unknown }>,
+    settled: boolean,
+): ParsedCloudGrowthSettlement {
+    if (run.cloudJobKind !== 'gsc_sync' && run.cloudJobKind !== 'social_publish' && run.cloudJobKind !== 'seo_crawl') {
+        throw new Error('Invalid Cloud Growth reservation job kind');
+    }
+    const crawl = run.cloudJobKind === 'seo_crawl' ? crawlReservation.parse(run.cloudGrowthUsageReservation) : null;
+    const { ownerKind, ownerId, period } = crawl ?? reservationBucket.parse(run.cloudGrowthUsageReservation);
+    return {
+        ownerKind,
+        ownerId,
+        period,
+        metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric,
+        reservedDelta: crawl?.reservedPages ?? 1,
+        settledDelta: crawl?.usedPages ?? (settled ? 1 : 0),
+        crawlUsedPages: crawl ? crawl.usedPages : null,
+    };
+}
+
 /** Call inside the transaction that changes the Run's lease or terminal state. */
 export async function settleCloudGrowthOccurrenceUsageInTx(
     tx: Tx, runId: string, accountId: string, settled: boolean, disposition: 'terminal' | 'reclaimed' = 'terminal',
@@ -117,32 +148,95 @@ export async function settleCloudGrowthOccurrenceUsageInTx(
         select: { cloudJobKind: true, cloudGrowthUsageReservation: true },
     });
     if (!run || run.cloudGrowthUsageReservation === null) return;
-    if (run.cloudJobKind !== 'gsc_sync' && run.cloudJobKind !== 'social_publish' && run.cloudJobKind !== 'seo_crawl') {
-        throw new Error('Invalid Cloud Growth reservation job kind');
-    }
-    const crawl = run.cloudJobKind === 'seo_crawl' ? crawlReservation.parse(run.cloudGrowthUsageReservation) : null;
-    const { ownerKind, ownerId, period } = crawl ?? reservationBucket.parse(run.cloudGrowthUsageReservation);
+    const parsed = parseCloudGrowthSettlement(run, settled);
     await settleHostedUsageBucketInTx(tx, {
-        ownerKind, ownerId, period, accountId, metric: selectVerifiedCloudGrowthJob(run.cloudJobKind).metric,
-        reservedDelta: crawl?.reservedPages ?? 1, settledDelta: crawl?.usedPages ?? (settled ? 1 : 0),
+        ownerKind: parsed.ownerKind, ownerId: parsed.ownerId, period: parsed.period,
+        accountId, metric: parsed.metric,
+        reservedDelta: parsed.reservedDelta, settledDelta: parsed.settledDelta,
     });
-    if (crawl && disposition === 'terminal') await tx.automationRunEvent.create({ data: {
-        runId, type: 'seo_crawl_progress', payload: { pagesVisited: crawl.usedPages },
+    if (parsed.crawlUsedPages !== null && disposition === 'terminal') await tx.automationRunEvent.create({ data: {
+        runId, type: 'seo_crawl_progress', payload: { pagesVisited: parsed.crawlUsedPages },
     } });
     // The terminal Run keeps this bounded charge receipt for a worker aborted after the last heartbeat.
-    if (!crawl || disposition === 'reclaimed') await tx.automationRun.update({ where: { id: runId }, data: {
+    if (parsed.crawlUsedPages === null || disposition === 'reclaimed') await tx.automationRun.update({ where: { id: runId }, data: {
         cloudGrowthUsageReservation: prismaRuntime.DbNull,
     }, select: { id: true } });
 }
 
 /** Account erasure already holds the exclusive Account fence, ahead of the FK cascade. */
 export async function releaseErasedAccountCloudGrowthUsageInTx(tx: Tx, accountId: string): Promise<void> {
-    const runs = await tx.automationRun.findMany({ where: {
-        accountId, cloudGrowthUsageReservation: { not: prismaRuntime.DbNull },
-    }, select: { id: true, state: true }, orderBy: { id: 'asc' } });
-    for (const { id, state } of runs) {
-        if (state === 'queued' || state === 'claimed' || state === 'running') {
-            await settleCloudGrowthOccurrenceUsageInTx(tx, id, accountId, false);
+    const runs = await tx.automationRun.findMany({
+        where: {
+            accountId,
+            state: { in: ['queued', 'claimed', 'running'] },
+            cloudGrowthUsageReservation: { not: prismaRuntime.DbNull },
+        },
+        select: { id: true, cloudJobKind: true, cloudGrowthUsageReservation: true },
+        orderBy: { id: 'asc' },
+    });
+    if (runs.length === 0) return;
+
+    const buckets = new Map<string, {
+        ownerKind: 'account' | 'team';
+        ownerId: string;
+        period: string;
+        metric: ParsedCloudGrowthSettlement['metric'];
+        reservedDelta: number;
+        settledDelta: number;
+    }>();
+    const crawlProgressEvents: Array<{ runId: string; type: 'seo_crawl_progress'; payload: { pagesVisited: number } }> = [];
+    const clearReservationRunIds: string[] = [];
+
+    for (const run of runs) {
+        if (run.cloudGrowthUsageReservation === null) continue;
+        const parsed = parseCloudGrowthSettlement(run, false);
+        const bucketKey = `${parsed.ownerKind}\u0000${parsed.ownerId}\u0000${parsed.period}\u0000${parsed.metric}`;
+        const existing = buckets.get(bucketKey);
+        if (existing) {
+            existing.reservedDelta += parsed.reservedDelta;
+            existing.settledDelta += parsed.settledDelta;
+        } else {
+            buckets.set(bucketKey, {
+                ownerKind: parsed.ownerKind,
+                ownerId: parsed.ownerId,
+                period: parsed.period,
+                metric: parsed.metric,
+                reservedDelta: parsed.reservedDelta,
+                settledDelta: parsed.settledDelta,
+            });
         }
+        if (parsed.crawlUsedPages !== null) {
+            crawlProgressEvents.push({
+                runId: run.id,
+                type: 'seo_crawl_progress',
+                payload: { pagesVisited: parsed.crawlUsedPages },
+            });
+        } else {
+            clearReservationRunIds.push(run.id);
+        }
+    }
+
+    for (const key of [...buckets.keys()].sort((left, right) => left.localeCompare(right))) {
+        const bucket = buckets.get(key)!;
+        await settleHostedUsageBucketInTx(tx, {
+            ownerKind: bucket.ownerKind,
+            ownerId: bucket.ownerId,
+            period: bucket.period,
+            accountId,
+            metric: bucket.metric,
+            reservedDelta: bucket.reservedDelta,
+            settledDelta: bucket.settledDelta,
+        });
+    }
+
+    for (const chunk of portableQueryChunks({ values: crawlProgressEvents, bindingsPerValue: 3, fixedBindings: 1 })) {
+        await tx.automationRunEvent.createMany({ data: [...chunk] });
+    }
+
+    for (const chunk of portableQueryChunks({ values: clearReservationRunIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        await tx.automationRun.updateMany({
+            where: { id: { in: [...chunk] } },
+            data: { cloudGrowthUsageReservation: prismaRuntime.DbNull },
+        });
     }
 }

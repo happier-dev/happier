@@ -494,6 +494,9 @@ export function createTriageSourceSessionRelations(
                             : pendingFirstPage !== undefined
                                 ? (() => { const first = pendingFirstPage; pendingFirstPage = undefined; return first; })()
                                 : await readTriageSessionLinksPageV1(collections.sessionLinks, { relation: corpusRelation, cursor }, options);
+                        const pendingPageLinks: Array<{ link: (typeof page.links)[number]; bucketKey: string }> = [];
+                        const newBuckets: Array<{ bucketKey: string; entryRef: (typeof page.links)[number]["entryRef"] }> = [];
+                        const queuedNewBuckets = new Set<string>();
                         for (const link of page.links) {
                             if (input.entryRef !== undefined && !sameTriageEntryReference(input.entryRef, link.entryRef)) continue;
                             if (input.sessionId !== undefined && link.sessionId !== input.sessionId) continue;
@@ -509,13 +512,30 @@ export function createTriageSourceSessionRelations(
                             if (!corpusKindSetBySource.get(sourceKey)?.has(link.entryRef.kindId)) continue;
                             const bucketKey = `${sourceKey}\u0000${link.entryRef.kindId}`;
                             if ((corpusLaneCountBySourceKind.get(bucketKey) ?? 0) === 0) unknownCorpusCoverage = true;
-                            let selectedPromise = corpusSelectedBySourceKind.get(bucketKey);
-                            if (selectedPromise === undefined) {
-                                const candidateRows = corpusCandidateRowsBySourceKind.get(bucketKey) ?? [];
-                                selectedPromise = selectConfiguredInstance(candidateRows, link.entryRef);
-                                corpusSelectedBySourceKind.set(bucketKey, selectedPromise);
+                            if (!corpusSelectedBySourceKind.has(bucketKey) && !queuedNewBuckets.has(bucketKey)) {
+                                queuedNewBuckets.add(bucketKey);
+                                newBuckets.push({ bucketKey, entryRef: link.entryRef });
                             }
-                            const selected = await selectedPromise;
+                            pendingPageLinks.push({ link, bucketKey });
+                        }
+                        if (newBuckets.length > 0) {
+                            const workerCount = Math.min(6, newBuckets.length);
+                            let nextBucket = 0;
+                            await Promise.all(Array.from({ length: workerCount }, async () => {
+                                while (true) {
+                                    context.signal?.throwIfAborted();
+                                    const index = nextBucket;
+                                    nextBucket += 1;
+                                    if (index >= newBuckets.length) return;
+                                    const { bucketKey, entryRef } = newBuckets[index]!;
+                                    const candidateRows = corpusCandidateRowsBySourceKind.get(bucketKey) ?? [];
+                                    const selected = await selectConfiguredInstance(candidateRows, entryRef);
+                                    corpusSelectedBySourceKind.set(bucketKey, Promise.resolve(selected));
+                                }
+                            }));
+                        }
+                        for (const { link, bucketKey } of pendingPageLinks) {
+                            const selected = await corpusSelectedBySourceKind.get(bucketKey);
                             addLink({ entryRef: link.entryRef, sessionId: link.sessionId,
                                 ...(selected === undefined ? {} : { sourceInstanceId: selected.configured.instance.sourceInstanceId,
                                     sourceInstanceRevision: instanceRevisions.get(selected.configured.instance.sourceInstanceId),
@@ -544,13 +564,30 @@ export function createTriageSourceSessionRelations(
                     }
                 }
             }
-            for (const [index, candidates] of duplicateInstances) {
-                const selected = await selectConfiguredInstance([...candidates].flatMap(id => {
-                    const row = instancesById.get(id);
-                    return row === undefined ? [] : [row];
-                }), links[index]!.entryRef);
-                if (selected !== undefined) links[index] = { ...links[index]!, sourceInstanceId: selected.configured.instance.sourceInstanceId,
-                    sourceInstanceRevision: instanceRevisions.get(selected.configured.instance.sourceInstanceId), sourceInstanceRowId: selected.instanceTag };
+            if (duplicateInstances.size > 0) {
+                const dupEntries = [...duplicateInstances.entries()];
+                const dupWorkerCount = Math.min(6, dupEntries.length);
+                let nextDup = 0;
+                const resolvedDups: Array<Awaited<ReturnType<typeof selectConfiguredInstance>>> = new Array(dupEntries.length);
+                await Promise.all(Array.from({ length: dupWorkerCount }, async () => {
+                    while (true) {
+                        context.signal?.throwIfAborted();
+                        const pos = nextDup;
+                        nextDup += 1;
+                        if (pos >= dupEntries.length) return;
+                        const [index, candidates] = dupEntries[pos]!;
+                        resolvedDups[pos] = await selectConfiguredInstance([...candidates].flatMap(id => {
+                            const row = instancesById.get(id);
+                            return row === undefined ? [] : [row];
+                        }), links[index]!.entryRef);
+                    }
+                }));
+                for (let pos = 0; pos < dupEntries.length; pos += 1) {
+                    const [index] = dupEntries[pos]!;
+                    const selected = resolvedDups[pos];
+                    if (selected !== undefined) links[index] = { ...links[index]!, sourceInstanceId: selected.configured.instance.sourceInstanceId,
+                        sourceInstanceRevision: instanceRevisions.get(selected.configured.instance.sourceInstanceId), sourceInstanceRowId: selected.instanceTag };
+                }
             }
             let complete = 0;
             for (const [index, lane] of lanes.entries()) {

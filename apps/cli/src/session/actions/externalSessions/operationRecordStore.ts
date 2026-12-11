@@ -1058,57 +1058,76 @@ export async function abandonExternalSessionOperationsForDeletedSession(
             ? [entry.record]
             : []
         );
+        const seenOperationIds = new Set<string>();
+        const uniqueCandidates = candidates.filter((candidate) => {
+          if (seenOperationIds.has(candidate.operationId)) return false;
+          seenOperationIds.add(candidate.operationId);
+          return true;
+        });
+        const dispositions: Array<'deleted' | 'retained'> = new Array(uniqueCandidates.length);
+        if (uniqueCandidates.length > 0) {
+          const workerCount = Math.min(8, uniqueCandidates.length);
+          let nextIndex = 0;
+          await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (true) {
+              const index = nextIndex;
+              nextIndex += 1;
+              if (index >= uniqueCandidates.length) return;
+              const candidate = uniqueCandidates[index]!;
+              dispositions[index] = await withJsonOwnerFileLock({
+                lockPath: recordMutationLockPath(
+                  scopedRecordsDirectory,
+                  candidate.operationId,
+                ),
+                timeoutMs: 5_000,
+                staleAfterMs: 30_000,
+                pollIntervalMs: 5,
+                errorCode: 'external_session_operation_record_lock_timeout',
+              }, async () => {
+                const current = await readExternalSessionOperationStoredEntry(
+                  scopedRecordsDirectory,
+                  candidate.operationId,
+                );
+                if (
+                  !current
+                  || current.kind !== 'full_record'
+                  || current.record.request.sessionId !== sessionId
+                ) {
+                  return 'retained' as const;
+                }
+                await input.cleanupPrivateOperation(current.record);
+                return await withJsonOwnerFileLock({
+                  lockPath: inventoryAdmissionLockPath(scopedRecordsDirectory),
+                  timeoutMs: EXTERNAL_SESSION_OPERATION_INVENTORY_LOCK_TIMEOUT_MS,
+                  staleAfterMs: 30_000,
+                  pollIntervalMs: 5,
+                  errorCode:
+                    'external_session_operation_inventory_admission_lock_timeout',
+                }, async () => {
+                  const exact = await readExternalSessionOperationStoredEntry(
+                    scopedRecordsDirectory,
+                    candidate.operationId,
+                  );
+                  if (
+                    !exact
+                    || exact.kind !== 'full_record'
+                    || exact.record.request.sessionId !== sessionId
+                  ) {
+                    return 'retained' as const;
+                  }
+                  await unlink(recordPath(
+                    scopedRecordsDirectory,
+                    candidate.operationId,
+                  ));
+                  return 'deleted' as const;
+                });
+              });
+            }
+          }));
+        }
         let deleted = 0;
         let retained = 0;
-        for (const candidate of candidates) {
-          const disposition = await withJsonOwnerFileLock({
-            lockPath: recordMutationLockPath(
-              scopedRecordsDirectory,
-              candidate.operationId,
-            ),
-            timeoutMs: 5_000,
-            staleAfterMs: 30_000,
-            pollIntervalMs: 5,
-            errorCode: 'external_session_operation_record_lock_timeout',
-          }, async () => {
-            const current = await readExternalSessionOperationStoredEntry(
-              scopedRecordsDirectory,
-              candidate.operationId,
-            );
-            if (
-              !current
-              || current.kind !== 'full_record'
-              || current.record.request.sessionId !== sessionId
-            ) {
-              return 'retained' as const;
-            }
-            await input.cleanupPrivateOperation(current.record);
-            return await withJsonOwnerFileLock({
-              lockPath: inventoryAdmissionLockPath(scopedRecordsDirectory),
-              timeoutMs: EXTERNAL_SESSION_OPERATION_INVENTORY_LOCK_TIMEOUT_MS,
-              staleAfterMs: 30_000,
-              pollIntervalMs: 5,
-              errorCode:
-                'external_session_operation_inventory_admission_lock_timeout',
-            }, async () => {
-              const exact = await readExternalSessionOperationStoredEntry(
-                scopedRecordsDirectory,
-                candidate.operationId,
-              );
-              if (
-                !exact
-                || exact.kind !== 'full_record'
-                || exact.record.request.sessionId !== sessionId
-              ) {
-                return 'retained' as const;
-              }
-              await unlink(recordPath(
-                scopedRecordsDirectory,
-                candidate.operationId,
-              ));
-              return 'deleted' as const;
-            });
-          });
+        for (const disposition of dispositions) {
           if (disposition === 'deleted') deleted += 1;
           else retained += 1;
         }

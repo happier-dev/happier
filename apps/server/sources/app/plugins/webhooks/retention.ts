@@ -1,16 +1,14 @@
-import { buildPluginDomainAccountChangeEntityId } from "@happier-dev/protocol/changes/pluginDomain";
 import { ExecutionTargetV1Schema } from "@happier-dev/protocol/machines/managed/managedIntentV1";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "@/app/plugins/availability/claimableMaterializations";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
-import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime } from "@/storage/prisma";
-import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { isWorkerLeaseActive } from "@/app/workers/workerLeaseContract";
 
-import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
+import { markPluginWebhookAccountChangedInTxV1, markPluginWebhookAccountsChangedBatchInTxV1 } from "./accountChange";
 import { PLUGIN_WEBHOOK_MAX_QUEUED_AGE_MS_V1 } from "./policy";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
@@ -352,7 +350,7 @@ export async function purgeExpiredPluginWebhookDeliveriesV1(params: Readonly<{
                 })).count;
             }
 
-            await publishWebhookRetentionAccountChangesInTx(tx, changedPluginsByAccount);
+            await markPluginWebhookAccountsChangedBatchInTxV1(tx, changedPluginsByAccount);
             return { payloadsPurged: chunkPayloadsPurged, metadataDeleted: chunkMetadataDeleted };
         });
         payloadsPurged += chunkResult.payloadsPurged;
@@ -421,139 +419,4 @@ async function resolveReadyRetentionAccountIdsInTx(
         }
     }
     return ready;
-}
-
-async function publishWebhookRetentionAccountChangesInTx(
-    tx: Tx,
-    changedPluginsByAccount: ReadonlyMap<string, ReadonlySet<string>>,
-): Promise<void> {
-    if (changedPluginsByAccount.size === 0) return;
-
-    const entries: Array<{ accountId: string; pluginIds: string[] }> = [];
-    let totalChanges = 0;
-    for (const accountId of [...changedPluginsByAccount.keys()].sort((left, right) => left.localeCompare(right))) {
-        const pluginIds = [...changedPluginsByAccount.get(accountId)!].sort((left, right) => left.localeCompare(right));
-        if (pluginIds.length === 0) continue;
-        entries.push({ accountId, pluginIds });
-        totalChanges += pluginIds.length;
-    }
-    if (totalChanges === 0) return;
-
-    const supportsBatchAccountChange = typeof (tx as { accountChange?: { deleteMany?: unknown; createMany?: unknown } }).accountChange?.deleteMany === "function"
-        && typeof (tx as { accountChange?: { createMany?: unknown } }).accountChange?.createMany === "function"
-        && typeof (tx as { account?: { updateMany?: unknown; findMany?: unknown } }).account?.updateMany === "function";
-
-    if (totalChanges === 1 || !supportsBatchAccountChange) {
-        for (const { accountId, pluginIds } of entries) {
-            for (const pluginId of pluginIds) {
-                await markPluginWebhookAccountChangedInTxV1(tx, { accountId, pluginId });
-            }
-        }
-        return;
-    }
-
-    const [
-        { enqueueAccountChangePublication },
-        { eventRouter },
-        { buildAccountChangeWakeUpdate },
-    ] = await Promise.all([
-        import("@/app/changes/markAccountChanged"),
-        import("@/app/events/connectionEventRouter"),
-        import("@/app/events/eventPayloadBuilders"),
-    ]);
-    const changedAccountIds = entries.map((entry) => entry.accountId);
-    enqueueAccountChangePublication(tx, changedAccountIds, async (transaction) => {
-        const changedAt = new Date();
-        const accountsByCount = new Map<number, string[]>();
-        for (const { accountId, pluginIds } of entries) {
-            const count = pluginIds.length;
-            let group = accountsByCount.get(count);
-            if (!group) {
-                group = [];
-                accountsByCount.set(count, group);
-            }
-            group.push(accountId);
-        }
-
-        for (const [count, ids] of accountsByCount) {
-            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 10 })) {
-                const updated = await transaction.account.updateMany({
-                    where: { id: { in: [...chunk] } },
-                    data: { seq: { increment: count } },
-                });
-                if (updated.count !== chunk.length) {
-                    throw new Error("purgeExpiredPluginWebhookDeliveriesV1: every changed Account must exist");
-                }
-            }
-        }
-
-        const seqByAccountId = new Map<string, number>();
-        for (const chunk of portableQueryChunks({ values: changedAccountIds, bindingsPerValue: 1, fixedBindings: 10 })) {
-            const rows = await transaction.account.findMany({
-                where: { id: { in: [...chunk] } },
-                select: { id: true, seq: true },
-            });
-            for (const row of rows) seqByAccountId.set(row.id, row.seq);
-        }
-
-        const identities: Array<{ accountId: string; kind: string; entityId: string }> = [];
-        const createRows: Array<{
-            accountId: string;
-            kind: string;
-            entityId: string;
-            cursor: number;
-            changedAt: Date;
-            hint: { pluginDomain: "webhook"; pluginId: string };
-        }> = [];
-        const wakes: Array<{
-            accountId: string;
-            fromCursor: number;
-            cursor: number;
-            entityIds: string[];
-            rows: Array<{ cursor: number; kind: "pluginDomain"; entityId: string; changedAt: Date; hint: { pluginDomain: "webhook"; pluginId: string } }>;
-        }> = [];
-
-        for (const { accountId, pluginIds } of entries) {
-            const finalSeq = seqByAccountId.get(accountId);
-            if (finalSeq === undefined) {
-                throw new Error("purgeExpiredPluginWebhookDeliveriesV1: failed to read Account cursor");
-            }
-            let cursor = finalSeq - pluginIds.length;
-            const fromCursor = cursor + 1;
-            const entityIds: string[] = [];
-            const accountRows: Array<{ cursor: number; kind: "pluginDomain"; entityId: string; changedAt: Date; hint: { pluginDomain: "webhook"; pluginId: string } }> = [];
-            for (const pluginId of pluginIds) {
-                cursor += 1;
-                const hint = { pluginDomain: "webhook" as const, pluginId };
-                const entityId = buildPluginDomainAccountChangeEntityId(hint);
-                identities.push({ accountId, kind: "pluginDomain", entityId });
-                createRows.push({ accountId, kind: "pluginDomain", entityId, cursor, changedAt, hint });
-                entityIds.push(entityId);
-                accountRows.push({ cursor, kind: "pluginDomain", entityId, changedAt, hint });
-            }
-            wakes.push({ accountId, fromCursor, cursor, entityIds, rows: accountRows });
-        }
-
-        for (const chunk of portableQueryChunks({ values: identities, bindingsPerValue: 3, fixedBindings: 10 })) {
-            await transaction.accountChange.deleteMany({ where: { OR: [...chunk] } });
-        }
-        for (const chunk of portableQueryChunks({ values: createRows, bindingsPerValue: 6, fixedBindings: 10 })) {
-            await transaction.accountChange.createMany({ data: [...chunk] });
-        }
-
-        afterTx(transaction, () => {
-            for (const wake of wakes) {
-                eventRouter.emitUpdate({
-                    userId: wake.accountId,
-                    accountChangeFromCursor: wake.fromCursor,
-                    accountChangeRows: wake.rows,
-                    payload: buildAccountChangeWakeUpdate(wake.cursor, randomKeyNaked(12), {
-                        changeKinds: ["pluginDomain"],
-                        entityIds: wake.entityIds,
-                    }),
-                    recipientFilter: { type: "account-stored-content-v3" },
-                });
-            }
-        });
-    });
 }

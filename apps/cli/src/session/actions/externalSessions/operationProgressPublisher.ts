@@ -539,11 +539,18 @@ export async function repairExternalSessionOperationProgressProjections(
     recordsBySession.set(record.request.sessionId, sessionRecords);
   }
   let convergedCount = 0;
-  for (const sessionRecords of recordsBySession.values()) {
+  const sessionGroups = [...recordsBySession.values()];
+  const repairSessionGroup = async (
+    sessionRecords: readonly ExternalSessionOperationRecordV1[],
+  ): Promise<void> => {
     const stagingDispositionByOperationId = new Map<
       string,
       ExternalSessionOperationStagingDisposition
     >();
+    const cleanupCandidates: Array<{
+      terminalRecord: ExternalSessionOperationRecordV1;
+      stagingIsStructurallyAbsent: boolean;
+    }> = [];
     for (const terminalRecord of sessionRecords) {
       const stagingIsStructurallyAbsent =
         isSettledRecordWithoutPrivateStaging(terminalRecord);
@@ -561,59 +568,72 @@ export async function repairExternalSessionOperationProgressProjections(
       ) {
         continue;
       }
-      try {
-        if (
-          await dependencies.inspectOperationClaim({
-            sessionId: terminalRecord.request.sessionId,
-            operationClaimId: terminalRecord.bindings.operationClaimId,
-          }) === 'active'
-        ) {
-          continue;
-        }
-        const barrier = await dependencies.withOperationClaimBarrier(
-          {
-            sessionId: terminalRecord.request.sessionId,
-            operationClaimId: terminalRecord.bindings.operationClaimId,
-          },
-          async () => {
-            const stagingDisposition = stagingIsStructurallyAbsent
-              ? 'not_applicable' as const
-              : await dependencies.cleanupTerminalStaging!(
-                terminalRecord.operationId,
-                accountScope ?? undefined,
-              );
-            await compactTerminalExternalSessionOperation(
-              activeServerDir,
-              terminalRecord,
-              stagingDisposition,
+      cleanupCandidates.push({ terminalRecord, stagingIsStructurallyAbsent });
+    }
+    if (cleanupCandidates.length > 0) {
+      const cleanupWorkers = Math.min(8, cleanupCandidates.length);
+      let nextCleanup = 0;
+      await Promise.all(Array.from({ length: cleanupWorkers }, async () => {
+        while (true) {
+          const index = nextCleanup;
+          nextCleanup += 1;
+          if (index >= cleanupCandidates.length) return;
+          const { terminalRecord, stagingIsStructurallyAbsent } = cleanupCandidates[index]!;
+          try {
+            if (
+              await dependencies.inspectOperationClaim({
+                sessionId: terminalRecord.request.sessionId,
+                operationClaimId: terminalRecord.bindings.operationClaimId,
+              }) === 'active'
+            ) {
+              continue;
+            }
+            const barrier = await dependencies.withOperationClaimBarrier(
+              {
+                sessionId: terminalRecord.request.sessionId,
+                operationClaimId: terminalRecord.bindings.operationClaimId,
+              },
+              async () => {
+                const stagingDisposition = stagingIsStructurallyAbsent
+                  ? 'not_applicable' as const
+                  : await dependencies.cleanupTerminalStaging!(
+                    terminalRecord.operationId,
+                    accountScope ?? undefined,
+                  );
+                await compactTerminalExternalSessionOperation(
+                  activeServerDir,
+                  terminalRecord,
+                  stagingDisposition,
+                );
+                return stagingDisposition;
+              },
             );
-            return stagingDisposition;
-          },
-        );
-        if (barrier.status === 'executed') {
-          stagingDispositionByOperationId.set(
-            terminalRecord.operationId,
-            barrier.value,
-          );
+            if (barrier.status === 'executed') {
+              stagingDispositionByOperationId.set(
+                terminalRecord.operationId,
+                barrier.value,
+              );
+            }
+          } catch (error) {
+            logExternalSessionsInternalError(
+              'external_session.operation_terminal_staging_repair',
+              error,
+            );
+          }
         }
-      } catch (error) {
-        logExternalSessionsInternalError(
-          'external_session.operation_terminal_staging_repair',
-          error,
-        );
-      }
+      }));
     }
     try {
       const [selectedRecord] =
         selectExternalSessionOperationRecordsForPassiveRepair(sessionRecords);
-      if (!selectedRecord) continue;
+      if (!selectedRecord) return;
       if (
         await dependencies.inspectOperationClaim({
           sessionId: selectedRecord.request.sessionId,
           operationClaimId: selectedRecord.bindings.operationClaimId,
         }) === 'active'
       ) {
-        continue;
+        return;
       }
       let record: ExternalSessionOperationRecordV1 | null = selectedRecord;
       const repairMode = resolvePassiveRepairMode(record);
@@ -857,6 +877,18 @@ export async function repairExternalSessionOperationProgressProjections(
         error,
       );
     }
+  };
+  if (sessionGroups.length > 0) {
+    const sessionWorkers = Math.min(8, sessionGroups.length);
+    let nextSession = 0;
+    await Promise.all(Array.from({ length: sessionWorkers }, async () => {
+      while (true) {
+        const index = nextSession;
+        nextSession += 1;
+        if (index >= sessionGroups.length) return;
+        await repairSessionGroup(sessionGroups[index]!);
+      }
+    }));
   }
   return convergedCount;
 }
