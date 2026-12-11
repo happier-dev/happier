@@ -3687,11 +3687,11 @@ export type ActionExecutorDeps = Readonly<{
   }>) => Promise<unknown>;
   /** The original Session delete reaches its native custodian before Home removes the Session.
    * The receiving host calls deleteFromHome under that same operation after its
-   * beforeDelete effect; active Sessions retain the ordinary reviewed Stop child. */
+   * beforeDelete effect. Its admitted metadata selects the reviewed Stop intent. */
   sessionDelete?: (args: Readonly<{
     input: Extract<AdmittedActionInputById['session.delete'], { sessionId: string }>;
     context: ActionExecutorContext;
-    deleteFromHome: (beforeDelete?: () => Promise<ActionExecuteResult | void>) => Promise<ActionExecuteResult>;
+    deleteFromHome: (beforeDelete?: () => Promise<ActionExecuteResult | void>, sessionMetadata?: Readonly<Record<string, unknown>> | null) => Promise<ActionExecuteResult>;
   }>) => Promise<unknown>;
   /** Mounted person leaf; secret material never crosses the Action result boundary. */
   savedSecretRevealAction?: (args: Readonly<{

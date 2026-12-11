@@ -12,13 +12,15 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
-import { resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { readSessionTargetOwnerMetadataFromState, resolveMachineControlTargetForSessionFromState } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { serverFetch } from '@/sync/http/client';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { StopSessionResultSchema, type StopSessionResult } from '@happier-dev/protocol/sessionStop';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
 import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
+import { readSessionExplicitStopRefusal, type SessionExplicitStopRefusal, type SessionStopIntent } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createRpcCallError, isRpcSessionMachineControlUnavailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readMachineControlTargetForSession, shouldFallbackFromMachineRpc } from './sessionMachineTarget';
 import { log } from '@/log';
@@ -48,6 +50,7 @@ export type DaemonMachineSessionStopAttempt =
 export type SessionStopStrategyOutcome =
     | Readonly<{ success: true; effect: 'process_stopped'; method: 'daemon_machine_rpc' | 'session_rpc';
         stopOutcome?: Extract<SessionStopOutcome, { status: 'already_stopped' }> }>
+    | Readonly<{ success: false; reason: 'refused'; refusal: SessionExplicitStopRefusal }>
     | Readonly<{
         success: false;
         failedAt: 'daemon_machine_rpc' | 'session_rpc';
@@ -378,6 +381,8 @@ async function requestRunnerSessionStop(params: Readonly<{
 export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
     sessionId: string;
     serverId?: string | null;
+    stopIntent: SessionStopIntent;
+    recordStopHold?: () => Promise<void>;
     /** The original admitted Account; legacy Home-only callers do not recapture it. */
     scope?: ServerAccountScope;
     isCurrent?: () => boolean;
@@ -412,21 +417,34 @@ export async function stopSessionUsingCanonicalStrategy(params: Readonly<{
                     } finally { cancellation.dispose(); }
                 }, authority.request) },
                 sessionId: params.sessionId,
+                includeTurns: false,
                 isCurrent: () => !params.signal?.aborted && (params.isCurrent?.() ?? true),
             });
         });
         assertCurrent();
         return session;
     };
-    let machineTarget = readMachineControlTargetForSession(params.scope
+    const target = params.scope
         ? { ...params.scope, sessionId: params.sessionId }
-        : serverId ? { serverId, sessionId: params.sessionId } : params.sessionId);
+        : serverId ? { serverId, sessionId: params.sessionId } : params.sessionId;
+    let machineTarget = readMachineControlTargetForSession(target);
     try {
         assertCurrent();
-        if (!machineTarget && params.serverId && params.scope) {
+        let freshSession: Awaited<ReturnType<typeof readFreshSession>> | undefined;
+        if (params.stopIntent === 'explicit_stop') {
+            let ownerMetadata = readSessionTargetOwnerMetadataFromState(storage.getState(), target);
+            if (!ownerMetadata && serverId && params.scope) {
+                freshSession = await readFreshSession();
+                if (freshSession) ownerMetadata = readSessionOwnerMetadataView(freshSession);
+            }
+            const refusal = readSessionExplicitStopRefusal(ownerMetadata);
+            if (refusal) return { success: false, reason: 'refused', refusal };
+            if (params.recordStopHold) await params.recordStopHold();
+        }
+        if (!machineTarget && serverId && params.scope) {
             // A route Home need not have published its private Session into the focused store.
             // Read through the existing exact-Account authority and keep this projection local.
-            const session = await readFreshSession();
+            const session = freshSession === undefined ? await readFreshSession() : freshSession;
             if (session) {
                 machineTarget = resolveMachineControlTargetForSessionFromState({
                     ...storage.getState(), sessions: { [params.sessionId]: session }, sessionListRowsByServerId: {},

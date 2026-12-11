@@ -31,7 +31,7 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
             if (!metadata) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
             const machineId = resolveSessionMachineId(metadata);
             // Imported histories without a native Machine have no managed-directory owner.
-            if (!machineId) return deleteFromHome();
+            if (!machineId) return deleteFromHome(undefined, metadata);
             const target = context.externalActionTarget;
             if (target && (target.kind !== 'machine' || target.machineId !== machineId)) {
                 return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
@@ -42,7 +42,7 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
             const receiver = await resolveUiAccountActionReceiverMachineId(account, args);
             if (typeof receiver !== 'string') {
                 return receiver.errorCode === 'machine_unreachable'
-                    ? completeOfflineSessionDelete(await deleteFromHome(), machineId, metadata) : receiver;
+                    ? completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata) : receiver;
             }
             return execute(args);
         });

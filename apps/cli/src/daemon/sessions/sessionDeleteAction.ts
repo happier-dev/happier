@@ -49,7 +49,7 @@ export function createNativeSessionDeleteAction(input: Readonly<{
                     },
                 });
                 // Home can report active once more; never replay prepared teardown.
-            });
+            }, request.sessionMetadata);
             if (result.ok && prepared) for (const removal of await prepared.remove()) removal.settle('deleted');
             if (result.ok && !await input.retireRequesterCustody(request.input.sessionId)) {
                 return failure('requester_session_custody_unavailable');

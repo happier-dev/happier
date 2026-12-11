@@ -72,6 +72,10 @@ widgets, Guard, Storage holder cleanup and the machine's Runs section—leave th
 session eligible to wake under your automatic-resume setting, unless it was
 already held. This distinction still awaits integrated live verification.
 
+For observation-only Cloud sessions, Happier refuses **Stop session** before
+creating a hold. Deleting the Happier session can retire its local observer.
+Use the vendor's controls to stop the Cloud session itself.
+
 In the same development source, a Resume request that was sent but whose result
 could not be confirmed shows **Outcome unknown**. Check the session before
 trying again: it may already have resumed. Happier does not automatically retry

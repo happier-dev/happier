@@ -83,7 +83,6 @@ import {
     isProviderSafeDaemonSessionMethodAbsent,
     requiresProviderSafeSessionRpc,
 } from './providerDaemonSessionCompatibility';
-import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -924,11 +923,6 @@ function applySessionThinkingDecisionRecovery(
     storage.getState().applySessions([{ ...session, thinking: false, updatedAt: nowServerMs() }], 'projection');
 }
 
-function readCloudSessionForControl(sessionId: string, serverId: string | null | undefined): boolean {
-    const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId ?? undefined, getActiveServerSnapshot().serverId);
-    return session !== null && sessionUsesCloudRuntime(readSessionOwnerMetadataView(session));
-}
-
 export async function sessionAbort(sessionId: string, options?: Readonly<{ serverId?: string; signal?: AbortSignal }>): Promise<unknown> {
     const recoveryScope = getActiveServerAccountScope();
     const preferredServerId = options?.serverId ?? resolvePreferredServerIdForSessionId(sessionId);
@@ -1374,15 +1368,10 @@ export async function sessionStop(sessionId: string, stopIntent: SessionStopInte
 
 export async function sessionStopWithServerScope(
     sessionId: string,
-    opts: Omit<Parameters<typeof stopSessionUsingCanonicalStrategy>[0], 'sessionId'> & Readonly<{
-        stopIntent: SessionStopIntent;
+    opts: Omit<Parameters<typeof stopSessionUsingCanonicalStrategy>[0], 'sessionId' | 'recordStopHold'> & Readonly<{
         actionContext?: ActionExecutorContext;
     }>,
 ): Promise<SessionStopResponse> {
-    if (opts.stopIntent === 'explicit_stop' && readCloudSessionForControl(sessionId, opts.serverId ?? opts.scope?.serverId)) {
-        return { ok: false, sessionId, stopped: false, success: false,
-            errorCode: 'unsupported_action', message: t('newSession.cloudWhere.vendorControl') };
-    }
     let accountContext: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | undefined;
     let stopResult: Awaited<ReturnType<typeof stopSessionUsingCanonicalStrategy>>;
     let holdFailure: SessionMetadataMutationFailureCodeV1 | undefined;
@@ -1390,37 +1379,28 @@ export async function sessionStopWithServerScope(
         const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, actionContext: opts.actionContext,
             stopIntent: opts.stopIntent, requestId: randomUUID(), requestedAtMs: nowServerMs() });
         if (hold.kind === 'refused') throw new Error('Explicit Stop caller unavailable');
-        let scope = opts?.scope;
-        let isCurrent = opts?.isCurrent;
-        if (hold.kind === 'hold') {
-            const serverId = opts?.serverId ?? scope?.serverId ?? resolvePreferredServerIdForSessionId(sessionId)
-                ?? getActiveServerSnapshot().serverId;
-            if (!scope) {
-                accountContext = await captureLazyActionAccountContext(serverId, opts?.signal);
-                scope = accountContext.accountLifetime.scope;
-                isCurrent = accountContext.accountLifetime.isCurrent;
-            }
-            const accountLifetime = { scope, isCurrent: isCurrent ?? (() => true) };
-            const assertCurrent = () => {
-                opts?.signal?.throwIfAborted();
-                if (!accountLifetime.isCurrent()) throw new Error('Session Account authority retired before Stop');
-            };
-            assertCurrent();
-            // The UI owns the hold write. Physical Stop remains independently
-            // authorized by its existing lifecycle owner even if this write fails.
-            await getSyncSingleton().patchSessionMetadataWithRetry(sessionId,
-                metadata => writeSessionExplicitStopV1ToMetadata(metadata, hold.stop), {
-                    serverId, accountLifetime,
-                    shouldContinue: () => !opts?.signal?.aborted && accountLifetime.isCurrent(),
-                }).catch(error => {
-                    holdFailure = readSessionMetadataMutationFailureCodeV1(error);
-                    log.log(`[SESSION STOP] Stop hold not recorded (${holdFailure})`);
-                });
-            assertCurrent();
+        let serverId = opts.scope?.serverId ?? opts.serverId ?? null;
+        if (opts.stopIntent === 'explicit_stop' && !opts.scope) {
+            serverId ??= resolvePreferredServerIdForSessionId(sessionId) ?? getActiveServerSnapshot().serverId;
+            accountContext = await captureLazyActionAccountContext(serverId, opts.signal);
         }
+        const scope = opts.scope ?? accountContext?.accountLifetime.scope;
+        const isCurrent = opts.isCurrent ?? accountContext?.accountLifetime.isCurrent;
+        const accountLifetime = scope ? { scope, isCurrent: isCurrent ?? (() => true) } : undefined;
         stopResult = await stopSessionUsingCanonicalStrategy({
-            ...opts, sessionId, serverId: opts?.serverId ?? scope?.serverId ?? null,
+            ...opts, sessionId, serverId,
             ...(scope ? { scope } : {}), ...(isCurrent ? { isCurrent } : {}),
+            ...(hold.kind === 'hold' && accountLifetime ? { recordStopHold: async () => {
+                // The scoped metadata owner writes the hold. Physical Stop can still proceed if its write fails.
+                await getSyncSingleton().patchSessionMetadataWithRetry(sessionId,
+                    metadata => writeSessionExplicitStopV1ToMetadata(metadata, hold.stop), {
+                        serverId, accountLifetime,
+                        shouldContinue: () => !opts.signal?.aborted && accountLifetime.isCurrent(),
+                    }).catch(error => {
+                        holdFailure = readSessionMetadataMutationFailureCodeV1(error);
+                        log.log(`[SESSION STOP] Stop hold not recorded (${holdFailure})`);
+                    });
+            } } : {}),
         });
     } catch (error) {
         return { sessionId, stopped: false, success: false, code: 'session_stop_control_unavailable',
@@ -1428,6 +1408,10 @@ export async function sessionStopWithServerScope(
             message: error instanceof Error ? error.message : 'Session Stop control unavailable' };
     } finally {
         accountContext?.dispose();
+    }
+    if (!stopResult.success && stopResult.reason === 'refused') {
+        return { ...stopResult.refusal, sessionId, stopped: false, success: false,
+            message: t('newSession.cloudWhere.vendorControl') };
     }
     let confirmation: SessionStopResult = stopResult.success
         ? stopResult.stopOutcome

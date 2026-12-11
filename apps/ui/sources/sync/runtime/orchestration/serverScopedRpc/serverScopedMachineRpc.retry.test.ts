@@ -289,7 +289,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
             throw new Error('socket has been disconnected');
         });
 
-        const result = await stopSessionUsingCanonicalStrategy({ sessionId, serverId: home.id,
+        const result = await stopSessionUsingCanonicalStrategy({ sessionId, serverId: home.id, stopIntent: 'lifecycle_control',
             scope: { serverId: home.id, accountId: 'account-a' } });
 
         expect(result).toMatchObject(outcome !== 'refusal'
@@ -324,7 +324,7 @@ describe('machineRpcWithServerScope (scoped encrypted network)', () => {
             throw new Error('socket has been disconnected');
         });
 
-        expect(await stopSessionUsingCanonicalStrategy({ sessionId, serverId: runnerHome.id }))
+        expect(await stopSessionUsingCanonicalStrategy({ sessionId, serverId: runnerHome.id, stopIntent: 'lifecycle_control' }))
             .toMatchObject(outcome !== 'refusal'
                 ? { success: false, reason: 'requested', recovery: 'wait_for_inactive' }
                 : { success: false, reason: 'failed', errorCode: RPC_ERROR_CODES.FORBIDDEN });

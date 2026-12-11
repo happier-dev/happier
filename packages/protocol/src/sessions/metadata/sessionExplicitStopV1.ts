@@ -2,9 +2,23 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import type { ActionExecutorContext } from '../../actions/executor/types.js';
 import { SessionSpawnLaunchErrorV1Schema } from '../creation/sessionSpawnLaunchErrorV1.js';
+import { sessionUsesCloudRuntime } from './compat/runtimeDescriptorMetadata.js';
 
 /** Resource/lifecycle Stop frees the runner; explicit Stop also holds future automatic wake. */
 export type SessionStopIntent = 'explicit_stop' | 'lifecycle_control';
+
+const OBSERVER_ONLY_STOP_REFUSAL = Object.freeze({
+  ok: false,
+  errorCode: 'unsupported_action',
+  error: 'unsupported_action:session.stop',
+} as const);
+
+export type SessionExplicitStopRefusal = typeof OBSERVER_ONLY_STOP_REFUSAL;
+
+/** Direct Stop requires a confirmed Session stop. Cloud observation can only retire the local observer. */
+export function readSessionExplicitStopRefusal(metadata: unknown): SessionExplicitStopRefusal | null {
+  return sessionUsesCloudRuntime(metadata) ? OBSERVER_ONLY_STOP_REFUSAL : null;
+}
 
 function readStopAuthorSessionId(context: ActionExecutorContext | undefined): string | undefined {
   const caller = context?.actionCaller;

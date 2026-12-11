@@ -17,6 +17,7 @@ import { SessionStatusClearInputSchema, SessionStatusProgressSetInputSchema, Ses
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
+import type { SessionStopIntent } from '../../../sessions/metadata/sessionExplicitStopV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResultV1Schema } from '../../sessionSpaceMembership.js';
 import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema } from '../../../sessions/organization/mutations.js';
@@ -51,6 +52,14 @@ const SessionDeleteInputSchema = lazyZodSchema(() => z.union([
   z.strictObject({ sessionId: z.string().check(z.trim(), z.minLength(1)), skipCleanup: z.optional(z.boolean()) }),
   z.strictObject({ machineId: z.string().check(z.trim(), z.minLength(1)), runId: z.string().check(z.trim(), z.minLength(1)) }),
 ]));
+
+export function sessionDeleteStopChild(sessionId: string, stopIntent: SessionStopIntent) {
+  // Keep the existing local operand valid for retained Delete reviews.
+  return { action: 'session.stop', role: 'stop', input: {
+    sessionId, ...(stopIntent === 'lifecycle_control' ? { stopIntent } : {}),
+  } } as const;
+}
+
 const BOT_FACE_SHAPE_AUTHORING_GUIDANCE = `For "Surprise me", set shape: {generate:"surprise", seed:17}, choosing an integer seed for a fresh generated outline; this is distinct from the roster-identity face.seed. The Action saves the concrete outline from the shared seeded generator. For requests such as "make me a cat", set shape: {v:1, fill:[closed path], mouth:[x,y,scale], stroke?:[[path,width]], cut?:[path or [path,width]], origin:"custom"}. Paths use M L C Q A Z (either case), finite numbers and the 0–100 source-coordinate convention; the Action centres the outline at x=45 without rescaling. Mouth only: no eyes. Mouth scale is 0.5–1.2 and stroke width is greater than 0 through 24. ${BOT_FACE_SHAPE_GEOMETRY_GUIDANCE} Shape wins over body, which remains the fallback.`;
 
 export const SessionPermissionModeSetInputSchema = lazyZodSchema(() => z.strictObject({
@@ -486,7 +495,10 @@ function createSessionStateActionSpecs() {
     operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
     hostReviewedChildren: (input: unknown) => {
       const target = input as z.output<typeof SessionDeleteInputSchema>;
-      return 'sessionId' in target ? [{ action: 'session.stop' as const, role: 'stop', input: { sessionId: target.sessionId } }] : [];
+      return 'sessionId' in target ? [
+        sessionDeleteStopChild(target.sessionId, 'explicit_stop'),
+        sessionDeleteStopChild(target.sessionId, 'lifecycle_control'),
+      ] : [];
     },
     confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true,
     title: 'Delete session',

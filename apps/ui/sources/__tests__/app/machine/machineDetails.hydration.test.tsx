@@ -104,7 +104,7 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
             });
             const { stopSessionUsingCanonicalStrategy } = await import('@/sync/ops/sessionStopStrategy');
             // The caller supplies its real admitted lifetime, not a newly resolved Home Account.
-            const invocation = { sessionId: session.id, serverId: home.home.id,
+            const invocation = { sessionId: session.id, serverId: home.home.id, stopIntent: 'lifecycle_control' as const,
                 scope: account.accountLifetime.scope, isCurrent: account.accountLifetime.isCurrent, signal: controller.signal };
             const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
             const stopped = interruption === 'abort'
@@ -283,7 +283,7 @@ describe('MachineDetailScreen canonical Stop fallback', () => {
             return await socketRpcCodec.encodeResponse({ mode: 'plain' }, { status: 'stopped' }, decoded.callId);
         });
         const { stopSessionUsingCanonicalStrategy } = await import('@/sync/ops/sessionStopStrategy');
-        expect(await stopSessionUsingCanonicalStrategy({ sessionId: session.id, serverId: home.home.id }))
+        expect(await stopSessionUsingCanonicalStrategy({ sessionId: session.id, serverId: home.home.id, stopIntent: 'lifecycle_control' }))
             .toEqual({ success: true, effect: 'process_stopped', method: 'daemon_machine_rpc' });
         expect(network.requests.filter(request => request.method === RPC_METHODS.STOP_SESSION)
             .map(request => ({ serverUrl: request.serverUrl, machineId: request.targetId })))

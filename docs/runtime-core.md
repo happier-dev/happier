@@ -1033,7 +1033,12 @@ receipt remains unconfirmed. Their
 Account front doors classify `session.stop` once: an omitted public `stopIntent`
 means `explicit_stop`; resource surfaces declare `lifecycle_control`. Internal
 Stop ports require that intent. Info and CLI Stop attempt to persist the explicit hold before
-the physical operation. Processes, widgets, Guard, Storage holder cleanup and
+the physical operation. The explicit Stop policy gives the menu, browser and CLI
+the same typed refusal for observation-only Cloud Sessions. The browser resolves
+an unopened Session through its scoped Home read before writing a hold or sending
+Stop. Reviewed Delete selects the observer cleanup intent for Cloud placement
+and preserves the explicit Stop hold for local Sessions when deletion remains
+incomplete. Processes, widgets, Guard, Storage holder cleanup and
 Machine Runs Stop release the runner without creating or clearing a hold, so the
 next ordinary message remains eligible for automatic wake under the existing
 resume policy. A pre-existing hold still applies. Both Account writers use the

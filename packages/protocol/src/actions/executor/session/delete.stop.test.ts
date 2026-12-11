@@ -20,7 +20,11 @@ describe('Delete through the public Stop Action', () => {
     expect(result).toEqual({ ok: true, result: { success: true } });
     expect(skipped).toBe(true);
   });
-  it('keeps native cleanup before Home deletion and reuses Stop when the Session is active', async () => {
+  it.each([
+    { placement: 'local', metadata: {}, stopIntent: 'explicit_stop' },
+    { placement: 'Cloud', metadata: { runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { source: 'cloud' } } },
+      stopIntent: 'lifecycle_control' },
+  ])('cleans up an active $placement Session under its reviewed Stop intent', async ({ metadata, stopIntent }) => {
     const effects: string[] = [];
     let active = true;
     const executor = createActionExecutor({
@@ -28,10 +32,10 @@ describe('Delete through the public Stop Action', () => {
       sessionDelete: async ({ deleteFromHome }) => deleteFromHome(async () => {
         if (active) return { ok: false, errorCode: 'session_active', error: 'session_active' };
         effects.push('cleanup');
-      }),
+      }, metadata),
       homeDomainAction: async () => { effects.push('home-delete'); return { success: true }; },
-      sessionStop: async ({ sessionId }) => {
-        effects.push('stop'); active = false;
+      sessionStop: async ({ sessionId, stopIntent }) => {
+        effects.push(stopIntent); active = false;
         return { sessionId, stopped: true, success: true };
       },
     });
@@ -40,7 +44,7 @@ describe('Delete through the public Stop Action', () => {
       presentUserConfirmation: { actionId: 'session.delete' },
     });
     expect(result).toEqual({ ok: true, result: { success: true } });
-    expect(effects).toEqual(['stop', 'cleanup', 'home-delete']);
+    expect(effects).toEqual([stopIntent, 'cleanup', 'home-delete']);
   });
 
   it('retains the Session when native cleanup is refused', async () => {

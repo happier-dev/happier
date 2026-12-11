@@ -85,7 +85,7 @@ export function createCliSessionLifecycleActionDeps(
         ? direct.machineId : null;
       const machineId = normalizeStringValue(transport.rawSession.machineId)
         ?? normalizeStringValue(metadata?.machineId) ?? admittedMachineId;
-      if (!machineId) return deleteFromHome();
+      if (!machineId) return deleteFromHome(undefined, metadata);
       if (direct?.machineId === machineId) {
         if (!direct.sessionDelete) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
         return direct.sessionDelete({ input: { ...input, sessionId: transport.sessionId }, context, deleteFromHome, sessionMetadata: metadata });
@@ -95,7 +95,7 @@ export function createCliSessionLifecycleActionDeps(
         serverHttpBaseUrl: params.serverHttpBaseUrl, projection: 'hostFacts', machineIds: [machineId],
         ...(context.signal ? { signal: context.signal } : {}) });
       if (machine && !isMachineReachableV1({ machine })) {
-        return completeOfflineSessionDelete(await deleteFromHome(), machineId, metadata);
+        return completeOfflineSessionDelete(await deleteFromHome(undefined, metadata), machineId, metadata);
       }
       return readMachineActionRpcResult(await callMachineAction({
         machineId, method: SESSION_RPC_METHODS.SESSION_DELETE, request: { ...input, sessionId: transport.sessionId },
