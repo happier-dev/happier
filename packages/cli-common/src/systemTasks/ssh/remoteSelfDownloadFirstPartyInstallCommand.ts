@@ -44,16 +44,19 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   plan: RemoteSelfDownloadFirstPartyInstallPlan;
   runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
+  /** Caller already verified in the staging command that versionsDir is absent and not a symlink. */
+  versionsDirKnownAbsent?: boolean;
 }>): Promise<Readonly<{ status: number; stdout: string; stderr: string }>> {
   const layout = resolveRemoteFirstPartyInstallLayout({ ...params, versionId: params.plan.versionId });
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
-  await prune();
+  const preRetainedVersionCount = params.versionsDirKnownAbsent ? 0 : (await prune()).retainedVersionCount;
   const result = await params.runRemoteText(params.plan.command);
   if (params.onPromotionBranch) {
     const metadata = readRemoteFirstPartyPromotionMetadata(result.stdout);
     if (metadata) params.onPromotionBranch(metadata);
   }
-  if (result.status === 0) await prune();
+  // Installing 1 version onto <= 1 retained version leaves at most current + previous, both always retained.
+  if (result.status === 0 && preRetainedVersionCount > 1) await prune();
   return result;
 }
 

@@ -48,6 +48,16 @@ export function useNewSessionConnectedServiceOptions(
     const requestedServiceIds = React.useMemo(() => new Set(selections?.length === 0 ? []
         : [...supportedServiceIds, ...(selections?.map(selection => selection.serviceId) ?? [])]),
         [selections, supportedServiceIds]);
+    const selectedGroupKeys = React.useMemo(() => {
+        if (!selections) return null;
+        const keys = new Set<string>();
+        for (const selection of selections) {
+            if (selection.binding.selection === 'group') {
+                keys.add(`${selection.serviceId}\0${selection.binding.groupId}`);
+            }
+        }
+        return keys;
+    }, [selections]);
     const rows = useStorage(useShallow(React.useCallback((state: StorageState) => {
         const result: Record<string, Account | Group | Revision> = {};
         if (requestedServiceIds.size === 0) return result;
@@ -57,8 +67,7 @@ export function useNewSessionConnectedServiceOptions(
         }
         for (const group of state.profile.connectedAccountGroupsV4) {
             const serviceId = buildQualifiedPluginContributionKey(group.ref.service);
-            if (requestedServiceIds.has(serviceId) && (!selections || selections.some(selection => selection.serviceId === serviceId
-                && selection.binding.selection === 'group' && selection.binding.groupId === group.ref.groupId))) {
+            if (requestedServiceIds.has(serviceId) && (!selectedGroupKeys || selectedGroupKeys.has(`${serviceId}\0${group.ref.groupId}`))) {
                 result[connectedEntitySubjectKeyV1({ kind: 'group', ...group.ref })] = group;
             }
         }
@@ -67,7 +76,7 @@ export function useNewSessionConnectedServiceOptions(
             if (serviceId && requestedServiceIds.has(serviceId)) result[`revision:${JSON.stringify([serviceId, revision.profileId])}`] = revision;
         }
         return result;
-    }, [requestedServiceIds, selections])), { profile: requestedServiceIds.size === 0 ? []
+    }, [requestedServiceIds, selectedGroupKeys])), { profile: requestedServiceIds.size === 0 ? []
         : ['connectedAccountsV4', 'connectedAccountGroupsV4', 'connectedServiceCredentialRevisionsV1'] });
     const source = React.useMemo(() => {
         const values = Object.values(rows);
@@ -79,11 +88,28 @@ export function useNewSessionConnectedServiceOptions(
     }, [rows]);
     const selectedAccounts = React.useMemo(() => {
         if (!selections) return source.accounts;
+        const selectionsByServiceId = new Map<string, typeof selections>();
+        for (const selection of selections) {
+            const list = selectionsByServiceId.get(selection.serviceId);
+            if (list) list.push(selection);
+            else selectionsByServiceId.set(selection.serviceId, [selection]);
+        }
+        const groupIndexByKey = new Map<string, Readonly<{ activeAccountId: string | null | undefined; enabledMemberIds: ReadonlySet<string> }>>();
+        for (const group of source.groups) {
+            const key = `${buildQualifiedPluginContributionKey(group.ref.service)}\0${group.ref.groupId}`;
+            if (groupIndexByKey.has(key)) continue;
+            const enabledMemberIds = new Set<string>();
+            for (const member of group.members) {
+                if ('connectedAccountId' in member && member.enabled) enabledMemberIds.add(member.connectedAccountId);
+            }
+            groupIndexByKey.set(key, { activeAccountId: group.activeConnectedAccountId, enabledMemberIds });
+        }
         const serviceAvailabilityWitnesses = new Set<string>();
         return source.accounts.filter(account => {
             const serviceId = buildQualifiedPluginContributionKey(account.ref.service);
-            return selections.some(({ serviceId: selectedServiceId, binding }) => {
-                if (serviceId !== selectedServiceId) return false;
+            const serviceSelections = selectionsByServiceId.get(serviceId);
+            if (!serviceSelections) return false;
+            return serviceSelections.some(({ binding }) => {
                 if (binding.selection === 'profile') return !binding.profileId || binding.profileId === account.ref.accountId;
                 // The canonical auth classifier also distinguishes an unavailable
                 // pool from a disabled pool with available accounts in its service.
@@ -92,9 +118,9 @@ export function useNewSessionConnectedServiceOptions(
                 const witness = JSON.stringify([serviceId, account.kind ?? null, account.status]);
                 const includeWitness = !serviceAvailabilityWitnesses.has(witness);
                 serviceAvailabilityWitnesses.add(witness);
-                const group = source.groups.find(group => buildQualifiedPluginContributionKey(group.ref.service) === serviceId && group.ref.groupId === binding.groupId);
-                return includeWitness || group?.activeConnectedAccountId === account.ref.accountId || binding.appliedProfileId === account.ref.accountId
-                    || group?.members.some(member => 'connectedAccountId' in member && member.enabled && member.connectedAccountId === account.ref.accountId) === true;
+                const groupInfo = groupIndexByKey.get(`${serviceId}\0${binding.groupId}`);
+                return includeWitness || groupInfo?.activeAccountId === account.ref.accountId || binding.appliedProfileId === account.ref.accountId
+                    || groupInfo?.enabledMemberIds.has(account.ref.accountId) === true;
             });
         });
     }, [selections, source]);

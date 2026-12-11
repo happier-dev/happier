@@ -277,6 +277,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
   let cleanupUpload: string | undefined;
   try {
     let plan: RemoteSelfDownloadFirstPartyInstallPlan;
+    let versionsDirKnownAbsent = false;
     if (guestCliPayload) {
       if (!input.transferArchive) throw new SystemTaskExecutionError('guest_payload_missing', 'The admitted install transport cannot deliver this Home archive.');
       const layout = resolveRemoteFirstPartyInstallLayout({ componentId: 'happier-cli', channel: input.channel,
@@ -297,11 +298,13 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
         cleanupUpload = `if [ -e ${directStage} ]; then ${buildRemoteFirstPartyStagingCleanupCommand(directStage)}; fi`;
       }
       const stageTemplate = quoteRemotePathWithHomeExpansion(`${uploadRoot}/bootstrap-upload.XXXXXXXX`);
+      const quotedVersionsDir = quoteRemotePathWithHomeExpansion(layout.versionsDir);
       const staged = await input.runRemoteText([
         'set -eu',
         archiveCacheDir ? buildRemoteManagedGuestCliInstallRootCommand(layout) : `mkdir -p ${quoteRemotePathWithHomeExpansion(uploadRoot)}`,
         directStage ? `umask 077; stage=${directStage}; mkdir "$stage" || exit ${REMOTE_STAGE_CREATION_REFUSED}` : `stage="$(mktemp -d ${stageTemplate})"`,
         'printf "%s\\n" "$stage"',
+        `if [ ! -e ${quotedVersionsDir} ] && [ ! -L ${quotedVersionsDir} ]; then printf '%s\\n' versions_absent; fi`,
         ...(archiveCacheDir ? [
           REMOTE_SHA256_FILE_FUNCTION,
           `cache=${quoteRemotePathWithHomeExpansion(`${archiveCacheDir}/current`)}`,
@@ -313,7 +316,9 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
           `curl -q --silent --fail --globoff --location --max-redirs 0 --proto '=https' -- ${safeBashSingleQuote(url.href)} > "$stage/archive" 2>/dev/null`,
         ] : []),
       ].join('; '));
-      const [stage, cacheStatus] = staged.stdout.trim().split('\n');
+      const [stage, ...stageFlags] = staged.stdout.trim().split('\n');
+      const cacheStatus = stageFlags.includes('cached') ? 'cached' : undefined;
+      versionsDirKnownAbsent = stageFlags.includes('versions_absent');
       if (!stage || (!directStage && staged.status !== 0)) {
         // A refused exclusive mkdir can have found someone else's directory.
         if (staged.status === REMOTE_STAGE_CREATION_REFUSED) cleanupUpload = undefined;
@@ -358,7 +363,8 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
     input.signal?.throwIfAborted();
     input.onPromote?.();
     const result = await executeRemoteSelfDownloadFirstPartyInstallPlan({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir,
-      plan, runRemoteText: input.runRemoteText, onPromotionBranch: input.onPromotionBranch });
+      plan, runRemoteText: input.runRemoteText, onPromotionBranch: input.onPromotionBranch,
+      ...(versionsDirKnownAbsent ? { versionsDirKnownAbsent: true } : {}) });
     if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`);
     cleanupUpload = undefined;
     return { binaryPath: plan.binaryPath, versionId: plan.versionId, source: plan.source };

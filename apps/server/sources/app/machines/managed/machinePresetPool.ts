@@ -91,7 +91,28 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
             if (preset.revision !== params.input.preset.revision) throw new ManagedMachineError('request_conflict');
             if (preset.controllerPoolId !== params.input.poolId) throw new ManagedMachineError('permission_denied');
             const pool = await readPresetPoolInTx(tx, params, preset);
-            return { ...pool, preset };
+            let locality:
+                | Readonly<{ ok: true; candidates: Awaited<ReturnType<typeof readPoolControllersInTx>>; reusableTargets: Map<string, string> }>
+                | Readonly<{ ok: false; error: ManagedMachineError }>
+                | undefined;
+            if (params.input.repository && pool.enabledMachineIds.length > 0) {
+                try {
+                    const candidates = await readPoolControllersInTx(tx, pool.custodianAccountId, pool.enabledMachineIds);
+                    const reusableTargets = await findReusableManagedRequesterTargetsInTx(tx, {
+                        homeId: preset.homeId,
+                        custodianAccountId: pool.custodianAccountId,
+                        controllers: candidates.map(({ controller }) => controller),
+                        presetId: preset.id,
+                        presetConfigurationRevision: preset.configurationRevision ?? 0,
+                        requesterAccountId: params.accountId,
+                    });
+                    locality = { ok: true, candidates, reusableTargets };
+                } catch (error) {
+                    if (!(error instanceof ManagedMachineError)) throw error;
+                    locality = { ok: false, error };
+                }
+            }
+            return { ...pool, preset, locality };
         });
         if (initial.enabledMachineIds.length === 0) return unavailable('pool_no_available_machine', 'empty');
         const presenceInput = { accountId: initial.custodianAccountId, machineIds: initial.enabledMachineIds };
@@ -103,20 +124,14 @@ export async function resolveManagedPresetPool(params: Context & Readonly<{
             presence.state === 'known' ? 'no_available_machine' : 'presence_unavailable');
         const repositoryPresentMachineIds = new Set<string>();
         let repositoryLocality: 'matched' | 'not_found' | 'unavailable' | undefined;
-        if (params.input.repository) {
+        if (params.input.repository && initial.locality) {
+            if (!initial.locality.ok) throw initial.locality.error;
             const snapshot = initial.projectSnapshot(presence);
-            // Locality is advisory. Reuse the authorized roster, read current controller
-            // installations with the reusable rows, then resolve placement freshly below.
-            const targets = await inReadSnapshot(async tx => {
-                const candidates = await readPoolControllersInTx(tx, initial.custodianAccountId, initial.enabledMachineIds);
-                return findReusableManagedRequesterTargetsInTx(tx, {
-                    homeId: initial.preset.homeId, custodianAccountId: initial.custodianAccountId,
-                    controllers: readLocalityControllers(snapshot, candidates),
-                    presetId: initial.preset.id, presetConfigurationRevision: initial.preset.configurationRevision ?? 0,
-                    requesterAccountId: params.accountId,
-                });
-            });
-            const observations = await Promise.all([...targets].map(async ([machineId, managedId]) => {
+            // Locality is advisory. Reuse the authorized roster, controller installations,
+            // and reusable rows read in the initial snapshot, then resolve placement freshly below.
+            const localityMachineIds = new Set(readLocalityControllers(snapshot, initial.locality.candidates).map(controller => controller.machineId));
+            const targets = [...initial.locality.reusableTargets].filter(([machineId]) => localityMachineIds.has(machineId));
+            const observations = await Promise.all(targets.map(async ([machineId, managedId]) => {
                 try {
                     const forwarded = await params.forwardRpcForUser({
                         userId: initial.custodianAccountId,

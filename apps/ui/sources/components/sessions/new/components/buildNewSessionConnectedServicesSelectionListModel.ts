@@ -172,15 +172,13 @@ function presentProfile(option: ConnectedServicesProfileOption, serviceTitle: st
 
 function resolveGroupSubtitle(params: Readonly<{
     serviceTitle: string;
-    activeProfileId: string;
-    profiles: ReadonlyArray<ConnectedServicesProfileOption>;
+    activeProfile: ConnectedServicesProfileOption | null;
     translate: ConnectedServicesSelectionListTranslate;
 }>): string {
-    const activeProfile = params.profiles.find((option) => option.profileId.trim() === params.activeProfileId) ?? null;
-    if (!activeProfile) return params.translate('connectedServices.authModal.groupSubtitle');
+    if (!params.activeProfile) return params.translate('connectedServices.authModal.groupSubtitle');
 
     return params.translate('connectedServices.detail.groups.activeMember', {
-        profileId: presentProfile(activeProfile, params.serviceTitle).primaryLabel,
+        profileId: presentProfile(params.activeProfile, params.serviceTitle).primaryLabel,
     });
 }
 
@@ -207,10 +205,27 @@ export function buildNewSessionConnectedServicesSelectionListModel(
     const markUnavailable = (optionId: string, unavailableReason: string) => {
         optionAvailabilityById.set(optionId, { availability: 'unavailable', unavailableReason });
     };
+    const unavailableNativeSignInServiceIdSet = params.unavailableNativeSignInServiceIds?.length
+        ? new Set(params.unavailableNativeSignInServiceIds)
+        : null;
+    const teamResourcesByServiceId = new Map<string, TeamCredentialResourceCatalogEntryV1[]>();
+    const teamResourceByServiceAndId = new Map<string, TeamCredentialResourceCatalogEntryV1>();
+    for (const resource of params.teamCredentialResources ?? []) {
+        const presentation = resource.sourcePresentation;
+        if (presentation?.kind !== 'connected_service') continue;
+        const resourceServiceId = buildQualifiedPluginContributionKey(presentation.service);
+        const bucket = teamResourcesByServiceId.get(resourceServiceId);
+        if (bucket) bucket.push(resource);
+        else teamResourcesByServiceId.set(resourceServiceId, [resource]);
+        const compositeKey = `${resourceServiceId}\0${resource.id}`;
+        if (!teamResourceByServiceAndId.has(compositeKey)) {
+            teamResourceByServiceAndId.set(compositeKey, resource);
+        }
+    }
     const readAvailability = (
         input: Parameters<NonNullable<BuildNewSessionConnectedServicesSelectionListModelParams['resolveOptionAvailability']>>[0],
     ): ConnectedServicesSelectionOptionAvailability => {
-        if (input.binding.source === 'native' && params.unavailableNativeSignInServiceIds?.includes(input.serviceId)) {
+        if (input.binding.source === 'native' && unavailableNativeSignInServiceIdSet?.has(input.serviceId)) {
             return {
                 disabled: true,
                 availability: 'unavailable',
@@ -258,11 +273,17 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         };
         const usageSubtitle = (profileIds: readonly string[]) => formatUsageSubtitle(derivePoolUsage({ members: profileIds.map(usageMember), now }));
         const needsReauthProfiles = serviceOptions.filter((option) => !isConnectedServiceProfileOptionSelectable(option));
-        const connectedProfileIds = connectedProfiles.map((option) => option.profileId.trim()).filter(Boolean);
+        const connectedProfileById = new Map<string, ConnectedServicesProfileOption>();
+        const connectedProfileIds: string[] = [];
+        for (const option of connectedProfiles) {
+            const trimmedId = option.profileId.trim();
+            if (!connectedProfileById.has(trimmedId)) connectedProfileById.set(trimmedId, option);
+            if (trimmedId) connectedProfileIds.push(trimmedId);
+        }
         const binding = params.bindingsByServiceId[serviceId];
         const explicitProfileId = binding?.source === 'connected' ? (binding.profileId ?? '').trim() : '';
         const effectiveProfileId = binding?.source === 'connected' && binding.selection !== 'group'
-            ? explicitProfileId && connectedProfileIds.includes(explicitProfileId)
+            ? explicitProfileId && connectedProfileById.has(explicitProfileId)
                 ? explicitProfileId
                 : params.allowDefaultProfileFallback === false
                     ? null
@@ -303,7 +324,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             if (selected && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
             if (selected) usesConnectedGroup = true;
             const label = group.label.trim() || groupId;
-            const activeProfile = connectedProfiles.find((profile) => profile.profileId.trim() === activeProfileId) ?? null;
+            const activeProfile = connectedProfileById.get(activeProfileId) ?? null;
             const summary = projectPoolUsage({ now, quotaLimitSelection: group.quotaLimitSelection,
                 members: (group.memberProfileIds ?? []).map(profileId => {
                     const key = connectedServiceProfileKey({ serviceId, profileId });
@@ -314,7 +335,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 ? params.translate('connectedServices.detail.groups.activeMember', {
                     profileId: params.teamCredentialDisplayNames?.[group.activeSharedSource.resourceId] || params.translate('teams.credentials.sharedWithYou'),
                 })
-                : resolveGroupSubtitle({ serviceTitle, activeProfileId, profiles: connectedProfiles, translate: params.translate });
+                : resolveGroupSubtitle({ serviceTitle, activeProfile, translate: params.translate });
             const subtitle = [memberSubtitle, availability.subtitle, formatUsageSubtitle(summary.usage)].filter(Boolean).join(' · ');
             options.push({
                 id: optionId,
@@ -333,11 +354,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             });
         }
 
-        for (const resource of params.teamCredentialResources ?? []) {
-            if (
-                resource.sourcePresentation?.kind !== 'connected_service'
-                || buildQualifiedPluginContributionKey(resource.sourcePresentation.service) !== serviceId
-            ) continue;
+        for (const resource of teamResourcesByServiceId.get(serviceId) ?? []) {
             // An unavailable resource keeps its row: hiding it would also hide
             // a current selection and leave the person without the Home's
             // recovery instruction. Only the Home's recovery is presented here;
@@ -407,11 +424,7 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         if (binding?.source === 'team_resource' && !renderedSelectedTeamResource) {
             const optionId = createTeamResourceServiceOptionId(binding);
             if (bindingsActive && firstSelectedOptionId === null) firstSelectedOptionId = optionId;
-            const retainedResource = (params.teamCredentialResources ?? []).find((resource) => (
-                resource.id === binding.resourceId
-                && resource.sourcePresentation?.kind === 'connected_service'
-                && buildQualifiedPluginContributionKey(resource.sourcePresentation.service) === serviceId
-            ));
+            const retainedResource = teamResourceByServiceAndId.get(`${serviceId}\0${binding.resourceId}`);
             const retainedReadiness = retainedResource
                 ? readTeamCredentialDeliveryReadinessV1(retainedResource.readiness, binding.deliveryMode) : null;
             const retainedRecovery = retainedResource && retainedReadiness?.kind === 'available'

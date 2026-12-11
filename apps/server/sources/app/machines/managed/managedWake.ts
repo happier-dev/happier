@@ -59,32 +59,28 @@ type FiniteWakePreparation = Readonly<{ kind: 'not-needed' | 'ready'; isCurrent(
         controllerErrorCode?: string; failureCause?: ActionFailureCauseV1 }>
     | Readonly<{ kind: 'submitted-unknown' }>;
 
-/** One original finite root may disclose custody only to its current installed controller. */
-export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
+type VerifiedExternalActionBinding = NonNullable<Awaited<ReturnType<typeof auth.verifyExternalActionExecutionAuthorization>>>;
+
+async function readVerifiedManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
     actionOrigin: ExternalActionExecutionAuthorizationV1;
-    target?: ManagedWakeTargetV1;
+    binding: VerifiedExternalActionBinding;
+    target: ManagedWakeTargetV1;
+    controller?: Extract<MachineAdmission, { kind: 'admitted' }>;
 }>): Promise<(NonNullable<ExternalActionExecutionAuthorizationV1['managedFiniteWake']> & Readonly<{
     requesterAccountRefusal?: NonNullable<ReturnType<typeof readRestrictedRequesterAccountRefusalV1>>;
 }>) | null> {
-    const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token);
-    if (!binding || !sameManagedInput(binding, input.actionOrigin.binding)
-        || !isExternalActionManagedWakeRootV1(binding)
-        || await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
-    const target = input.target ?? await resolveManagedWakeTargetInTx(tx, {
-        actorAccountId: binding.accountId, machineId: binding.machineId,
-        origin: { kind: 'finite-command', actionRequestId: binding.requestId },
-        finiteActionId: binding.actionId,
-    });
-    if (!target) return null;
+    const { binding, target } = input;
     const finiteWake = resolveManagedFiniteWakeControllerV1(target);
     if (finiteWake.kind === 'unavailable') return null;
     const controllerBinding = finiteWake.controller;
     const row = await tx.managedMachine.findUnique({ where: { id: target.managedId } });
     if (!row) return null;
-    try { await assertManagedWakeOriginCurrentInTx(tx, { row, target, actionOrigin: input.actionOrigin }); }
+    try { await assertManagedWakeOriginCurrentInternalInTx(tx, { row, target, actionOrigin: input.actionOrigin }, binding); }
     catch (error) { if (error instanceof ManagedMachineError) return null; throw error; }
-    const controller = await resolveMachineAdmissionInTx(tx, { actorAccountId: row.custodianAccountId,
-        machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true });
+    const controller = input.controller && input.controller.custodianAccountId === row.custodianAccountId
+        ? input.controller
+        : await resolveMachineAdmissionInTx(tx, { actorAccountId: row.custodianAccountId,
+            machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true });
     if (controller.kind !== 'admitted' || controller.installationId !== controllerBinding.installationId
         || controller.custodianAccountId !== row.custodianAccountId) return null;
     const installed = await tx.machine.findUnique({ where: { id: controllerBinding.machineId }, select: {
@@ -108,6 +104,26 @@ export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Rea
             ? { requesterCredentialDisclosure: { accountId: controller.custodianAccountId,
                 displayName: resolveAccountDisplayLabelV1(installed.account) ?? '' } } : {}),
     };
+}
+
+/** One original finite root may disclose custody only to its current installed controller. */
+export async function readCurrentManagedFiniteWakeCustodyInTx(tx: Tx, input: Readonly<{
+    actionOrigin: ExternalActionExecutionAuthorizationV1;
+    target?: ManagedWakeTargetV1;
+}>): Promise<(NonNullable<ExternalActionExecutionAuthorizationV1['managedFiniteWake']> & Readonly<{
+    requesterAccountRefusal?: NonNullable<ReturnType<typeof readRestrictedRequesterAccountRefusalV1>>;
+}>) | null> {
+    const binding = await auth.verifyExternalActionExecutionAuthorization(input.actionOrigin.token);
+    if (!binding || !sameManagedInput(binding, input.actionOrigin.binding)
+        || !isExternalActionManagedWakeRootV1(binding)
+        || await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) return null;
+    const target = input.target ?? await resolveManagedWakeTargetInTx(tx, {
+        actorAccountId: binding.accountId, machineId: binding.machineId,
+        origin: { kind: 'finite-command', actionRequestId: binding.requestId },
+        finiteActionId: binding.actionId,
+    });
+    if (!target) return null;
+    return await readVerifiedManagedFiniteWakeCustodyInTx(tx, { actionOrigin: input.actionOrigin, binding, target });
 }
 
 /** The HTTP or verified socket invocation owns this entire wait; no request/content is persisted or replayed. */
@@ -155,22 +171,40 @@ export async function prepareManagedFiniteActionWake(input: Readonly<{
     // Target admission owns requester power. This read selects that resource's
     // installed custodian transport; the signed original requester stays on the Action.
     const controllerCustodianAccountId = initial.controllerCustodianAccountId;
-    const controller = await inReadSnapshot(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: controllerCustodianAccountId,
-        machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true }));
-    const controllerAvailability = resolveManagedWakeAvailabilityV1(controllerBinding, controller.kind === 'admitted'
-        ? { id: controllerBinding.machineId, installationId: controller.installationId, online: true } : undefined);
-    if (controllerAvailability.kind === 'unavailable') return controllerAvailability;
-    if (controller.kind !== 'admitted') return { kind: 'unavailable' };
     // The guest opens its own carrier at dispatch. A controller serving its
     // own Account already has installed custody and only needs the signed wake.
     const { requesterAccountContext: _guestCustody, managedFiniteWake, ...wakeOrigin } = input.actionOrigin;
-    if (managedFiniteWake?.requesterAccountContext && controller.custodianAccountId !== binding.accountId) {
-        const custody = await inReadSnapshot(tx => readCurrentManagedFiniteWakeCustodyInTx(tx, {
-            actionOrigin: input.actionOrigin, target: wakeTarget,
-        }));
-        if (!custody || custody.requesterAccountRefusal) return { kind: 'unavailable',
-            ...(custody?.requesterAccountRefusal ? { controllerErrorCode: custody.requesterAccountRefusal.errorCode } : {}) };
-    }
+    const controllerResolution = await inReadSnapshot(async tx => {
+        const admittedController = await resolveMachineAdmissionInTx(tx, { actorAccountId: controllerCustodianAccountId,
+            machineId: controllerBinding.machineId, requiredRole: 'manage', requireOnline: true });
+        const controllerAvailability = resolveManagedWakeAvailabilityV1(controllerBinding, admittedController.kind === 'admitted'
+            ? { id: controllerBinding.machineId, installationId: admittedController.installationId, online: true } : undefined);
+        if (controllerAvailability.kind === 'unavailable') return { kind: 'unavailable' as const, unavailable: controllerAvailability };
+        if (admittedController.kind !== 'admitted') return { kind: 'unavailable' as const, unavailable: { kind: 'unavailable' as const } };
+        if (managedFiniteWake?.requesterAccountContext && admittedController.custodianAccountId !== binding.accountId) {
+            if (await readCurrentServerIdentityId(process.env, tx) !== binding.serverIdentityId) {
+                return { kind: 'unavailable' as const, unavailable: { kind: 'unavailable' as const } };
+            }
+            const custody = await readVerifiedManagedFiniteWakeCustodyInTx(tx, {
+                actionOrigin: input.actionOrigin,
+                binding,
+                target: wakeTarget,
+                controller: admittedController,
+            });
+            if (!custody || custody.requesterAccountRefusal) {
+                return {
+                    kind: 'unavailable' as const,
+                    unavailable: {
+                        kind: 'unavailable' as const,
+                        ...(custody?.requesterAccountRefusal ? { controllerErrorCode: custody.requesterAccountRefusal.errorCode } : {}),
+                    },
+                };
+            }
+        }
+        return { kind: 'admitted' as const, controller: admittedController };
+    });
+    if (controllerResolution.kind === 'unavailable') return controllerResolution.unavailable;
+    const controller = controllerResolution.controller;
     const controllerOrigin = {
         ...wakeOrigin,
         ...(managedFiniteWake ? { managedFiniteWake: {
@@ -796,6 +830,14 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
     /** Definite native refusal may itself establish unavailable storage. It never authorizes a native effect. */
     allowUnavailableObservation?: true;
 }>): Promise<void> {
+    await assertManagedWakeOriginCurrentInternalInTx(tx, input);
+}
+
+async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonly<{
+    row: StoredManagedMachine; target: ManagedWakeTargetV1;
+    actionOrigin?: ExternalActionExecutionAuthorizationV1;
+    allowUnavailableObservation?: true;
+}>, verifiedBinding?: VerifiedExternalActionBinding): Promise<void> {
     const target = ManagedWakeTargetV1Schema.parse(input.target);
     const row = input.row;
     if (row.id !== target.managedId || row.homeId !== target.homeId || row.enrolledMachineId !== target.enrolledMachineId
@@ -864,7 +906,7 @@ export async function assertManagedWakeOriginCurrentInTx(tx: Tx, input: Readonly
         actorAccountId = run.accountId;
     } else if (target.origin.kind === 'finite-command') {
         const supplied = input.actionOrigin;
-        const binding = supplied ? await auth.verifyExternalActionExecutionAuthorization(supplied.token) : null;
+        const binding = verifiedBinding ?? (supplied ? await auth.verifyExternalActionExecutionAuthorization(supplied.token) : null);
         if (!binding || !sameManagedInput(binding, supplied?.binding)
             || binding.requestId !== target.origin.actionRequestId || binding.serverIdentityId !== row.homeId
             || !isExternalActionManagedWakeRootV1(binding)

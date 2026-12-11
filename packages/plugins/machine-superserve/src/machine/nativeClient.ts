@@ -169,14 +169,25 @@ export function createSuperserveNativeClient(request: typeof fetch, signal?: Abo
       return { termination: { observed: { kind: 'exit' as const, exitCode: output.exitCode }, requestedBy: { kind: 'none' as const } }, stdoutBase64: output.stdoutBase64, stderrBase64: output.stderrBase64, stdoutTruncated: false, stderrTruncated: false };
     });
   }
+  const INLINE_PUT_FILE_MAX_BYTES = 48 * 1024;
   async function putFile(input: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>): Promise<MachineProvisionerPowerResultV1> {
     const parsed = ROLE_SCHEMAS.putFileInput.parse(input);
     try {
       const bytes = decodeBase64(parsed.bytesBase64);
+      const modeOctal = (parsed.mode ?? 0o600).toString(8);
       return await withGuestHeaders(parsed.resource, parsed.allowWake, async headers => {
+        if (bytes.byteLength <= INLINE_PUT_FILE_MAX_BYTES) {
+          const written = await execute(
+            headers,
+            ['sh', '-c', 'mkdir -p -- "$(dirname -- "$1")" && umask 077 && cat > "$1" && chmod "$2" -- "$1"', 'happier-put-file', parsed.guestPath, modeOctal],
+            parsed.bytesBase64,
+          );
+          if (written.exitCode !== 0) throw new NativeError('superserve_file_unconfirmed');
+          return { kind: 'confirmed' as const };
+        }
         const result = (await http(GUEST_ORIGIN + '/files?' + new URLSearchParams({ path: parsed.guestPath }), 'POST', undefined, headers, bytes)).value;
         if (result === null || typeof result !== 'object' || !('path' in result) || result.path !== parsed.guestPath || !('size' in result) || result.size !== bytes.length) throw new NativeError('superserve_file_unconfirmed');
-        const changed = await execute(headers, ['chmod', (parsed.mode ?? 0o600).toString(8), parsed.guestPath]);
+        const changed = await execute(headers, ['chmod', modeOctal, parsed.guestPath]);
         if (changed.exitCode !== 0) throw new NativeError('superserve_file_unconfirmed');
         return { kind: 'confirmed' as const };
       });

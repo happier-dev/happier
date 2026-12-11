@@ -255,6 +255,7 @@ export function createCuaNativeClient(options: {
             if (!argv.length || argv.some((arg) => arg.includes('\0'))) throw new Error('cua_invalid_guest_argv');
             const command = argv.map(quote).join(' ');
             if (input === undefined) return shell(sandboxId, command, signal, true, timeoutMs);
+            if (input.byteLength === 0) return shell(sandboxId, `${command} < /dev/null`, signal, true, timeoutMs);
             const directory = await privateDirectory(sandboxId, signal);
             const guestPath = `${directory}/stdin`;
             try {

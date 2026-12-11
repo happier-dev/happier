@@ -167,8 +167,8 @@ describe('managed guest CLI source supplier', () => {
         expect((await stat(join(installRoot, 'current'))).mode & 0o777).toBe(0o755);
         expect((await readdir(installRoot)).sort()).toEqual(['current', 'current.version', 'versions']);
         if (transport === 'native') {
-          // Two text calls for delivery (staging dir + direct chmod/mv) and three for promotion (including retention).
-          expect(nativeInstallCommands).toBe(5);
+          // Two text calls for delivery (staging dir + direct chmod/mv) and one for promotion (versionsDirKnownAbsent skips no-op pre/post retention).
+          expect(nativeInstallCommands).toBe(3);
         }
       } else {
         await expect(install).rejects.toMatchObject({ code: 'remote_command_failed' });
@@ -300,7 +300,8 @@ describe('managed guest CLI source supplier', () => {
         await expect(access(join(uploadRoot, 'cli/current'))).rejects.toMatchObject({ code: 'ENOENT' });
       } else {
         await expect(install()).resolves.toMatchObject({ versionId: `local-${digest}` });
-        expect(commands).toHaveLength(4);
+        // Cold installs skip pre/post retention (2 commands); warm installs with 1 retained version skip post-prune (3 commands).
+        expect(commands).toHaveLength(outcome === 'warm' ? 3 : 2);
       }
       const fallbackDownloads = outcome.endsWith('fallback') ? 1 : 0;
       expect(fetchArchive).toHaveBeenCalledTimes(fallbackDownloads);

@@ -84,10 +84,10 @@ export function createLumeProvider({ native, observedAt, signal, warn }: Readonl
       const configured = await native.configure(nativeIdentity(resource), configuration, signal);
       if (configured.kind !== 'configure-accepted') return pending(resource,
         configured.kind === 'unknown' ? configured.nativeCause : undefined);
+      const applied = await native.inspect(nativeIdentity(resource), signal);
+      if (applied.kind !== 'present' || applied.cpu !== launch.cpu || applied.memoryBytes !== launch.memoryBytes
+        || applied.diskBytes !== launch.diskBytes) return pending(resource, nativeCauseOf(applied));
     }
-    const applied = await native.inspect(nativeIdentity(resource), signal);
-    if (applied.kind !== 'present' || applied.cpu !== launch.cpu || applied.memoryBytes !== launch.memoryBytes
-      || applied.diskBytes !== launch.diskBytes) return pending(resource, nativeCauseOf(applied));
     const started = await native.run(nativeIdentity(resource), signal);
     // Pull/configure may already have effects: retain exact custody even when
     // capacity refuses Start. Rejected is reserved for pre-effect refusals.

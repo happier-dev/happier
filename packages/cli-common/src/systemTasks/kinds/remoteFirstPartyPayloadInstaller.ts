@@ -293,9 +293,9 @@ export async function installRemoteFirstPartyComponentPayload(
     throw new SystemTaskExecutionError('guest_cli_identity_unavailable', 'Managed installation requires its selected Home URL.');
   }
   const remoteHomeDir = normalizeRemoteFirstPartyHomeDir(params.remoteHomeDir);
-  const pruneRemoteVersions = async (): Promise<void> => {
+  const pruneRemoteVersions = async (): Promise<Readonly<{ retainedVersionCount: number }>> => {
     const layout = resolveRemoteFirstPartyInstallLayout({ componentId: params.componentId, channel, versionId: 'current', remoteHomeDir });
-    await pruneRemoteFirstPartyVersions({
+    return await pruneRemoteFirstPartyVersions({
       layout,
       runRemoteText: (remoteCommand) => resolvedDeps.runRemoteText({ remoteCommand, ...(params.signal ? { signal: params.signal } : {}) }),
     });
@@ -430,7 +430,7 @@ export async function installRemoteFirstPartyComponentPayload(
     const stageParent = `${remoteHomeDir}/bootstrap-staging/${sanitizeRemoteFirstPartyPathSegment(params.componentId)}-${sanitizeRemoteFirstPartyPathSegment(prepared.versionId)}-${resolvedDeps.now()}`;
     const cleanupStagingCommand = buildRemoteFirstPartyStagingCleanupCommand(quoteRemotePathWithHomeExpansion(stageParent));
     try {
-      await pruneRemoteVersions();
+      const prePrune = await pruneRemoteVersions();
       const stageParentForScp = normalizeScpRemotePath(stageParent);
       const stageResult = await resolvedDeps.runRemoteText({
                 remoteCommand: `mkdir -p ${quoteRemotePathWithHomeExpansion(stageParent)}`,
@@ -475,7 +475,7 @@ export async function installRemoteFirstPartyComponentPayload(
       assertRemotePayloadCommandSucceeded(promotionResult, 'promotion');
       // Finalized CLI payloads start from an empty version inventory in the
       // shell path, or prune through the embedded installer on fallback.
-      if (!archiveIdentity) await pruneRemoteVersions();
+      if (!archiveIdentity && prePrune.retainedVersionCount > 1) await pruneRemoteVersions();
     } catch (error) {
       // Promotion's remote trap cannot clean a transfer that never reaches it.
       // Cleanup must survive cancellation and preserve the original failure.
