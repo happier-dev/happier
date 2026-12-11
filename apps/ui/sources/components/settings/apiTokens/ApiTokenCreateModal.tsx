@@ -324,7 +324,8 @@ function ApiTokenCreateContent(props: Readonly<{ controller: ApiTokenSettingsCon
                             {state.encryptionAvailability === 'ready' ? (
                                 <Item
                                     title={t('settingsApiTokens.encryption.choice')}
-                                    subtitle={t('settingsApiTokens.encryption.consequence')}
+                                    // A limited grant is issued only the original content key (v1), never the content root.
+                                    subtitle={t(limited ? 'settingsApiTokens.encryption.limitedConsequence' : 'settingsApiTokens.encryption.consequence')}
                                     subtitleLines={0}
                                     rightElement={<Switch
                                         testID="settings-api-tokens-encryption-access"
