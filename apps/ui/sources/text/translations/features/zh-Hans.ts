@@ -22948,6 +22948,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         insert: '插入',
         insertValue: '插入一个值',
         addParallel: '并排',
+        addGroup: '组',
         addLoop: '重复',
         addIf: '条件',
         targetRequired: '请为该工作流选择机器和项目文件夹。',

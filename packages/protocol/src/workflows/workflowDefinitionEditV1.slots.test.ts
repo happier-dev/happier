@@ -37,6 +37,17 @@ const ids = (
 ) => getWorkflowBlockList(draft, list)?.map((block) => block.id);
 
 describe('workflow block slots', () => {
+  it('adds the first handler to a step whose failure disposition is the implicit Stop', () => {
+    const base = fixture();
+    const owner = base.blocks[0]!;
+    const list = { kind: 'stepFailure', stepId: owner.id } as const;
+    const step = createWorkflowBlock('step', new Set(base.blocks.map(block => block.id)));
+    const edited = insertWorkflowBlock(base, { list, block: step, index: 0 });
+
+    expect(edited.blocks[0]).toMatchObject({ onFailure: { then: 'stop', steps: [step] } });
+    expect(ids(edited, list)).toEqual([step.id]);
+  });
+
   it('moves a block to a slot counted in the list as it is drawn, keeping its id and the final output', () => {
     const base = fixture();
     const [a, b, c] = base.blocks;

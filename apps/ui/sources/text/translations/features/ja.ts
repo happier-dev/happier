@@ -23008,6 +23008,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         insert: '挿入',
         insertValue: '値を挿入',
         addParallel: '並べて実行',
+        addGroup: 'グループ',
         addLoop: '繰り返し',
         addIf: '条件分岐',
         targetRequired: 'このワークフローのマシンとプロジェクトフォルダを選択してください。',

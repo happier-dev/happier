@@ -23090,6 +23090,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         insert: 'Insereix',
         insertValue: 'Insereix un valor',
         addParallel: 'En paral·lel',
+        addGroup: 'Grup',
         addLoop: 'Repeteix',
         addIf: 'Si',
         targetRequired: 'Tria la màquina i la carpeta del projecte per a aquest flux de treball.',

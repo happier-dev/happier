@@ -130,7 +130,7 @@ export function findWorkflowBlockListRef(
     ?? search(draft.alwaysAtEnd ?? [], { kind: 'alwaysAtEnd' });
 }
 
-function workflowListOwnerId(ref: WorkflowBlockListRef): string | undefined {
+export function workflowListOwnerId(ref: WorkflowBlockListRef): string | undefined {
   switch (ref.kind) {
     case 'root':
     case 'onRunFailure':
@@ -146,17 +146,36 @@ function workflowListOwnerId(ref: WorkflowBlockListRef): string | undefined {
 }
 
 /** A list addressed by its owning block, or null when that target does not exist. */
-export function getWorkflowBlockList(draft: WorkflowDraftLists, ref: WorkflowBlockListRef): readonly WorkflowBlock[] | null {
+export function getWorkflowBlockList(
+  draft: WorkflowDraftLists,
+  ref: WorkflowBlockListRef,
+  readOwner: (id: string) => WorkflowBlock | null | undefined = id => findWorkflowBlock(draft, id),
+): readonly WorkflowBlock[] | null {
   if (ref.kind === 'root') return draft.blocks;
   if (ref.kind === 'onRunFailure' || ref.kind === 'alwaysAtEnd') return draft[ref.kind] ?? [];
-  const owner = findWorkflowBlock(draft, workflowListOwnerId(ref)!);
+  const owner = readOwner(workflowListOwnerId(ref)!);
   if (ref.kind === 'loopBody') return owner?.kind === 'loop' ? owner.body : null;
   if (ref.kind === 'parallelBranch') return owner?.kind === 'parallel' ? owner.branches.find((branch) => branch.id === ref.branchId)?.blocks ?? null : null;
   if (ref.kind === 'groupBody' || ref.kind === 'groupAlways') {
     return owner?.kind === 'group' ? ref.kind === 'groupBody' ? owner.body : owner.always ?? [] : null;
   }
-  if (ref.kind === 'stepFailure') return owner && 'onFailure' in owner && owner.onFailure ? owner.onFailure.steps ?? [] : null;
+  if (ref.kind === 'stepFailure') return owner && supportsWorkflowFailureHandler(owner) ? owner.onFailure?.steps ?? [] : null;
   return owner?.kind === 'if' ? ref.kind === 'ifThen' ? owner.then : owner.otherwise : null;
+}
+
+export function supportsWorkflowFailureHandler(
+  block: WorkflowBlock,
+): block is Extract<WorkflowBlock, { kind: 'step' | 'action' | 'workflow' | 'wait' | 'code' }> {
+  switch (block.kind) {
+    case 'step':
+    case 'action':
+    case 'workflow':
+    case 'wait':
+    case 'code':
+      return true;
+    default:
+      return false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -186,12 +205,13 @@ function mapBlockList(
       case 'workflow':
       case 'wait':
       case 'code': {
-        if (!block.onFailure) return block;
-        const prior = block.onFailure.steps ?? [];
-        const inner = target.kind === 'stepFailure' && target.stepId === block.id ? rewrite(prior) : mapBlockList(prior, target, rewrite);
+        const isTarget = target.kind === 'stepFailure' && target.stepId === block.id;
+        if (!isTarget && !block.onFailure?.steps?.length) return block;
+        const prior = block.onFailure?.steps ?? [];
+        const inner = isTarget ? rewrite(prior) : mapBlockList(prior, target, rewrite);
         if (inner === prior) return block;
         changed = true;
-        return { ...block, onFailure: { ...block.onFailure, steps: [...inner] } };
+        return { ...block, onFailure: { then: block.onFailure?.then ?? 'stop', steps: [...inner] } };
       }
       case 'finish':
         return block;
@@ -952,7 +972,7 @@ export function createWorkflowBlockId(prefix: string, takenIds: ReadonlySet<stri
   return `${prefix}-${ordinal}`;
 }
 
-export type WorkflowBlockKind = 'step' | 'code' | 'finish' | 'parallel' | 'loop' | 'if';
+export type WorkflowBlockKind = 'step' | 'code' | 'finish' | 'group' | 'parallel' | 'loop' | 'if';
 
 export function createWorkflowBlock(
   kind: WorkflowBlockKind,
@@ -991,6 +1011,8 @@ export function createWorkflowBlock(
         name: 'Nothing to do',
         outcome: 'no_work',
       };
+    case 'group':
+      return { kind: 'group', id: nextId('group'), body: [emptyStep()] };
     case 'parallel': {
       const id = nextId('parallel');
       return {

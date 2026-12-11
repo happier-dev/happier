@@ -37,7 +37,7 @@ import { walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefi
  */
 
 /** The draft as the canonical validator sees it, before normalization. */
-export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): unknown {
+export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
     inputs: draft.inputs,

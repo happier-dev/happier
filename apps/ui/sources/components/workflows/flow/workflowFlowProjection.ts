@@ -62,7 +62,7 @@ export function projectWorkflowFlow(
   definition: WorkflowDefinitionV1,
   frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>> = {},
   blockLabels: Readonly<Record<string, string>> = {},
-  options: Readonly<{ presentation?: 'authoring' | 'run' }> = {},
+  options: Pick<NonNullable<Parameters<typeof projectWorkMapV1>[2]>, 'presentation' | 'editableLists'> = {},
 ): WorkflowFlowProjection {
   const labels: WorkMapProjectionLabelsV1 = {
     block: workflowBlockReferenceLabel,
@@ -79,6 +79,7 @@ export function projectWorkflowFlow(
     yes: t('workflows.map.yes'),
     otherwise: t('workflows.editor.otherwise'),
     evaluator: t('workflows.editor.evaluator'),
+    groupAlways: t('workflows.runWhen.always'),
   };
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
     .map(node => declareFlowNode({ ...node, observed: false }));

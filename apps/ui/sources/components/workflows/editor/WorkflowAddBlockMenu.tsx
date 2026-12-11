@@ -412,6 +412,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
                     id: 'structure',
                     title: t('workflows.actionTitles.structure'),
                     options: [
+                        { id: optionId('group'), label: t('workflows.editor.addGroup'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.group} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'group' }) },
                         { id: optionId('parallel'), label: t('workflows.editor.addParallel'), subtitle: t('workflows.page.blocks.parallelSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.parallel} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'parallel' }) },
                         { id: optionId('loop'), label: t('workflows.editor.addLoop'), subtitle: t('workflows.page.blocks.loopSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.loop} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'loop' }) },
                         { id: optionId('if'), label: t('workflows.editor.addIf'), subtitle: t('workflows.page.blocks.ifSub'), icon: () => <Icon name={WORKFLOW_BLOCK_KIND_GLYPH.if} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />, onSelect: add({ kind: 'if' }) },

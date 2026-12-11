@@ -7,6 +7,11 @@ import { renderHook, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 // Collect the real picker before the interaction timeout starts on a cold host.
 import { WorkflowAddBlockMenu } from './WorkflowAddBlockMenu';
+import { WorkflowEditorCanvas } from '../flow/WorkflowEditorCanvas';
+import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
+import { buildWorkflowDefinitionCandidate } from '@/sync/domains/workflows/workflowAuthoring';
+import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { createWorkflowEditorReadable } from './workflowEditorDraftStore';
 import { storage } from '@/sync/domains/state/storageStore';
 import { SelectionList } from '@/components/ui/selectionList';
 import { SelectionListSearchHeader } from '@/components/ui/selectionList/SelectionListSearchHeader';
@@ -85,6 +90,30 @@ vi.mock('@/components/ui/popover/Popover', async (importOriginal) =>
         { maxHeight: 480, maxWidth: 420, placement: 'bottom' }));
 
 describe('workflow Add Action picker', () => {
+    it('authors a Group and its first Always step from the canvas palette', async () => {
+        const draftStore = createWorkflowEditorReadable(createWorkflowEditorDraft({ draftId: 'cleanup', blocks: [{
+            kind: 'wait', id: 'check', document: { text: 'Check the release', references: [], attachments: [] },
+        }] }));
+        function Editor() {
+            const draft = React.useSyncExternalStore(draftStore.subscribe, draftStore.get, draftStore.get);
+            const definition = buildWorkflowDefinitionCandidate(draft);
+            return <WorkflowEditorCanvas draftStore={draftStore} definition={definition} projection={projectWorkflowFlow(definition, {}, {}, { editableLists: true })}
+                selectedBlockId={null} onSelectBlock={() => {}} onEditStep={() => {}} onChange={draftStore.set}
+                triggers={null} result={null} runId={null} testIDPrefix="canvas" />;
+        }
+        const screen = await renderScreen(<Editor />);
+        const addAt = async (slot: string, option: string) => {
+            await screen.pressByTestIdAsync(slot);
+            await screen.pressByTestIdAsync(`selection-list:add-root:option:${slot}-${option}`);
+        };
+        await addAt('canvas-slot-root-1', 'group');
+        const group = draftStore.get().blocks[1];
+        if (group?.kind !== 'group') throw new Error('Expected the new Group after Check the release');
+        await addAt(`canvas-slot-${group.id}#always-0`, 'wait');
+        expect(draftStore.get().blocks[1]).toMatchObject({ kind: 'group', always: [{ kind: 'wait' }] });
+        await screen.unmount();
+    });
+
     it.each([
         ['Notify', 'add-action:notifications.notify_me', { kind: 'action', actionId: 'notifications.notify_me' }],
         ['If', 'add-if', { kind: 'if' }],

@@ -544,6 +544,7 @@ export const en = {
         insert: 'Insert',
         insertValue: 'Insert a value',
         addParallel: 'Side by side',
+        addGroup: 'Group',
         addLoop: 'Repeat',
         addIf: 'If',
         targetRequired: 'Choose the machine and project folder for this workflow.',

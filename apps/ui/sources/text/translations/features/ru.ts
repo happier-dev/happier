@@ -23111,6 +23111,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         insert: 'Вставить',
         insertValue: 'Вставить значение',
         addParallel: 'Рядом',
+        addGroup: 'Группа',
         addLoop: 'Повторять',
         addIf: 'Если',
         targetRequired: 'Выберите компьютер и папку проекта для этого рабочего процесса.',

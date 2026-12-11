@@ -22574,6 +22574,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         insert: 'Einfügen',
         insertValue: 'Einen Wert einfügen',
         addParallel: 'Nebeneinander',
+        addGroup: 'Gruppe',
         addLoop: 'Wiederholen',
         addIf: 'Wenn',
         targetRequired: 'Wähle den Computer und den Projektordner für diesen Workflow.',

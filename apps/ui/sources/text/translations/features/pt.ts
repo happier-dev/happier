@@ -23058,6 +23058,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         insert: 'Inserir',
         insertValue: 'Inserir um valor',
         addParallel: 'Lado a lado',
+        addGroup: 'Grupo',
         addLoop: 'Repetir',
         addIf: 'Se',
         targetRequired: 'Escolha a máquina e a pasta do projeto para este fluxo de trabalho.',

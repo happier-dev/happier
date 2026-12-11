@@ -61,7 +61,7 @@ export type WorkMapProjectionNodeV1 = Readonly<{
   kind: WorkMapProjectionNodeKind;
   /** Private authored classification of a Wait for you. */
   waitKind?: string;
-  editTarget: WorkMapProjectionEditTarget;
+  editTarget: WorkMapProjectionEditTarget | null;
   label: string;
   /** The quiet fact after the name, in the regular face (a fork's "2 lanes"). */
   labelDetail?: string;
@@ -157,8 +157,8 @@ function summarizeRepetition(repetition: WorkflowRepetition): WorkMapProjectionR
 
 /**
  * Projects a definition's real structure: ordered steps, parallel branches,
- * conditional branches, loop body and continuation. Nothing is added that the
- * author did not write.
+ * conditional branches, loop body and continuation. Editor projections can
+ * also expose the insertion points of empty handler lists.
  */
 export function projectWorkMapV1(
   definition: WorkflowDefinitionV1,
@@ -169,6 +169,8 @@ export function projectWorkMapV1(
     blockLabels?: Readonly<Record<string, string>>;
     /** A Run may use the step's prompt label when the author did not name the step. */
     presentation?: 'authoring' | 'run';
+    /** Show insertion points for empty handler lists in the document being edited. */
+    editableLists?: boolean;
   }> = {},
 ): readonly WorkMapProjectionNodeV1[] {
   const { frozenChildren = {}, blockLabels = {} } = options;
@@ -203,8 +205,8 @@ export function projectWorkMapV1(
     ordinals: ReadonlyMap<string, string>,
     referenceContext: Pick<WorkflowDefinitionV1, 'blocks'>,
   ): void => {
-    const steps = owner.onFailure?.steps;
-    if (!steps || steps.length === 0) return;
+    const steps = owner.onFailure?.steps ?? [];
+    if (steps.length === 0 && !(owner.onFailure && options.editableLists && workflowPath.length === 0)) return;
     const failureNodeId = resolveWorkflowFlowScopedNodeId(`${owner.id}#onFailure`, workflowPath);
     declarations.push({
       nodeId: failureNodeId,
@@ -226,29 +228,21 @@ export function projectWorkMapV1(
     ordinals: ReadonlyMap<string, string> = rootOrdinals,
   ): void => {
     visitList(target.blocks, parentNodeId, workflowPath, childEditTarget, refs, ordinals, target);
-    if (target.onRunFailure && target.onRunFailure.length > 0) {
-      const onRunFailureNodeId = resolveWorkflowFlowScopedNodeId('#onRunFailure', workflowPath);
+    const editable = options.editableLists && workflowPath.length === 0;
+    for (const kind of ['onRunFailure', 'alwaysAtEnd'] as const) {
+      const blocks = target[kind] ?? [];
+      if (blocks.length === 0 && !editable) continue;
+      const blockId = `#${kind}`;
+      const nodeId = resolveWorkflowFlowScopedNodeId(blockId, workflowPath);
       declarations.push({
-        nodeId: onRunFailureNodeId,
-        blockId: '#onRunFailure',
-        kind: 'onRunFailure',
-        editTarget: childEditTarget ?? { kind: 'block', blockId: target.onRunFailure[0]!.id },
-        label: labels.onRunFailure ?? ENGLISH_WORK_MAP_LABELS_V1.onRunFailure!,
+        nodeId,
+        blockId,
+        kind,
+        editTarget: childEditTarget ?? (blocks[0] ? { kind: 'block', blockId: blocks[0].id } : null),
+        label: labels[kind] ?? ENGLISH_WORK_MAP_LABELS_V1[kind]!,
         parentNodeId,
       });
-      visitList(target.onRunFailure, onRunFailureNodeId, workflowPath, childEditTarget, refs, ordinals, target);
-    }
-    if (target.alwaysAtEnd && target.alwaysAtEnd.length > 0) {
-      const alwaysAtEndNodeId = resolveWorkflowFlowScopedNodeId('#alwaysAtEnd', workflowPath);
-      declarations.push({
-        nodeId: alwaysAtEndNodeId,
-        blockId: '#alwaysAtEnd',
-        kind: 'alwaysAtEnd',
-        editTarget: childEditTarget ?? { kind: 'block', blockId: target.alwaysAtEnd[0]!.id },
-        label: labels.alwaysAtEnd ?? ENGLISH_WORK_MAP_LABELS_V1.alwaysAtEnd!,
-        parentNodeId,
-      });
-      visitList(target.alwaysAtEnd, alwaysAtEndNodeId, workflowPath, childEditTarget, refs, ordinals, target);
+      visitList(blocks, nodeId, workflowPath, childEditTarget, refs, ordinals, target);
     }
   };
 
@@ -324,7 +318,7 @@ export function projectWorkMapV1(
         case 'group':
           declarations.push({ nodeId, blockId: block.id, kind: 'group', editTarget, label: labels.block(block), parentNodeId });
           visitList(block.body, nodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
-          if (block.always && block.always.length > 0) {
+          if (block.always?.length || (options.editableLists && workflowPath.length === 0)) {
             const alwaysNodeId = resolveWorkflowFlowScopedNodeId(`${block.id}#always`, workflowPath);
             declarations.push({
               nodeId: alwaysNodeId,
@@ -334,7 +328,7 @@ export function projectWorkMapV1(
               label: labels.groupAlways ?? ENGLISH_WORK_MAP_LABELS_V1.groupAlways!,
               parentNodeId: nodeId,
             });
-            visitList(block.always, alwaysNodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
+            visitList(block.always ?? [], alwaysNodeId, workflowPath, childEditTarget, refs, ordinals, referenceContext);
           }
           break;
         case 'parallel': {

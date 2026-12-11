@@ -23100,6 +23100,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         insert: 'Wstaw',
         insertValue: 'Wstaw wartość',
         addParallel: 'Obok siebie',
+        addGroup: 'Grupa',
         addLoop: 'Powtarzaj',
         addIf: 'Jeśli',
         targetRequired: 'Wybierz komputer i folder projektu dla tego przepływu pracy.',

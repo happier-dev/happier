@@ -1,8 +1,10 @@
 import type { HappierWorkMapSlot } from '@happier-dev/plugin-ui/presentation';
-import type {
-  WorkflowBlockListRef,
-  WorkflowBlockSlot,
-  WorkflowDefinitionDraftV1,
+import {
+  getWorkflowBlockList,
+  workflowListOwnerId,
+  type WorkflowBlockListRef,
+  type WorkflowBlockSlot,
+  type WorkflowDefinitionDraftV1,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -25,64 +27,6 @@ const draftIndexCache = new WeakMap<
   WorkflowDefinitionDraftV1,
   WorkflowCanvasDraftIndex
 >();
-
-function listOwnerId(ref: WorkflowBlockListRef): string | undefined {
-  switch (ref.kind) {
-    case 'root':
-    case 'onRunFailure':
-    case 'alwaysAtEnd':
-      return undefined;
-    case 'loopBody':
-      return ref.loopId;
-    case 'parallelBranch':
-      return ref.parallelId;
-    case 'ifThen':
-    case 'ifOtherwise':
-      return ref.ifId;
-    case 'groupBody':
-    case 'groupAlways':
-      return ref.groupId;
-    case 'stepFailure':
-      return ref.stepId;
-  }
-}
-
-function getIndexedBlockList(
-  draft: WorkflowDefinitionDraftV1,
-  index: WorkflowCanvasDraftIndex,
-  ref: WorkflowBlockListRef,
-): readonly WorkflowBlock[] | null {
-  if (ref.kind === 'root') return draft.blocks;
-  if (ref.kind === 'onRunFailure' || ref.kind === 'alwaysAtEnd') {
-    return draft[ref.kind] ?? [];
-  }
-  const owner = index.blocksById.get(listOwnerId(ref)!);
-  if (owner === undefined) return null;
-  if (ref.kind === 'loopBody') return owner.kind === 'loop' ? owner.body : null;
-  if (ref.kind === 'parallelBranch') {
-    return owner.kind === 'parallel'
-      ? (owner.branches.find((branch) => branch.id === ref.branchId)?.blocks ??
-          null)
-      : null;
-  }
-  if (ref.kind === 'groupBody' || ref.kind === 'groupAlways') {
-    return owner.kind === 'group'
-      ? ref.kind === 'groupBody'
-        ? owner.body
-        : (owner.always ?? [])
-      : null;
-  }
-  if (ref.kind === 'stepFailure') {
-    return 'onFailure' in owner && owner.onFailure
-      ? (owner.onFailure.steps ?? [])
-      : null;
-  }
-  return owner.kind === 'if'
-    ? ref.kind === 'ifThen'
-      ? owner.then
-      : owner.otherwise
-    : null;
-}
 
 /** Single-pass index of block locations and containment per draft object identity. */
 export function getWorkflowCanvasDraftIndex(
@@ -224,7 +168,7 @@ export function canMoveWorkflowBlockToSlot(
   if (!index.blocksById.has(blockId) || !index.placeByBlockId.has(blockId)) {
     return false;
   }
-  const destination = getIndexedBlockList(draft, index, slot.list);
+  const destination = getWorkflowBlockList(draft, slot.list, id => index.blocksById.get(id));
   if (
     destination === null ||
     !Number.isSafeInteger(slot.index) ||
@@ -233,7 +177,7 @@ export function canMoveWorkflowBlockToSlot(
   ) {
     return false;
   }
-  let ownerId: string | null | undefined = listOwnerId(slot.list);
+  let ownerId: string | null | undefined = workflowListOwnerId(slot.list);
   while (ownerId !== undefined && ownerId !== null) {
     if (ownerId === blockId) return false;
     ownerId = index.parentBlockIdByBlockId.get(ownerId) ?? null;
@@ -261,6 +205,17 @@ export function resolveWorkflowCanvasNodeList(
       return node.nodeId === node.blockId
         ? { kind: 'groupBody', groupId: node.blockId }
         : null;
+    case 'groupAlways':
+      return node.nodeId === `${node.blockId}#always`
+        ? { kind: 'groupAlways', groupId: node.blockId }
+        : null;
+    case 'stepFailure':
+      return node.nodeId === `${node.blockId}#onFailure`
+        ? { kind: 'stepFailure', stepId: node.blockId }
+        : null;
+    case 'onRunFailure':
+    case 'alwaysAtEnd':
+      return node.nodeId === `#${node.kind}` ? { kind: node.kind } : null;
     case 'loop':
       return node.nodeId === node.blockId
         ? { kind: 'loopBody', loopId: node.blockId }
@@ -329,7 +284,9 @@ export function resolveWorkflowCanvasSlot(
     const id = siblingIds[index];
     return id === undefined ? undefined : projection.nodesById.get(id);
   };
-  const before = blockPlace(draftIndex, sibling(slot.index - 1));
+  const previous = sibling(slot.index - 1);
+  if (parent === null && (previous?.kind === 'onRunFailure' || previous?.kind === 'alwaysAtEnd')) return null;
+  const before = blockPlace(draftIndex, previous);
   if (before !== null) return { list: before.list, index: before.index + 1 };
   const after = blockPlace(draftIndex, sibling(slot.index));
   if (after !== null) return after;
@@ -338,7 +295,7 @@ export function resolveWorkflowCanvasSlot(
       ? { kind: 'root' as const }
       : resolveWorkflowCanvasNodeList(projection, parent);
   const blocks =
-    list === null ? null : getIndexedBlockList(draft, draftIndex, list);
+    list === null ? null : getWorkflowBlockList(draft, list, id => draftIndex.blocksById.get(id));
   if (list === null || blocks === null) return null;
   return { list, index: slot.index === 0 ? 0 : blocks.length };
 }

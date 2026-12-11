@@ -68,4 +68,41 @@ describe('projectWorkMapV1', () => {
     expect(byId.get('#onRunFailure')).toMatchObject({ editTarget: { kind: 'block', blockId: 'open_incident' }, label: 'If the Workflow fails' });
     expect(byId.get('#alwaysAtEnd')).toMatchObject({ editTarget: { kind: 'block', blockId: 'audit' }, label: 'Always at the end' });
   });
+
+  it('exposes insertion points for the first step and run handlers only in the editable definition', () => {
+    const source: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{
+      kind: 'wait', id: 'release', document: { text: 'Release', references: [], attachments: [] },
+      onFailure: { then: 'continue' },
+    }, {
+      kind: 'workflow', id: 'child', workflowRef: 'builtin:review-and-converge', input: {},
+    }] };
+    const child: WorkflowDefinitionV1 = { ...source, blocks: source.blocks.slice(0, 1) };
+    const frozenChildren = { 'builtin:review-and-converge': child };
+    const handlers = (options?: Parameters<typeof projectWorkMapV1>[2]) =>
+      projectWorkMapV1(source, ENGLISH_WORK_MAP_LABELS_V1, { frozenChildren, ...options })
+        .filter(node => node.kind === 'stepFailure' || node.kind === 'onRunFailure' || node.kind === 'alwaysAtEnd')
+        .map(node => [node.nodeId, node.editTarget]);
+
+    expect(handlers({ editableLists: true })).toEqual([
+      ['release#onFailure', { kind: 'block', blockId: 'release' }],
+      ['#onRunFailure', null],
+      ['#alwaysAtEnd', null],
+    ]);
+    expect(handlers()).toEqual([]);
+  });
+
+  it('exposes an empty Always connection only for the editable workflow, including when a child workflow is shown', () => {
+    const group: WorkflowDefinitionV1['blocks'][number] = { kind: 'group', id: 'release', body: [{
+      kind: 'wait', id: 'publish', document: { text: 'Publish', references: [], attachments: [] },
+    }] };
+    const child: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [group] };
+    const definition: WorkflowDefinitionV1 = { ...child, blocks: [group, {
+      kind: 'workflow', id: 'child', workflowRef: 'builtin:review-and-converge', input: {},
+    }] };
+    const frozenChildren = { 'builtin:review-and-converge': child };
+    const editable = projectWorkMapV1(definition, ENGLISH_WORK_MAP_LABELS_V1, { frozenChildren, editableLists: true });
+    expect(editable.filter(node => node.kind === 'groupAlways').map(node => node.nodeId)).toEqual(['release#always']);
+    const reading = projectWorkMapV1(definition, ENGLISH_WORK_MAP_LABELS_V1, { frozenChildren });
+    expect(reading.some(node => node.kind === 'groupAlways')).toBe(false);
+  });
 });

@@ -22968,6 +22968,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         insert: '插入',
         insertValue: '插入一個值',
         addParallel: '並排',
+        addGroup: '群組',
         addLoop: '重複',
         addIf: '條件',
         targetRequired: '請為此工作流程選擇機器與專案資料夾。',
