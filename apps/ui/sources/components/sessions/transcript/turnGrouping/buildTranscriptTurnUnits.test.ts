@@ -197,6 +197,30 @@ describe('buildTranscriptTurnUnits', () => {
         ]);
     });
 
+    it('keeps actionable thoughts separate and reuses an unchanged run when a reply arrives', () => {
+        const messages = Object.fromEntries([
+            thinkingMessage('t1', 1, 1),
+            thinkingMessage('t2', 2, 2),
+            thinkingMessage('t3', 3, 3),
+            agentMessage('answer', 4, 4),
+        ].map((message) => [message.id, message]));
+        const [first, second, third, answer] = ['t1', 't2', 't3', 'answer'].map((messageId, index) => ({
+            kind: 'message' as const, id: `msg:${messageId}`, messageId, createdAt: index + 1, seq: index + 1,
+        }));
+        const build = (items: ChatListItem[]) => buildTranscriptTurnUnits({
+            items,
+            getMessageById: lookupIn(messages),
+            isGroupExpanded: () => false,
+            collapsedPreviewCount: 0,
+            rollbackActionsByMessageId: { t3: { mode: 'latest-turn' } },
+        });
+        const before = build([first!, second!, third!]);
+        expect(before[0]).toMatchObject({ thinkingGroupMessageIds: ['t1', 't2'] });
+        expect(before[1]).toBe(third);
+        const after = build([first!, second!, third!, answer!]);
+        expect(after[0]).toBe(before[0]);
+    });
+
     it('does not group adjacent thinking messages across a rollback boundary', () => {
         const messagesById = indexMessages([
             thinkingMessage('thinking-1', 1, 1),

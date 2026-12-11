@@ -1,3 +1,4 @@
+import { groupAdjacentThinkingRows, transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -184,7 +185,7 @@ function findLatestThinkingMessage(messages: readonly Message[]): Extract<Messag
 /** Exact ownership: rows that render the message themselves (N2c: a tool unit owns its tool message). */
 function doesItemOwnMessageId(item: ChainTranscriptListItem, messageId: string): boolean {
     if (item.kind === 'message') {
-        return item.messageId === messageId || item.thinkingGroupMessageIds?.includes(messageId) === true;
+        return transcriptMessageRowOwnsId(item, messageId);
     }
     if (item.kind === 'tool-group-tool') {
         return item.toolMessageId === messageId;
@@ -312,13 +313,16 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
                 collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             });
         }
-        return linearCache?.items ?? buildChatListItems({
-            messageIdsOldestFirst,
-            messagesById,
-            pendingMessages: [],
-            discardedMessages: [],
-            actionDrafts: [],
-            groupConsecutiveToolCalls: groupToolCalls,
+        return groupAdjacentThinkingRows({
+            items: linearCache?.items ?? buildChatListItems({
+                messageIdsOldestFirst,
+                messagesById,
+                pendingMessages: [],
+                discardedMessages: [],
+                actionDrafts: [],
+                groupConsecutiveToolCalls: groupToolCalls,
+            }),
+            getMessageById: (messageId) => messagesById[messageId] ?? null,
         });
     }, [expandedToolCallsAnchorMessageIds, groupToolCalls, groupingMode, linearCache, messageIdsOldestFirst, messagesById, transcriptToolCallsCollapsedPreviewCountSetting, turnsCache]);
     const renderedItems = React.useMemo<ChainTranscriptListItem[]>(() => {
@@ -1070,10 +1074,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
             getMessageById: (messageId) => messagesById[messageId] ?? null,
         });
         const isThinking = message.kind === 'agent-text' && message.isThinking === true;
-        const rowActiveThinkingMessageId = activeThinkingMessageId != null &&
-            item.thinkingGroupMessageIds?.includes(activeThinkingMessageId) === true
-            ? message.id
-            : activeThinkingMessageId;
+        const rowActiveThinkingMessageId = transcriptMessageRowOwnsId(item, activeThinkingMessageId) ? message.id : null;
 
         return (
             <View testID={`${testIdPrefix}-${message.id}`}>
@@ -1084,6 +1085,7 @@ export const ChainTranscriptList = React.memo(function ChainTranscriptList(props
                     forcePermissionPromptsInTranscript={props.forcePermissionPromptsInTranscript}
                     interaction={props.interaction}
                     activeThinkingMessageId={rowActiveThinkingMessageId}
+                    thinkingGroupMessageIds={item.thinkingGroupMessageIds}
                     thinkingExpanded={isThinking ? resolveThinkingExpanded(message.id) : undefined}
                     onThinkingExpandedChange={isThinking ? (next) => setThinkingExpanded(message.id, next) : undefined}
                     forkCommon={transcriptSessionCommon.fork}

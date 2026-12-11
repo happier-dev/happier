@@ -111,6 +111,7 @@ export type TranscriptItemsPipelineDeps = Readonly<{
     resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     rollbackRanges?: readonly SessionRollbackRangeV1[];
+    rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
     rowFontScaleKey: string;
     rowWidthBucket: string;
     sessionActive: boolean;
@@ -196,6 +197,14 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         return toolMessages;
     }, [getTurnMessageById]);
 
+    const jumpWindowFacts = useTranscriptJumpWindowFacts({
+        forkMessageMetadataById,
+        getMessageById: getTurnMessageById,
+        messagesById,
+        sessionId,
+    });
+    // Window boundaries operate on individual sequences, including a target inside a thinking run.
+    const groupThinking = !(targetWindowState ?? jumpWindowFacts.sessionTargetWindowState).isWindowMode;
     const decomposedItems = React.useMemo<ChatTranscriptListItem[]>(() => {
         return buildTranscriptTurnUnits({
             // Window gaps are projection output, never turn-decomposition input.
@@ -205,9 +214,13 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             isGroupExpanded: (toolMessageIds) => toolMessageIds.some((id) => expandedToolCallsAnchorMessageIds.has(id)),
             collapsedPreviewCount: resolveTranscriptToolCallsCollapsedPreviewCount(transcriptToolCallsCollapsedPreviewCountSetting),
             rollbackRanges: deps.rollbackRanges,
+            rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
+            groupThinking,
         });
     }, [
         deps.rollbackRanges,
+        deps.rollbackActionsByMessageId,
+        groupThinking,
         expandedToolCallsAnchorMessageIds,
         forkMessageMetadataById,
         getTurnMessageById,
@@ -215,12 +228,6 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
         transcriptToolCallsCollapsedPreviewCountSetting,
     ]);
 
-    const jumpWindowFacts = useTranscriptJumpWindowFacts({
-        forkMessageMetadataById,
-        getMessageById: getTurnMessageById,
-        messagesById,
-        sessionId,
-    });
     const projectionLiveTailAnchor = React.useMemo(() => resolveTranscriptLiveTailAnchor({
         items: decomposedItems,
         getMessageById: getTurnMessageById,

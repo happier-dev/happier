@@ -100,16 +100,6 @@ vi.mock('@/components/sessions/transcript/motion/TranscriptMotionContext', () =>
     }),
 }));
 
-// The timeline row is a leaf rendering boundary in upstream's own harnesses; capturing its props
-// here is what makes a missing or wrong group count detectable end-to-end through the real
-// MessageView, instead of reading the props of a mocked MessageView.
-const thinkingTimelineRowProps: Array<Record<string, unknown>> = [];
-vi.mock('@/components/sessions/transcript/thinking/ThinkingTimelineRow', () => ({
-    ThinkingTimelineRow: (props: React.PropsWithChildren<Record<string, unknown>>) => {
-        thinkingTimelineRowProps.push(props);
-        return React.createElement('ThinkingTimelineRow', props, props.children);
-    },
-}));
 vi.mock('@/components/markdown/MarkdownView', () => ({
     MarkdownView: (props: Record<string, unknown>) => React.createElement('MarkdownView', props),
 }));
@@ -173,7 +163,6 @@ function thinkingMessage(id: string, text: string, createdAt: number): AgentText
 describe('ChatListMessageRow grouped thinking (real MessageView)', () => {
     beforeEach(() => {
         vi.resetModules();
-        thinkingTimelineRowProps.length = 0;
     });
     afterEach(() => {
         standardCleanup();
@@ -200,14 +189,17 @@ describe('ChatListMessageRow grouped thinking (real MessageView)', () => {
         });
 
         const { ChatListMessageRow } = await import('./ChatListRows');
-        const screen = await renderScreen(React.createElement(ChatListMessageRow, {
+        const { useState } = React;
+        function Row() {
+            const [expanded, setExpanded] = useState(false);
+            return React.createElement(ChatListMessageRow, {
             sessionId: 's1',
             messageId: 't1',
             thinkingGroupMessageIds: ['t1', 't2'],
             metadata: null,
             activeThinkingMessageId: null,
-            resolveThinkingExpanded: () => true,
-            setThinkingExpanded: () => {},
+            resolveThinkingExpanded: () => expanded,
+            setThinkingExpanded: (_id: string, value: boolean) => setExpanded(value),
             interaction: { kind: 'public', canSendMessages: false, canApprovePermissions: false, canFork: false, disableToolNavigation: true },
             rollbackRanges: [],
             messagePins: [],
@@ -216,20 +208,20 @@ describe('ChatListMessageRow grouped thinking (real MessageView)', () => {
             messageDisplayCommon,
             toolChromeCommon,
             toolRouteCommon,
-        } as any));
+            } as any);
+        }
+        const screen = await renderScreen(<Row />);
         await flushHookEffects({ cycles: 2, turns: 2 });
 
-        // Exactly one thinking row renders: the merged group, not one row per message.
-        const rows = screen.findAllByType('ThinkingTimelineRow' as never);
-        expect(rows).toHaveLength(1);
+        const headers = screen.findAll((node) => node.type === 'Pressable' && node.props.testID === 'transcript-thinking-header');
+        expect(headers).toHaveLength(1);
+        expect(headers[0]?.props.accessibilityState).toMatchObject({ expanded: false });
+        expect(screen.findAll((node) => node.type === 'Text' && node.props.children === 'Thinking ×2').length).toBeGreaterThan(0);
+        await act(async () => headers[0]?.props.onPress());
 
-        // The merged content reaches the real renderer in chronological order…
         const markdownRows = screen.findAllByType('MarkdownView' as never);
         const markdownSources = markdownRows.map((row) => row.props.markdown).filter((text): text is string => typeof text === 'string');
         expect(markdownSources.some((text) => text.includes('first thought\n\nsecond thought'))).toBe(true);
 
-        // …and the header label carries the presentation-only group count.
-        const labels = thinkingTimelineRowProps.map((props) => props.label);
-        expect(labels).toContain('Thinking ×2');
     });
 });

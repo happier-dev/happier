@@ -101,7 +101,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
                 sessionId={originSessionId}
                 activeThinkingMessageId={props.activeThinkingMessageId}
                 thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-                thinkingGroupCount={thinkingGroupMessageIds.length > 1 ? thinkingGroupMessageIds.length : undefined}
+                thinkingGroupMessageIds={props.thinkingGroupMessageIds}
                 onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
                 interaction={readOnlyInteraction}
                 rollbackAction={props.rollbackAction ?? null}
@@ -124,7 +124,7 @@ export const ChatListMessageRow = React.memo(function ChatListMessageRow(props: 
                 sessionId={originSessionId}
                 activeThinkingMessageId={props.activeThinkingMessageId}
                 thinkingExpanded={isThinking ? props.resolveThinkingExpanded(message.id) : undefined}
-                thinkingGroupCount={thinkingGroupMessageIds.length > 1 ? thinkingGroupMessageIds.length : undefined}
+                thinkingGroupMessageIds={props.thinkingGroupMessageIds}
                 onThinkingExpandedChange={isThinking ? (next) => props.setThinkingExpanded(message.id, next) : undefined}
                 interaction={readOnlyInteraction}
                 rollbackAction={props.rollbackAction ?? null}

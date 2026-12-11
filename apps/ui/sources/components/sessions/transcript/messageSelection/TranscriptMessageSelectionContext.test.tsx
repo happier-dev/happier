@@ -50,6 +50,8 @@ function SelectionProbe() {
             selectedB={rowB.isSelected}
             version={state.selectionVersion}
         >
+            <ProbeButton testID="enter-group" onPress={() => actions.enter(['a', 'b', 'ineligible'])} />
+            <ProbeButton testID="toggle-group" onPress={() => actions.toggle(['a', 'b', 'ineligible'])} />
             <ProbeButton testID="enter-a" onPress={() => actions.enter('a')} />
             <ProbeButton testID="toggle-a" onPress={() => actions.toggle('a')} />
             <ProbeButton testID="toggle-b" onPress={() => actions.toggle('b')} />
@@ -105,6 +107,17 @@ describe('TranscriptMessageSelectionProvider', () => {
             selectedB: false,
             version: 1,
         });
+    });
+
+    it('selects eligible group members together and unselects them together', async () => {
+        const screen = await renderScreen(<SelectionHarness eligibleMessageIds={['a', 'b']} />);
+        await pressByTestId(screen, 'enter-group');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, count: 2, selectedA: true, selectedB: true });
+        await pressByTestId(screen, 'toggle-b');
+        await pressByTestId(screen, 'toggle-group');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: true, count: 2 });
+        await pressByTestId(screen, 'toggle-group');
+        expect(screen.findByType('ProbeRoot').props).toMatchObject({ mode: false, count: 0 });
     });
 
     it('exits selection mode when the last selected id is toggled off', async () => {

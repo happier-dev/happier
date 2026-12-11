@@ -1,3 +1,4 @@
+import { transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 type SegmentableTranscriptContentItem =
     | { kind: 'message'; messageId: string }
     | { kind: 'tool_calls'; toolMessageIds: readonly string[] }
@@ -94,7 +95,7 @@ export function buildTranscriptHotColdSegments<T extends SegmentableTranscriptLi
         for (let index = 0; index < items.length; index += 1) {
             const item = items[index]!;
             if (item.kind === 'message') {
-                if (item.messageId === liveTailAnchorMessageId || item.thinkingGroupMessageIds?.includes(liveTailAnchorMessageId) === true) { activeIndex = index; break; }
+                if (transcriptMessageRowOwnsId(item, liveTailAnchorMessageId)) { activeIndex = index; break; }
                 continue;
             }
             if (
@@ -172,10 +173,7 @@ export function buildTranscriptHotColdSegments<T extends SegmentableTranscriptLi
     for (let index = 0; index < items.length; index += 1) {
         const item = items[index]!;
         if (item.kind === 'message') {
-            if (
-                item.messageId === params.activeThinkingMessageId ||
-                (params.activeThinkingMessageId != null && item.thinkingGroupMessageIds?.includes(params.activeThinkingMessageId) === true)
-            ) {
+            if (transcriptMessageRowOwnsId(item, params.activeThinkingMessageId ?? null)) {
                 splitIndex = Math.min(splitIndex, index);
             }
             continue;
