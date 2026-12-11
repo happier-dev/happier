@@ -21433,7 +21433,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} lê esta base de dados através de um endereço privado. Apenas a app faz redeploy.`,
       databaseConnectDatabase: "Base de dados",
       databaseConnectCredentials: "Credenciais",
-      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = Segredo guardado “${secret}”`,
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = segredo guardado “${secret}”`,
       databaseConnectDeployDataConsequence: "Reinicia com a partilha privada ativada.",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `Reinicia a ler ${variable}.`,
       databaseConnectDestination: "App",

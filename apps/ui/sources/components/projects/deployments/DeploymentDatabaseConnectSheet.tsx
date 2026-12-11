@@ -361,6 +361,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const chrome = React.useMemo(() => ({
     kind: 'card' as const,
+    screenKey: reviewing ? 'review' : 'choose',
     footer,
     ...(reviewing ? { back: { onPress: onBack, disabled: busy, testID: 'project-deployments.connect.back' } } : {}),
   }), [footer, reviewing, onBack, busy]);

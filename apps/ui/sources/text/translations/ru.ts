@@ -21285,7 +21285,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} подключается к этой базе по приватному адресу. Перезапускается только приложение.`,
       databaseConnectDatabase: "База данных",
       databaseConnectCredentials: "Учётные данные",
-      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = Сохранённый секрет «${secret}»`,
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = сохранённый секрет «${secret}»`,
       databaseConnectDeployDataConsequence: "Перезапускается с включённым приватным доступом.",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `Перезапускается с чтением ${variable}.`,
       databaseConnectDestination: "Приложение",

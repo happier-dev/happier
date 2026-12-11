@@ -21423,7 +21423,7 @@ settingsSession: {
       databaseConnectReviewLeadAppOnly: ({ app }: { app: string }) => `${app} liest diese Datenbank über eine private Adresse. Nur die App wird neu bereitgestellt.`,
       databaseConnectDatabase: "Datenbank",
       databaseConnectCredentials: "Zugangsdaten",
-      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = Gespeichertes Geheimnis „${secret}“`,
+      databaseConnectCredentialSecret: ({ name, secret }: { name: string; secret: string }) => `${name} = gespeichertes Geheimnis „${secret}“`,
       databaseConnectDeployDataConsequence: "Startet mit aktivierter privater Freigabe neu.",
       databaseConnectDeployAppConsequence: ({ variable }: { variable: string }) => `Startet neu und liest ${variable}.`,
       databaseConnectDestination: "App",
