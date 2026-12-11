@@ -118,14 +118,21 @@ it('keeps a known Check pending until its current definition and content are ava
       const paths = account.home.requests.slice(before).map(request => request.path);
       expect(paths.filter(path => path === definitionPath)).toHaveLength(1);
     });
-    expect(screen.findHostByTestId(checkRowId('1'))).toBeNull();
+    // Last-known-good continuity (5232e9a0a5d): the stored summary keeps its row while the definition
+    // page is pending, but not the definition's content.
+    expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain('shop.example');
   } finally {
     definitionPage.resolve();
   }
-  await vi.waitFor(() => expect(screen.findHostByTestId(checkRowId('1'))).not.toBeNull());
-  expect(screen.getTextContent()).toContain('shop.example');
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('shop.example'));
   expect(screen.getTextContent()).toContain('/ready');
-  expect(account.home.requests.slice(before).filter(request => request.path === definitionPath)).toHaveLength(1);
+  // The Check definition window is read once; Session-lifecycle and managed-target selections are other
+  // surfaces' own filtered reads of the same endpoint.
+  const isFilteredSelection = (input: unknown) => typeof input === 'object' && input !== null
+    && ('legacySessionLifecycleSelections' in input || 'managedTargetUnindexed' in input);
+  expect(account.home.requests.slice(before)
+    .filter(request => request.path === definitionPath && !isFilteredSelection(request.input))).toHaveLength(1);
 });
 
 it('names a Check for a local Environment with one Artifact header read', async () => {
