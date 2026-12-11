@@ -324,8 +324,15 @@ async function tryGetTranscriptBackedExecutionRun(
 async function buildExecutionRunListFallbackRuns(
     params: ExecutionRunRpcContext & Readonly<{ request: ExecutionRunListRequest }>,
 ): Promise<Readonly<{ runs: readonly ExecutionRunPublicState[] }>> {
-    const markerRuns = await listMarkerBackedExecutionRuns({ sessionId: params.sessionId });
-    const transcriptResult = await tryListTranscriptBackedExecutionRuns(params);
+    const [markerOutcome, transcriptOutcome, retainedOutcome] = await Promise.allSettled([
+        listMarkerBackedExecutionRuns({ sessionId: params.sessionId }),
+        tryListTranscriptBackedExecutionRuns(params),
+        listRetainedExecutionRuns(params.sessionId),
+    ]);
+    if (markerOutcome.status === 'rejected') throw markerOutcome.reason;
+    if (retainedOutcome.status === 'rejected') throw retainedOutcome.reason;
+    const markerRuns = markerOutcome.value;
+    const transcriptResult = transcriptOutcome.status === 'fulfilled' ? transcriptOutcome.value : { ok: false as const };
     const transcriptRuns = transcriptResult.ok ? transcriptResult.runs : null;
     const combinedRuns =
         transcriptRuns && transcriptRuns.length > 0
@@ -334,7 +341,7 @@ async function buildExecutionRunListFallbackRuns(
                 markerRuns,
             })
             : markerRuns;
-    const retainedRuns = await listRetainedExecutionRuns(params.sessionId);
+    const retainedRuns = retainedOutcome.value;
 
     return {
         runs: applyExecutionRunListRequest(mergeExecutionRunLists({ primaryRuns: retainedRuns, markerRuns: combinedRuns }), params.request),

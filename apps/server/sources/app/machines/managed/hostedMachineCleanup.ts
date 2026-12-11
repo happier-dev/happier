@@ -326,15 +326,15 @@ export async function eraseHostedMachinesForAccount(accountId: string, env: Node
         where: hostedManagedMachineWhere(accountId, homeId),
     });
     const io = { signal: new AbortController().signal, fetch: globalThis.fetch };
-    let pending = false;
-    for (const row of rows) {
+    const destroyOutcomes = await Promise.all(rows.map(async (row) => {
         try {
-            if (!await destroyHostedPresetMachine(row, io)) pending = true;
+            return await destroyHostedPresetMachine(row, io);
         } catch {
             warn({ module: 'hosted-machine-cleanup', accountId, managedId: row.id }, 'Hosted Machine erasure is pending');
-            pending = true;
+            return false;
         }
-    }
+    }));
+    const pending = destroyOutcomes.some(destroyed => !destroyed);
     const leasesSettled = await inTx(tx => settleErasedHostedSandboxLeasesInTx(tx, accountId, new Date()));
     return !pending && leasesSettled;
 }

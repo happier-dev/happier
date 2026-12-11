@@ -86,10 +86,16 @@ export function createCliRolesActionDeps(
           if (!caller?.metadata) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
           const sessionRoles = readSessionRolesV1(caller.metadata);
           const roleId = sessionRoles?.roleId;
-          const roleSources = await readRoleSources(request.context.signal, {
-            roleIds: roleId && !sessionRoles?.sessionRoles[roleId] ? [roleId] : [],
-          });
-          const overridesRead = await readReadyAccountRoleOverrides(request.context.signal);
+          const [roleSourcesOutcome, overridesOutcome] = await Promise.allSettled([
+            readRoleSources(request.context.signal, {
+              roleIds: roleId && !sessionRoles?.sessionRoles[roleId] ? [roleId] : [],
+            }),
+            readReadyAccountRoleOverrides(request.context.signal),
+          ]);
+          if (roleSourcesOutcome.status === 'rejected') throw roleSourcesOutcome.reason;
+          if (overridesOutcome.status === 'rejected') throw overridesOutcome.reason;
+          const roleSources = roleSourcesOutcome.value;
+          const overridesRead = overridesOutcome.value;
           if (overridesRead.status !== 'ready') throw Object.assign(new Error('account_role_overrides_unavailable'), {
             code: 'account_role_overrides_unavailable', reason: overridesRead.reason,
           });

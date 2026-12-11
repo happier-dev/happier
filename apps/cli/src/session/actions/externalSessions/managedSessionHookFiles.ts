@@ -34,36 +34,51 @@ export function createManagedSessionHookFileOperations(input: Readonly<{
             : launchScope.cwd;
         if (!cwd) return;
         const locations = hookFiles.locations({ ...launchScope, cwd });
-        for (const location of locations) {
-            signal?.throwIfAborted();
-            const paths = location.kind === 'file' ? [location.path]
+        const locationPathOutcomes = await Promise.allSettled(locations.map(async (location) => (
+            location.kind === 'file' ? [location.path]
                 : await readdir(location.path, { withFileTypes: true }).then(entries => entries
                     .filter(entry => entry.isFile() && entry.name.endsWith('.json'))
                     .map(entry => join(location.path, entry.name)).sort(), error => {
                     if (missingFile(error)) return [];
                     throw error;
-                });
-            for (const declaredPath of paths) {
-                signal?.throwIfAborted();
-                const path = await resolveExternalSessionHookPhysicalTargetPath(declaredPath);
-                if (!path) throw new Error('Unresolved native hook config');
-                const read = await readAgentHookConfigurationBytes(path);
-                if (read.kind === 'missing') continue;
-                if (read.kind !== 'found' || !isUtf8(read.bytes)) throw new Error('Unreadable native hook config');
-                const { bytes } = read;
-                const document = PluginJsonValueV2Schema.parse(JSON.parse(bytes.toString('utf8')));
-                const entries = hookFiles.readDocument(document, declaredPath);
-                if (entries === null) throw new Error('Unrecognized native hook config');
-                for (const entry of entries) {
-                    const { [stateKey]: state, ...identity } = entry.definition;
-                    if (state !== undefined && typeof state !== 'boolean') throw new Error('Invalid hook enabled state');
-                    yield { path, bytes, document, definition: entry.definition, row: {
-                        id: computeSha256HexDigest(JSON.stringify([path, entry.key, identity])),
-                        name: entry.name, event: entry.event, source: path, scope: location.scope,
-                        enabled: state === undefined || state === enabledValue, restartRequired: true,
-                        policyReadOnly: location.scope === 'managed' || location.scope === 'plugin',
-                    } };
-                }
+                })
+        )));
+        const fileRequests: Array<{ location: (typeof locations)[number]; declaredPath: string }> = [];
+        for (let i = 0; i < locations.length; i += 1) {
+            signal?.throwIfAborted();
+            const outcome = locationPathOutcomes[i]!;
+            if (outcome.status === 'rejected') throw outcome.reason;
+            for (const declaredPath of outcome.value) {
+                fileRequests.push({ location: locations[i]!, declaredPath });
+            }
+        }
+        const fileReadOutcomes = await Promise.allSettled(fileRequests.map(async ({ declaredPath }) => {
+            const path = await resolveExternalSessionHookPhysicalTargetPath(declaredPath);
+            if (!path) throw new Error('Unresolved native hook config');
+            const read = await readAgentHookConfigurationBytes(path);
+            return { path, read };
+        }));
+        for (let i = 0; i < fileRequests.length; i += 1) {
+            signal?.throwIfAborted();
+            const outcome = fileReadOutcomes[i]!;
+            if (outcome.status === 'rejected') throw outcome.reason;
+            const { location, declaredPath } = fileRequests[i]!;
+            const { path, read } = outcome.value;
+            if (read.kind === 'missing') continue;
+            if (read.kind !== 'found' || !isUtf8(read.bytes)) throw new Error('Unreadable native hook config');
+            const { bytes } = read;
+            const document = PluginJsonValueV2Schema.parse(JSON.parse(bytes.toString('utf8')));
+            const entries = hookFiles.readDocument(document, declaredPath);
+            if (entries === null) throw new Error('Unrecognized native hook config');
+            for (const entry of entries) {
+                const { [stateKey]: state, ...identity } = entry.definition;
+                if (state !== undefined && typeof state !== 'boolean') throw new Error('Invalid hook enabled state');
+                yield { path, bytes, document, definition: entry.definition, row: {
+                    id: computeSha256HexDigest(JSON.stringify([path, entry.key, identity])),
+                    name: entry.name, event: entry.event, source: path, scope: location.scope,
+                    enabled: state === undefined || state === enabledValue, restartRequired: true,
+                    policyReadOnly: location.scope === 'managed' || location.scope === 'plugin',
+                } };
             }
         }
     }

@@ -143,9 +143,11 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
   const conversation = params.providerConversation;
   if (conversation?.resumeId) {
     const targetKey = buildBackendTargetKeyV2(conversation.backendTarget);
+    const siblingIds: string[] = [];
+    const seenSiblingIds = new Set<string>();
     for (const tracked of params.trackedSessionsByKey.values()) {
       const siblingId = tracked.happySessionId ?? tracked.spawnOptions?.existingSessionId;
-      if (!siblingId || siblingId === normalizedExistingSessionId) continue;
+      if (!siblingId || siblingId === normalizedExistingSessionId || seenSiblingIds.has(siblingId)) continue;
       // Terminal registration can precede the provider-id metadata report.
       const trackedResumeId = tracked.vendorResumeId ?? tracked.spawnOptions?.resume
         ?? extractResumeIdFromCommand(tracked.processCommand ?? '');
@@ -153,13 +155,21 @@ export async function resolveExistingSessionSpawnPreGate(params: Readonly<{
       const target = tracked.spawnOptions?.agentTarget ?? tracked.spawnOptions?.backendTarget
         ?? resolveBackendTargetFromSessionMetadata(tracked.happySessionMetadataFromLocalWebhook);
       if (!target || buildBackendTargetKeyV2(target) !== targetKey) continue;
-      const presence = await params.probeSessionRunnerPresence(siblingId);
-      if (presence.state === 'runner_absent') continue;
-      params.logWarn('[DAEMON RUN] Refusing a second entry for an existing provider conversation', { presence: presence.state });
-      return { shortCircuitResult: {
-        type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-        errorMessage: 'This conversation already has another session runner. Open its existing session, or stop that runner before resuming.',
-      } };
+      seenSiblingIds.add(siblingId);
+      siblingIds.push(siblingId);
+    }
+    if (siblingIds.length > 0) {
+      const probes = await Promise.allSettled(siblingIds.map(id => params.probeSessionRunnerPresence(id)));
+      for (const probe of probes) {
+        if (probe.status === 'rejected') throw probe.reason;
+        const presence = probe.value;
+        if (presence.state === 'runner_absent') continue;
+        params.logWarn('[DAEMON RUN] Refusing a second entry for an existing provider conversation', { presence: presence.state });
+        return { shortCircuitResult: {
+          type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+          errorMessage: 'This conversation already has another session runner. Open its existing session, or stop that runner before resuming.',
+        } };
+      }
     }
   }
   if (!normalizedExistingSessionId) {

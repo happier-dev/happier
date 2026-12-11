@@ -198,13 +198,18 @@ export function createMaritimeNativeClient(request: typeof fetch, signal: AbortS
     }
     let argv = input.argv;
     if (input.inputBase64 !== undefined) {
-      const root = input.resource.kind === 'agent-box' ? '/data' : '/home/desk';
-      const temporary = await run(input.resource, ['mktemp', '-d', root + '/.happier-input.XXXXXXXXXX'], input.timeoutMs);
-      assertMachineProvisionerGuestCommandSucceeded(temporary, details => new MaritimeNativeError({ code: 'maritime_guest_command_failed', details }));
-      const directory = temporary.stdout.trim();
-      if (!directory.startsWith(root + '/') || /[\r\n\0]/u.test(directory)) throw invalid();
-      await upload(input.resource, directory + '/input', decodeBase64(input.inputBase64));
-      argv = ['sh', '-c', `trap ${quote('rm -rf -- ' + quote(directory))} EXIT; ${input.argv.map(quote).join(' ')} < ${quote(directory + '/input')}`];
+      const stdinBytes = decodeBase64(input.inputBase64);
+      if (stdinBytes.byteLength === 0) {
+        argv = ['sh', '-c', `${input.argv.map(quote).join(' ')} < /dev/null`];
+      } else {
+        const root = input.resource.kind === 'agent-box' ? '/data' : '/home/desk';
+        const temporary = await run(input.resource, ['mktemp', '-d', root + '/.happier-input.XXXXXXXXXX'], input.timeoutMs);
+        assertMachineProvisionerGuestCommandSucceeded(temporary, details => new MaritimeNativeError({ code: 'maritime_guest_command_failed', details }));
+        const directory = temporary.stdout.trim();
+        if (!directory.startsWith(root + '/') || /[\r\n\0]/u.test(directory)) throw invalid();
+        await upload(input.resource, directory + '/input', stdinBytes);
+        argv = ['sh', '-c', `trap ${quote('rm -rf -- ' + quote(directory))} EXIT; ${input.argv.map(quote).join(' ')} < ${quote(directory + '/input')}`];
+      }
     }
     const result = await run(input.resource, ['sh', '-c', buildMachineProvisionerShellCommand(argv)], input.timeoutMs);
     const output = readMaritimeShellOutput(result);

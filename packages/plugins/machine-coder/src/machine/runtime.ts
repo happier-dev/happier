@@ -43,9 +43,13 @@ export async function coderRuntime(context: PluginInvocationContext) {
       return transportOutcome.value.exec({ ...value, resource: resourceOutcome.value });
     },
     async stream(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.parse>) {
-      const resolvedTransport = await checkedTransport();
-      const resource = await client.guest(value.resource, connection.openWorkspaceWatch);
-      return resolvedTransport.stream({ ...value, resource });
+      const [transportOutcome, resourceOutcome] = await Promise.allSettled([
+        checkedTransport(),
+        client.guest(value.resource, connection.openWorkspaceWatch),
+      ]);
+      if (transportOutcome.status === 'rejected') throw transportOutcome.reason;
+      if (resourceOutcome.status === 'rejected') throw resourceOutcome.reason;
+      return transportOutcome.value.stream({ ...value, resource: resourceOutcome.value });
     },
     async putFile(value: ReturnType<typeof ROLE_SCHEMAS.putFileInput.parse>) {
       const [transportOutcome, resourceOutcome] = await Promise.allSettled([

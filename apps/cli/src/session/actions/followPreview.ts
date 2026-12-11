@@ -70,21 +70,38 @@ export function createSessionFollowPreview(params: Readonly<{
       || context.sessionListAccess === 'current_session' ? 'partial' : 'complete';
     if (filter.show === 'runs') return evaluateFollowRulePreviewV1({ filter, candidates, coverage: 'unavailable' });
     let projectFacet: 'query' | 'local' = 'local';
-    if (!sourceSessionId && context.sessionListAccess !== 'current_session'
-      && (filter.projects?.include.length || filter.projects?.exclude.length)) {
-      const snapshot = await readServerFeaturesSnapshotForRead({
-        serverUrl: serverHttpBaseUrl,
-        signal,
-        readOwner: params.serverHttpBaseUrl ? params.resolveServerFeaturesSnapshot : undefined,
-      });
-      if (!await isAccountCurrent()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-      signal?.throwIfAborted();
-      if (snapshot?.status === 'ready' && supportsSessionListProjectSelectionV1(snapshot.features)) projectFacet = 'query';
-    }
+    const needsProjectFeatures = Boolean(!sourceSessionId && context.sessionListAccess !== 'current_session'
+      && (filter.projects?.include.length || filter.projects?.exclude.length));
+    const needsWorkspaceRefs = Boolean(filter.projects && params.readWorkspaceRefs);
     let workspaceRefs: readonly WorkspaceRefV1[] | undefined;
-    if (filter.projects && params.readWorkspaceRefs) {
-      try { workspaceRefs = await params.readWorkspaceRefs({ context, signal }); }
-      catch (error) { signal?.throwIfAborted(); coverage = 'partial'; }
+    if (needsProjectFeatures || needsWorkspaceRefs) {
+      const [featuresOutcome, workspaceRefsOutcome] = await Promise.allSettled([
+        needsProjectFeatures
+          ? readServerFeaturesSnapshotForRead({
+              serverUrl: serverHttpBaseUrl,
+              signal,
+              readOwner: params.serverHttpBaseUrl ? params.resolveServerFeaturesSnapshot : undefined,
+            })
+          : Promise.resolve(undefined),
+        needsWorkspaceRefs
+          ? params.readWorkspaceRefs!({ context, signal })
+          : Promise.resolve(undefined),
+      ]);
+      if (needsProjectFeatures) {
+        if (featuresOutcome.status === 'rejected') throw featuresOutcome.reason;
+        if (!await isAccountCurrent()) return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+        signal?.throwIfAborted();
+        const snapshot = featuresOutcome.value;
+        if (snapshot?.status === 'ready' && supportsSessionListProjectSelectionV1(snapshot.features)) projectFacet = 'query';
+      }
+      if (needsWorkspaceRefs) {
+        if (workspaceRefsOutcome.status === 'fulfilled') {
+          workspaceRefs = workspaceRefsOutcome.value;
+        } else {
+          signal?.throwIfAborted();
+          coverage = 'partial';
+        }
+      }
     }
     // A selected Project asks the Home for every key its Sessions may carry (owner 11-08).
     const queries = projectSessionListFilterHomeQueriesV1(filter, { storage: 'active', includeInactive: true,
@@ -102,9 +119,16 @@ export function createSessionFollowPreview(params: Readonly<{
       return evaluateFollowRulePreviewV1({ filter, candidates, coverage: context.sessionListAccess === 'current_session'
         && context.defaultSessionId !== sourceSessionId ? 'unavailable' : 'complete' });
     }
-    for (const home of queries) {
+    const queryOutcomes = await Promise.allSettled(queries.map(async (home) => {
+      const pageCandidates: FollowRulePreviewCandidateV1[] = [];
       const page = await read({ context, query: home.query, includeSystem: false, signal },
-        { serverId: home.serverId, viewerAccountId, filters: [filter], collect: candidate => candidates.push(candidate) }, workspaceRefs);
+        { serverId: home.serverId, viewerAccountId, filters: [filter], collect: candidate => pageCandidates.push(candidate) }, workspaceRefs);
+      return { page, pageCandidates };
+    }));
+    for (const outcome of queryOutcomes) {
+      if (outcome.status === 'rejected') throw outcome.reason;
+      const { page, pageCandidates } = outcome.value;
+      candidates.push(...pageCandidates);
       const failure = readActionFailureEnvelope(page);
       if (failure) return failure;
       if (typeof page !== 'object' || page === null) continue;

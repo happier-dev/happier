@@ -845,6 +845,55 @@ export async function readPublishedSessionSurfaceItemInTx(tx: Tx, input: Readonl
     return projected.ok ? projected.record : null;
 }
 
+/** Batch variant of `readPublishedSessionSurfaceItemInTx` using one set read per chunk inside `tx`. */
+export async function readPublishedSessionSurfaceItemsBatchInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    sessionId: string;
+    itemIds: readonly string[];
+    encryptionMode: 'plain' | 'e2ee';
+}>): Promise<Map<string, SessionSystemRecordStored | null>> {
+    const result = new Map<string, SessionSystemRecordStored | null>();
+    const uniqueItemIds = [...new Set(input.itemIds)];
+    if (uniqueItemIds.length === 0) return result;
+    if (uniqueItemIds.length === 1 || typeof tx.sessionSystemRecord?.findMany !== 'function') {
+        for (const itemId of uniqueItemIds) {
+            result.set(itemId, await readPublishedSessionSurfaceItemInTx(tx, {
+                accountId: input.accountId, sessionId: input.sessionId, itemId, encryptionMode: input.encryptionMode,
+            }));
+        }
+        return result;
+    }
+    const expectedByItemId = new Map<string, PersistedSessionSystemRecordAddress>();
+    const addressKeys: Uint8Array<ArrayBuffer>[] = [];
+    for (const itemId of uniqueItemIds) {
+        const expected = hostAddress('surface', itemId);
+        const { recordAddressKey } = deriveSessionSystemRecordAddressKeys(expected);
+        expectedByItemId.set(itemId, expected);
+        addressKeys.push(recordAddressKey);
+        result.set(itemId, null);
+    }
+    for (const chunk of portableQueryChunks({ values: addressKeys, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.sessionSystemRecord.findMany({
+            where: {
+                accountId: input.accountId,
+                sessionId: input.sessionId,
+                recordAddressKey: { in: [...chunk] },
+            },
+            select: SESSION_SYSTEM_RECORD_SELECT,
+        }) as PersistedSessionSystemRecordRow[];
+        for (const row of rows) {
+            const expected = expectedByItemId.get(row.localId);
+            if (!expected) continue;
+            if (!isCanonicalHostRowAtAddress(row, expected) || row.kind !== 'item.v1') continue;
+            const projected = storedV1RecordForSessionMode(row, expected, input.encryptionMode);
+            if (projected.ok) {
+                result.set(row.localId, projected.record);
+            }
+        }
+    }
+    return result;
+}
+
 function encodeSessionSystemRecordV1Cursor(row: Pick<PersistedSessionSystemRecordRow, "updatedAt" | "id">): string {
     return Buffer.from(JSON.stringify([PLUGIN_SESSION_SYSTEM_RECORD_CURSOR_PREFIX, row.updatedAt.toISOString(), row.id]), "utf8").toString("base64url");
 }

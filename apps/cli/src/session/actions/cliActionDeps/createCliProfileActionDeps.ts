@@ -129,8 +129,14 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
           && !projection.catalog.records.some(row => row.record.id === addressedId));
       if (requiresVisibility && projection.catalog.status === 'ready') {
         const [{ readAuthoringMemoryLastUsedProfile }, { readProfilesFromAccountSettings }] = await Promise.all([import("@/settings/profiles/readAuthoringMemoryLastUsedProfile"), import("@/settings/profiles/readProfilesFromAccountSettings")]);
-        const lastUsedProfile = await readAuthoringMemoryLastUsedProfile(params.credentials, context.signal);
-        const source = await capturedStore.readSourceSnapshot();
+        const [lastUsedOutcome, sourceOutcome] = await Promise.allSettled([
+          readAuthoringMemoryLastUsedProfile(params.credentials, context.signal),
+          capturedStore.readSourceSnapshot(),
+        ]);
+        if (lastUsedOutcome.status === 'rejected') throw lastUsedOutcome.reason;
+        if (sourceOutcome.status === 'rejected') throw sourceOutcome.reason;
+        const lastUsedProfile = lastUsedOutcome.value;
+        const source = sourceOutcome.value;
         assertCurrent();
         visible = readProfilesFromAccountSettings(source.raw, projection.artifactsById, { lastUsedProfile }, projection.catalog);
       }

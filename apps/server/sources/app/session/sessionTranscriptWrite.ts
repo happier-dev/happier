@@ -43,7 +43,11 @@ import {
     TRANSCRIPT_STORAGE_AUTHORITY_MISMATCH,
 } from './sessionTranscriptMessageInsert';
 import { SessionTranscriptSurfaceItemReferenceInputV1Schema, getSessionTranscriptSurfaceItemReferenceSourceKeyV1, readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1, type SessionTranscriptSurfaceItemReferencesV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
-import { readPublishedSessionSurfaceItemInTx } from './systemRecords/sessionSystemRecordService';
+import type { SessionSystemRecordStored } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
+import {
+    readPublishedSessionSurfaceItemInTx,
+    readPublishedSessionSurfaceItemsBatchInTx,
+} from './systemRecords/sessionSystemRecordService';
 import { isSessionSystemRecordRevisionAtLeastAcknowledged } from './systemRecords/sessionSystemRecordRevision';
 import { SessionMessageRowRevisionRaceError, updateSessionMessageAtCurrentRevisionInTx } from './sessionMessageRevisionWrite';
 
@@ -86,6 +90,7 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
     sessionId: string;
     sessionEncryptionMode: SessionEncryptionMode;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
+    prefetchedSurfaceItems?: ReadonlyMap<string, SessionSystemRecordStored | null>;
 }>): Promise<SessionTranscriptSurfaceItemReferencesV1 | undefined> {
     if (params.surfaceItemReference === undefined) return undefined;
     const candidate = getSurfaceItemReferenceSchema().safeParse(params.surfaceItemReference);
@@ -94,12 +99,23 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
         where: { id: params.sessionId }, select: { accountId: true },
     }))?.accountId;
     if (!accountId) return undefined;
+    let prefetched = params.prefetchedSurfaceItems;
+    if (!prefetched && candidate.data.references.length > 1) {
+        prefetched = await readPublishedSessionSurfaceItemsBatchInTx(tx, {
+            accountId,
+            sessionId: params.sessionId,
+            itemIds: candidate.data.references.map(ref => ref.itemId),
+            encryptionMode: params.sessionEncryptionMode,
+        });
+    }
     const references: SessionTranscriptSurfaceItemReferencesV1['references'] = [];
     for (const reference of candidate.data.references) {
-        const record = await readPublishedSessionSurfaceItemInTx(tx, {
-            accountId, sessionId: params.sessionId,
-            itemId: reference.itemId, encryptionMode: params.sessionEncryptionMode,
-        });
+        const record = prefetched && prefetched.has(reference.itemId)
+            ? prefetched.get(reference.itemId) ?? null
+            : await readPublishedSessionSurfaceItemInTx(tx, {
+                accountId, sessionId: params.sessionId,
+                itemId: reference.itemId, encryptionMode: params.sessionEncryptionMode,
+            });
         if (record && isSessionSystemRecordRevisionAtLeastAcknowledged(record.revision, reference.itemRevision)) {
             references.push(reference);
         }
@@ -109,10 +125,12 @@ export async function admitSessionTranscriptSurfaceItemReferenceInTx(tx: Tx, par
 
 /** Historical retry and late native settlement enrich the same row without rewriting its body or sequence. */
 export async function enrichSessionTranscriptSurfaceItemReferencesInTx(tx: Tx, params: Readonly<{
+    accountId?: string;
     sessionId: string;
     sessionEncryptionMode: SessionEncryptionMode;
     stored: Readonly<{ id: string; rowRevision: bigint; surfaceItemReference?: unknown }>;
     surfaceItemReference?: SessionTranscriptSurfaceItemReferenceInputV1;
+    prefetchedSurfaceItems?: ReadonlyMap<string, SessionSystemRecordStored | null>;
 }>) {
     const admitted = await admitSessionTranscriptSurfaceItemReferenceInTx(tx, params);
     if (!admitted) return null;
@@ -826,7 +844,7 @@ export async function writeHistoricalSessionMessageBatchInTx(
     await acquireSessionAccountCursorLocksInTx(tx, [params.sessionId]);
     const session = await tx.session.findUnique({
         where: { id: params.sessionId },
-        select: { encryptionMode: true, currentStorageState: true },
+        select: { accountId: true, encryptionMode: true, currentStorageState: true },
     });
     if (!session) return { ok: false as const, error: "session-not-found" as const };
     const writeAuthority = params.writeAuthority ?? "historical_import";
@@ -921,6 +939,24 @@ export async function writeHistoricalSessionMessageBatchInTx(
         }
     }
 
+    const distinctSurfaceItemIds = new Set<string>();
+    for (const { item } of orderedItems) {
+        if (item.surfaceItemReference === undefined) continue;
+        const parsedRef = getSurfaceItemReferenceSchema().safeParse(item.surfaceItemReference);
+        if (!parsedRef.success) continue;
+        for (const ref of parsedRef.data.references) {
+            distinctSurfaceItemIds.add(ref.itemId);
+        }
+    }
+    const prefetchedSurfaceItems = distinctSurfaceItemIds.size > 0
+        ? await readPublishedSessionSurfaceItemsBatchInTx(tx, {
+            accountId: session.accountId,
+            sessionId: params.sessionId,
+            itemIds: [...distinctSurfaceItemIds],
+            encryptionMode: sessionEncryptionMode,
+        })
+        : undefined;
+
     const messages = [];
     const insertedMessages = [];
     const inserts: typeof orderedItems = [];
@@ -932,9 +968,11 @@ export async function writeHistoricalSessionMessageBatchInTx(
             // Only an explicit retry can enrich an exact existing native row. Omitted or
             // unavailable associations never withdraw its previously admitted members.
             const updated = await enrichSessionTranscriptSurfaceItemReferencesInTx(tx, {
+                accountId: session.accountId,
                 sessionId: params.sessionId, sessionEncryptionMode,
                 stored,
                 surfaceItemReference: item.surfaceItemReference,
+                ...(prefetchedSurfaceItems ? { prefetchedSurfaceItems } : {}),
             });
             if (!updated) {
                 messages.push(stored);
@@ -965,6 +1003,7 @@ export async function writeHistoricalSessionMessageBatchInTx(
                 sessionId: params.sessionId,
                 sessionEncryptionMode,
                 surfaceItemReference: item.surfaceItemReference,
+                ...(prefetchedSurfaceItems ? { prefetchedSurfaceItems } : {}),
             });
             const row = prepareSessionTranscriptMessageInsertData({ ...item, sessionId: params.sessionId }, {
                 seq: firstSeq + index, createdAt: new Date(), toolOutputBytes, surfaceItemReference, authorAccountId: null,

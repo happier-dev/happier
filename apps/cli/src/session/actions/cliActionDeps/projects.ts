@@ -418,25 +418,44 @@ export function createCliProjectActionDeps(
       const serverId = await resolveProjectHomeIdentity();
       return runWithServerHttpBaseUrl(todoHomeBaseUrl, async () => {
         const authority = { ...admitted.input, serverId };
-        const [{ readProjectAccountRows }, { readProjectLastOpenedMemoryMap }] = await Promise.all([import("@/workspaces/projectAccountRows"), import("@/workspaces/projectLastOpenedMemory")]);
-        const snapshot = await readProjectAccountRows({ ...authority, selection: { kinds: ['workspace-ref', 'project-organization'], serverId } });
-        const recency = await readProjectLastOpenedMemoryMap(authority);
+        const [
+          { readProjectAccountRows },
+          { readProjectLastOpenedMemoryMap },
+          { listCurrentAccountMachines },
+        ] = await Promise.all([
+          import("@/workspaces/projectAccountRows"),
+          import("@/workspaces/projectLastOpenedMemory"),
+          import("@/api/machine/resolveCurrentAccountMachineTarget"),
+        ]);
+        const [snapshotOutcome, recencyOutcome, machinesOutcome] = await Promise.allSettled([
+          readProjectAccountRows({ ...authority, selection: { kinds: ['workspace-ref', 'project-organization'], serverId } }),
+          readProjectLastOpenedMemoryMap(authority),
+          listCurrentAccountMachines({ ...(authority.authorization
+            ? { authorization: authority.authorization, effectActionId: authority.effectActionId }
+            : { token: authority.credentials.token }), serverHttpBaseUrl: todoHomeBaseUrl, signal: context?.signal }),
+        ]);
+        if (snapshotOutcome.status === 'rejected') throw snapshotOutcome.reason;
+        if (recencyOutcome.status === 'rejected') throw recencyOutcome.reason;
+        const snapshot = snapshotOutcome.value;
+        const recency = recencyOutcome.value;
+        let machines: Awaited<ReturnType<typeof listCurrentAccountMachines>> | null;
+        if (machinesOutcome.status === 'fulfilled') {
+          machines = machinesOutcome.value;
+        } else {
+          context?.signal?.throwIfAborted();
+          machines = null;
+        }
         const workspaceRefs = snapshot.workspaceRefs.map(ref => {
           const lastOpenedAtMs = recency.get(buildProjectLastOpenedMemoryKeyV1({ serverId: ref.serverId, projectKey: ref.projectKey ?? ref.id }));
           return lastOpenedAtMs === undefined ? ref : { ...ref, lastOpenedAtMs };
         });
         const projected = projectProjectListV1({ ...args, serverId, listing: args.includeUnlisted === true ? 'all' : 'listed',
           workspaceRefs, organizations: snapshot.organizations, coverage: 'complete' });
-        let machines: Awaited<ReturnType<typeof listCurrentAccountMachines>> | null;
-        const { listCurrentAccountMachines } = await import("@/api/machine/resolveCurrentAccountMachineTarget");
-        try { machines = await listCurrentAccountMachines({ ...(authority.authorization
-          ? { authorization: authority.authorization, effectActionId: authority.effectActionId }
-          : { token: authority.credentials.token }), serverHttpBaseUrl: todoHomeBaseUrl, signal: context?.signal }); }
-        catch { context?.signal?.throwIfAborted(); machines = null; }
         await admitted.assertCurrent();
+        const machinesById = machines ? new Map(machines.map(candidate => [candidate.id, candidate])) : null;
         const nowMs = Date.now();
         const items = projected.items.map(({ ref, ...item }) => {
-          const machine = item.machineId === undefined ? undefined : machines?.find(candidate => candidate.id === item.machineId);
+          const machine = item.machineId === undefined ? undefined : machinesById?.get(item.machineId);
           return { ...item,
             reachable: item.machineId === undefined || machines === null
               ? null : Boolean(machine && machine.revokedAt === null && machine.replacedByMachineId === null

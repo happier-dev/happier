@@ -25,6 +25,7 @@ import { resolveEffectiveMachineAccessClassInTx } from '@/app/machines/machineAc
 import { readStoredCommittedSessionInputMachineTarget } from '@/app/session/messages/sessionInputAdmission';
 import { afterTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { storageSql } from '@/storage/storageSql';
 
 type GrantRow = NonNullable<Awaited<ReturnType<Tx['machineSecretGrant']['findUnique']>>>;
 
@@ -167,12 +168,33 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     await tx.machineSecretGrant.createMany({ data: [...chunk] });
                 }
             }
-            for (const item of toUpdate) {
-                await tx.machineSecretGrant.update({
-                    where: { subjectKey: item.subjectKey },
-                    data: { contentEnvelope: item.contentEnvelope, accountRefreshEnvelope: null },
-                    select: { subjectKey: true },
-                });
+            if (toUpdate.length > 1 && typeof (tx as { $executeRaw?: unknown }).$executeRaw === 'function') {
+                const { sql, identifier } = storageSql();
+                const table = identifier('MachineSecretGrant');
+                const subjectKeyCol = identifier('subjectKey');
+                const contentEnvelopeCol = identifier('contentEnvelope');
+                const accountRefreshEnvelopeCol = identifier('accountRefreshEnvelope');
+                for (const chunk of portableQueryChunks({ values: toUpdate, bindingsPerValue: 3, fixedBindings: 0 })) {
+                    const contentCases = sql.join(
+                        chunk.map(({ subjectKey, contentEnvelope }) => sql.sql`WHEN ${subjectKey} THEN ${contentEnvelope}`),
+                        ' ',
+                    );
+                    const subjectKeyList = sql.join(chunk.map(({ subjectKey }) => sql.sql`${subjectKey}`));
+                    await tx.$executeRaw(sql.sql`
+                        UPDATE ${table}
+                        SET ${contentEnvelopeCol} = CASE ${subjectKeyCol} ${contentCases} ELSE ${contentEnvelopeCol} END,
+                            ${accountRefreshEnvelopeCol} = NULL
+                        WHERE ${subjectKeyCol} IN (${subjectKeyList})
+                    `);
+                }
+            } else {
+                for (const item of toUpdate) {
+                    await tx.machineSecretGrant.update({
+                        where: { subjectKey: item.subjectKey },
+                        data: { contentEnvelope: item.contentEnvelope, accountRefreshEnvelope: null },
+                        select: { subjectKey: true },
+                    });
+                }
             }
         }
         if (signedPublication) {
