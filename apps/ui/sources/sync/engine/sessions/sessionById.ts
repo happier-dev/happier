@@ -3,11 +3,13 @@ import { isSessionAccessOwner, normalizeSessionAccessProjection } from './normal
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import { StoredSessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
+import * as z from 'zod/mini';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import { isSessionEncryptionModeAllowedByClientRequirement, type ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, admitReportedSessionMode } from '@happier-dev/sync-client';
 import type { V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
-import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionByIdResponseSchema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
 import type { SessionReadObservation } from './snapshotMembership';
 import type {
   SessionMetadataTupleMutationSnapshotV1,
@@ -222,6 +224,7 @@ async function publishHydratedSession(params: {
 /** Transport inputs only; the ordinary Session reader still admits and opens each row. */
 export type SessionByIdPrefetchedRead = Readonly<{
   accessProjectionVersion?: 1;
+  ownerMetadataOnly?: true;
   detail: Readonly<{ status: number; body: unknown }>;
   turns?: Readonly<{ status: number; body: unknown }>;
 }>;
@@ -242,14 +245,20 @@ function isUnknownRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+// Nonpublishing metadata reads omit the responsibility pair but still require negotiated access.
+const SessionOwnerMetadataReadRecordSchema = lazyZodSchema(() => z.safeExtend(V2SessionRecordSchema, {
+  effectiveAccess: SessionCurrentProjectionRecordV1Schema.shape.effectiveAccess,
+}));
+
 /**
  * A retained layout-1 owner row can lack its owner envelope. The canonical wire schema rejects
  * that tuple for readable projections; exact hydration still has to settle it as unavailable
  * instead of retrying forever. Validate the complete current row with a schema-only placeholder,
  * then restore the missing envelope so the owner reader contracts it to the existing safe shell.
  */
-function parseCurrentSessionProjectionForHydration(value: unknown) {
-  const parsed = SessionCurrentProjectionRecordV1Schema.safeParse(value);
+function parseCurrentSessionProjectionForHydration(value: unknown, ownerMetadataOnly?: true) {
+  const schema = ownerMetadataOnly ? SessionOwnerMetadataReadRecordSchema : SessionCurrentProjectionRecordV1Schema;
+  const parsed = schema.safeParse(value);
   if (parsed.success || !isUnknownRecord(value)) return parsed;
   const effectiveAccess = value.effectiveAccess;
   const isMissingOwnerEnvelope = value.metadataLayoutVersion === 1
@@ -258,7 +267,7 @@ function parseCurrentSessionProjectionForHydration(value: unknown) {
     && isUnknownRecord(effectiveAccess)
     && effectiveAccess.level === 'owner';
   if (!isMissingOwnerEnvelope) return parsed;
-  const validated = SessionCurrentProjectionRecordV1Schema.safeParse({
+  const validated = schema.safeParse({
     ...value,
     ownerMetadata: { t: 'plain', v: { v: 1 } },
   });
@@ -610,9 +619,10 @@ export async function fetchAndApplySessionById(params: Readonly<{
     }
   }
 
+  const ownerMetadataOnly = params.prefetched?.ownerMetadataOnly;
   const negotiatedCurrentProjection = params.accessProjectionVersion === 1
     && isUnknownRecord(body)
-    ? parseCurrentSessionProjectionForHydration(body.session)
+    ? parseCurrentSessionProjectionForHydration(body.session, ownerMetadataOnly)
     : null;
   const parsed = negotiatedCurrentProjection?.success
     ? { session: negotiatedCurrentProjection.data }
@@ -625,7 +635,7 @@ export async function fetchAndApplySessionById(params: Readonly<{
   const currentProjection = params.accessProjectionVersion === 1
     ? negotiatedCurrentProjection?.success
       ? negotiatedCurrentProjection
-      : parseCurrentSessionProjectionForHydration(parsed.session)
+      : parseCurrentSessionProjectionForHydration(parsed.session, ownerMetadataOnly)
     : null;
   if (currentProjection && !currentProjection.success) {
     return { ok: false, session: null, errorCode: 'invalid_response' };

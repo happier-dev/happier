@@ -6,9 +6,10 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { captureUiUsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import { projectSessionUsageWorkEvidence } from '@happier-dev/protocol/usage/usageWorkEvidence';
-import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createOperationAccountCurrentnessSource } from './fetchSessionByIdWithServerScope';
 import { runWithServerRequestAuthorityForServerAccountScope } from './createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, readSessionSnapshotsForAuthority } from './readSessionSnapshotForAuthority';
@@ -17,6 +18,41 @@ import { prepareSessionPartsRead, readSessionBatchForAuthority, SessionPartsHttp
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetime(); await home?.dispose(); home = undefined; });
+
+it('opens compact Work metadata without admitting it as a complete Session projection', async () => {
+    const sessionId = 'compact-work';
+    const path = '/disposable/worktree';
+    const { responsibleAccountId: _id, responsibleAccount: _account, ...session } = createPlainSessionCurrentProjectionRecordFixture({
+        id: sessionId, metadata: { path, host: 'fixture', machineId: 'fixture-machine' },
+    });
+    const batch = { results: [{ sessionId, detail: { status: 200 as const, body: { session, observationCursor: 1 } } }] };
+    home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://compact-work.test', accountId: 'account-a' }],
+        route: request => {
+            if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
+                sharing: { session: { enabled: true } },
+            } }));
+            if (request.path !== '/v2/sessions/read-batch') return undefined;
+            const demand = SessionReadBatchRequestV1Schema.parse(request.body);
+            expect(demand.accessProjectionVersion).toBe(1);
+            return Response.json(batch);
+        } });
+    publishAppliedActiveServerSnapshot({ serverId: home.homes.a!.id, serverUrl: home.homes.a!.serverUrl, generation: 0 });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const credentials = (await TokenStorage.getCredentialsForServerUrl(home.homes.a!.serverUrl))!;
+    const context = captureUiUsageQueryAccountContext(credentials)!;
+    await getServerFeaturesSnapshot({ serverId: context.accountLifetime.scope.serverId, force: true });
+    await runWithServerRequestAuthorityForServerAccountScope({ scope: context.accountLifetime.scope, activeRequest: context.request }, async authority => {
+        const read = async (ownerMetadataOnly?: true) => (await readSessionSnapshotsForAuthority({ authority,
+            sessionIds: [sessionId], includeTurns: false, includeMetadataTupleMutationSnapshot: false, ownerMetadataOnly,
+        })).get(sessionId);
+        const compact = await read(true);
+        expect(compact).toMatchObject({ ok: true, snapshot: { session: { id: sessionId } } });
+        expect(compact?.ok && readSessionOwnerMetadataView(compact.snapshot.session)).toMatchObject({ path, machineId: 'fixture-machine' });
+        await expect(read()).resolves.toMatchObject({ ok: false, error: { errorCode: 'invalid_response' } });
+    });
+    expect(home.requests.filter(request => request.path === '/v2/sessions/read-batch')
+        .map(request => request.url.searchParams.get('projection'))).toEqual([SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, null]);
+});
 
 it('shares exact observations across captured transports while fencing a retired borrower independently', async () => {
     let release!: () => void;

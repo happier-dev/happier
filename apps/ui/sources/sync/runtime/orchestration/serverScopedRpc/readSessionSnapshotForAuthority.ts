@@ -164,7 +164,8 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
                 }
             }
             const snapshot = await readSessionSnapshotForAuthority({ ...params, sessionId,
-                accountCurrentnessSource: currentness, prefetched: { accessProjectionVersion: projectionVersion, detail, turns } });
+                accountCurrentnessSource: currentness, prefetched: { accessProjectionVersion: projectionVersion,
+                    ownerMetadataOnly: params.ownerMetadataOnly, detail, turns } });
             await currentness.ensureCurrent();
             assertCurrent();
             result = { ok: true, snapshot };
