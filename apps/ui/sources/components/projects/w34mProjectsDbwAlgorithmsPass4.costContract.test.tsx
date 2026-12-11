@@ -211,7 +211,8 @@ describe('W34-M Pass 4: Projects Tree, Env Bindings Bulk Editor, and Key Flow In
             } as unknown as typeof Intl.NumberFormat;
             Object.defineProperty(Intl, 'NumberFormat', { value: SpyNumberFormat2, configurable: true, writable: true });
             await screen.update(<ServiceCheckKeyFlowSection {...props} nowMs={props.nowMs + 9000} />);
-            expect(ctor2Calls).toBe(1);
+            // Every cached formatter on this page rebuilds once on the new constructor, as it did on first render.
+            expect(ctor2Calls).toBe(afterFirstRender);
 
             // Hermes guard: Intl.NumberFormat undefined -> must not throw.
             Object.defineProperty(Intl, 'NumberFormat', { value: undefined, configurable: true, writable: true });

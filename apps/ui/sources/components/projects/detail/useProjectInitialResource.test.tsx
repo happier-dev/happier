@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { installAppPaneScopeHostCommonModuleMocks } from '@/components/appShell/panes/appPaneScopeHostTestHelpers';
 import { DestinationInstanceHost, useDestinationPaneScopeId, useDestinationParams, type DestinationNavigation } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -13,6 +13,7 @@ import { createWorkspaceFileDetailsTab } from '@/components/appShell/panes/detai
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { registerMountedWorkspaceAction } from '@/components/appShell/workspace/workspaceActionRuntime';
 import { createWorkspaceActionAdapter } from '@/components/appShell/workspace/workspaceActions';
 import { createWorkspaceNavigationAdapter } from '@/components/appShell/workspace/workspaceNavigationAdapter';
 import { createWorkspaceState, reduceWorkspaceState } from '@/components/appShell/workspace/workspaceState';
@@ -213,6 +214,11 @@ describe('project initial resource admission', () => {
     });
     it('changes pages with the actual selected pane resource and captured Home, checkout, dashboard and comparison', async () => {
         const navigations: string[] = [];
+        // Project page navigation is the Workspace's own Action; the mounted shell is the boundary that commits the href.
+        onTestFinished(registerMountedWorkspaceAction(async request => {
+            navigations.push(String((request.input as { href: string }).href));
+            return { ok: true };
+        }));
         const screen = await renderScreen(<AppPaneProvider><DestinationInstanceHost tabId="selected"
             ref={{ kind: 'project', params: { workspaceRefId: 'project-a', serverId: 'home-a', layoutId: 'selected',
                 comparisonId: 'comparison-a', initialFile: 'src/index.ts' } }}
@@ -220,6 +226,7 @@ describe('project initial resource admission', () => {
                 replace: () => {}, back: () => {}, setParams: () => {} }}><Body /></DestinationInstanceHost></AppPaneProvider>);
         await act(async () => { screen.root.findByType(ProjectResourceProbe).props.selectFile(); });
         await act(async () => { screen.root.findByType(ProjectResourceProbe).props.selectPage(); });
+        await vi.waitFor(() => expect(navigations).toHaveLength(1));
         const url = new URL(navigations[0], 'https://happier.test');
         expect(url.pathname).toBe('/projects/project-a/changes');
         expect(Object.fromEntries(url.searchParams)).toEqual({ serverId: 'home-a', layoutId: 'selected',
@@ -228,6 +235,7 @@ describe('project initial resource admission', () => {
         // Closing the other retained file as well leaves no current resource to carry forward.
         await act(async () => { screen.root.findByType(ProjectResourceProbe).props.close(); });
         await act(async () => { screen.root.findByType(ProjectResourceProbe).props.selectPage(); });
+        await vi.waitFor(() => expect(navigations).toHaveLength(2));
         expect(new URL(navigations[1], 'https://happier.test').searchParams.has('initialFile')).toBe(false);
     });
     it('admits the typed anchor into the real destination pane', async () => {
