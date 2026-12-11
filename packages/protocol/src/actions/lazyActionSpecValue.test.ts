@@ -48,4 +48,42 @@ describe('lazy Action aggregation', () => {
     expect(schemas.first).toBe(schema);
     expect(constructions).toBe(1);
   });
+
+  it('preserves elements, length, and extensibility/freeze semantics for plain JSON-parsed arrays', () => {
+    const parsed = lazyActionSpecArray(() => JSON.parse('[{"id":"first"},{"id":"second"}]') as Array<{ id: string }>);
+    expect(Array.isArray(parsed)).toBe(true);
+    expect(parsed.length).toBe(2);
+    expect([...parsed]).toEqual([{ id: 'first' }, { id: 'second' }]);
+    expect(Object.isExtensible(parsed)).toBe(true);
+    expect(Object.isSealed(parsed)).toBe(false);
+    expect(Object.isFrozen(parsed)).toBe(false);
+
+    const frozen = lazyActionSpecArray(() =>
+      Object.freeze(JSON.parse('[{"id":"first"},{"id":"second"}]') as Array<{ id: string }>),
+    );
+    expect(frozen.length).toBe(2);
+    expect(frozen[0]).toEqual({ id: 'first' });
+    expect(frozen[1]).toEqual({ id: 'second' });
+    expect(Object.isExtensible(frozen)).toBe(false);
+    expect(Object.isSealed(frozen)).toBe(true);
+    expect(Object.isFrozen(frozen)).toBe(true);
+    expect(Reflect.set(frozen, '0', { id: 'mutated' })).toBe(false);
+
+    const sealed = lazyActionSpecArray(() =>
+      Object.seal(JSON.parse('[{"id":"only"}]') as Array<{ id: string }>),
+    );
+    expect(sealed.length).toBe(1);
+    expect(sealed[0]).toEqual({ id: 'only' });
+    expect(Object.isExtensible(sealed)).toBe(false);
+    expect(Object.isSealed(sealed)).toBe(true);
+    expect(Object.isFrozen(sealed)).toBe(false);
+
+    const nonExtensible = lazyActionSpecArray(() =>
+      Object.preventExtensions(JSON.parse('[{"id":"only"}]') as Array<{ id: string }>),
+    );
+    expect(nonExtensible.length).toBe(1);
+    expect(Object.isExtensible(nonExtensible)).toBe(false);
+    expect(Object.isSealed(nonExtensible)).toBe(false);
+    expect(Object.isFrozen(nonExtensible)).toBe(false);
+  });
 });
