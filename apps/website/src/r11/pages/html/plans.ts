@@ -9,6 +9,7 @@ import {
     CURRENCY_NAME_PLURAL,
     EXTRA_SERVER,
     planFacts,
+    PLANS_AVAILABILITY_URL,
     type CloudAnalyticsAllowances,
     type PlanFact,
     PRO_PLAN_NAME,
@@ -72,7 +73,7 @@ const column = (c: CloudPlanColumn, facts: readonly PlanFact[]) => {
       <div class="cc__head"><canvas class="cc__mark" data-plan="${c.id}" aria-hidden="true"></canvas><h3 id="cc-${c.id}">${c.name}${c.qualifier ? ` <span class="cc__q">· ${c.qualifier}</span>` : ''}</h3></div>
       <p class="cc__price"><span data-price>${money(c.priceMinor)}</span><small>${c.per}</small></p>
       <p class="cc__blurb">${BLURB[c.id]}</p>
-      <div class="cc__cta">${cta.ask ? `<p class="cc__ask">${cta.ask}</p>` : ''}<a class="btn btn--${c.id === 'free' ? 'solid' : 'ghost'}" href="${cta.href}"${ext(cta.href)}>${cta.label}</a></div>
+      <div class="cc__cta"${c.id === 'free' ? '' : ` data-plan-cta="${c.id}"`}>${cta.ask ? `<p class="cc__ask">${cta.ask}</p>` : ''}<a class="btn btn--${c.id === 'free' ? 'solid' : 'ghost'}" href="${cta.href}"${ext(cta.href)}>${cta.label}</a></div>
       <dl class="cc__facts">${factRows(c, facts)}</dl>
     </article>`;
 };
@@ -235,13 +236,14 @@ export function renderPlans(analytics: CloudAnalyticsAllowances): string {
         </ul>
       </div>
       <div class="cloudband" id="cloud"><b>Happier Cloud</b><span>We run the server. Every plan runs the same software.</span></div>
-      <div class="cloud" id="cloud-plans" data-cloud style="--cloud-facts:${facts.length}">${ladder}</div>
+      <div class="cloud" id="cloud-plans" data-cloud${PLANS_AVAILABILITY_URL ? ` data-plans-availability="${PLANS_AVAILABILITY_URL.replace(/&/g, '&amp;')}"` : ''} style="--cloud-facts:${facts.length}">${ladder}</div>
       <div class="cloudmore">
         <button type="button" class="cloudmore__btn" data-compare aria-controls="cloud-plans" aria-expanded="false"><span data-compare-label>Compare every limit</span>${CHEVRON}</button>
         <p class="cloudmore__exit">Export or self-host anytime.</p>
       </div>
       <ul class="cloudfoot">
         <li>${GAUGE}<span>Metered features stop at your limit; you are never billed past your plan.</span></li>
+        <li data-plans-capacity-note>${GAUGE}<span>During the beta a paid plan can pause new sign-ups. If one is full, checkout tells you before you pay.</span></li>
         <li>${LOCK}<span>End-to-end encrypted by default. Happier Voice and Always-On process what you send them in transit.</span></li>
       </ul>
     </div>

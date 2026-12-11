@@ -31,6 +31,8 @@
 .cc__cta .btn { width: 100%; }
 /* The 0.2 line (alpha-shim ZERO_TWO) asks above the Free column's button. */
 .cc__ask { margin: 0 0 10px; font-size: 13.5px; text-align: center; color: var(--fg-3); }
+/* A full plan's state stands where its button stood, at the button's height, so the row doesn't move. */
+.cc__full { display: flex; align-items: center; justify-content: center; height: 44px; margin: 0; font-size: 14.5px; color: var(--fg-3); }
 .cc__row, .cl__row { padding-block: 13px; border-top: 1px solid var(--line); }
 .cc__row dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .cc__row dd { margin: 0; font-size: 15px; line-height: 1.35; color: var(--fg); }

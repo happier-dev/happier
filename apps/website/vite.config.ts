@@ -121,6 +121,8 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),
+        // The same Home /plans reads today's availability from, live and uncached (pages/plans.js).
+        __HAPPIER_PUBLIC_PLANS_URL__: JSON.stringify(mode === 'production' ? process.env.HAPPIER_WEBSITE_PLANS_URL || null : null),
     },
     resolve: {
         alias: {

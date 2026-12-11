@@ -85,6 +85,34 @@ if (seats) {
   renderSeats();
 }
 
+/* ── Beta capacity: one uncached read, only on this page, of which paid plans still take new sign-ups. A plan that is
+   full says so where its button stood; paid Team seats being full leaves Team Free open from the same button. When
+   the read fails the page keeps every plan offered and the general note, and checkout still refuses a full plan. ── */
+const cloud = $('[data-plans-availability]');
+if (cloud) {
+  fetch(cloud.dataset.plansAvailability, { cache: 'no-store', headers: { accept: 'application/json' } })
+    .then((response) => (response.ok ? response.json() : null))
+    .then(paintCapacity)
+    .catch(() => {});
+}
+function paintCapacity(body) {
+  const plans = Array.isArray(body?.plans) ? body.plans : null;
+  if (!plans || !plans.every((plan) => typeof plan?.id === 'string' && typeof plan.full === 'boolean')) return;
+  const cta = (id) => $$('[data-plan-cta]').find((cell) => cell.dataset.planCta === id);
+  for (const plan of plans) {
+    if (!plan.full) continue;
+    const cell = cta(plan.id); if (!cell) continue;
+    const full = document.createElement('p'); full.className = 'cc__full'; full.textContent = 'Beta full';
+    cell.replaceChildren(full);
+  }
+  const team = cta('team');
+  if (body.teams?.full === true && team) {
+    const ask = document.createElement('p'); ask.className = 'cc__ask'; ask.textContent = 'Paid seats are Beta full. Team Free is open.';
+    team.prepend(ask);
+  }
+  $('[data-plans-capacity-note]')?.remove();
+}
+
 /* ── Paint ── */
 const phone = matchMedia('(max-width: 620px)');
 const paintMarks = () => {

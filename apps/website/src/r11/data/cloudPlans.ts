@@ -10,6 +10,23 @@ import { AccountLimitsV1Schema, PlanPriceV1Schema, type AccountLimitsV1 } from '
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 
 declare const __HAPPIER_PUBLIC_PLANS__: unknown;
+declare const __HAPPIER_PUBLIC_PLANS_URL__: unknown;
+
+/**
+ * Where /plans reads today's availability (`?availability=true`, never cached): the Home this build published plans
+ * from, or none when the build had no plans URL. Only the /plans page script reads it, from the markup.
+ */
+export const PLANS_AVAILABILITY_URL = (() => {
+  const raw = typeof __HAPPIER_PUBLIC_PLANS_URL__ === 'string' ? __HAPPIER_PUBLIC_PLANS_URL__ : '';
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    url.searchParams.set('availability', 'true');
+    return url.toString();
+  } catch {
+    return null;
+  }
+})();
 
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
