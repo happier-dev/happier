@@ -26073,10 +26073,6 @@ snapshots:
 
   '@types/range-parser@1.2.7': {}
 
-  '@types/react-dom@19.1.11(@types/react@19.2.0)':
-    dependencies:
-      '@types/react': 19.2.0
-
   '@types/react-dom@19.1.11(@types/react@19.2.14)':
     dependencies:
       '@types/react': 19.2.14
