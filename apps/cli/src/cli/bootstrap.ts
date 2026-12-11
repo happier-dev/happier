@@ -27,13 +27,52 @@ function hasTerminalRuntimeFlagArg(args: readonly string[]): boolean {
   return false;
 }
 
+function hasAmbientCliApiTokenEnv(env: NodeJS.ProcessEnv): boolean {
+  return Object.keys(env).some((key) => {
+    const name = key.toUpperCase();
+    return name === CLI_API_TOKEN_ENV || name === CLI_API_TOKEN_HANDOFF_ENV;
+  });
+}
+
+function isDirectLocalDaemonStatusArgs(args: readonly string[]): boolean {
+  if (args[0] !== 'daemon' || args[1] !== 'status') return false;
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--json' || arg === '--all' || arg === '-h' || arg === '--help') continue;
+    if (arg === '--desktop-bundle-id') {
+      const value = args[index + 1];
+      if (typeof value !== 'string' || value.length === 0 || value.startsWith('-')) return false;
+      index += 1;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isDirectLocalDaemonStopArgs(args: readonly string[]): boolean {
+  if (args[0] !== 'daemon' || args[1] !== 'stop') return false;
+  for (let index = 2; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--json' || arg === '--all' || arg === '--kill-sessions' || arg === '-h' || arg === '--help') continue;
+    return false;
+  }
+  return true;
+}
+
+let defaultTlsCaCertificatesApplied = false;
+function ensureDefaultTlsCaCertificates(): void {
+  if (defaultTlsCaCertificatesApplied) return;
+  defaultTlsCaCertificatesApplied = true;
+  // Extend process defaults before dispatch opens HTTPS or WebSocket connections.
+  // The bundled Node supports this API. Older system Node runtimes retain their defaults.
+  if (typeof tls.setDefaultCACertificates === 'function') {
+    tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...tls.getCACertificates('system')]);
+  }
+}
+
 export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
   try {
-    // Extend process defaults before dispatch opens HTTPS or WebSocket connections.
-    // The bundled Node supports this API. Older system Node runtimes retain their defaults.
-    if (typeof tls.setDefaultCACertificates === 'function') {
-      tls.setDefaultCACertificates([...tls.getCACertificates('default'), ...tls.getCACertificates('system')]);
-    }
     if (process.platform === 'win32') {
       const [{ joinCurrentWindowsSessionProcessCustody }, { ensureWindowsUtf8CodePage }] = await Promise.all([
         import('@/subprocess/supervision/processCustody'),
@@ -76,13 +115,49 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
       packageName: updatePackageName,
       env: process.env,
     });
+    const runtimeContextParsed = parseRuntimeContextPrefixArgs(normalizedArgv);
+    const localCandidateArgs = runtimeContextParsed.args;
+    const noAmbientApiToken = !hasAmbientCliApiTokenEnv(process.env);
+    if (noAmbientApiToken && isDirectLocalDaemonStatusArgs(localCandidateArgs)) {
+      if (localCandidateArgs.includes('--json') || localCandidateArgs.includes('--all')) {
+        ensureDefaultTlsCaCertificates();
+      }
+      if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
+        const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
+        maybeAutoUpdateNotice({
+          argv: normalizedArgv,
+          isTTY: true,
+          homeDir: happyHomeDir,
+          cliRootDir,
+          env: process.env,
+          publicReleaseRing,
+        });
+      }
+      const { handleDaemonStatusCommand } = await import('@/cli/commands/daemonStatus');
+      await handleDaemonStatusCommand(localCandidateArgs);
+      return;
+    }
+    if (noAmbientApiToken && isDirectLocalDaemonStopArgs(localCandidateArgs)) {
+      if (process.stderr.isTTY && !localCandidateArgs.includes('--json')) {
+        const { maybeAutoUpdateNotice } = await import('@/cli/runtime/update/autoUpdateNotice');
+        maybeAutoUpdateNotice({
+          argv: normalizedArgv,
+          isTTY: true,
+          homeDir: happyHomeDir,
+          cliRootDir,
+          env: process.env,
+          publicReleaseRing,
+        });
+      }
+      const { handleDaemonControlCliCommand } = await import('@/cli/commands/daemonControl');
+      await handleDaemonControlCliCommand({ args: localCandidateArgs, rawArgv: process.argv, terminalRuntime: null });
+      return;
+    }
+    ensureDefaultTlsCaCertificates();
     const isDirectSessionHostCandidate = normalizedArgv.length === 1
       && normalizedArgv[0] === 'session-host'
       && !process.stderr.isTTY
-      && !Object.keys(process.env).some(key => {
-        const name = key.toUpperCase();
-        return name === CLI_API_TOKEN_ENV || name === CLI_API_TOKEN_HANDOFF_ENV;
-      });
+      && noAmbientApiToken;
     if (isDirectSessionHostCandidate) {
       const [, { configuration }] = await Promise.all([
         import('../configureZodLocale'),
@@ -101,7 +176,6 @@ export async function runCliBootstrap(entrypointUrl: string): Promise<void> {
         return;
       }
     }
-    const runtimeContextParsed = parseRuntimeContextPrefixArgs(normalizedArgv);
     const needsTerminalRuntimeFlagParsing = hasTerminalRuntimeFlagArg(runtimeContextParsed.args);
     const [, { maybeAutoUpdateNotice }, { dispatchCli }, parseArgsModule] = await Promise.all([
       import('../configureZodLocale'),

@@ -5,9 +5,14 @@
  * so lightweight daemon status/list/ping/stop commands stay fast on cold Node startup.
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { CANONICAL_DAEMON_STATE_BASENAME, resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import {
   isPidPresent,
   isPidProvablyAbsent,
@@ -65,6 +70,51 @@ function readDaemonLockSnapshotStrict(lockPath: string): DaemonLockSnapshot | nu
   return parseDaemonLockSnapshot(raw);
 }
 
+/**
+ * Cheap pre-check for whether this Happier home contains any daemon state or
+ * lifecycle lock file on disk. When false, no published daemon state or startup
+ * lock exists anywhere under `servers/`, avoiding heavy configuration/persistence
+ * module loads on cold status/stop commands.
+ */
+export function hasAnyDaemonLifecycleArtifactSync(
+  env: NodeJS.ProcessEnv = process.env,
+  argv: readonly string[] = process.argv,
+): boolean {
+  try {
+    const publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: env, argv }).ringId;
+    const override = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : '';
+    let happyHomeDir: string;
+    if (override) {
+      if (!isAbsolute(override)) return true;
+      happyHomeDir = override;
+    } else {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+      if (uid === 0 && (env.SUDO_USER?.trim() || env.SUDO_UID?.trim())) return true;
+      const baseHomeDir = (env.HOME?.trim() || env.USERPROFILE?.trim() || homedir());
+      happyHomeDir = join(baseHomeDir, getReleaseRingCatalogEntry(publicReleaseRing).defaultHomeDirName ?? '.happier');
+    }
+    const serversDir = join(happyHomeDir, 'servers');
+    let entries;
+    try {
+      entries = readdirSync(serversDir, { withFileTypes: true });
+    } catch (error) {
+      return (error as NodeJS.ErrnoException | null)?.code !== 'ENOENT';
+    }
+    const lockName = `${CANONICAL_DAEMON_STATE_BASENAME}.lock`;
+    for (const entry of entries) {
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
+      const serverDir = join(serversDir, entry.name);
+      if (existsSync(join(serverDir, lockName))) return true;
+      for (const candidatePath of resolveDaemonStateCandidatePaths({ serverDir, preferredRing: publicReleaseRing })) {
+        if (existsSync(candidatePath)) return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 export type DaemonRunningInspection =
   | { status: 'not-running' }
   | { status: 'starting'; pid: number }
@@ -91,6 +141,9 @@ async function inspectDaemonLockStartupProgress(): Promise<{ status: 'starting';
 }
 
 export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<DaemonRunningInspection> {
+  if (!hasAnyDaemonLifecycleArtifactSync()) {
+    return { status: 'not-running' };
+  }
   const {
     readDaemonLockSnapshot,
     readDaemonState,
@@ -481,6 +534,10 @@ export async function stopDaemon(params: {
   stopSessions?: boolean;
   signal?: AbortSignal;
 } = {}): Promise<DaemonStopResult> {
+  params.signal?.throwIfAborted();
+  if (!hasAnyDaemonLifecycleArtifactSync()) {
+    return { status: 'not_running' };
+  }
   const [{ readDaemonLockPid, readDaemonState }, { configuration }, { logger }] = await Promise.all([
     import('@/persistence'),
     import('@/configuration'),

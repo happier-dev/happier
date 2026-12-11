@@ -194,12 +194,12 @@ function createLogEntryTimestampFormatter() {
   })
 }
 
-let logEntryTimeZone = process.env.TZ
-let logEntryTimestampFormatter = createLogEntryTimestampFormatter()
+let logEntryTimeZone: string | undefined = undefined
+let logEntryTimestampFormatter: Intl.DateTimeFormat | null = null
 
 function createTimestampForLogEntry(date: Date = new Date()): string {
   // An explicit process timezone change still takes effect on the next line.
-  if (process.env.TZ !== logEntryTimeZone) {
+  if (logEntryTimestampFormatter === null || process.env.TZ !== logEntryTimeZone) {
     logEntryTimeZone = process.env.TZ
     logEntryTimestampFormatter = createLogEntryTimestampFormatter()
   }

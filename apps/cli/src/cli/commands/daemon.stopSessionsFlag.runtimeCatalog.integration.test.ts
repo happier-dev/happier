@@ -20,6 +20,16 @@ vi.mock('@/daemon/doctor', async (importOriginal) => {
   };
 });
 
+vi.mock('@/daemon/controlClientCore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/daemon/controlClientCore')>();
+  return {
+    ...actual,
+    inspectDaemonRunningStateAndCleanupStaleState: inspectDaemonMock,
+    checkIfDaemonRunningAndCleanupStaleState: vi.fn(async () => false),
+    stopDaemon: stopDaemonMock,
+  };
+});
+
 vi.mock('@/daemon/controlClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/daemon/controlClient')>();
   return {

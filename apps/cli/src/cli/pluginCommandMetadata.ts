@@ -72,12 +72,16 @@ function qualifiedCommandId(command: PluginCommandActionMetadata): string | null
   return pluginId && localId ? pluginId + '/' + localId : null;
 }
 
+function compareAsciiStrings(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
 function compareCommands(
   left: PluginCommandProjectionEntry,
   right: PluginCommandProjectionEntry,
 ): number {
-  const pathComparison = left.path.join('\u0000').localeCompare(right.path.join('\u0000'));
-  return pathComparison || left.qualifiedId.localeCompare(right.qualifiedId);
+  const pathComparison = compareAsciiStrings(left.path.join('\u0000'), right.path.join('\u0000'));
+  return pathComparison || compareAsciiStrings(left.qualifiedId, right.qualifiedId);
 }
 
 export function resolvePluginCommandMetadata<T extends PluginCommandActionMetadata>(params: Readonly<{
