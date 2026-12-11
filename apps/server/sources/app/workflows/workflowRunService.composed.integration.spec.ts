@@ -59,6 +59,7 @@ import { eventRouter } from "@/app/events/eventRouter";
 import { createFakeSocket } from "@/app/api/testkit/socketHarness";
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { createSessionPublisherPresence } from "@/app/presence/sessionPublisherPresence";
+import { recordMachineDisconnect } from "@/app/presence/timeout";
 import { readManagedWakeTargets } from "@/app/machines/managed/managedWake";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
@@ -5336,6 +5337,32 @@ describe("workflowRunService (integration)", () => {
                 expect(paths).not.toContain("ordinary_after_group");
             }
         } finally { machine.close(); await app.close(); }
+    });
+
+    it("publishes the offline cleanup outcome when the Machine disconnects after Stop", async () => {
+        const seeded = await seed();
+        await db.machine.update({ where: { id: seeded.machineId }, data: { active: true, lastActiveAt: new Date() } });
+        const runId = randomUUID();
+        const rootId = randomUUID();
+        await admitWorkflowRun({ ...seeded, runId, origin: { kind: "direct" }, hasCleanup: true,
+            acceptedEnvelope: await acceptedEnvelope({ ...seeded, runId, definition: { ...definition, blocks: [{
+                kind: "group", id: "group", body: definition.blocks,
+                always: [{ kind: "wait", id: "cleanup", document: { text: "Release the temporary work", references: [], attachments: [] } }],
+            }] } }) });
+        await initializeWorkflowRunExecution({ accountId: seeded.accountId, runId, expectedRevision: 0,
+            checkpointEnvelope: checkpointEnvelope(seeded.accountId, runId, rootId, 1n),
+            rootInvocation: { id: rootId, contentEnvelope: progressEnvelope({ ...seeded, runId, id: rootId,
+                sequence: 0n, parentRecordId: null, memberOrdinal: 0n }) } });
+        await db.automationRun.update({ where: { id: runId }, data: { state: "paused" } });
+        const stopped = await cancelWorkflowRun({ accountId: seeded.accountId, runId, expectedRevision: 1 });
+        expect(stopped).toMatchObject({ intent: "cancel_requested", run: { state: "queued" } });
+
+        // The socket adapter supplies the publisher witness. Presence and Run settlement use the real database.
+        await recordMachineDisconnect(seeded, async () => true, async () => {});
+
+        await expect(getWorkflowRun({ accountId: seeded.accountId, runId })).resolves.toMatchObject({
+            run: { state: "cancelled", errorCode: "workflow_cleanup_machine_offline" },
+        });
     });
 
     it("settles cancelled-root custody through signed indexed recovery after the last child fact survives a failed parent write", async () => {
