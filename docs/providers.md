@@ -664,7 +664,8 @@ identity, not an inferred shared billing Account or a fabricated Connected Accou
 
 OpenRouter's hosted connection refreshes its catalog through `/api/v1/models/user`
 using the bound inference key. The returned model list reflects the user's routing
-preferences and supplies the catalog's reported context windows. The same refresh
+preferences and supplies the catalog's reported context windows. OpenRouter's catalog
+parser reads its `canonical_slug` to identify the upstream model. The same refresh
 uses the admitted key to page through `/api/v1/presets` and adds active presets as
 `@preset/<slug>` IDs. If OpenRouter refuses the preset list, the refresh keeps the
 inference models and a Responses binding can still use a manually entered preset ID.

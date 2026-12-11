@@ -4,9 +4,28 @@ import {
   resolveProviderBindingCompatibilityWithFingerprintV1,
 } from '@happier-dev/protocol';
 
-import { PLUGIN_MANIFEST } from '../manifest.js';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate, PLUGIN_MANIFEST } from '../manifest.js';
 
 describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
+  it('projects exact upstream identities from its declared model parser', async () => {
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+    try {
+      const catalog = PLUGIN_MANIFEST.contributes.providers[0]?.catalog;
+      if (catalog?.source !== 'probe') throw new Error('Expected an OpenRouter catalog probe');
+      const parser = kit.registration('providers', 'openrouter')?.catalogParsers?.[catalog.probes[0]!.parser];
+      expect(parser?.({ data: [
+        { id: 'openai/gpt-4:free', canonical_slug: 'openai/gpt-4', context_length: 128000 },
+        { id: 'custom/gpt-4' },
+      ] }).models).toEqual([
+        { id: 'openai/gpt-4:free', contextWindowTokens: 128000, upstreamRef: { vendor: 'openai', vendorModelId: 'gpt-4' } },
+        { id: 'custom/gpt-4' },
+      ]);
+    } finally {
+      await kit.dispose();
+    }
+  });
+
   it('declares OpenAI and Claude Code endpoints using the OpenRouter account key', () => {
     expect(PLUGIN_MANIFEST.contributes.providers[0]).toMatchObject({
       v: 1,
@@ -35,7 +54,7 @@ describe('OPENROUTER_PROVIDER_CONTRIBUTION', () => {
       catalog: {
         source: 'probe',
         probes: [
-          { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' },
+          { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openrouter-models' },
           { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/presets', parser: 'openrouter-presets', supplemental: true },
         ],
       },

@@ -42,12 +42,6 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
       const id = providerCatalogFields.requiredString(row, 'id');
       const name = providerCatalogFields.optionalString(row, 'name');
       const contextWindowTokens = providerCatalogFields.contextWindowTokens(row, 'context_length');
-      // OpenRouter exposes the author and canonical slug explicitly. Plain OpenAI-compatible
-      // ids are opaque, even if they also happen to contain a slash.
-      const canonicalSlug = Object.getOwnPropertyDescriptor(row, 'canonical_slug');
-      const upstream = typeof canonicalSlug?.value === 'string'
-        ? /^([^/\s]+)\/([^/\s]+)$/u.exec(canonicalSlug.value)
-        : null;
       const purposeProperty = Object.getOwnPropertyDescriptor(row, 'happier_connected_account_purposes');
       if (purposeProperty && (!purposeProperty.enumerable || !('value' in purposeProperty))) {
         throw new TypeError('Provider model purposes must be data');
@@ -67,7 +61,6 @@ function parseOpenAiModels(input: unknown): ParsedProviderCatalogResponse {
       };
       return { id, ...(name === undefined ? {} : { name }),
         ...(contextWindowTokens === undefined ? {} : { contextWindowTokens }),
-        ...(upstream ? { upstreamRef: { vendor: upstream[1]!, vendorModelId: upstream[2]! } } : {}),
         ...(Object.keys(capabilities).length > 0 ? { capabilities } : {}),
         ...(modelOptions.length > 0 ? { modelOptions: [...modelOptions] } : {}),
         ...(connectedAccountPurposes === undefined ? {} : { connectedAccountPurposes }) };

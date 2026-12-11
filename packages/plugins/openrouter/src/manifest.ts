@@ -3,6 +3,7 @@ import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1, createManualTokenConnected
 
 import { runOpenRouterBatch } from './provider/batch.js';
 import { OPENROUTER_KEY_USAGE_PATH, OPENROUTER_ORIGIN, OPENROUTER_PROVIDER_CONTRIBUTION } from './provider/contribution.js';
+import { OPENROUTER_MODEL_CATALOG_FORMAT, parseOpenRouterModelCatalog } from './provider/models.js';
 import { OPENROUTER_PRESET_CATALOG_FORMAT, parseOpenRouterPresetCatalog } from './provider/presets.js';
 import { parseOpenRouterCredits, parseOpenRouterKeyUsage, parseOpenRouterRequestCost } from './provider/usage/parsers.js';
 
@@ -57,7 +58,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     openrouter: {
       declaration: OPENROUTER_PROVIDER_CONTRIBUTION,
       batch: runOpenRouterBatch,
-      catalogParsers: { [OPENROUTER_PRESET_CATALOG_FORMAT]: parseOpenRouterPresetCatalog },
+      catalogParsers: {
+        [OPENROUTER_MODEL_CATALOG_FORMAT]: parseOpenRouterModelCatalog,
+        [OPENROUTER_PRESET_CATALOG_FORMAT]: parseOpenRouterPresetCatalog,
+      },
       requestCostParser: parseOpenRouterRequestCost,
       usageParsers: { 'openrouter-key-usage': parseOpenRouterKeyUsage, 'openrouter-account-credits': parseOpenRouterCredits },
     },

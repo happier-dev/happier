@@ -1,5 +1,6 @@
 import type { ProviderContribution as ProviderContributionV1 } from '@happier-dev/plugin-sdk/providers';
 
+import { OPENROUTER_MODEL_CATALOG_FORMAT } from './models.js';
 import { OPENROUTER_PRESET_CATALOG_FORMAT } from './presets.js';
 
 const responseCacheHeaderHints = {
@@ -77,7 +78,7 @@ export const OPENROUTER_PROVIDER_CONTRIBUTION = {
     source: 'probe',
     manualModelPolicy: 'allowed',
     probes: [
-      { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: 'openai-models' },
+      { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/models/user', parser: OPENROUTER_MODEL_CATALOG_FORMAT },
       { endpointTemplateId: 'openrouter-openai-responses', path: '/api/v1/presets', parser: OPENROUTER_PRESET_CATALOG_FORMAT, supplemental: true },
     ],
   },

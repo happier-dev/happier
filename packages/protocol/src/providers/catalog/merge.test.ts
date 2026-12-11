@@ -65,7 +65,7 @@ describe('provider catalog merge', () => {
     });
   });
 
-  it('retains exact gateway upstream identities through the catalog, without inferring from opaque ids', () => {
+  it('treats OpenAI-compatible ids and vendor extensions as opaque', () => {
     const { models } = parseProviderCatalogResponse('openai-models', { data: [
       { id: 'openai/gpt-4', canonical_slug: 'openai/gpt-4', name: 'GPT-4' },
       { id: 'custom/gpt-4', name: 'GPT-4' },
@@ -74,9 +74,7 @@ describe('provider catalog merge', () => {
       status: 'success', observedAt: 1, models,
     });
     const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [], probeState });
-    expect(rows.find(row => row.descriptor.id === 'openai/gpt-4')?.descriptor).toMatchObject({
-      upstreamRef: { vendor: 'openai', vendorModelId: 'gpt-4' },
-    });
+    expect(rows.find(row => row.descriptor.id === 'openai/gpt-4')?.descriptor.upstreamRef).toBeUndefined();
     expect(rows.find(row => row.descriptor.id === 'custom/gpt-4')?.descriptor.upstreamRef).toBeUndefined();
   });
 
