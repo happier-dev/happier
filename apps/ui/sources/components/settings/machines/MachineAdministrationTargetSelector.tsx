@@ -19,7 +19,7 @@ import type {
     ServerScopedMachinePresentation,
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import { Item } from '@/components/ui/lists/Item';
-import { CONTENT_SIZED_POPOVER_WIDTH } from '@/components/ui/popover/Popover';
+import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
 import { Popover } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
@@ -584,12 +584,12 @@ function MachineTargetValue(props: MachineAdministrationTargetSelectorProps) {
                     accessibilityLabel={filter.label}
                     edgePadding={{ horizontal: 12, vertical: 12 }}
                     portal={{ web: { target: 'body' }, native: true, matchAnchorWidth: false }}
-                    maxWidthCap={CONTENT_SIZED_POPOVER_WIDTH.maxPx}
+                    maxWidthCap={SELECTION_LIST_LARGE_POPOVER_SIZE.maxWidthCap}
                     onRequestClose={close}
                 >
                     {({ maxHeight, maxWidth }) => (
                         <FloatingOverlay maxHeight={maxHeight} surfaceChrome="theme"
-                            containerStyle={{ width: Math.min(maxWidth, CONTENT_SIZED_POPOVER_WIDTH.maxPx) }}>
+                            containerStyle={{ width: Math.min(maxWidth, SELECTION_LIST_LARGE_POPOVER_SIZE.maxWidthCap) }}>
                             {renderContent({ close, maxHeight })}
                         </FloatingOverlay>
                     )}
@@ -684,12 +684,13 @@ function MachineTargetChipList(props: Readonly<{
     const resolveMachinePresentation = React.useMemo(() => (resolveCandidatePresentation
         ? (machine: MachineAdministrationPickerMachine) => resolveCandidatePresentation(machine.candidate)
         : undefined), [resolveCandidatePresentation]);
-    // Its rows are virtualized, so they cannot give the popover a natural width: the list asks for the
-    // popover's full width, where a long hostname and its id suffix read whole.
+    // Its rows are virtualized, so they cannot give the popover a natural width: the list fills the popover, which
+    // takes the large picker's declared width (chip and row alike), where a long hostname, its id suffix and the
+    // CPU, Memory and Disk columns read whole.
     // Administration owns admission, including last-known draft choices, and keeps its canonical
     // order instead of applying launch-only presence reprioritization while the list is open.
     return (
-        <View style={resolveMachineChipListStyle()}>
+        <View style={machineChipListStyle}>
         <React.Suspense fallback={null}>
         <LazyNewSessionMachineSelectionContent<MachineAdministrationPickerMachine>
             currentUiContextDraftCommandScope={props.currentUiContextDraftCommandScope}
@@ -719,10 +720,4 @@ function MachineTargetChipList(props: Readonly<{
     );
 }
 
-// Read on first render, not at module load: this module sits in import cycles that reach the popover
-// module, and a top-level read there fails while that module is still initializing.
-let machineChipListStyle: Readonly<{ width: number; maxWidth: '100%' }> | null = null;
-function resolveMachineChipListStyle() {
-    machineChipListStyle ??= { width: CONTENT_SIZED_POPOVER_WIDTH.maxPx, maxWidth: '100%' };
-    return machineChipListStyle;
-}
+const machineChipListStyle = { width: '100%' } as const;
