@@ -31,6 +31,9 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => {
             select({ routes: [{ key: layoutKey }] }),
     };
 });
+// The cockpit navigators import the core package directly. They answer through the same mounted-scene
+// boundary as Expo Router's copy, or a Session route renders an empty navigator.
+vi.mock('@react-navigation/native', () => import('expo-router/build/react-navigation/native/index'));
 vi.mock('expo-router', async () => {
     const harness = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
         pathname: () => navigation.pathname,
@@ -112,6 +115,11 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { story, scope } = await bootDemoRuntime(new URL('?capture', startUrl));
 // Settle executor module loading before timing the mounted route's Demo response.
 await import('@/sync/ops/actions/defaultActionExecutor');
+// The signed-out recovery shell hosts these behind a lazy boundary that renders nothing until they load.
+await Promise.all([
+    import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry'),
+    import('@/components/account/auth/emailPassword/E2eePasswordRecoveryScreen'),
+]);
 const { AppPaneModalProvider } = await import('@/components/appShell/providers/AppPaneModalProvider');
 const { GlassNavigationThemeProvider } = await import('@/components/ui/glass/GlassNavigationThemeProvider');
 const { SafeAreaProvider, initialWindowMetrics } = await import('react-native-safe-area-context');
@@ -122,6 +130,7 @@ const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/
 const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
 const { EmbedSessionRuntimeProvider } = await import('@/embed/runtime/EmbedSessionRuntimeProvider');
 const { t } = await import('@/text');
+const { resolveSettingsRouteTitleKey } = await import('@/components/settings/navigation/settingsRouteRegistry');
 const { flattenSettingsPageCatalog, SETTINGS_PAGE_CATALOG } = await import('@/components/settings/catalog/pageCatalog');
 const { resetTestRouteParams } = await import('expo-router') as typeof import('expo-router') & { resetTestRouteParams(): void };
 const artifacts = Object.values(storage.getState().artifacts);
@@ -281,6 +290,61 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('scan-account-wizard') && has('scan-account-enter-url');
         case 'scan/terminal':
             return has('scan-terminal-wizard') && has('scan-terminal-enter-url');
+        case 'all-tabs':
+            return has('session-all-tabs-page') && has('session-all-tabs-overview');
+        case 'artifacts/new':
+            return has('artifact-editor:new');
+        case 'discussions/new':
+            return has('session-discussion-new-details');
+        case 'discussions/storage':
+            return has('storage:discussion');
+        case 'inbox':
+            return has('inbox.screen') && has('inbox.view:needs_you');
+        case 'new/pick/profile-edit':
+            return has('profile-slim-name');
+        case 'personalize':
+            return has('personalize-sheet');
+        case 'plugins':
+        case 'plugins/listing':
+            return has('store.discover');
+        case 'plugins/panels':
+            return has('plugins.panels.host');
+        case 'projects/open':
+            return has('projects.open') && has('projects.open.sources');
+        case 'session/archived':
+            return has('archived-sessions-screen');
+        case 'session/recent':
+            return has('recent-sessions-screen');
+        case 'session/compose':
+            // Composing needs a chosen selection; without one the route presents its own expired state.
+            return has('bulk-compose-expired');
+        // The routes below are reached through a link, a token or a callback that Demo has no story for.
+        // Each presents its owner's typed invalid state rather than a blank or a failure.
+        case 'join/[token]':
+            return has('team-join-invalid');
+        case 'oauth/connected-account/callback':
+            return has('connected-account-oauth-callback:invalid');
+        case 'oauth/mcp/callback':
+            return has('mcp-oauth-callback:invalid');
+        case 'bot-template':
+        case 'session/[id]/template':
+            return has('bot-template-invalid-route');
+        case 'workflows/edit':
+            return has('workflow-edit-invalid');
+        case 'terminal':
+        case 'terminal/connect':
+            return has('terminal-connect-surface-head') && has('terminal-connect-next');
+        case 'projects/new-app':
+            // DEPLOY-R10-ACCEPT-1207: the accepted first step asks what to deploy.
+            return content.includes(t('newApp.startTitle')) && content.includes(t('newApp.startDescription'));
+        case 'settings/remote-hosts':
+        case 'settings/remote-hosts/[hostId]':
+        case 'settings/remote-hosts/access':
+        case 'settings/remote-hosts/new':
+            // STATES-KIT: the web build presents the approved desktop-only page.
+            return has('settings.remoteHosts.desktopOnly')
+                && content.includes(t('settings.remoteHostsDesktopOnlyTitle'))
+                && content.includes(t('settings.remoteHostsDesktopOnlySubtitle'));
         case 'embed/preview':
             return has('embed-error-state-diagnostic-origin_not_allowed')
                 && content.includes(t('embed.errors.originNotAllowed'))
@@ -297,6 +361,12 @@ const webPortalTestIds: Readonly<Partial<Record<string, string>>> = {
     'direct/browse': 'external-sessions-browse:modal',
     'external/browse': 'external-sessions-browse:modal',
 };
+
+/** A Settings page the route registry titles presents that title without a failure alert. */
+function rendersOwnSettingsPage(pathname: string, body: Element, content: string): boolean {
+    const titleKey = resolveSettingsRouteTitleKey(pathname);
+    return titleKey !== null && content.includes(t(titleKey)) && body.querySelector('[role="alert"]') === null;
+}
 
 function findRouteBody(route: string, root: HTMLElement): Element | null {
     // These full-page dialogs can render in a web portal outside the route outlet.
@@ -438,6 +508,7 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                     storyCopy.some(name => content.includes(name))
                     || (content.includes('Not in the demo') && content.includes('Get Happier'))
                     || (body !== null && (rendersRouteControls(key, body, content) || rendersSettingsControls(key, body, content)
+                        || rendersOwnSettingsPage(navigation.pathname, body, content)
                         || rendersExpectedMissingRecord(key, navigation.params, body, content))),
                     `Route body rendered: ${content.slice(0, 350) || '<blank>'}. Controls: ${
                         Array.from(body?.querySelectorAll('[data-testid]') ?? [])
