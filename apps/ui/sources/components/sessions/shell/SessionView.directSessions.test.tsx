@@ -437,7 +437,7 @@ const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
 const { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture,
   createSessionOwnerViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
 const { createSessionListSourceFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
-const { createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+const { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
 const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { createSessionMessagesFixture, createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
 const { projectManager } = await import('@/sync/runtime/orchestration/projectManager');
@@ -8383,13 +8383,23 @@ describe('SessionView (direct sessions)', () => {
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const serverIdentityId = getServerProfileById(canonicalDraftScope.serverId)?.serverIdentityId;
     expect(serverIdentityId).toBeTruthy();
-    homes.answer(homeServerId, '/v1/machines', { body: [{
+    const askMachine = {
       ...createPlainMachineRowFixture({ id: 'machine-1', accountId: canonicalDraftScope.accountId }),
       installationId: 'composer-ask-installation', installationPublicKey: encodeBase64(installation.publicKey),
       operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
       ...(withLegacy ? { operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] }, finiteTransferRpc: { protocolVersions: [1] } },
         daemonState: encodePlainMachineStoredContent(storageState.machines['machine-1'].daemonState) } : {}),
-    }] });
+    };
+    homes.answer(homeServerId, '/v1/machines', { body: [askMachine] });
+    // A reply Ask reads the target Machine's declared capability through the exact-row batch, not the list.
+    homes.answer(homeServerId, 'POST /v1/machines/read-batch', { select: async body => ({
+      body: await createMachineReadBatchResponseFixture(body, id => id === askMachine.id ? askMachine : null).json(),
+    }) });
+    // The composer retains the Ask's result in the source Session transcript through the Home's message write.
+    homes.answer(homeServerId, 'POST /v2/sessions/s1/messages', { select: body => {
+      const localId = String((body as { localId?: unknown }).localId);
+      return { body: { didWrite: true, message: { id: `source-ask-${localId}`, localId, seq: 1, createdAt: 10 } } };
+    } });
     for (const actionId of ['action.spec.get', 'session.message.send'] as const) homes.answer(homeServerId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
       const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
       return { body: { v: 1, token: 'composer-ask-root', binding: { accountId: canonicalDraftScope.accountId,

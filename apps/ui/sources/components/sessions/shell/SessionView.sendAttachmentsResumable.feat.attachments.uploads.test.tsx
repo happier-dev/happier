@@ -1237,8 +1237,10 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 ], 'AgentInput');
             });
             const { storage } = originalStorageModule;
-            const machine = storage.getState().machines.m1;
-            expect(machine).toBeDefined();
+            // A Home that owns Machine presence reports an outage as `active: false`; one without it keeps the heartbeat grace.
+            const machine = { ...storage.getState().machines.m1, presenceProtocolVersion: 1 as const };
+            expect(machine.id).toBe('m1');
+            await act(async () => { storage.getState().applyMachines([machine], false, { sourceServerId: 'srv_session_view' }); });
             const outageAt = Date.now();
             await act(async () => { storage.getState().applyMachineActivityUpdates([
                 { id: machine.id, active: false, activeAt: outageAt },
@@ -4551,7 +4553,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                         await vi.waitFor(() => expect(screen.findByTestId(modelOptionId)).not.toBeNull());
                         await screen.pressByTestIdAsync(modelOptionId);
                         await vi.waitFor(() => expect(observedAgentPicker.current?.armedContinuation?.selection)
-                            .toMatchObject({ agentId: 'pi', modelId }));
+                            .toMatchObject({ agentId: 'pi', modelSelection: { modelId } }));
                         expect(observedAgentPicker.current?.armedContinuation?.selection).not.toHaveProperty('acpSessionModeId');
                         if (!screen.findByTestId('agent-input-chip-picker.top-selector')) {
                             await screen.pressByTestIdAsync('agent-input-agent-chip');
@@ -4583,7 +4585,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                         });
                         expect(serverTurnMessages).toEqual([]);
                     } else {
-                        expect(runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.selection.modelId)
+                        expect(runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.selection.modelSelection?.modelId)
                             .toBe('meta/muse-spark-1.2-contributor');
                         await act(async () => {
                             await realSyncRuntime.ensureSessionVisibleForMessageRoute('s1', { serverId: TEST_SERVER_ACCOUNT_SCOPE.serverId, forceRefresh: true });
