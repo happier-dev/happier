@@ -9,39 +9,63 @@ import { createPluginManagedMachineInventoryHostReadStore } from './pluginManage
 import { createPluginDeploymentCollectionHostReadStore } from './pluginDeploymentCollectionHostRead';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
+import { ActionOperationAddressV1Schema, ActionOperationListActionInputV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 
 function createOperationHostReadStore({ lifetime: accountLifetime }: Readonly<{ lifetime: ServerAccountScopeLifetime }>): PluginUiResourceStore {
-    const readOperationHostProjection = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
+    const readOperationHostAddress = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         if (typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== 'action.operations.get') {
             throw Object.assign(new Error('Unsupported operation host read'), { code: 'unsupported_method', retryable: false });
         }
-        const address = ActionOperationAddressV1Schema.parse(reference.input);
+        const address = reference.input && typeof reference.input === 'object' && 'requestIdentity' in reference.input
+            ? ActionOperationListActionInputV1Schema.parse(reference.input)
+            : ActionOperationAddressV1Schema.parse(reference.input);
         if (!accountLifetime.isCurrent() || !areServerProfileIdentifiersEquivalent(address.serverId, accountLifetime.scope.serverId)) {
             throw Object.assign(new Error('Operation Account is unavailable'), { code: 'plugin_resource_unavailable', retryable: false });
         }
-        const projection = actionOperationSelectors.selectById(actionOperationStore.getSnapshot(), address);
-        return projection?.snapshot.scope.accountId === accountLifetime.scope.accountId
-            && projection.snapshot.scope.machineId === address.machineId ? projection : null;
+        return address;
+    };
+    const readOperationHostProjection = (address: ReturnType<typeof readOperationHostAddress>) => {
+        const { serverId, machineId } = address;
+        const { accountId } = accountLifetime.scope;
+        const state = actionOperationStore.getSnapshot();
+        let operationId: string;
+        if ('operationId' in address) {
+            operationId = address.operationId;
+        } else {
+            const request = address.requestIdentity;
+            if (!request) return null;
+            const snapshot = actionOperationSelectors.selectSnapshotByRequestId(state, request.requestId, serverId, accountId);
+            if (!snapshot || snapshot.actionId !== request.actionId) return null;
+            operationId = snapshot.operationId;
+        }
+        const projection = actionOperationSelectors.selectById(state, { serverId, operationId });
+        return projection?.snapshot.scope.accountId === accountId && projection.snapshot.scope.machineId === machineId
+            ? projection : null;
     };
     return createPluginUiResourceStore({ accountLifetime, client: {
         async readResource(reference) {
-            const projection = readOperationHostProjection(reference);
+            const projection = readOperationHostProjection(readOperationHostAddress(reference));
             const result = { operation: projection?.snapshot ?? null,
                 observation: projection?.observation ?? 'unavailable' } satisfies PluginUiActionOperationHostReadResultV1;
             const bytes = new TextEncoder().encode(JSON.stringify(result));
             return { contentType: 'application/json', bytes, digest: computePluginUiArtifactSha256DigestV1(bytes) };
         },
         async watchResource(reference, listener, options) {
-            let previous = readOperationHostProjection(reference);
-            const unwatch = actionOperationStore.subscribe(() => {
+            const address = readOperationHostAddress(reference);
+            let previous = readOperationHostProjection(address);
+            const onChange = () => {
                 if (!accountLifetime.isCurrent() || options?.signal?.aborted) return;
-                const next = readOperationHostProjection(reference);
+                const next = readOperationHostProjection(address);
                 if (next?.snapshot === previous?.snapshot && next?.observation === previous?.observation) return;
                 previous = next;
                 listener({ kind: 'invalidated' });
-            });
+            };
+            const request = 'requestIdentity' in address ? address.requestIdentity : undefined;
+            const unwatch = request
+                ? actionOperationStore.subscribeRequest({ serverId: address.serverId, accountId: accountLifetime.scope.accountId,
+                    requestId: request.requestId }, onChange)
+                : actionOperationStore.subscribe(onChange);
             const dispose = () => { unwatch(); options?.signal?.removeEventListener('abort', dispose); };
             options?.signal?.addEventListener('abort', dispose, { once: true });
             if (options?.signal?.aborted) dispose();

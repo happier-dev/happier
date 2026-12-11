@@ -1,11 +1,12 @@
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { presentActionFailure, readHostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
-import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import type { DesignRepoRef } from '../actions/designRepoContracts.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import { isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError, isRecord, PluginError, readPluginErrorRequestIdV1, type JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionListResultV1Schema, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { PluginUiActionOperationHostReadResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import { ProjectSourceV1Schema } from '@happier-dev/plugin-sdk/actions';
 import { DesignPreferencesSchema } from '../actions/designWorkBreakpoints.js';
@@ -119,23 +120,19 @@ export async function mountDesignPage(context: RenderContext) {
         hostApi.watchResource({ hostRead: 'discussion.get', input: { discussionId } }, event => {
             if (event.kind === 'invalidated') onInvalidated();
         }, watchOptions);
-    const watchOperation: DesignEditorMountInput['watchOperation'] = async (operationId, onProgress, watchOptions) => {
-        const ref = { hostRead: 'action.operations.get' as const, input: { serverId, operationId } };
-        const readAndPublish = async () => {
-            try {
-                const res = await hostApi.readResource(ref, watchOptions);
-                const text = res && 'text' in res && typeof res.text === 'string' ? res.text : undefined;
-                if (!text) return;
-                const parsed = JSON.parse(text) as { operation?: { progress?: { phase?: string; current?: number; total?: number } } };
-                if (parsed.operation?.progress) onProgress(parsed.operation.progress);
-            } catch {
-                // Best-effort inline progress read; global activity surface still tracks the operation.
-            }
-        };
-        const sub = await hostApi.watchResource(ref, event => {
-            if (event.kind === 'invalidated') void readAndPublish();
+    const watchBackgroundRemoval: DesignEditorMountInput['watchBackgroundRemoval'] = (requestId, onProgress, watchOptions) => {
+        const actionId = buildQualifiedPluginContributionKey({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.assetsRemoveBackground });
+        const ref = { hostRead: 'action.operations.get' as const, input: { requestIdentity: { actionId, requestId } } };
+        return hostApi.watchResource(ref, event => {
+            if (event.kind !== 'invalidated') return;
+            void hostApi.readResource(ref, watchOptions).then(({ bytes }) => {
+                const snapshot = PluginUiActionOperationHostReadResultV1ProtocolSchema.safeParse(
+                    JSON.parse(new TextDecoder().decode(bytes)));
+                if (snapshot.success && snapshot.data.operation?.progress) onProgress(snapshot.data.operation.progress);
+            }).catch(() => {
+                // The same operation remains visible in Activity if the inline read retires.
+            });
         }, watchOptions);
-        return sub;
     };
     const expressionHost = createDesignExpressionHost({ executeAction, binary, signal });
     const fetchPublicReviewDiscussions: DesignEditorMountInput['fetchPublicReviewDiscussions'] = async (query, fetchOptions) => {
@@ -163,7 +160,7 @@ export async function mountDesignPage(context: RenderContext) {
         return { discussions, next: parsed.data.nextCursor ?? null };
     };
     const baseEditor = {
-        executeAction, watchDiscussion, watchOperation, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        executeAction, watchDiscussion, watchBackgroundRemoval, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
         async presentFailure(error: PluginError, failureSignal: AbortSignal) {
             const result = await presentFailure(error, failureSignal);
             if (!result) return undefined;

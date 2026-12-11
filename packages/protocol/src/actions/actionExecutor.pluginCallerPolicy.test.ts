@@ -79,6 +79,9 @@ describe('createActionExecutor plugin caller policy', () => {
   it.each([
     { actionId: 'usage.query', input: { queries: [{}] } },
     { actionId: 'action.operations.get', input: { serverId: 'home', machineId: 'machine-1', operationId: 'operation-1' } },
+    { actionId: 'action.operations.list', input: { serverId: 'home', machineId: 'machine-1', requestIdentity: {
+      actionId: 'acme.author/run', requestId: 'current-request',
+    } } },
   ] as const)('enforces explicit caller policy on safe host read $actionId in both prepare and execute', async ({ actionId, input }) => {
     const executor = createExecutor();
     const context = { surface: 'plugin' as const };

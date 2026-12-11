@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { JsonValue, LocalInferenceService, PluginActionOperationContextV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions, ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -20,8 +20,9 @@ const cutout = createDesignPackageAssetV1('image/png', Buffer.from(
 const request = { ref, expectedRevision: baseRevision, frameId: 'frame', nodeId: 'subject' };
 
 async function fixture(
-    run = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } })),
+    run: LocalInferenceService['run'] = vi.fn(async () => ({ image: { mimeType: 'image/png' as const, bytes: cutout.bytes } })),
     access: 'owner' | 'edit' | 'comment' | 'view' = 'owner',
+    operation?: PluginActionOperationContextV1,
 ) {
     const work = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'],
@@ -70,16 +71,44 @@ async function fixture(
         },
     } as ActionsService;
     const localInference = { run, async status() { throw new Error('Remove background should run without a separate status call'); } };
-    const kit = await createPluginTestkit({ manifest, module: { activate, activateAccount }, services: { actions, localInference } });
+    const kit = await createPluginTestkit({
+        manifest,
+        module: {
+            activate: operation === undefined ? activate : api => activate({
+                ...api,
+                actions: {
+                    ...api.actions,
+                    register: (id, handler, options) => api.actions.register(id, (input, context) =>
+                        handler(input, { ...context, operation }), options),
+                },
+            }),
+            activateAccount,
+        },
+        services: { actions, localInference },
+    });
     return { kit, run, writes, homes, advanceRevision() { revision = { ...revision, bodyVersion: revision.bodyVersion + 1 }; } };
 }
 
 it('registers a daemon Action that saves the cutout and restores the original with its inverse edit', async () => {
-    const { kit, run, writes, homes } = await fixture();
+    const update = vi.fn();
+    const infer = vi.fn<LocalInferenceService['run']>(async (_input, options) => {
+        options?.onProgress?.({ phase: 'needs_runtime' });
+        options?.onProgress?.({ phase: 'needs_runtime', current: 64, total: 128 });
+        options?.onProgress?.({ phase: 'needs_download', current: 50 });
+        options?.onProgress?.({ phase: 'needs_download', current: 50, total: 100 });
+        return { image: { mimeType: 'image/png', bytes: cutout.bytes } };
+    });
+    const { kit, run, writes, homes } = await fixture(infer, 'owner', { update });
     try {
         const reply = await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
         const inverse = [{ op: 'set_asset', nodeId: 'subject', assetId: original.assetId }];
         expect(reply).toMatchObject({ revision: { headerVersion: 1, bodyVersion: 6 }, frameRevision: 6, result: { inverse } });
+        expect(update.mock.calls.map(([progress]) => progress)).toEqual([
+            { phase: 'needs_runtime', label: expect.stringMatching(/runtime/i) },
+            { current: 64, total: 128, label: expect.stringMatching(/runtime/i) },
+            { phase: 'needs_download', label: expect.stringMatching(/model/i) },
+            { current: 50, total: 100, label: expect.stringMatching(/model/i) },
+        ]);
         expect(run).toHaveBeenCalledOnce();
         expect(run).toHaveBeenCalledWith({ task: 'background-removal', input: {
             image: { mimeType: original.mime, bytes: new Uint8Array(original.bytes) },

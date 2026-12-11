@@ -42,6 +42,9 @@ import {
     type PluginUiTargetedContributionOperationV1,
     type PluginUiSelectActionInputResultV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { ActionOperationListV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
+import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { PluginUiHostReadReferenceV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { PLUGIN_HOSTED_WEB_MOUNTED_RENDER_KIND_V1 } from '@happier-dev/protocol/plugins/ui/mountedRenderBridgeKindV1';
 
 import { readHostedFrameIntrinsicHeight } from './hostedFrameIntrinsicHeight';
@@ -460,6 +463,32 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         }
     }
 
+    const toMountedRequestId = (requestId: string): string => `${params.requestIdPrefix}:canonical:${requestId}`;
+
+    // A hosted guest knows the ID it gave executeAction. Its matching Resource
+    // reference must use the same mounted namespace as that Action's envelope.
+    function resolveMountedRequestPayload(
+        method: PluginUiHostApiRequestMethodV1,
+        payload: PluginUiJsonValueV1 | undefined,
+    ): PluginUiJsonValueV1 | undefined {
+        if ((method !== 'readResource' && method !== 'watchResource') || !isJsonObject(payload)) return payload;
+        const reference = PluginUiHostReadReferenceV1Schema.safeParse(payload.resource);
+        if (!reference.success || reference.data.hostRead !== 'action.operations.get') return payload;
+        const selector = ActionOperationListV2RequestSchema.safeParse(reference.data.input);
+        if (!selector.success || !selector.data.requestIdentity) return payload;
+        const { requestIdentity } = selector.data;
+        return {
+            ...payload,
+            resource: {
+                ...reference.data,
+                input: {
+                    ...selector.data,
+                    requestIdentity: { ...requestIdentity, requestId: toMountedRequestId(requestIdentity.requestId) },
+                },
+            },
+        };
+    }
+
     async function settleMountedRequest(input: Readonly<{
         activeUi?: true;
         requestId: string;
@@ -467,8 +496,10 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         payload?: PluginUiJsonValueV1;
         options?: PluginSurfaceHostApiRequestOptions;
     }>): Promise<MountedRequestSettlement & Readonly<{ requestId: string }>> {
-        if (params.handleMountedRequest) return { ...await params.handleMountedRequest(input), requestId: input.requestId };
-        return { kind: 'error', requestId: input.requestId, payload: { code: 'unavailable', diagnostics: [] } };
+        const requestId = toMountedRequestId(input.requestId);
+        if (!params.handleMountedRequest) return { kind: 'error', requestId, payload: { code: 'unavailable', diagnostics: [] } };
+        const payload = resolveMountedRequestPayload(input.method, input.payload);
+        return { ...await params.handleMountedRequest({ ...input, requestId, ...(payload === undefined ? {} : { payload }) }), requestId };
     }
 
     /**
@@ -572,7 +603,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
     async function retireHostResourceSubscription(subscriptionId: string): Promise<void> {
         if (!hasMountedRequestHandler) return;
         await settleMountedRequest({
-            requestId: `${params.requestIdPrefix}:canonical:resource-retire:${subscriptionId}`,
+            requestId: `resource-retire:${subscriptionId}`,
             method: 'disposeHostResource',
             payload: { subscriptionId },
         });
@@ -730,7 +761,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 };
                 hostResourceSubscriptions.set(message.subscriptionId, 'pending');
                 const response = await settleMountedRequest({
-                    requestId: `${params.requestIdPrefix}:canonical:${message.requestId}`,
+                    requestId: message.requestId,
                     method: message.method,
                     payload: requestPayload,
                     ...(targetedSelection === undefined ? {} : { options: {
@@ -891,7 +922,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
         canonicalPending.set(message.requestId, cancellation);
         try {
             const response = await settleMountedRequest({
-                requestId: `${params.requestIdPrefix}:canonical:${message.requestId}`,
+                requestId: message.requestId,
                 ...(currentActivity.active ? { activeUi: true } : {}),
                 method: message.method,
                 ...(message.payload === undefined ? {} : { payload: message.payload }),

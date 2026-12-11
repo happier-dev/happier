@@ -6,7 +6,7 @@ import { type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/us
 import { UsageExportInputSchema, UsageFileResultSchema } from '@happier-dev/protocol/usage/usageExport';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { PluginUiActionOperationHostReadResultV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiJsonValueV1Schema, type PluginUiJsonObjectV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginUiActionOperationHostReadResultV1Schema, PluginUiHostApiWireEnvelopeV1Schema, PluginUiJsonValueV1Schema, type PluginUiHostApiRequestEnvelopeV1, type PluginUiJsonObjectV1 } from '@happier-dev/protocol/plugins/ui';
 import { useLivePluginResource, usePluginResource, type PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import { decodePluginUiManagedMachineInventory } from '@happier-dev/plugin-sdk/ui';
 import type { PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
@@ -33,7 +33,7 @@ import { DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discuss
 import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isPluginError } from '@happier-dev/plugin-sdk';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -109,11 +109,15 @@ async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], en
         mountAnotherController() { const next = mountController(); controllers.push(next); return next; }, executor };
 }
 
-function hosted(controller: ReturnType<typeof createBoundPluginSurfaceController>) {
+function hosted(controller: ReturnType<typeof createBoundPluginSurfaceController>,
+    observeRequest?: (request: PluginUiHostApiRequestEnvelopeV1) => void) {
     const identity = { instanceId: 'usage-frame', mountNonce: 'usage-frame-nonce' };
     const pushes: unknown[] = [];
     const bridge = createPluginHostedWebHostApiBridgeHandler({ surface: controller.surfaceContext, identity,
-        requestIdPrefix: 'usage-hosted', handleRequest: controller.hostApi.handleRequest, isCurrent: controller.isCurrent,
+        requestIdPrefix: 'usage-hosted', handleRequest(request, options) {
+            observeRequest?.(request);
+            return controller.hostApi.handleRequest(request, options);
+        }, isCurrent: controller.isCurrent,
         canonicalHostApi: { identity, surface: {}, methods: controller.installedMethods }, postToFrame: event => { pushes.push(event); } });
     const unwatch = controller.subscribeResourceInvalidations(event => bridge.publishResourceSubscriptionEvent(event));
     let sequence = 0;
@@ -518,6 +522,66 @@ describe('mounted native and hosted host reads', () => {
             phase = 'retired surface';
             await expect(native.api.readResource(resource)).rejects.toMatchObject({ code: 'stale_surface' });
         } finally { phase = `cleanup after ${phase}`; await watch?.dispose(); frame.dispose(); native.dispose(); }
+    });
+
+    it('follows a mounted Action request to the distinct daemon operation and streams only its progress', async () => {
+        const { controller, lifetime, native } = await mount(() => undefined);
+        let mountedRequestId: string | undefined;
+        const frame = hosted(controller, request => {
+            if (request.method === 'watchResource') mountedRequestId = request.requestId;
+        });
+        const requestIdentity = {
+            actionId: buildQualifiedPluginContributionKey({ pluginId: 'acme.usage', localId: 'run' }),
+            requestId: 'cutout-request',
+        };
+        const resource = { hostRead: 'action.operations.get', input: { requestIdentity } } as const;
+        const publish = (snapshot: ReturnType<typeof ActionOperationSnapshotV1Schema.parse>) =>
+            actionOperationStore.mergeSnapshots({ serverId: lifetime.scope.serverId, snapshots: [snapshot] });
+        const progress = { kind: 'determinate', label: 'Installing local runtime', current: 64, total: 128 } as const;
+        const reads = () => home!.requests.length;
+        const updates = () => frame.pushes.filter(value => value && typeof value === 'object'
+            && 'payload' in value && JSON.stringify(value).includes('"kind":"invalidated"'));
+        try {
+            await frame.send({ kind: 'negotiate', apiRange: '*' });
+            const ack = await frame.send({ kind: 'subscribe', method: 'watchResource', requestId: requestIdentity.requestId,
+                subscriptionId: 'cutout-watch', payload: { resource } });
+            expect(ack.payload, JSON.stringify(ack.payload)).toMatchObject({ kind: 'result' });
+            // Hosted Action dispatch stamps its envelope request ID into the daemon operation.
+            // The watch uses that same transport namespace even though the guest only knows its local ID.
+            expect(mountedRequestId).toBeTypeOf('string');
+            expect(mountedRequestId).not.toBe(requestIdentity.requestId);
+            const expected = ActionOperationSnapshotV1Schema.parse({
+                version: 1, operationId: 'separate-daemon-operation', revision: 1, actionId: requestIdentity.actionId,
+                requestId: mountedRequestId, state: 'running', scope: { accountId: lifetime.scope.accountId, machineId: 'machine-1' },
+                title: 'Run local action', createdAt: 1, startedAt: 2, cancellation: 'supported', progress,
+            });
+            const baselineReads = reads();
+            publish({ ...expected, operationId: 'someone-elses-operation', scope: { ...expected.scope, accountId: 'other-account' } });
+            publish({ ...expected, operationId: 'different-machine-operation', requestId: 'other-machine-request',
+                scope: { ...expected.scope, machineId: 'other-machine' } });
+            publish({ ...expected, operationId: 'other-request', requestId: 'other-cutout-request' });
+            await flushHookEffects();
+            expect(updates()).toHaveLength(0);
+
+            publish(expected);
+            await expect.poll(() => updates().length).toBe(1);
+            const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'cutout-read', payload: { resource } });
+            expect(read.payload).toMatchObject({ kind: 'result' });
+            const payload = read.payload as { result: { bytesBase64: string } };
+            const snapshot = PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
+                new TextDecoder().decode(decodeBase64(payload.result.bytesBase64))));
+            expect(snapshot).toMatchObject({ operation: { operationId: expected.operationId, requestId: expected.requestId, progress } });
+            const wrongMachine = await native.api.readResource({ ...resource, input: {
+                requestIdentity: { ...requestIdentity, requestId: 'other-machine-request' },
+            } });
+            expect(PluginUiActionOperationHostReadResultV1Schema.parse(JSON.parse(
+                new TextDecoder().decode(wrongMachine.bytes)))).toEqual({ operation: null, observation: 'unavailable' });
+            expect(reads()).toBe(baselineReads);
+
+            await expect(native.api.readResource({ ...resource, input: { requestIdentity: { ...requestIdentity,
+                actionId: buildQualifiedPluginContributionKey({ pluginId: 'other.plugin', localId: 'run' }) } } }))
+                .rejects.toMatchObject({ code: 'plugin_action_caller_forbidden' });
+        } finally { frame.dispose(); native.dispose(); }
     });
 
     it('publishes one content-free Discussion invalidation to both SDK transports, with no unrelated work and no out-of-scope read', async () => {

@@ -101,11 +101,9 @@ type ExecuteAction = (
   options: { signal: AbortSignal; requestId?: string },
 ) => Promise<unknown>;
 
-export type DesignOperationProgressV1 = Readonly<{
-  phase?: string;
-  current?: number;
-  total?: number;
-}>;
+export type DesignOperationProgressV1 = NonNullable<NonNullable<
+  import('@happier-dev/plugin-sdk/protocol').PluginUiActionOperationHostReadResultV1['operation']
+>['progress']>;
 
 type LayerWriteOptions = DesignEditOptions & Readonly<{
   optimistic?: DesignWorkV1;
@@ -163,8 +161,8 @@ export type DesignEditorMountInput = Readonly<{
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
   /** Subscribe to live progress phases of an admitted Action operation (e.g. background removal). */
-  watchOperation?(
-    operationId: string,
+  watchBackgroundRemoval?(
+    requestId: string,
     onProgress: (progress: DesignOperationProgressV1) => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
@@ -1851,19 +1849,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function formatBackgroundRemovalProgress(progress: DesignOperationProgressV1): string {
-    switch (progress.phase) {
-      case 'needs_runtime':
-        return 'Installing local ML runtime…';
-      case 'needs_download': {
-        if (typeof progress.current === 'number' && typeof progress.total === 'number' && progress.total > 0) {
-          const pct = Math.min(100, Math.max(0, Math.round((progress.current / progress.total) * 100)));
-          return `Downloading model (${pct}%)…`;
-        }
-        return 'Downloading background removal model…';
-      }
-      default:
-        return 'Removing background…';
-    }
+    const label = progress.label ?? 'Removing background';
+    return progress.kind === 'determinate'
+      ? `${label} (${Math.round((progress.current / progress.total) * 100)}%)…`
+      : `${label}…`;
   }
 
   async function removeBackground(frameId: string, nodeId: string) {
@@ -1879,9 +1868,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       await pending;
       if (!root || input.signal.aborted || controller.signal.aborted) return;
       const requestId = globalThis.crypto.randomUUID();
-      if (input.watchOperation) {
+      if (input.watchBackgroundRemoval) {
         try {
-          const sub = await input.watchOperation(requestId, progress => {
+          const sub = await input.watchBackgroundRemoval(requestId, progress => {
             if (!root || input.signal.aborted || controller.signal.aborted || !bgRemovalState?.busy) return;
             const nextLabel = formatBackgroundRemovalProgress(progress);
             if (bgRemovalState.progressLabel !== nextLabel) {

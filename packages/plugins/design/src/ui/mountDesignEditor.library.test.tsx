@@ -13,7 +13,7 @@ import { designBlockActions } from '../actions/designBlockActions.js';
 import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
 import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
-import { mountDesignEditor } from './mountDesignEditor.js';
+import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 
 const emptyDiscussions = {
   v: 1,
@@ -406,7 +406,7 @@ describe('Studio component library', () => {
         },
       },
     };
-    let emitProgress: ((progress: { phase?: string; current?: number; total?: number }) => void) | undefined;
+    let emitProgress: ((progress: DesignOperationProgressV1) => void) | undefined;
     let resolveRemove!: (value: unknown) => void;
     const refusal = new PluginError({ code: 'machine_offline' });
     const presentFailure = vi.fn(async () => 'Choose an online Machine to remove the background.');
@@ -426,10 +426,10 @@ describe('Studio component library', () => {
       {
         presentFailure,
         editorOptions: { initialSelection: { frameId, layerId: imgId } },
-        watchOperation: vi.fn(async (_operationId, listener) => {
+        watchBackgroundRemoval: async (_requestId, listener) => {
           emitProgress = listener;
           return { dispose: vi.fn() };
-        }) as never,
+        },
       },
     );
 
@@ -444,11 +444,13 @@ describe('Studio component library', () => {
     }
     expect(host.textContent).toContain('Removing background');
 
-    // Emit runtime install phase then download progress phase
-    await act(async () => emitProgress?.({ phase: 'needs_runtime' }));
+    await act(async () => emitProgress?.({ kind: 'phase', phase: 'needs_runtime', label: 'Installing local ML runtime' }));
     expect(host.textContent).toContain('Installing local ML runtime');
-    await act(async () => emitProgress?.({ phase: 'needs_download', current: 50, total: 100 }));
-    expect(host.textContent).toContain('Downloading model (50%)');
+    // The operation host's determinate form carries a label and counters, without a phase.
+    await act(async () => emitProgress?.({ kind: 'determinate', label: 'Installing local ML runtime', current: 50, total: 100 }));
+    expect(host.textContent).toContain('Installing local ML runtime (50%)');
+    await act(async () => emitProgress?.({ kind: 'determinate', label: 'Downloading background removal model', current: 75, total: 100 }));
+    expect(host.textContent).toContain('Downloading background removal model (75%)');
 
     // Settle the action
     await act(async () => resolveRemove({

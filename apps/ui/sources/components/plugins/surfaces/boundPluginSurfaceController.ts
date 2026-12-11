@@ -27,6 +27,8 @@ import { getAccountPluginHostReadEntry } from './accountPluginHostReadResources'
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { getUsageQueryResourceStore } from '@/sync/api/account/usageQueryResource';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
+import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
+import { ActionOperationListV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
@@ -43,8 +45,7 @@ import {
     arePluginMachineExecutionOriginsEqual,
     type PluginMachineExecutionOriginV1,
 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import type {
-    PluginContributionIdentityV1} from '@happier-dev/protocol/plugins/contribution-identity';
+import { parseQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type {
     PluginResourceContextV1} from '@happier-dev/protocol/plugins/contributions/v2';
 import type {
@@ -1545,9 +1546,22 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     if (account.credentialAuthorityKind === 'api_token') {
                         throw Object.assign(new Error('Host Resource admission is unavailable for this credential'), { code: 'action_prepare_unavailable' });
                     }
-                    const actionId = resolvePluginUiHostReadActionIdV1(reference.hostRead);
+                    let admittedReference = reference;
+                    let actionId = resolvePluginUiHostReadActionIdV1(reference.hostRead);
+                    if (reference.hostRead === 'action.operations.get' && reference.input && typeof reference.input === 'object'
+                        && 'requestIdentity' in reference.input) {
+                        const { requestIdentity } = ActionOperationListV2RequestSchema.parse(reference.input);
+                        if (!requestIdentity || parseQualifiedPluginContributionKey(requestIdentity.actionId)?.pluginId !== surfaceContext.pluginId) {
+                            throw new PluginError({ code: 'plugin_action_caller_forbidden' });
+                        }
+                        const machineId = readActionInputFacts().machineId ?? daemon?.machineId;
+                        if (!machineId) throw new PluginError({ code: 'plugin_resource_unavailable' });
+                        actionId = ACTION_OPERATION_LIST_ACTION_ID_V1;
+                        admittedReference = { hostRead: 'action.operations.get',
+                            input: { requestIdentity, serverId: accountLifetime.scope.serverId, machineId } };
+                    }
                     const admission = await preparePluginSurfaceHostRead({
-                        action: actionId, input: reference.input,
+                        action: actionId, input: admittedReference.input,
                         callerPluginId: surfaceContext.pluginId,
                         callerContributionLocalId: surfaceContext.contributionId,
                         callerBinding,
@@ -1559,7 +1573,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                     if (reference.hostRead === 'machines.services.logs') {
                         throw Object.assign(new Error('Host Resource caller is unavailable'), { code: 'plugin_action_caller_forbidden' });
                     }
-                    return getAccountPluginHostReadEntry(accountLifetime, reference)
+                    return getAccountPluginHostReadEntry(accountLifetime, admittedReference)
                         ?? getUsageQueryResourceStore(account).getEntry(reference);
                 } finally { account.dispose(); }
             },

@@ -50,7 +50,17 @@ export const designBackgroundRemovalActions = {
             const { image } = await localInference.run({
                 task: 'background-removal', input: { image: { mimeType: source.mime, bytes: source.bytes } },
                 ...(model === undefined ? {} : { model }),
-            }, { signal, onProgress: progress => operation?.update(progress) });
+            }, {
+                signal,
+                onProgress: ({ phase, current, total }) => {
+                    const label = phase === 'needs_runtime' ? 'Installing local ML runtime' : 'Downloading background removal model';
+                    if (current !== undefined && total !== undefined && total > 0) {
+                        operation?.update({ current, total, label });
+                    } else {
+                        operation?.update({ phase, label });
+                    }
+                },
+            });
             signal.throwIfAborted();
             const cutout = createDesignPackageAssetV1(image.mimeType, image.bytes);
             const prepared = prepareDesignWorkMedia(work, media, { assets: [cutout], faces: [] });

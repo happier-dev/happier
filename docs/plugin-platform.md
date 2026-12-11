@@ -8995,11 +8995,14 @@ JSON projection includes canonical controller availability, observed through the
 existing keyed Machine presence owner; a controller pause or reconnect changes the
 Resource digest independently of receipt readiness. An exact repository and pull
 request query may include deleted children to retain cleanup and publication history.
-The operation read is qualified by
-Home, custodian Machine and operation id, and retains the existing operation
-owner's `available`, `reconnecting` or `unavailable` observation beside its
-snapshot (or null). It selects a host snapshot, not
-a plugin contribution or an authority. The canonical Action preparation owner
+The operation read is qualified by Home, custodian Machine and operation id.
+A mounted plugin can also watch its own Action with
+`{ hostRead: 'action.operations.get', input: { requestIdentity: { actionId, requestId } } }`.
+Pass the same request ID to `executeAction` and use the fully qualified Action
+ID in the reference. The host supplies the mounted Home and Machine and follows
+pushed operation snapshots for that request. The JSON Resource bytes contain
+the operation snapshot (or null) and the existing operation owner's
+`available`, `reconnecting` or `unavailable` observation. The canonical Action preparation owner
 admits the current plugin caller, input, settings and captured Account before
 the mount joins a Resource store. The Account owns those stores and creates each
 one on first demand. Mounted permission stays scoped to the caller and exact
