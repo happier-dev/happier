@@ -1422,9 +1422,9 @@ export const WORKFLOW_STARTERS = [
   "text": "Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.",
   "session": false,
   "trigger": {
-   "g": "clock",
-   "label": "On a schedule",
-   "note": "turn it on"
+   "g": "m:github",
+   "label": "PR checks complete",
+   "note": "event"
   },
   "nodes": [
    {

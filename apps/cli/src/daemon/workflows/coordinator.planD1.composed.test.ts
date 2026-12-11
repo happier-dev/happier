@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
+import { setWorkflowStepExecutionField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { runWorkflowCodeStep } from '@/codeMode/runWorkflowCodeStep';
@@ -17,6 +20,48 @@ import {
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } as const;
 
 describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step, successExitCodes, sessionAttentionResolution)', () => {
+  it.each(['passed', 'failed'] as const)('runs the CI gallery starter on a completed GitHub check (%s)', async (state) => {
+    const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-ci-failure')!;
+    const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
+    const headSha = 'a'.repeat(40);
+    const triggerEventValues = sealWorkflowTriggerEventValuesV1([starter.definition], {
+      event,
+      payload: { repository: { nameWithOwner: 'acme/widgets' }, checks: {
+        pullRequestNumber: 42, headSha, currentHeadSha: headSha, selection: 'required',
+        complete: true, state, passed: state === 'passed',
+      } },
+    });
+    const conversations: unknown[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const definition = setWorkflowStepExecutionField(
+      { ...starter.definition, defaults: { ...starter.definition.defaults, agentTarget } }, 'investigate-ci', 'roleId', undefined,
+    );
+    const coordinator = createTestWorkflowCoordinator({
+      store,
+      resolveWorkspace: async () => ({ ok: true, workspace: { machineId: 'machine-1', directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+      executeStep: async (params) => {
+        await params.beforeInputAdmission();
+        conversations.push(params.input.values);
+        return { kind: 'completed', result: 'investigated' };
+      },
+    });
+    const outcome = await coordinator.run({
+      runId: `d1-github-ci-${state}`, inputs: {}, triggerEventValues,
+      definition,
+      executionTarget: { kind: 'session' }, authorization: { principal: { kind: 'host' } },
+    });
+    if (state === 'passed') {
+      expect(outcome).toMatchObject({ state: 'skipped', skippedReason: 'no_work' });
+      expect(conversations).toEqual([]);
+    } else {
+      expect(outcome, JSON.stringify(store.list().map(({ blockId, lifecycle, reason }) => ({ blockId, lifecycle, reason })))).toMatchObject({ state: 'succeeded' });
+      expect(conversations).toHaveLength(1);
+      expect(JSON.stringify(conversations[0])).toContain('acme/widgets');
+      expect(JSON.stringify(conversations[0])).toContain(headSha);
+    }
+    expect(starter.eventSeed?.eventRef).toEqual(event);
+  });
+
   it.each([true, false])('settles the selected arm of an engine-less scheduled run (healthy = %s)', async (healthy) => {
     const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
     const definition = {

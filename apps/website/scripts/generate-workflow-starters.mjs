@@ -69,6 +69,7 @@ const SESSION_EVENT = {
 };
 // Plugin events by their plugin-local id; an unknown one reads as the plugin's own event and is reported below.
 const PLUGIN_EVENT = {
+  'automation/pull-request-checks-completed-v1': ['m:github', 'PR checks complete'],
   'automation/pull-request-checks-failed-v1': ['m:github', 'PR checks fail'],
   'automation/pull-request-lifecycle-v1': ['m:github', 'A pull request opens'],
   'issue-transition': ['m:sentry', 'A new Sentry issue'],

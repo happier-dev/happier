@@ -416,12 +416,6 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       dataField: string;
     }>> = [
       {
-        key: 'check-first-ci-failure',
-        healthy: { input: [], trigger: { checks: { headSha: 'abc', failedJobs: [] } } },
-        actionable: { input: [], trigger: { checks: { headSha: 'abc', failedJobs: ['test-unit'] } } },
-        dataField: 'failedJobs',
-      },
-      {
         key: 'check-first-sentry-regression',
         healthy: { input: ['resolved', null], trigger: { phase: 'resolved', issueRef: null } },
         actionable: { input: ['open', { id: 'SENTRY-42' }], trigger: { phase: 'open', issueRef: { id: 'SENTRY-42' } } },
@@ -541,9 +535,9 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       const runCheck = new AsyncFunction('input', 'steps', 'trigger', '"use strict";\n' + checkBlock.code);
       await expect(runCheck(key === 'check-first-sentry-regression' ? [] : undefined, {}, null), `${key} missing source data`).rejects.toThrow(/required/i);
       if (key === 'check-first-ci-failure') {
-        await expect(runCheck({ headSha: 'abc' }, {}, null)).rejects.toThrow(/required/i);
+        await expect(runCheck(['acme/widgets', 42, 'old', 'new', 'required', 'failed', true], {}, null)).rejects.toThrow(/required/i);
       }
-      if (key !== 'check-first-sentry-regression') {
+      if (!template!.eventSeed) {
         expect(template!.definition.inputs.some((inp) => inp.required === true), `${key} required input`).toBe(true);
       }
     }

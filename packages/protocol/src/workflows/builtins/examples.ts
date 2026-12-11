@@ -460,6 +460,9 @@ function offUntilConfigured(scheduleExpr: string): AutomationScheduleTriggerInpu
 const checksFailed: PluginUiOpenAutomationEventRequestV1 = {
   eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-failed-v1' }, setupInput: {},
 };
+const checksCompleted: PluginUiOpenAutomationEventRequestV1 = {
+  eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' }, setupInput: {},
+};
 const pullRequestLifecycle: PluginUiOpenAutomationEventRequestV1 = {
   eventRef: { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-lifecycle-v1' }, setupInput: {},
 };
@@ -581,14 +584,26 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
 }
 
 const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
-  inputs: [{ name: 'checks', valueType: 'json', required: true }],
   checkName: 'Check CI status',
-  checkInput: [input('checks')],
-  checkCode: 'const checks = trigger?.checks ?? input; if (!checks || typeof checks !== "object" || (!Array.isArray(checks.failedJobs) && checks.conclusion !== "success" && checks.conclusion !== "failure")) throw new Error("CI checks payload with failedJobs or a terminal conclusion is required"); const failed = Array.isArray(checks.failedJobs) ? checks.failedJobs : (checks.conclusion === "failure" ? [checks.headSha || checks.name || "failed-check"] : []); if (failed.length === 0) return { outcome: "no_work", fingerprint: String(checks.headSha || "ci-green"), summary: "All CI checks green", failedJobs: "" }; return { outcome: "continue", fingerprint: `${checks.headSha || "ci"}:${failed.map(String).sort().join(",")}`, summary: `Failing CI checks (${failed.length})`, failedJobs: JSON.stringify(failed) };',
-  dataField: 'failedJobs',
+  checkInput: [
+    ['repository', 'nameWithOwner'], ['checks', 'pullRequestNumber'], ['checks', 'headSha'],
+    ['checks', 'currentHeadSha'], ['checks', 'selection'], ['checks', 'state'], ['checks', 'complete'],
+  ].map(path => ({ kind: 'trigger_event', event: checksCompleted.eventRef, path })),
+  checkCode: `
+const [repository, pullRequestNumber, headSha, currentHeadSha, selection, state, complete] = Array.isArray(input) ? input : [];
+if (!repository || !pullRequestNumber || !headSha || headSha !== currentHeadSha || !selection || !complete
+    || !['passed', 'failed', 'neutral'].includes(state)) {
+  throw new Error('Completed CI checks for the current pull request head are required');
+}
+const fingerprint = JSON.stringify([repository, pullRequestNumber, headSha, selection, state]);
+if (state !== 'failed') return { outcome: 'no_work', fingerprint, summary: 'No failing CI checks' };
+return { outcome: 'continue', fingerprint, summary: 'Failing CI checks',
+  checkTarget: JSON.stringify({ repository, pullRequestNumber, headSha, selection }) };
+`,
+  dataField: 'checkTarget',
   agentId: 'investigate-ci',
   agentName: 'Investigate failing CI checks',
-  agentPrompt: 'Read-only first: inspect the supplied failed CI jobs and logs, explain the root cause with file/line evidence, and propose at most one focused repair round in a draft pull request. Never merge automatically.',
+  agentPrompt: 'Read-only first: find the failed CI jobs and logs for the supplied repository, pull request and head commit. Explain the root cause with file/line evidence and propose at most one focused repair round in a draft pull request. Never merge automatically.',
 });
 
 const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
@@ -792,7 +807,7 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('repo-hygiene-sweep', 'repoHygieneSweep', REPOSITORY_REVIEW_WORKFLOW_V1),
   example('work-a-labelled-queue', 'workALabelledQueue', WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1),
   example('fix-an-incident', 'fixAnIncident', FIX_AN_INCIDENT_EXAMPLE_V1),
-  example('check-first-ci-failure', 'checkFirstCiFailure', checkFirstCiFailure, offUntilConfigured('*/15 * * * *')),
+  example('check-first-ci-failure', 'checkFirstCiFailure', checkFirstCiFailure, checksCompleted),
   example('check-first-sentry-regression', 'checkFirstSentryRegression', checkFirstSentryRegression, sentryIssueTransition),
   example('check-first-deployment-health', 'checkFirstDeploymentHealth', checkFirstDeploymentHealth, offUntilConfigured('*/10 * * * *')),
   example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory, offUntilConfigured('0 9 * * 1')),

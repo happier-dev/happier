@@ -223,6 +223,11 @@ sources default to the built-in **External / Restricted** approval profile,
 which holds mutating Actions for your approval until you choose a different
 profile or trust the thread.
 
+In current 0.3 development source, **Check-first CI failure** uses a GitHub
+pull-request checks-completed trigger. Select the GitHub source and checks to
+watch when configuring the trigger. A passing result stays quiet. A failing
+result for the current PR head starts a read-only Scout to investigate the check logs.
+
 ## Run a collaboration pattern (development source)
 
 In current 0.3 development source, **Run…** in a Session or Discussion composer
