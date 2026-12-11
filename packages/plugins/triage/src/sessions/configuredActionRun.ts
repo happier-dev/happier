@@ -377,9 +377,12 @@ export async function runTriageConfiguredHandoffV1(
                 agentTarget: status.agentTarget, acceptedWorkspace: status.acceptedWorkspace,
                 workspace: status.session.machineId ? { machineId: status.session.machineId } : undefined } : null;
         if (state == null || state.serverId !== existing.serverId || state.sessionId !== existing.sessionId) return unavailable('sessionUnavailable');
-        if (action.workspaceMode !== 'reference_only' && health && (state.serverId !== health.machine.serverId || state.workspace?.machineId !== health.machine.machineId)) return unavailable('scopeMismatch');
-        if (action.workspaceMode !== 'reference_only' && health?.workspace && (!state.acceptedWorkspace || !sameWorkspace(health.workspace, state.acceptedWorkspace.checkout))) return unavailable('scopeMismatch');
         const eligibility = evaluateTriageExistingSessionWorkspaceV1(action.workspaceMode, repository, state.acceptedWorkspace);
+        if (eligibility.kind === 'unsupportedWorkspace') return targetUnavailable('existing_session_workspace_missing', eligibility.cause);
+        if (action.workspaceMode !== 'reference_only' && health && (state.serverId !== health.machine.serverId || state.workspace?.machineId !== health.machine.machineId)) return unavailable('scopeMismatch');
+        const checkout = state.acceptedWorkspace?.checkout;
+        if (action.workspaceMode !== 'reference_only' && health?.workspace
+            && (!checkout || !('machineId' in checkout) || !sameWorkspace(health.workspace, checkout))) return unavailable('scopeMismatch');
         if (eligibility.kind === 'unavailable') return eligibility.reason === 'repositoryMismatch'
             ? unavailable(eligibility.reason) : targetUnavailable(eligibility.reason);
         if (eligibility.kind === 'workspace') {
@@ -391,7 +394,12 @@ export async function runTriageConfiguredHandoffV1(
                     { pluginId: 'happier.triage', localId: TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1 }, { v: 1, session: existing,
                         entryRef: primary.entryRef, sourceInstanceId: primary.sourceInstance.sourceInstanceId,
                         lastKnownLocator: reviewWorkspacePreparation.lastKnownLocator, observed: reviewWorkspacePreparation.observed }, cancellation).catch(() => null));
-                if (!verified.success || verified.data.kind !== 'verified' || !sameWorkspace(verified.data.checkout, accepted.checkout)) return targetUnavailable('existing_session_review_verification_failed');
+                if (!verified.success) return targetUnavailable('existing_session_review_verification_failed');
+                if (verified.data.kind !== 'verified') {
+                    return targetUnavailable('existing_session_review_verification_failed', verified.data.failure?.codes[0],
+                        options.resumeStart, verified.data.failure);
+                }
+                if (!sameWorkspace(verified.data.checkout, accepted.checkout)) return targetUnavailable('existing_session_review_verification_failed');
                 verifiedReviewWorkspace = true;
             }
             existingWorkspace = { kind: 'selectedProject', directory: accepted.checkout.rootPath };

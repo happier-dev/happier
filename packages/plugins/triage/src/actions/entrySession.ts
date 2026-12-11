@@ -69,6 +69,8 @@ export function createTriageVerifyExistingReviewWorkspaceActionHandler(): Triage
         if (!status.success || status.data.ok === false || status.data.session.id !== input.session.sessionId) return unavailable;
         const accepted = status.data.acceptedWorkspace;
         if (accepted === undefined || accepted.checkout.serverId !== input.session.serverId) return unavailable;
+        const { checkout } = accepted;
+        if (!('machineId' in checkout)) return { ...unavailable, failure: { codes: ['workspace_managed_target_required'] } };
         const operation = sources.get(renderSourceQualifiedId(input.entryRef.source))?.operations.verifyReviewWorkspace;
         if (operation === undefined) return unavailable;
         const { sourceInstances } = bindCorpusCollections(requireTriageAccountStorage(context));
@@ -81,15 +83,15 @@ export function createTriageVerifyExistingReviewWorkspaceActionHandler(): Triage
         const instance = row.value.configured;
         const verified: TriageVerifyReviewWorkspaceResultV1 = await context.services.actions.executeAdmittedTargetedOperation(operation, {
             v: 1, instance, entryRef: input.entryRef, lastKnownLocator: input.lastKnownLocator, observed: input.observed,
-            workspace: { serverId: accepted.checkout.serverId, machineId: accepted.checkout.machineId, rootPath: accepted.checkout.rootPath },
-            prepared: { kind: 'acceptedCheckout', repositoryPath: accepted.checkout.rootPath },
+            workspace: { serverId: checkout.serverId, machineId: checkout.machineId, rootPath: checkout.rootPath },
+            prepared: { kind: 'acceptedCheckout', repositoryPath: checkout.rootPath },
         }, { ...options, ...('account' in instance.binding ? { expectedSelectedConnectedAccountRef: instance.binding.account } : {}) });
         if (context.signal.aborted) return unavailable;
         if (verified.kind !== 'verified') {
             const failure = projectTriageNewSessionFailureV1(verified.failure);
             return { ...unavailable, ...(failure === undefined ? {} : { failure }) };
         }
-        return { kind: 'verified', checkout: accepted.checkout };
+        return { kind: 'verified', checkout };
     };
 }
 

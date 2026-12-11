@@ -139,7 +139,7 @@ export function WorkflowStartPicker(props: WorkflowStartPickerProps): React.Reac
     const repositoryLifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const checkout = useSessionAcceptedWorkspaceRef(props.repositorySessionId ?? null, repositoryLifetime?.scope ?? null);
     const sessionProject = React.useMemo(() => checkout ? workflowProjectTargetFromCheckout(checkout) : null, [checkout]);
-    const repositoryProject = props.repositoryProject ?? sessionProject;
+    const repositoryProject = props.repositoryProject ?? (sessionProject?.kind === 'machine' ? sessionProject.target : null);
     const repository = useRepositoryWorkflowCatalog(repositoryProject, repositoryLifetime, true);
     const repositoryTargetRef = React.useRef(repositoryProject);
     repositoryTargetRef.current = repositoryProject;

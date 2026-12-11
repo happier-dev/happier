@@ -476,12 +476,18 @@ function resolveSessionProjectKeyUsingV1<T extends WorkspaceRefV1>(
       ? { kind: 'resolved', projectKey: { serverId: qualifiedHome, projectKey: anchorOf ? anchorOf(qualifiedHome, context.projectKey) : context.projectKey } }
       : { kind: 'unavailable' };
   }
-  if (readSessionDirectoryKind(metadata) === 'managed') return { kind: 'none' };
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata) || refs === undefined || context.censusComplete === false) {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
     return { kind: 'unavailable' };
   }
   const workspaceId: unknown = Reflect.get(metadata, 'workspaceId');
   const projectId: unknown = Reflect.get(metadata, 'projectId');
+  const managed = readSessionDirectoryKind(metadata) === 'managed';
+  // Managed local allocations have no host checkout. Honor only an accepted
+  // managed Workspace and Project stamp from registration.
+  if (managed && !(typeof workspaceId === 'string' && workspaceId.trim() && typeof projectId === 'string' && projectId.trim())) {
+    return { kind: 'none' };
+  }
+  if (refs === undefined || context.censusComplete === false) return { kind: 'unavailable' };
   const explicit = workspaceId !== undefined && workspaceId !== null;
   if (explicit && (typeof workspaceId !== 'string' || !workspaceId.trim())) return { kind: 'unavailable' };
   const machineId: unknown = Reflect.get(metadata, 'machineId');
@@ -495,6 +501,7 @@ function resolveSessionProjectKeyUsingV1<T extends WorkspaceRefV1>(
   const resolved = resolveRef(target);
   if (resolved.kind === 'missing' && !explicit && projectId == null) return { kind: 'none' };
   if (resolved.kind !== 'resolved') return { kind: 'unavailable' };
+  if (managed && !isManagedWorkspaceRefV2(resolved.ref)) return { kind: 'unavailable' };
   const projectKey = projectWorkspaceRefV1(resolved.ref);
   // A Project id stamped before the checkout joined or left a Project still names it through its current Project.
   const stampedProject = typeof projectId === 'string' && anchorOf ? anchorOf(qualifiedHome, projectId) : projectId;
@@ -517,6 +524,11 @@ export function workspaceAddressFromRefV2(ref: WorkspaceAddressIdentityV2): Work
     v: 2, kind: 'managed', serverId: ref.serverId, workspaceId: ref.id,
     managedId: ref.managedId, controller: ref.controller, rootPath: ref.rootPath,
   } : workspaceAddressFromRefV1(ref);
+}
+
+export function projectSessionAcceptedWorkspaceV2(ref: WorkspaceRefV1) {
+  return { checkout: workspaceAddressFromRefV2(ref),
+    ...(ref.repositoryIdentity ? { repository: ref.repositoryIdentity } : {}) };
 }
 
 /**

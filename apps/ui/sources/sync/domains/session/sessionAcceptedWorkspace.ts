@@ -1,5 +1,5 @@
-import type { SessionAcceptedWorkspaceV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveSessionProjectKeyV1, workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { SessionAcceptedWorkspaceV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { projectSessionAcceptedWorkspaceV2, resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveSessionProjectContextSourceV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -54,12 +54,10 @@ export function readSessionAcceptedWorkspaceContext(session: Parameters<typeof r
     const ref = resolved?.kind === 'resolved' ? resolved.ref : undefined;
     return { projectContextSource: resolveSessionProjectContextSourceV1({
         resolution: resolved ?? { kind: 'unavailable' }, workspaceRefs: workspaceRefs ?? [],
-    }), ...(ref ? { acceptedWorkspace: { checkout: workspaceAddressFromRefV1(ref),
-        ...(ref.repositoryIdentity ? { repository: ref.repositoryIdentity } : {}) } } : {}) };
+    }), ...(ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(ref) } : {}) };
 }
 
-export function readSessionAcceptedWorkspace(...input: Parameters<typeof readSessionAcceptedWorkspaceRef>): SessionAcceptedWorkspaceV1 | undefined {
+export function readSessionAcceptedWorkspace(...input: Parameters<typeof readSessionAcceptedWorkspaceRef>): SessionAcceptedWorkspaceV2 | undefined {
     const ref = readSessionAcceptedWorkspaceRef(...input);
-    return ref ? { checkout: workspaceAddressFromRefV1(ref),
-        ...(ref.repositoryIdentity ? { repository: ref.repositoryIdentity } : {}) } : undefined;
+    return ref ? projectSessionAcceptedWorkspaceV2(ref) : undefined;
 }

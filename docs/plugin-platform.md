@@ -10479,14 +10479,18 @@ Project-row acquisition. An explicit UI status read uses the captured Home/Accou
 existing Project-row client, without changing the focused Home or Account. The daemon opens the invoking Account's private rows
 under its captured requester custody and applies the canonical Session checkout
 resolver; unavailable proof stays absent without changing the status envelope.
-`SessionAcceptedWorkspaceV1Schema` owns both projections' strict value shape.
+In 0.3 development source, `SessionAcceptedWorkspaceV2Schema` owns both status
+projections. A managed checkout retains the guest identity, root and exact
+controller installation. The existing Machine checkout shape still applies to
+Machine-only effects.
 
 For an Agent asked to inspect “this checkout”, Action discovery directs it to
-`session.status.get({sessionId: "self", includeAcceptedWorkspace: true})`, then
-to pass `result.acceptedWorkspace.checkout` unchanged as the `workspace` input
-to `projects.inspect`. If the proof is absent, the Agent reports the checkout
-identity unavailable rather than inferring identifiers from a folder name or
-Session path. Both Actions retain their existing approval policy.
+`session.status.get({sessionId: "self", includeAcceptedWorkspace: true})`.
+Pass the returned Machine checkout unchanged as the `workspace` input to
+`projects.inspect`. When status reports a managed checkout, report that
+`projects.inspect` requires a Machine checkout. When the proof is absent,
+report the checkout identity unavailable. Both Actions retain their existing
+approval policy.
 
 In 0.3 development source, `projects.inspect` reports setup readiness through
 the same requester-bound review used by Scripts. Signed-root CLI/MCP reads,

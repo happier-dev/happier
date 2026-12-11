@@ -4,7 +4,7 @@ import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import type { ActionApprovalRequestCreatedResult } from '@happier-dev/plugin-sdk/actions';
 import { ProtocolActionApprovalRequestCreatedResultSchema } from '@happier-dev/plugin-sdk/protocol';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
-import { SessionAcceptedWorkspaceV1Schema, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
+import { readSessionAcceptedMachineWorkspace, type ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import { TriagePullRequestLocalFormInputV1Schema, TriagePullRequestLocalFormResultV1Schema,
     type TriagePreparedMergeMessageV1, type TriagePullRequestLocalCauseV1 as SourceLocalCause } from '@happier-dev/triage-protocol/v1';
@@ -148,10 +148,12 @@ export async function openTriagePullRequestLocalFormV1(
     throwIfAborted(options?.signal);
     if (state === null || state.sessionId !== input.session.sessionId || state.serverId !== input.session.serverId)
         return { kind: 'unavailable' as const, reason: 'sessionUnavailable' as const };
-    const accepted = SessionAcceptedWorkspaceV1Schema.safeParse(state.acceptedWorkspace);
-    if (!accepted.success || accepted.data.checkout.serverId !== input.session.serverId)
+    const accepted = readSessionAcceptedMachineWorkspace(state.acceptedWorkspace);
+    if (accepted.kind === 'workspace_managed_target_required')
+        return { kind: 'unavailable' as const, reason: accepted.kind };
+    if (accepted.kind !== 'machine' || accepted.workspace.checkout.serverId !== input.session.serverId)
         return { kind: 'unavailable' as const, reason: 'workspaceUnavailable' as const };
-    const repository = accepted.data.repository;
+    const repository = accepted.workspace.repository;
     if (repository === undefined || (input.cause?.repository !== undefined && !sameScmHostingRepositoryIdentity(repository, input.cause.repository)))
         return { kind: 'unavailable' as const, reason: 'repositoryMismatch' as const };
     if (input.binding.entry === undefined) return { kind: 'unavailable' as const, reason: 'sourceUnavailable' as const };
@@ -162,7 +164,7 @@ export async function openTriagePullRequestLocalFormV1(
     const localId = descriptor?.pullRequestLocalFormActionId;
     if (localId === undefined) return { kind: 'unavailable' as const, reason: 'sourceUnavailable' as const };
     const request = TriagePullRequestLocalFormInputV1Schema.parse({ operation: { kind: 'openPullRequest',
-        session: input.session, acceptedWorkspace: accepted.data, pullRequestUrl: input.binding.link.url,
+        session: input.session, acceptedWorkspace: accepted.workspace, pullRequestUrl: input.binding.link.url,
         ...(input.cause === undefined ? {} : { cause: { ...input.cause, repository } }),
     } });
     const result = await host.executeAction({ pluginId: source.pluginId, localId }, request, options);

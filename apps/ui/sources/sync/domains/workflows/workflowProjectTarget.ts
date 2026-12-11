@@ -2,8 +2,7 @@ import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/creation/sessionDirectoryIntentV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { isResolvedSessionProjectFilesV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
-import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
-import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 import { resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -51,11 +50,13 @@ export function isWorkflowSandboxSessionPlacement(
         || (placement.kind === 'machine' && placement.configuredSandbox !== undefined);
 }
 
-export function workflowProjectTargetFromCheckout(checkout: WorkspaceRefV1): WorkflowProjectTargetV1 {
+export function workflowProjectTargetFromCheckout(checkout: WorkspaceRefV1):
+    | Readonly<{ kind: 'machine'; target: WorkflowProjectTargetV1 }>
+    | Readonly<{ kind: 'workspace_managed_target_required' }> {
+    if (isManagedWorkspaceRefV2(checkout)) return { kind: 'workspace_managed_target_required' };
     return {
-        machineId: resolveWorkspaceSyncExecutionMachineIdV1(checkout),
-        directory: checkout.rootPath,
-        workspaceRefId: checkout.id,
+        kind: 'machine',
+        target: { machineId: checkout.machineId, directory: checkout.rootPath, workspaceRefId: checkout.id },
     };
 }
 

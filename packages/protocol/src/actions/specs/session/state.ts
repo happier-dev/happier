@@ -625,7 +625,7 @@ function createSessionStateActionSpecs() {
     originalExecution: { daemonIngressSurfaces: [] },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
     title: 'Get session status',
-    description: 'Get Session status and its content-free Connected selection. In Voice, omit sessionId to inspect the bound coding Session. For a child you just created, read session.latestTurnStatus and lastRuntimeIssue for its observed work outcome. Use sessionId:"self" to read your own selection for reuse in child starts. Set includeAcceptedWorkspace:true to obtain result.acceptedWorkspace.checkout, the exact accepted checkout address for Project Actions such as projects.inspect. If absent, the accepted checkout identity is unavailable. Optionally refresh live agent state or inspect current execution prerequisites.',
+    description: 'Get Session status and its content-free Connected selection. In Voice, omit sessionId to inspect the bound coding Session. For a child you just created, read session.latestTurnStatus and lastRuntimeIssue for its observed work outcome. Use sessionId:"self" to read your own selection for reuse in child starts. Set includeAcceptedWorkspace:true to obtain result.acceptedWorkspace.checkout, the exact accepted Machine or managed checkout address. Project Actions such as projects.inspect accept Machine addresses. If absent, the accepted checkout identity is unavailable. Optionally refresh live agent state or inspect current execution prerequisites.',
     prompting: { voiceHotPath: true },
     safety: 'safe',
     placements: [],

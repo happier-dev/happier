@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { ProjectKeyV1Schema, WorkspaceRefV1Schema, WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema, WorkspaceAddressV2Schema } from './workspaceRefV1.js';
+import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema, WorkspaceRefV1Schema, WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema, WorkspaceAddressV2Schema } from './workspaceRefV1.js';
+import { ProjectDefinitionWorkspaceSchema } from '../actions/projectDefinitionActionFamily.js';
+import { SessionStatusActionResultV1Schema } from '../sessions/control/contract.js';
 import { matchSessionProjectFilterV1 } from '../sessions/listFilter/sessionListFilterV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { resolveWorkspaceRefV1, workspaceAddressFromRefV2, enrichWorkspaceRefV1, projectWorkspaceRefV1, resolveSessionProjectKeyV1, createSessionProjectKeyResolverV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceGroupingV1 } from './workspaceRefResolutionV1.js';
+import { resolveWorkspaceRefV1, workspaceAddressFromRefV2, enrichWorkspaceRefV1, projectSessionAcceptedWorkspaceV2, projectWorkspaceRefV1, resolveSessionProjectKeyV1, createSessionProjectKeyResolverV1, resolveWorkspaceProjectKeyV1, resolveWorkspaceGroupingV1 } from './workspaceRefResolutionV1.js';
 
 describe('workspaceRefV1', () => {
   it('keeps native addresses distinct from host Machine addresses', () => {
@@ -90,6 +92,28 @@ describe('workspaceRefV1', () => {
     expect(resolve(metadata, 'home')).toEqual({ kind: 'none' });
     expect(resolve(metadata, 'home', 'published')).toEqual({ kind: 'resolved', projectKey: { serverId: 'home', projectKey: 'published' } });
     expect(matchSessionProjectFilterV1(metadata, 'home', { serverId: 'home', projectKey: 'anchor' }, [ref])).toBe('miss');
+  });
+
+  it('resolves the exact stamped managed checkout without substituting a Machine checkout', () => {
+    const ref = { v: 2, kind: 'managed', id: 'guest-checkout', serverId: 'home', projectKey: 'anchor',
+      managedId: 'guest', controller: { machineId: 'controller', installationId: 'installation' },
+      rootPath: '/repo', createdAtMs: 1 } as const;
+    const host = { id: 'host-checkout', serverId: 'home', projectKey: 'anchor', machineId: 'controller', rootPath: '/repo', createdAtMs: 1 };
+    const allocation = { machineId: 'controller', path: '/repo', sessionDirectoryV1: { v: 1, kind: 'managed' } };
+    const resolve = createSessionProjectKeyResolverV1([ref, host]);
+    const accepted = { ...allocation, workspaceId: ref.id, projectId: 'anchor' };
+    expect(resolve(accepted, 'home')).toEqual({ kind: 'resolved', projectKey: { serverId: 'home', projectKey: 'anchor' }, ref });
+    expect(resolve({ ...accepted, projectId: 'other' }, 'home')).toEqual({ kind: 'unavailable' });
+    expect(resolve({ ...accepted, workspaceId: host.id }, 'home')).toEqual({ kind: 'unavailable' });
+    expect(resolve({ ...allocation, projectId: 'anchor' }, 'home')).toEqual({ kind: 'none' });
+    const acceptedWorkspace = projectSessionAcceptedWorkspaceV2(ref);
+    const session = { id: 'guest-session', createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryption: null };
+    expect(SessionStatusActionResultV1Schema.parse({ session, acceptedWorkspace })).toMatchObject({ acceptedWorkspace: { checkout: {
+      v: 2, kind: 'managed', workspaceId: ref.id, serverId: ref.serverId,
+      managedId: ref.managedId, controller: ref.controller, rootPath: ref.rootPath,
+    } } });
+    expect(SessionAcceptedWorkspaceV1Schema.safeParse(acceptedWorkspace).success).toBe(false);
+    expect(ProjectDefinitionWorkspaceSchema.safeParse(acceptedWorkspace.checkout).success).toBe(false);
   });
 
   it('uses exact normalized host machinePath, never container paths or containment, for unmarked Sessions', () => {

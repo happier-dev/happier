@@ -113,6 +113,13 @@ export const SessionAcceptedWorkspaceV1Schema = lazyZodSchema(() => z.strictObje
 export type SessionAcceptedWorkspaceV1 = z.infer<typeof SessionAcceptedWorkspaceV1Schema>;
 export const SessionAcceptedWorkspaceV1ProtocolSchema = lazyDefinition(() => projectZodProtocolSchema(SessionAcceptedWorkspaceV1Schema));
 
+/** Status can report either accepted checkout. Machine effects still take V1. */
+export const SessionAcceptedWorkspaceV2Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionAcceptedWorkspaceV1Schema.shape,
+  checkout: WorkspaceAddressV2Schema,
+}));
+export type SessionAcceptedWorkspaceV2 = z.infer<typeof SessionAcceptedWorkspaceV2Schema>;
+
 export const ProjectKeyV1Schema = lazyZodSchema(() => z.union([
   ProjectKeyByIdV1Schema,
   ProjectKeyByScopeV1Schema,

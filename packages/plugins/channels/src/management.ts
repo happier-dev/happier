@@ -8,7 +8,7 @@ import {
   type PluginInvocationContext,
 } from '@happier-dev/plugin-sdk';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { SessionAcceptedWorkspaceV1Schema, SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
+import { readSessionAcceptedMachineWorkspace, SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { PLUGIN_COLLECTION_MUTATION_BATCH_MAX_ROWS_V1, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1 } from '@happier-dev/plugin-sdk/collections';
@@ -4817,11 +4817,13 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
   });
   // The optional host read projection is external to this plugin. Admit its
   // closed authority shape before using it, including with an older host.
-  const acceptedWorkspace = isPluginActionApprovalRequestCreated(status) || !('session' in status)
-    ? null : SessionAcceptedWorkspaceV1Schema.safeParse(status.acceptedWorkspace);
-  if (isPluginActionApprovalRequestCreated(status) || !('session' in status)
-    || status.session.id !== request.sessionId || acceptedWorkspace?.success !== true
-    || request.pullRequests.some(pr => !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity(acceptedWorkspace.data.repository),
+  const acceptedWorkspace = !isPluginActionApprovalRequestCreated(status) && 'session' in status && status.session.id === request.sessionId
+    ? readSessionAcceptedMachineWorkspace(status.acceptedWorkspace) : null;
+  if (acceptedWorkspace?.kind === 'workspace_managed_target_required') {
+    throw pluginError(acceptedWorkspace.kind, 'Linking a pull request requires a Machine checkout.');
+  }
+  if (acceptedWorkspace?.kind !== 'machine'
+    || request.pullRequests.some(pr => !sameScmHostingRepositoryIdentity(normalizeScmHostingRepositoryIdentity(acceptedWorkspace.workspace.repository),
       normalizeScmHostingRepositoryIdentity({ kind: native.repositoryKind, deployment: native.deployment, repository: pr.repository })))) {
     throw pluginError('channels_pr_link_checkout_not_verified', 'The pull request repository does not match the Session’s accepted checkout.');
   }
@@ -4961,7 +4963,7 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
     }, context);
   }
   const failures = await completeSessionPullRequestLink({ v: 1, session: {
-    serverId: acceptedWorkspace.data.checkout.serverId, sessionId: request.sessionId,
+    serverId: acceptedWorkspace.workspace.checkout.serverId, sessionId: request.sessionId,
   } }, context);
   const completion = failures.length === 0 ? {} : { completionFailures: failures };
   if (!request.bulk) return { kind: 'attached', bindingId: attachedBindingIds[0]!, ...completion };

@@ -1,7 +1,7 @@
 import { computeCanonicalDomainSeparatedDigest, isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { renderSessionInputContextPromptV1, SessionAcceptedWorkspaceV1Schema, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
+import { readSessionAcceptedMachineWorkspace, renderSessionInputContextPromptV1, SessionMessageSendResultV1ProtocolSchema } from '@happier-dev/plugin-sdk/sessions';
 import { type SessionPullRequestConfiguredFixInputV1,
     type SessionPullRequestConfiguredFixResultV1 } from '@happier-dev/channels-protocol/v1';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_RECORD_KIND, SessionPullRequestConfiguredFixCustodySchema } from './collections.js';
@@ -66,8 +66,9 @@ export async function deliverSessionPullRequestConfiguredFix(input: SessionPullR
         sessionId: input.sessionId, includeAcceptedWorkspace: true,
     }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(status)) return { kind: 'configuredFixUncertain' };
-    const workspace = SessionAcceptedWorkspaceV1Schema.safeParse('acceptedWorkspace' in status ? status.acceptedWorkspace : undefined);
-    if (!('session' in status) || status.session.id !== input.sessionId || !workspace.success) return refuse('channels_pr_watch_session_unavailable');
+    if (!('session' in status) || status.session.id !== input.sessionId) return refuse('channels_pr_watch_session_unavailable');
+    const workspace = readSessionAcceptedMachineWorkspace(status.acceptedWorkspace);
+    if (workspace.kind !== 'machine') return refuse(workspace.kind === 'unavailable' ? 'channels_pr_watch_session_unavailable' : workspace.kind);
     const connectionRow = await collection.get(current.binding.connectionId, { signal: context.signal });
     if (!connectionRow) return refuse('channels_pr_watch_binding_unavailable');
     const connection = readConversationConnectionUpdateRow({ row: connectionRow, connectionId: current.binding.connectionId });
@@ -77,7 +78,7 @@ export async function deliverSessionPullRequestConfiguredFix(input: SessionPullR
     });
     const provider = contribution.descriptor.pullRequests;
     if (!provider) return refuse('channels_pr_watch_pr_unavailable');
-    const observed = await readCurrentSessionPullRequestWatchHead({ update: input, cwd: workspace.data.checkout.rootPath, provider }, context);
+    const observed = await readCurrentSessionPullRequestWatchHead({ update: input, cwd: workspace.workspace.checkout.rootPath, provider }, context);
     if (observed.kind === 'held') {
         if (observed.reason === 'approval') return { kind: 'configuredFixUncertain' };
         return refuse(observed.reason === 'scope' ? 'channels_pr_watch_pr_unavailable' : 'channels_pr_watch_stale_head');

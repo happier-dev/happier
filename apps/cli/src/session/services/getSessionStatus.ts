@@ -26,7 +26,7 @@ import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protoc
 import { SessionEffectiveAccessV1Schema, readSessionAccessProjectionRoleV1, sessionAccessProjectionRoleFromLevelV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { ensureSessionDisplayProjectionAfterOwnerRead } from '@/session/metadata/updateSessionMetadataWithRetry';
-import type { SessionAcceptedWorkspaceV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { SessionAcceptedWorkspaceV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { evaluateAgentSessionCompactionAvailability } from '@happier-dev/agents/session/controls/sessionCapabilities';
 
@@ -34,7 +34,7 @@ export type GetSessionStatusResult =
   | Readonly<{ ok: true; session: SessionSummary; agentState: AgentStateSummary | null; awareness: SessionAwarenessProjectionV1; readiness?: SessionReadinessV1;
       observedControls?: SessionStatusResult['observedControls'];
       connectedServices?: SessionStatusResult['connectedServices'];
-      acceptedWorkspace?: SessionAcceptedWorkspaceV1;
+      acceptedWorkspace?: SessionAcceptedWorkspaceV2;
       projectContextSource?: SessionStatusResult['projectContextSource'];
       agentTarget?: SessionStatusResult['agentTarget'];
       compaction: NonNullable<SessionStatusResult['compaction']>;
@@ -81,7 +81,7 @@ export async function getSessionStatus(params: Readonly<{
   readiness?: boolean;
   includeAcceptedWorkspace?: boolean;
   readAcceptedWorkspaceContext?: (metadata: unknown, sessionId: string) => Promise<Readonly<{
-    acceptedWorkspace?: SessionAcceptedWorkspaceV1; projectContextSource: NonNullable<SessionStatusResult['projectContextSource']>;
+    acceptedWorkspace?: SessionAcceptedWorkspaceV2; projectContextSource: NonNullable<SessionStatusResult['projectContextSource']>;
   }>>;
   operation?: 'conversation' | 'credential';
   credentialPurpose?: QualifiedConnectedAccountPurposeV1;

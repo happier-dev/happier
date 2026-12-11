@@ -74,7 +74,7 @@ export function createCliSessionStatusActionDeps(
           if (await projectAccountAdmission(serverId ?? undefined, context)) return unavailable;
           try {
             await assertProjectRequesterCurrent(context);
-            const [{ readProjectAccountRows }, { resolveSessionProjectKeyV1, workspaceAddressFromRefV1 }] = await Promise.all([
+            const [{ readProjectAccountRows }, { resolveSessionProjectKeyV1, projectSessionAcceptedWorkspaceV2 }] = await Promise.all([
               import('@/workspaces/projectAccountRows'), import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1'),
             ]);
             const { resolveSessionProjectContextSourceV1 } = await import('@happier-dev/protocol/projects/projectListProjectionV1');
@@ -102,8 +102,7 @@ export function createCliSessionStatusActionDeps(
             operationSignal?.throwIfAborted();
             const resolved = resolveSessionProjectKeyV1(metadata, homeId, rows.workspaceRefs);
             return { projectContextSource: resolveSessionProjectContextSourceV1({ resolution: resolved, workspaceRefs: rows.workspaceRefs }),
-              ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: { checkout: workspaceAddressFromRefV1(resolved.ref),
-                ...(resolved.ref.repositoryIdentity ? { repository: resolved.ref.repositoryIdentity } : {}) } } : {}) };
+              ...(resolved.kind === 'resolved' && resolved.ref ? { acceptedWorkspace: projectSessionAcceptedWorkspaceV2(resolved.ref) } : {}) };
           } catch (error) {
             operationSignal?.throwIfAborted();
             // Unavailable or inadmissible private rows do not turn into a guessed checkout.

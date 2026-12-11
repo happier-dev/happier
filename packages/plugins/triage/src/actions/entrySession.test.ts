@@ -468,7 +468,7 @@ describe('workflow selected-PR preparation without Session creation', () => {
 });
 
 describe('the Session-start Action a mounted header can actually press', () => {
-    it.each(['verified', 'otherPlugin', 'wrongHome', 'wrongSession', 'missingCheckout', 'statusFailure', 'typedStatusFailure', 'typedWorkspaceFailure', 'workspaceMismatch', 'sourceRetired', 'cancelled'] as const)(
+    it.each(['verified', 'otherPlugin', 'wrongHome', 'wrongSession', 'missingCheckout', 'managedCheckout', 'statusFailure', 'typedStatusFailure', 'typedWorkspaceFailure', 'workspaceMismatch', 'sourceRetired', 'cancelled'] as const)(
         'verifies an existing PR checkout through the selected source without preparing it (%s)', async (mode) => {
             const { collections, control } = createTestkitCorpusCollections();
             const instance = testkitConfiguredInstance();
@@ -492,8 +492,10 @@ describe('the Session-start Action a mounted header can actually press', () => {
                         if (mode === 'typedStatusFailure') throw new PluginError({ code: 'metadata_unavailable', details: { requestId: 'verify-status-17' } });
                         return { session: { id: mode === 'wrongSession' ? 'another-session' : 'session-a',
                             createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryption: null },
-                            ...(mode === 'missingCheckout' ? {} : { acceptedWorkspace: { checkout: { ...checkout,
-                                serverId: mode === 'wrongHome' ? 'another-home' : checkout.serverId } } }) };
+                            ...(mode === 'missingCheckout' ? {} : { acceptedWorkspace: { checkout: mode === 'managedCheckout'
+                                ? { v: 2, kind: 'managed', workspaceId: checkout.workspaceId, serverId: checkout.serverId,
+                                    rootPath: checkout.rootPath, managedId: 'managed-a', controller: { machineId: checkout.machineId, installationId: 'install-a' } }
+                                : { ...checkout, serverId: mode === 'wrongHome' ? 'another-home' : checkout.serverId } } }) };
                     },
                     executeAdmittedTargetedOperation: async (operation: unknown, input: unknown) => {
                         requests.push({ id: operation, input });
@@ -513,11 +515,12 @@ describe('the Session-start Action a mounted header can actually press', () => {
                 await registeredHandler(TRIAGE_VERIFY_EXISTING_REVIEW_WORKSPACE_ACTION_LOCAL_ID_V1)(input, context));
             // Finite verification keeps its admitted source; withdrawal applies at the next request.
             expect(result).toEqual(['verified', 'otherPlugin', 'sourceRetired'].includes(mode) ? { kind: 'verified', checkout }
+                : mode === 'managedCheckout' ? { kind: 'unavailable', failure: { codes: ['workspace_managed_target_required'] } }
                 : mode === 'typedStatusFailure' ? { kind: 'unavailable', failure: { codes: ['metadata_unavailable'], requestId: 'verify-status-17' } }
                 : mode === 'typedWorkspaceFailure' ? { kind: 'unavailable', failure: { codes: ['plugin_account_refused'], requestId: 'verify-source-17' } }
                 : { kind: 'unavailable' });
             expect(requests[0]).toEqual({ id: 'session.status.get', input: { sessionId: 'session-a', includeAcceptedWorkspace: true } });
-            expect(requests).toHaveLength(['wrongHome', 'wrongSession', 'missingCheckout', 'statusFailure', 'typedStatusFailure'].includes(mode) ? 1 : 2);
+            expect(requests).toHaveLength(['wrongHome', 'wrongSession', 'missingCheckout', 'managedCheckout', 'statusFailure', 'typedStatusFailure'].includes(mode) ? 1 : 2);
             if (requests.length === 2) expect(requests[1]).toMatchObject({ id: { handle: 'source-existing-checkout-verifier' },
                 input: { instance, workspace: { serverId: checkout.serverId, machineId: checkout.machineId, rootPath: checkout.rootPath },
                     prepared: { kind: 'acceptedCheckout', repositoryPath: checkout.rootPath } } });

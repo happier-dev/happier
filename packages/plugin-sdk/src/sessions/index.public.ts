@@ -29,7 +29,7 @@ export { SessionMessageSendResultV1ProtocolSchema } from './messageSendResult.js
 /** Named dependency of the canonical Session send result, for downstream declaration emit. */
 export type { SessionMessageSendFailureCauseV1 } from './messageSendResult.js';
 export { PluginSessionInputAttachmentsV1ProtocolSchema } from './inputAuthoring.js';
-export { SessionAcceptedWorkspaceV1Schema, SessionStatusActionResultV1Schema } from './status.js';
+export { readSessionAcceptedMachineWorkspace, SessionAcceptedWorkspaceV1Schema, SessionStatusActionResultV1Schema } from './status.js';
 export type { SessionAcceptedWorkspaceV1, SessionStatusActionResultV1 } from './status.js';
 export { AgentPermissionIntentV1Schema } from '../services/sessions.js';
 export { CHANGE_TITLE_TOOL_NAME_ALIASES } from '../services/sessions.js';

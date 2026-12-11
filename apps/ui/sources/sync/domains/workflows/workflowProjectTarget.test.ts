@@ -10,6 +10,7 @@ import {
     setWorkflowProjectFiles,
     setWorkflowProjectFilesSource,
     setWorkflowProjectSessionPlacement,
+    workflowProjectTargetFromCheckout,
 } from './workflowProjectTarget';
 
 function ref(input: Readonly<{ id: string; machineId?: string; rootPath: string; serverId?: string }>): WorkspaceRefV1 {
@@ -34,6 +35,15 @@ const context = {
 } as const;
 
 describe('workflow project target', () => {
+    it('can use an accepted Machine checkout for repository actions and never substitutes the controller for a managed checkout', () => {
+        const machine = ref({ id: 'ws-repo', rootPath: '/repo' });
+        const managed = { v: 2, kind: 'managed', id: 'ws-guest', serverId: 'server-1', managedId: 'guest',
+            rootPath: '/repo', controller: { machineId: 'machine-1', installationId: 'installation' }, createdAtMs: 0 } as const;
+        expect(workflowProjectTargetFromCheckout(machine)).toEqual({
+            kind: 'machine', target: { machineId: 'machine-1', directory: '/repo', workspaceRefId: 'ws-repo' },
+        });
+        expect(workflowProjectTargetFromCheckout(managed)).toEqual({ kind: 'workspace_managed_target_required' });
+    });
     it('keeps in-place selection exact and drops it when selecting another folder', () => {
         const workspace = {
             v: 2, kind: 'managed', serverId: 'server-1', workspaceId: 'ws-managed', managedId: 'managed-1',

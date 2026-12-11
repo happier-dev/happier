@@ -99,7 +99,7 @@ import {
   SessionAwarenessWorkspaceV1Schema,
 } from '../../sessions/awareness/projectionV1.js';
 import { ScmHostingRepositoryIdentityV1Schema } from '../../scm/hostingRepositoryIdentity.js';
-import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema } from '../../workspaces/workspaceRefV1.js';
+import { ProjectKeyV1Schema, SessionAcceptedWorkspaceV1Schema, SessionAcceptedWorkspaceV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { PluginUiNewSessionSeedOriginV1Schema } from './newSessionSeedOrigin.js';
 import { VoiceTrackedSessionAddressV1Schema } from '../../sessions/follow/voiceTrackedSessionAddressV1.js';
 import { InboxItemAttentionTypeV1Schema } from '../../sessions/follow/sessionFollowPolicyV1.js';
@@ -345,7 +345,7 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   agentTarget: z.optional(AgentExecutionTargetV1Schema),
   compaction: z.optional(AgentSessionCompactionAvailabilityV1Schema),
   /** Private accepted checkout facts; unknown or ambiguous correspondence remains absent. */
-  acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV1Schema),
+  acceptedWorkspace: z.optional(SessionAcceptedWorkspaceV2Schema),
   title: z.optional(z.string().check(z.minLength(1))),
   /** Catalog presentation only; unknown identity stays absent rather than selecting a default Agent. */
   agent: z.optional(z.strictObject({

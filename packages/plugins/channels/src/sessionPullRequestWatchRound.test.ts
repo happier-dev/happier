@@ -7,7 +7,7 @@ import { readConversationBindingUpdateRow } from './accountLocalBindingPolicy.js
 import { prepareSessionPullRequestWatchRound } from './sessionPullRequestWatchRound.js';
 import { GITHUB_CHANNEL_PULL_REQUESTS } from '../../scm-github/src/githubChannelContribution.js';
 
-function fixture() {
+function fixture(placement: 'machine' | 'managed' = 'machine') {
     const value = sessionPullRequestBindingFixture('binding-1', 'session-1', 12);
     const { binding } = readConversationBindingUpdateRow({ row: { rowId: value.id, revision: 1, value }, bindingId: value.id });
     const update: SessionPullRequestUpdateV1 = { v: 1, bindingId: binding.id, sessionId: 'session-1',
@@ -27,7 +27,10 @@ function fixture() {
         headRepositoryNameWithOwner: 'fork/widgets' as string | undefined, headSha: 'provider-head', state: 'open' };
     const execute = vi.fn(async (id: string) => {
         if (id === 'session.status.get') return { session: { id: 'session-1' }, acceptedWorkspace: {
-            checkout: { serverId: 'srv_example', workspaceId: 'workspace-1', machineId: 'machine-1', rootPath: '/accepted/repo' },
+            checkout: placement === 'managed'
+                ? { v: 2, kind: 'managed', serverId: 'srv_example', workspaceId: 'workspace-1', managedId: 'guest-1',
+                    controller: { machineId: 'machine-1', installationId: 'install-1' }, rootPath: '/guest/repo' }
+                : { serverId: 'srv_example', workspaceId: 'workspace-1', machineId: 'machine-1', rootPath: '/accepted/repo' },
         } };
         if (id === 'scm.pullRequest.get') return { success: true, pullRequest };
         if (id === 'scm.status.snapshot') return { success: true, snapshot };
@@ -37,6 +40,13 @@ function fixture() {
     return { binding, update, provider: GITHUB_CHANNEL_PULL_REQUESTS, snapshot, pullRequest, execute, context: { services: { actions: { execute } as unknown as PluginServices['actions'] }, signal: new AbortController().signal } };
 }
 describe('PR fixing-round preparation', () => {
+    it('holds a managed checkout before requesting any Machine SCM effect', async () => {
+        const input = fixture('managed');
+        await expect(prepareSessionPullRequestWatchRound(input, input.context))
+            .resolves.toEqual({ kind: 'held', reason: 'workspace_managed_target_required' });
+        expect(input.execute.mock.calls.map(([id]) => id)).toEqual(['session.status.get']);
+    });
+
     it('reads the PR at the selected provider deployment', async () => {
         const input = fixture();
         const pullRequests = { repositoryKind: 'github' as const, deployment: 'https://forge.example.test',

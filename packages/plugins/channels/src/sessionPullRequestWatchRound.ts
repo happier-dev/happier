@@ -1,12 +1,12 @@
 import { isPluginActionApprovalRequestCreated, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { SessionAcceptedWorkspaceV1Schema } from '@happier-dev/plugin-sdk/sessions';
+import { readSessionAcceptedMachineWorkspace } from '@happier-dev/plugin-sdk/sessions';
 import { normalizeScmHostingRepositoryIdentity, parseScmRemoteUrl, sameScmHostingRepositoryIdentity,
     ScmWorkingSnapshotSchema } from '@happier-dev/plugin-sdk/scm';
 import { type ConversationBindingV1, type SessionPullRequestUpdateV1 } from '@happier-dev/channels-protocol/v1';
 import { parseSessionPullRequestUrl, sessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
 
 export type SessionPullRequestWatchRoundPreparation = Readonly<{ kind: 'ready' }>
-    | Readonly<{ kind: 'held'; reason: 'scope' | 'workspace' | 'branch' | 'remote' | 'dirty' | 'approval' | 'pull' | 'stale' }>;
+    | Readonly<{ kind: 'held'; reason: 'scope' | 'workspace' | 'workspace_managed_target_required' | 'branch' | 'remote' | 'dirty' | 'approval' | 'pull' | 'stale' }>;
 type PreparationContext = Readonly<{ services: Pick<PluginAccountActionContext['services'], 'actions'>; signal: AbortSignal }>;
 
 /** Historical feedback is not current execution authority; read the exact native PR before preparation and edits. */
@@ -46,9 +46,9 @@ export async function prepareSessionPullRequestWatchRound(input: Readonly<{
     }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(status)) return { kind: 'held', reason: 'approval' };
     if (!('session' in status) || status.session.id !== update.sessionId) return { kind: 'held', reason: 'workspace' };
-    const workspace = SessionAcceptedWorkspaceV1Schema.safeParse(status.acceptedWorkspace);
-    if (!workspace.success) return { kind: 'held', reason: 'workspace' };
-    const target = { sessionId: update.sessionId, cwd: workspace.data.checkout.rootPath };
+    const workspace = readSessionAcceptedMachineWorkspace(status.acceptedWorkspace);
+    if (workspace.kind !== 'machine') return { kind: 'held', reason: workspace.kind === 'unavailable' ? 'workspace' : workspace.kind };
+    const target = { sessionId: update.sessionId, cwd: workspace.workspace.checkout.rootPath };
     const [admitted, before] = await Promise.all([
         readCurrentSessionPullRequestWatchHead({ update, cwd: target.cwd, provider: input.provider }, context),
         context.services.actions.execute('scm.status.snapshot', target, { signal: context.signal }),
