@@ -48,6 +48,9 @@ const accountScopeState = vi.hoisted(() => ({
         ['server-b', 'account-b'],
     ]),
 }));
+// The Drafts section and its collection observer are the Sessions list's own owners; this shell test records
+// that the phone's empty branch mounts them rather than deciding anything about drafts itself.
+const draftObservationState = vi.hoisted(() => ({ enabled: [] as boolean[] }));
 const gettingStartedState = vi.hoisted(() => ({
     kind: 'create_session' as 'create_session' | 'connect_machine' | 'start_daemon' | 'select_session' | 'loading',
 }));
@@ -161,6 +164,12 @@ vi.mock('./search/useSessionListViewFilterController', () => ({
 vi.mock('@/hooks/server/useActiveServerSnapshot', () => ({
     useActiveServerSnapshot: () => ({ serverId: 'server-1' }),
 }));
+vi.mock('./NewSessionDraftsSection', () => ({
+    NewSessionDraftsSection: (props: any) => React.createElement('NewSessionDraftsSection', props),
+}));
+vi.mock('@/components/sessions/drafts/useSessionDraftCollectionObservation', () => ({
+    useSessionDraftCollectionObservation: (enabled: boolean) => { draftObservationState.enabled.push(enabled); },
+}));
 vi.mock('./SessionsListEmptyState', () => ({
     SessionsListEmptyState: 'SessionsListEmptyState',
 }));
@@ -213,6 +222,7 @@ describe('SessionsListWrapper (empty state)', () => {
         sessionListState.query = undefined;
         sessionListState.storageKinds = [];
         sessionListState.paneCalls = [];
+        draftObservationState.enabled = [];
         featureDecisionState.enabled = false;
         storageKindState.storageKind = 'persisted';
         storageKindState.setStorageKind.mockReset();
@@ -672,6 +682,31 @@ describe('SessionsListWrapper (empty state)', () => {
         expect(screen.findByType('SessionsListView' as any).props.storageKind).toBe('persisted');
         expect(screen.findByType('SessionsListView' as any).props.data).toBeUndefined();
         expect(() => screen.findByType('SessionsList' as any)).toThrow();
+
+        await screen.unmount();
+    });
+
+    it('keeps Drafts above the first-run guidance for a phone Account with no Sessions yet', async () => {
+        const screen = await renderScreen(
+            <PhoneTabNavRowProvider leading="home-line" trailing="glyphs">
+                <SessionsListWrapper pathname="/" />
+            </PhoneTabNavRowProvider>,
+        );
+
+        expect(() => screen.findByType('NewSessionDraftsSection' as any)).not.toThrow();
+        expect(() => screen.findByType('SessionsListEmptyState' as any)).not.toThrow();
+        expect(draftObservationState.enabled).toContain(true);
+
+        await screen.unmount();
+    });
+
+    it('leaves Drafts to the Sessions list once a Session exists', async () => {
+        sessionListState.data = [{ type: 'session', session: { id: 'session-2' } }];
+
+        const screen = await renderScreen(<SessionsListWrapper />);
+
+        expect(() => screen.findByType('NewSessionDraftsSection' as any)).toThrow();
+        expect(draftObservationState.enabled).toEqual([]);
 
         await screen.unmount();
     });

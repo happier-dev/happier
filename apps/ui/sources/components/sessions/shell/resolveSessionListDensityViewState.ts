@@ -161,6 +161,12 @@ export function shouldUseReadablePhoneMinimalSessionRow(
     return Boolean(options && shouldUseTouchCompactRow(options));
 }
 
+/**
+ * Every row in the list draws the one-line anatomy (Lines 1 | 2 | 3 add detail lines to Session rows only, lab
+ * ideas-1118-shell scene 7), so Drafts, Scheduled, Runs and group headers share its edge.
+ */
+export const SESSION_LIST_ROW_DENSITY = 'minimal' as const;
+
 export function resolveSessionListDensityViewState(
     selection: SessionRowCustomLayout | string | null | undefined,
     options?: ResolveSessionListDensityViewStateOptions,

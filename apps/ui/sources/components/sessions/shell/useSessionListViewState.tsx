@@ -38,7 +38,7 @@ import { getAllKnownTags, getTagsForSession } from './sessionTagUtils';
 import { useSessionListFeatureHomeSupportByServerId } from '@/sync/domains/session/listing/useSessionListQuerySourceState';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { resolveSessionListShellFlags } from './resolveSessionListShellFlags';
-import { resolveSessionListDensityViewState } from './resolveSessionListDensityViewState';
+import { resolveSessionListDensityViewState, SESSION_LIST_ROW_DENSITY } from './resolveSessionListDensityViewState';
 import { resolveSessionListOrderingPersistenceState } from './resolveSessionListOrderingPersistenceState';
 import {
     SessionListHeaderItemWithFacts,
@@ -2655,9 +2655,7 @@ export function useSessionListViewStateFromPaneState(
         nodeIds,
         visibleEntityCount: virtualizedProjection.visibleEntityCount,
         rowHeight,
-        // Every row in the list draws the one-line anatomy (Lines 1 | 2 | 3 add detail lines to Session rows only,
-        // lab ideas-1118-shell scene 7), so Drafts, Scheduled, Runs and group headers share its edge.
-        rowDensity: 'minimal' as const,
+        rowDensity: SESSION_LIST_ROW_DENSITY,
         filteredNoResultsMessage,
         renderVirtualizedItem,
         scrollToOffset: scrollToRetainedOffset,

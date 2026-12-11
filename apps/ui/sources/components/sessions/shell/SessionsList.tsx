@@ -36,7 +36,7 @@ import { useVisibleSessionListPaneState, type VisibleSessionListPaneState } from
 import { useSessionListLayoutChoice } from '@/hooks/session/sessionListLayoutIntent';
 import { buildSessionListCollapseContextKey } from '@/sync/domains/session/listing/sessionListCollapseState';
 import { sync } from '@/sync/sync';
-import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useSessionDraftCollectionObservation } from '@/components/sessions/drafts/useSessionDraftCollectionObservation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { SyncPerformanceReactProfiler } from '@/components/ui/performance/SyncPerformanceReactProfiler';
@@ -381,11 +381,7 @@ function VisibleSessionsListViewContent(
     // exists; Scheduled waits for the empty body to give way to rows.
     const showDrafts = props.corpusStorage === 'active'
         && !runsPresentation && !props.filterController.filterControlsRequired;
-    const draftLifetime = useActiveServerAccountScopeLifetime(surfaceOwnership.dataActive && showDrafts);
-    React.useEffect(() => {
-        if (!draftLifetime?.isCurrent()) return;
-        return sync.observeSessionDraftCollection(draftLifetime.scope);
-    }, [draftLifetime]);
+    useSessionDraftCollectionObservation(surfaceOwnership.dataActive && showDrafts);
     const layout = useSessionListLayoutChoice();
     const surfaceDataActiveRef = React.useRef(surfaceOwnership.dataActive);
     const pageScrollDemandRef = React.useRef(false);

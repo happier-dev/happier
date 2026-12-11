@@ -18,6 +18,10 @@ import {
     useSessionListAttentionInteractionOwner,
 } from './useSessionListAttentionInteraction';
 import { SessionsListEmptyState } from '@/components/sessions/shell/SessionsListEmptyState';
+import { NewSessionDraftsSection } from './NewSessionDraftsSection';
+import { SessionListFirstGroupContext } from './SessionListGroup';
+import { SESSION_LIST_ROW_DENSITY } from './resolveSessionListDensityViewState';
+import { useSessionDraftCollectionObservation } from '@/components/sessions/drafts/useSessionDraftCollectionObservation';
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
 import { useSessionListPaneProjection } from './useSessionListPaneProjection';
@@ -124,7 +128,23 @@ function PhoneTabNavRowWithoutList() {
     return <PhoneTabNavRowLine testID="session-list-phone-nav-row" />;
 }
 
-function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'>) {
+/**
+ * The phone's Sessions tab before a first Session: the list (and so its Drafts) is not drawn, but a person's saved
+ * or failed launch still belongs here. The Drafts section and its observer are the Sessions list's own owners.
+ */
+function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
+    useSessionDraftCollectionObservation(props.dataActive);
+    return (
+        <SessionListFirstGroupContext.Provider value>
+            <NewSessionDraftsSection density={SESSION_LIST_ROW_DENSITY} />
+        </SessionListFirstGroupContext.Provider>
+    );
+}
+
+function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'sessionListPaneState' | 'storageKind'> & Readonly<{
+    /** Drawn under the phone tab shell's line, above the guidance. */
+    drafts?: React.ReactNode;
+}>) {
     const gettingStarted = useSessionGettingStartedGuidanceBaseModel();
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
@@ -148,6 +168,7 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
         return (
             <>
                 <PhoneTabNavRowWithoutList />
+                {props.drafts}
                 <View style={styles.emptyStateContainer}>
                     <View style={styles.emptyStateContentContainer}>
                         <HiddenInactiveSessionsEmptyState />
@@ -173,6 +194,7 @@ function SessionsListPaneEmptyState(props: Pick<SessionsListPaneContentViewProps
     return (
         <>
             <PhoneTabNavRowWithoutList />
+            {props.drafts}
             <View style={styles.emptyStateContainer}>
                 <View style={styles.emptyStateContentContainer}>
                     {content}
@@ -239,6 +261,7 @@ const SessionsListPaneContentView = React.memo(function SessionsListPaneContentV
                     fallbackGuidanceVariant={props.fallbackGuidanceVariant}
                     sessionListPaneState={props.sessionListPaneState}
                     storageKind={props.storageKind}
+                    drafts={<PhoneEmptyDrafts dataActive={props.surfaceOwnership.dataActive} />}
                 />
             </>
         );
