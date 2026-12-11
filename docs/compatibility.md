@@ -17991,6 +17991,11 @@ Current readers accept omission of `inheritedAudienceAccess`. Older strict 0.3
 readers reject the new field and access value, so upgrade the Home and Protocol
 readers together. The inspected 0.2 frontier has no Artifact V1 grant-list
 contract.
+
+Artifact placement previews keep the existing response for requests without
+`includeAccessDowngrade=1`. When requested, the Home adds `accessDowngraded`
+with the effective role before and after the move. Current clients also accept
+the original response when an earlier 0.3 Home ignores the selector.
 ## Native Agent rollback scope (unreleased 0.3)
 
 The existing `session.rollback` Action and v1 Session RPC accept an optional

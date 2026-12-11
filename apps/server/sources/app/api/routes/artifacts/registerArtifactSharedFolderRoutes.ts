@@ -6,6 +6,7 @@ import {
     ArtifactSharedFolderListQueryV1Schema, ArtifactSharedFolderListResponseV1Schema,
     ArtifactSharedFolderParentInputV1Schema, ArtifactSharedFolderPlaceArtifactInputV1Schema,
     ArtifactSharedFolderPlaceArtifactResponseV1Schema, ArtifactSharedFolderPlacementPreviewV1Schema,
+    ArtifactSharedFolderPlacementPreviewQueryV1Schema,
     ArtifactSharedFolderPlacementV1Schema, ArtifactSharedFolderReparentResponseV1Schema,
     ArtifactSharedFolderV1Schema, type ArtifactSharedFolderFailureV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
@@ -91,10 +92,11 @@ export function registerArtifactSharedFolderRoutes(app: Fastify): void {
     });
 
     app.post('/v1/artifacts/:id/folder/preview', {
-        preHandler, schema: { params, body: ArtifactSharedFolderPlaceArtifactInputV1Schema, response: { 200: ArtifactSharedFolderPlacementPreviewV1Schema, ...failure } },
+        preHandler, schema: { params, querystring: ArtifactSharedFolderPlacementPreviewQueryV1Schema, body: ArtifactSharedFolderPlaceArtifactInputV1Schema, response: { 200: ArtifactSharedFolderPlacementPreviewV1Schema, ...failure } },
     }, async (request, reply) => {
         const result = await inReadSnapshot(tx => previewArtifactSharedFolderPlacementInTx(tx, { ...request.body, artifactId: request.params.id,
-            actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request) }));
+            actorAccountId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request),
+            includeAccessDowngrade: request.query.includeAccessDowngrade === '1' }));
         return result.ok ? reply.send(result.value) : reply.code(folderFailureStatus[result.error]).send({ error: result.error });
     });
 

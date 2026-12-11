@@ -60,10 +60,11 @@ describe('apiArtifactSharedFolders', () => {
         if (request.path === '/v1/artifact-folders/folder-1/parent' && request.method === 'PUT') {
           return Response.json({ error: 'artifact_folder_cycle' }, { status: 409 });
         }
-        if (request.path === '/v1/artifacts/art-1/folder/preview' && request.method === 'POST') {
+        if (request.path.startsWith('/v1/artifacts/art-1/folder/preview') && request.method === 'POST') {
           return Response.json({
             currentFolderId: 'folder-1',
             accessLost: [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }],
+            accessDowngraded: [],
           });
         }
         return undefined;
@@ -96,7 +97,27 @@ describe('apiArtifactSharedFolders', () => {
       value: {
         currentFolderId: 'folder-1',
         accessLost: [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }],
+        accessDowngraded: [],
       },
+    });
+  });
+
+  it('accepts the legacy placement preview from a server without the access downgrade projection', async () => {
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId: ownerAccountId, currentAccount: true }],
+      route: (request) => {
+        if (request.path.startsWith('/v1/artifacts/art-1/folder/preview') && request.method === 'POST') {
+          expect(request.url.searchParams.get('includeAccessDowngrade')).toBe('1');
+          return Response.json({ currentFolderId: 'folder-1', accessLost: [] });
+        }
+        return undefined;
+      },
+    });
+    const scope = { serverId: served.homes.home!.id, accountId: ownerAccountId };
+
+    await expect(previewArtifactSharedFolderPlacement(scope, 'art-1', null)).resolves.toEqual({
+      ok: true,
+      value: { currentFolderId: 'folder-1', accessLost: [] },
     });
   });
 

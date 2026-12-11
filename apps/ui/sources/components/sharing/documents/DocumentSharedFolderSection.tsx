@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ResourceContributedAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
@@ -26,6 +27,15 @@ export type DocumentSharedFolderSectionProps = Readonly<{
   editable: boolean;
   projectKey?: string;
 }>;
+
+function accessLevelLabel(access: ResourceContributedAccessLevelV1): string {
+  switch (access) {
+    case 'view': return t('shareSheet.folders.levels.canView');
+    case 'comment': return t('shareSheet.folders.levels.canComment');
+    case 'edit': return t('shareSheet.folders.levels.canEdit');
+    case 'admin': return t('shareSheet.folders.levels.admin');
+  }
+}
 
 /**
  * Shared-folder placement & inherited-access visibility for one Artifact (Plan B UB5):
@@ -91,10 +101,15 @@ export function DocumentSharedFolderSection(
             setErrorMessage(t('common.error'));
             return;
           }
-          if (preview.value.accessLost.length > 0) {
-            const names = preview.value.accessLost
-              .map((person) => person.displayName?.trim() || person.accountId)
-              .join(', ');
+          const affectedPeople = [
+            ...preview.value.accessLost.map((person) => person.displayName?.trim() || person.accountId),
+            ...(preview.value.accessDowngraded ?? []).map((person) => {
+              const name = person.displayName?.trim() || person.accountId;
+              return `${name} (${accessLevelLabel(person.fromAccess)} → ${accessLevelLabel(person.toAccess)})`;
+            }),
+          ];
+          if (affectedPeople.length > 0) {
+            const names = affectedPeople.join(', ');
             const confirmed = await Modal.confirm(
               currentFolder
                 ? t('shareSheet.folders.moveOut.title', { name: currentFolder.name })

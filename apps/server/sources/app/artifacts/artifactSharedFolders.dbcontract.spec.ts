@@ -141,6 +141,26 @@ describe('shared folder access across Artifact HTTP and storage projections', ()
             const reviewRoster = await request(owner, 'GET', `/v1/artifacts/${review.id}/access/grants`);
             expect(reviewRoster.statusCode, reviewRoster.body).toBe(200);
             expect(reviewRoster.json()).toMatchObject({ grants: [], inheritedAudienceAccess: 'edit' });
+            // Moving between folders preserves direct and ancestor grants. The server owns
+            // the effective-rank comparison so the UI can name a surviving role downgrade.
+            expect((await move(item.id, wider)).statusCode).toBe(200);
+            const legacyPreview = await request(owner, 'POST', `/v1/artifacts/${item.id}/folder/preview`, { folderId: child });
+            expect(legacyPreview.statusCode, legacyPreview.body).toBe(200);
+            expect(legacyPreview.json()).not.toHaveProperty('accessDowngraded');
+            const downgradePreview = await request(owner, 'POST', `/v1/artifacts/${item.id}/folder/preview?includeAccessDowngrade=1`, { folderId: child });
+            expect(downgradePreview.statusCode, downgradePreview.body).toBe(200);
+            const downgrade = downgradePreview.json<{ currentFolderId: string | null; accessLost: unknown[]; accessDowngraded: unknown[] }>();
+            expect(downgrade).toMatchObject({
+                currentFolderId: wider,
+                accessLost: [],
+            });
+            expect(downgrade.accessDowngraded).toEqual(expect.arrayContaining([
+                { accountId: reader.id, displayName: null, fromAccess: 'edit', toAccess: 'comment' },
+                { accountId: direct.id, displayName: null, fromAccess: 'edit', toAccess: 'comment' },
+            ]));
+            expect((await move(item.id, child)).statusCode).toBe(200);
+            expect((await exact(reader)).json()).toMatchObject({ access: 'comment' });
+            expect((await exact(direct)).json()).toMatchObject({ access: 'comment' });
             expect(await audience()).toEqual([owner.id, reader.id, direct.id, editor.id].sort());
             expect(await discussionAudience()).toEqual([owner.id, reader.id, direct.id, editor.id].sort());
             expect(await createThread(reader.id)).toMatchObject({ ok: true });

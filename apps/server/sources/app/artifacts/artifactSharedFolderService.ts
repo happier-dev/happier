@@ -319,17 +319,34 @@ async function admitArtifactPlacementInTx(tx: Tx, input: FolderActor & Readonly<
     return { ok: true, value: { before: row, after: { ...row, sharedFolderId: input.folderId, folderPath } } };
 }
 
-export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null }>) {
+export async function previewArtifactSharedFolderPlacementInTx(tx: Tx, input: FolderActor & Readonly<{ artifactId: string; folderId: string | null; includeAccessDowngrade?: boolean }>) {
     const decision = await admitArtifactPlacementInTx(tx, input);
     if (!decision.ok) return decision;
-    const remaining = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts(decision.value.after)));
-    const lost = resolveResourceGrantAudienceFromFacts(artifactGrantFacts(decision.value.before)).filter(accountId => !remaining.has(accountId));
-    const accessLost: Array<{ accountId: string; displayName: string | null }> = [];
-    for (const ids of portableQueryChunks({ values: lost, bindingsPerValue: 1, fixedBindings: 0 })) {
+    const beforeLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(decision.value.before));
+    const afterLevels = resolveResourceGrantAudienceLevelsFromFacts(artifactGrantFacts(decision.value.after));
+    const lost = [...beforeLevels.keys()].filter(accountId => !afterLevels.has(accountId));
+    const downgraded = input.includeAccessDowngrade ? [...beforeLevels.entries()].flatMap(([accountId, fromAccess]) => {
+        const toAccess = afterLevels.get(accountId);
+        if (toAccess === undefined || hasResourceAccessLevelV1(toAccess, fromAccess) || fromAccess === 'owner' || toAccess === 'owner') return [];
+        return [{ accountId, fromAccess, toAccess }];
+    }) : [];
+    const displayNames = new Map<string, string | null>();
+    const affectedAccountIds = [...new Set([...lost, ...downgraded.map(({ accountId }) => accountId)])].sort();
+    for (const ids of portableQueryChunks({ values: affectedAccountIds, bindingsPerValue: 1, fixedBindings: 0 })) {
         const people = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } });
-        accessLost.push(...people.map(person => ({ accountId: person.id, displayName: resolveAccountDisplayLabelV1(person) })));
+        for (const person of people) displayNames.set(person.id, resolveAccountDisplayLabelV1(person));
     }
-    return { ok: true as const, value: { currentFolderId: projectPlacement(decision.value.before, input.actorAccountId).folder?.id ?? null, accessLost } };
+    return { ok: true as const, value: {
+        currentFolderId: projectPlacement(decision.value.before, input.actorAccountId).folder?.id ?? null,
+        accessLost: lost.flatMap(accountId => {
+            const displayName = displayNames.get(accountId);
+            return displayName === undefined ? [] : [{ accountId, displayName }];
+        }),
+        ...(input.includeAccessDowngrade ? { accessDowngraded: downgraded.flatMap(({ accountId, fromAccess, toAccess }) => {
+            const displayName = displayNames.get(accountId);
+            return displayName === undefined ? [] : [{ accountId, displayName, fromAccess, toAccess }];
+        }) } : {}),
+    } };
 }
 
 /** Move the item and its inherited audience at the same commit point. */

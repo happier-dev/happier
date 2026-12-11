@@ -53,8 +53,17 @@ export const ArtifactSharedFolderPlaceArtifactResponseV1Schema = lazyZodSchema((
   prepare: preparation,
 }));
 export const ArtifactSharedFolderPlaceArtifactInputV1Schema = lazyZodSchema(() => z.strictObject({ folderId: z.nullable(id) }));
+export const ArtifactSharedFolderPlacementPreviewQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  includeAccessDowngrade: z.optional(z.literal('1')),
+}));
+const placementAudience = lazyZodSchema(() => z.strictObject({ accountId: id, displayName: z.nullable(z.string()) }));
 export const ArtifactSharedFolderPlacementPreviewV1Schema = lazyZodSchema(() => z.strictObject({
-  currentFolderId: z.nullable(id), accessLost: z.array(z.strictObject({ accountId: id, displayName: z.nullable(z.string()) })),
+  currentFolderId: z.nullable(id),
+  accessLost: z.array(placementAudience),
+  accessDowngraded: z.optional(z.array(z.extend(placementAudience, {
+    fromAccess: ResourceContributedAccessLevelV1Schema,
+    toAccess: ResourceContributedAccessLevelV1Schema,
+  }))),
 }));
 
 export const ArtifactSharedFolderFailureV1Schema = lazyZodSchema(() => z.strictObject({ error: z.enum([

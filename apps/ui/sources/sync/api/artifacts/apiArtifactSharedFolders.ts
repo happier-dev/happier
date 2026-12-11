@@ -398,18 +398,11 @@ export function previewArtifactSharedFolderPlacement(
   artifactId: string,
   folderId: string | null,
   signal?: AbortSignal,
-): Promise<
-  ArtifactSharedFolderResult<
-    Readonly<{
-      currentFolderId: string | null;
-      accessLost: readonly Readonly<{ accountId: string; displayName: string | null }>[];
-    }>
-  >
-> {
+): Promise<ArtifactSharedFolderResult<z.infer<typeof ArtifactSharedFolderPlacementPreviewV1Schema>>> {
   const body = ArtifactSharedFolderPlaceArtifactInputV1Schema.parse({ folderId });
   return requestSharedFolder(
     scope,
-    `/v1/artifacts/${encodeURIComponent(artifactId)}/folder/preview`,
+    `/v1/artifacts/${encodeURIComponent(artifactId)}/folder/preview?includeAccessDowngrade=1`,
     'POST',
     ArtifactSharedFolderPlacementPreviewV1Schema,
     body,

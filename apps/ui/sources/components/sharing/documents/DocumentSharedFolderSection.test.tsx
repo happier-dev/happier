@@ -113,13 +113,14 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
           return Response.json({ folders: [currentFolder ?? folder2, folder2].filter(Boolean) });
         }
-        if (request.path === '/v1/artifacts/art-1/folder/preview' && request.method === 'POST') {
+        if (request.path.startsWith('/v1/artifacts/art-1/folder/preview') && request.method === 'POST') {
           const body = request.body as { folderId: string | null };
           return Response.json({
             currentFolderId: currentFolder ? String(currentFolder.id) : null,
-            accessLost:
+            accessLost: [],
+            accessDowngraded:
               body.folderId === 'folder-2'
-                ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera' }]
+                ? [{ accountId: 'acct-bob', displayName: 'Bob Rivera', fromAccess: 'edit', toAccess: 'view' }]
                 : [],
           });
         }
@@ -151,9 +152,11 @@ describe('DocumentSharedFolderSection', () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('document-shared-folder.option.folder-2')).not.toBeNull(),
       );
-      // Declining access-loss confirmation makes zero PUT writes.
+      // Declining the server-owned access downgrade confirmation makes zero PUT writes.
       await screen.pressByTestIdAsync('document-shared-folder.option.folder-2');
       expect(modal.lastBody).toContain('Bob Rivera');
+      expect(modal.lastBody).toContain('Can edit');
+      expect(modal.lastBody).toContain('Can view');
       expect(modal.lastTitle).toContain('Team Docs');
       expect(writes).toHaveLength(0);
 
@@ -235,8 +238,8 @@ describe('DocumentSharedFolderSection', () => {
         if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
           return Response.json({ folders: [folder2, folder3] });
         }
-        if (request.path === '/v1/artifacts/art-1/folder/preview' && request.method === 'POST') {
-          return Response.json({ currentFolderId: currentFolder ? String(currentFolder.id) : null, accessLost: [] });
+        if (request.path.startsWith('/v1/artifacts/art-1/folder/preview') && request.method === 'POST') {
+          return Response.json({ currentFolderId: currentFolder ? String(currentFolder.id) : null, accessLost: [], accessDowngraded: [] });
         }
         if (request.path === '/v1/artifacts/art-1/folder' && request.method === 'PUT') {
           const body = request.body as { folderId: string | null };
@@ -389,8 +392,8 @@ describe('DocumentSharedFolderSection', () => {
           writes.push(request);
           return Response.json(created);
         }
-        if (request.path === '/v1/artifacts/art-empty/folder/preview' && request.method === 'POST') {
-          return Response.json({ currentFolderId: null, accessLost: [] });
+        if (request.path.startsWith('/v1/artifacts/art-empty/folder/preview') && request.method === 'POST') {
+          return Response.json({ currentFolderId: null, accessLost: [], accessDowngraded: [] });
         }
         if (request.path === '/v1/artifacts/art-empty/folder' && request.method === 'PUT') {
           writes.push(request);
