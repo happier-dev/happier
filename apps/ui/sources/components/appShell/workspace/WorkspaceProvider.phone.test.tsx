@@ -266,7 +266,8 @@ describe('workspace owner on a phone', () => {
             if (entry === 'Action') expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.activate', input: { tabId } })).toEqual({ ok: true });
             else read(screen).tabs.activate(tabId);
         });
-        expect(boundary.pushes).toEqual(['/session/A1?serverId=home-a']);
+        // The route's explicit cockpit intent (mobileSurface) is part of the tab's address.
+        expect(boundary.pushes).toEqual(['/session/A1?serverId=home-a&mobileSurface=git']);
     });
 
     it('projects active close to the survivor and final close to the list through mounted phone Actions', async () => {
@@ -280,7 +281,7 @@ describe('workspace owner on a phone', () => {
         boundary.pathname = '/session/A3'; boundary.params = { serverId: 'home-a' };
         await act(async () => { screen.update(<WorkspaceProvider enabled={false} phone catalog={catalog}><Probe /></WorkspaceProvider>); });
         await act(async () => { expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.close', input: { tabId: kept } })).toEqual({ ok: true }); });
-        expect(boundary.singularNavigations.at(-1)).toBe('/session/A1?serverId=home-a singular=session');
+        expect(boundary.singularNavigations.at(-1)).toBe('/session/A1?serverId=home-a&mobileSurface=git singular=session');
         await act(async () => { expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.close', input: { tabId: first } })).toEqual({ ok: true }); });
         expect(boundary.replaces.at(-1)).toBe('/');
         const before = state();
@@ -416,7 +417,7 @@ describe('workspace owner on a phone', () => {
             await act(async () => {
                 screen.update(<WorkspaceProvider enabled={false} phone catalog={[...catalog, page]}><Probe /></WorkspaceProvider>);
             });
-            expect(read(screen).tabs.tabs.flatMap(tab => tab.panes).some(pane => pane.target.kind === page.id)).toBe(true);
+            expect(read(screen).tabs.tabs.flatMap(tab => tab.panes).some(pane => pane.target.kind === `plugin:${page.destination.pluginId}:${page.destination.localId}`)).toBe(true);
             expect(boundary.layouts).toBe(layouts);
         }
         await act(async () => {
@@ -487,7 +488,11 @@ describe('workspace owner on a phone', () => {
         const shared = projectWorkspaceSharedTabs(read(screen).workspace.state);
         expect(shared.order.map((id) => shared.tabsById[id].target.params.id)).toEqual(['A3']);
 
-        // Something opened without "new tab" is the preview, last in the rail.
+        // Something opened without "new tab" is the preview, last in the rail. The phone open keeps the
+        // source tab; a bare route change would instead be the active tab navigating in place.
+        await act(async () => {
+            expect(read(screen).workspace.phone?.openHref('/session/A1?serverId=home-a&mobileSurface=chat', 'preview')).toBe(true);
+        });
         await rerender('/session/A1', { serverId: 'home-a', mobileSurface: 'chat' });
         expect(rows(read(screen).tabs)).toEqual(['session:A3', 'session:A1 (preview)']);
         const kept = read(screen).tabs.tabs[0];
@@ -495,7 +500,10 @@ describe('workspace owner on a phone', () => {
         // A tab switch between Session views moves the one Session screen (its retained views stay mounted)
         // at the same stack position a replace would take: Back still leads to the list.
         expect({ replaces: boundary.replaces, singular: boundary.singularNavigations })
-            .toEqual({ replaces: [], singular: ['/session/A3?serverId=home-a singular=session'] });
+            .toEqual({ replaces: [], singular: [
+                '/session/A1?serverId=home-a&mobileSurface=chat singular=session',
+                '/session/A3?serverId=home-a singular=session',
+            ] });
 
         // This no-Account layout harness exercises the already admitted mounted transport;
         // human close admission is composed with real Account policy in WorkspaceTabs.seam.
