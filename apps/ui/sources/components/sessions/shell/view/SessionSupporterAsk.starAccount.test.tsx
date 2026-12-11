@@ -1,0 +1,205 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, expect, it, vi } from 'vitest';
+import {
+  GITHUB_STAR_ACTION_ID_V1,
+  GITHUB_STAR_STATUS_ACTION_ID_V1,
+  type GithubStarResultV1,
+  type GithubStarStatusResultV1,
+} from '@happier-dev/protocol/plans/githubStarV1';
+
+import {
+  createSessionFixture,
+  renderScreen,
+  standardCleanup,
+} from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+// The Home and Machine HTTP boundaries install before the component's runtime graph loads.
+await loadSyncSingletonForTests();
+const account = createProviderSettingsAccountHarness();
+const { t } = await import('@/text');
+const { getStorage } = await import('@/sync/domains/state/storageStore');
+const { createConstantSessionSurfacePresenceSignal } =
+  await import('../sessionSurfacePresence');
+const { publishSessionSupporterAskSignal } =
+  await import('@/sync/domains/session/realtime/sessionSupporterAskSignal');
+const { SessionSupporterAsk } = await import('./SessionSupporterAsk');
+
+type Source = Extract<
+  GithubStarStatusResultV1,
+  { status: 'unstarred' }
+>['source'];
+const label = (source: Source, login: string) =>
+  t(
+    source === 'gh'
+      ? 'supporterAsk.starringAs'
+      : 'supporterAsk.starringAsConnected',
+    { login },
+  );
+const machineId = 'star-machine';
+
+afterEach(async () => {
+  await standardCleanup();
+  await account.reset();
+});
+
+function textOf(
+  screen: Awaited<ReturnType<typeof renderScreen>>,
+  testID: string,
+): string | null {
+  const node = screen.root.findAll(
+    (candidate) => candidate.props.testID === testID,
+  )[0];
+  if (!node) return null;
+  const parts: string[] = [];
+  const walk = (value: unknown): void => {
+    if (typeof value === 'string' || typeof value === 'number')
+      parts.push(String(value));
+    else if (Array.isArray(value)) value.forEach(walk);
+    else if (value && typeof value === 'object' && 'children' in value)
+      walk((value as { children: unknown }).children);
+  };
+  walk(
+    node
+      .findAll((candidate) => typeof candidate.type === 'string')
+      .map((host) => host.children),
+  );
+  return parts.join(' ');
+}
+
+/**
+ * Real component, Action front door and own-Machine HTTP transport; the Home's admission and the
+ * Machine's GitHub plugin answers are the only fixtures (genuine network boundaries).
+ */
+async function showStarAsk(
+  accountId: string,
+  status: GithubStarStatusResultV1,
+  star: GithubStarResultV1,
+) {
+  const serverIdentityId = `srv_${accountId}`;
+  const home = await account.restore({
+    accountId,
+    currentAccount: true,
+    serverIdentityId,
+    features: createRootLayoutFeaturesResponse({
+      features: {
+        supporter: { enabled: true },
+        providers: {
+          enabled: true,
+          localDiscovery: { enabled: true },
+          localModelManagement: { enabled: true },
+        },
+      },
+      capabilities: { serverIdentity: { serverIdentityId } },
+    }),
+  });
+  account.home.answer(home.serverId, '/v1/account/asks', {
+    body: { due: 'star' },
+  });
+  const machineCalls: { actionId: string; input: unknown }[] = [];
+  for (const [actionId, reply] of [
+    [GITHUB_STAR_STATUS_ACTION_ID_V1, status],
+    [GITHUB_STAR_ACTION_ID_V1, star],
+  ] as const) {
+    await answerExternalActionAccountForHome(account.home, home.serverId, {
+      machineId,
+      actionId,
+      tokenEpoch: 0,
+      requesterInvocation: 'optional',
+      execute: (input) => {
+        machineCalls.push({ actionId, input });
+        return reply;
+      },
+    });
+  }
+  // The public star count is a third-party read; only it leaves the Home boundary.
+  const runtimeFetch = globalThis.fetch;
+  vi.stubGlobal(
+    'fetch',
+    async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input instanceof Request ? input.url : input).startsWith(
+        'https://stats.happier.dev/',
+      )
+        ? Response.json({ stars: 2304 })
+        : runtimeFetch(input, init),
+  );
+  await vi.waitFor(
+    () => expect(getStorage().getState().isDataReady).toBe(true),
+    { timeout: 30_000 },
+  );
+  const sessionId = `${accountId}-session`;
+  getStorage()
+    .getState()
+    .applySessions([
+      createSessionFixture({
+        id: sessionId,
+        serverId: home.serverId,
+        metadata: { machineId, path: '/repo', host: 'Star host' },
+      }),
+    ]);
+  const presence = createConstantSessionSurfacePresenceSignal({
+    focused: true,
+    visible: true,
+    routeAnchor: true,
+    paneUrlSyncRouteActive: true,
+    presented: true,
+  });
+  const screen = await renderScreen(
+    <SessionSupporterAsk
+      sessionId={sessionId}
+      serverId={home.serverId}
+      presence={presence}
+    />,
+  );
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+  });
+  await act(async () => {
+    publishSessionSupporterAskSignal(home.serverId, sessionId, 'task_complete');
+    await vi.advanceTimersByTimeAsync(30_000);
+  });
+  await vi.waitFor(
+    () =>
+      expect(textOf(screen, 'session-supporter-ask-account')).not.toBeNull(),
+    { timeout: 30_000 },
+  );
+  return { screen, machineCalls };
+}
+
+it.each([
+  ['github', 'gh'],
+  ['gh', 'github'],
+] as const)(
+  'names the %s account the Machine reports, then the %s account it changed to',
+  async (initial, changed) => {
+    expect(label('gh', 'ada')).not.toBe(label('github', 'ada'));
+    const { screen, machineCalls } = await showStarAsk(
+      `star-${initial}`,
+      { status: 'unstarred', login: 'ada', source: initial },
+      { status: 'account_changed', login: 'grace', source: changed },
+    );
+    expect(textOf(screen, 'session-supporter-ask-account')).toBe(
+      label(initial, 'ada'),
+    );
+
+    await act(async () => {
+      screen.pressByTestId('session-supporter-ask-star');
+    });
+    await vi.waitFor(
+      () =>
+        expect(textOf(screen, 'session-supporter-ask-account')).toBe(
+          label(changed, 'grace'),
+        ),
+      { timeout: 30_000 },
+    );
+    expect(machineCalls.map((call) => call.actionId)).toEqual([
+      GITHUB_STAR_STATUS_ACTION_ID_V1,
+      GITHUB_STAR_ACTION_ID_V1,
+    ]);
+    expect(machineCalls[1]?.input).toMatchObject({ expectedLogin: 'ada' });
+  },
+);
