@@ -104,11 +104,12 @@ it('distinguishes unavailable transport from missing Guard operations across rea
 it('distinguishes an empty or held pending read, failure and offline without losing the last good answer', async () => {
     const serverId = await home.addHome({ name: 'Guard pending', serverUrl: 'https://guard-pending.test', serverIdentityId: 'srv_guard_pending', accountId: 'owner' });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [createMachineFixture({
-        id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
+    const machine = createMachineFixture({
+        id: 'machine', presenceProtocolVersion: 1, activeAt: Date.now(), storageMode: 'plain', isShared: false,
         metadata: { host: 'Guard machine', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
-    })] }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
     const replies: Array<ReturnType<typeof createDeferred<unknown>>> = [];
     network.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { since?: number } }) => {
         if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since !== undefined) return new Promise(() => {});
@@ -121,16 +122,15 @@ it('distinguishes an empty or held pending read, failure and offline without los
     await act(async () => { await vi.waitFor(() => expect({ reads: replies.length, status: hook.getCurrent().status }).toEqual({ reads: 1, status: 'loading' })); });
     expect(hook.getCurrent()).toMatchObject({ status: 'loading', pending: true, offline: false, view: null, receivedAtMs: null,
         on: null, settings: { policy: { guard: { memoryGuard: { enabled: false } } } } });
-    await act(async () => { replies[0]!.resolve(createMachineGuardViewFixture()); });
+    const disabledGuard = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { idleSessions: { enabled: false } } }).guard;
+    await act(async () => { replies[0]!.resolve(createMachineGuardViewFixture({ policy: disabledGuard })); });
     await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready')); });
     const last = hook.getCurrent();
     expect(last.on).toBe(false);
     // A newer setting is intent, not proof that the retained daemon execution view applied it.
-    await act(async () => {
-        const machine = storage.getState().machineListByServerId[serverId]![0]!;
-        storage.setState({ machineListByServerId: { [serverId]: [{ ...machine, metadataVersion: 2,
-            metadata: { ...machine.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } }) } }] } });
-    });
+    const updatedMachine = { ...machine, metadataVersion: 2,
+        metadata: { ...machine.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } }) } };
+    await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [updatedMachine]); });
     expect(hook.getCurrent()).toMatchObject({ on: false, settings: { revision: 2, policy: { guard: { memoryGuard: { enabled: true } } } } });
     await act(async () => { last.retry(); });
     await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(2)); });
@@ -143,7 +143,7 @@ it('distinguishes an empty or held pending read, failure and offline without los
     await act(async () => { hook.getCurrent().retry(); });
     await act(async () => { await vi.waitFor(() => expect(replies).toHaveLength(3)); });
     await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
-        storage.getState().machineListByServerId[serverId]!.map(machine => ({ ...machine, active: false, activeAt: 1 }))); });
+        [{ ...updatedMachine, active: false, activeAt: Date.now() + 1 }]); });
     await hook.rerender({ online: false });
     expect(hook.getCurrent()).toMatchObject({ offline: true, pending: false, on: false, receivedAtMs: last.receivedAtMs });
     expect(hook.getCurrent().view).toBe(last.view);
@@ -172,7 +172,8 @@ it('keeps every other machine\'s Activity read and watch when one machine of the
     const serverId = await home.addHome({ name: 'Activity fleet', serverUrl: 'https://activity-fleet.test',
         serverIdentityId: 'srv_activity_fleet', accountId: 'owner', currentAccount: true });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    const machine = (id: string) => createMachineFixture({ id, activeAt: Date.now(), storageMode: 'plain', isShared: false,
+    // Home-owned presence: a legacy row stays online for its heartbeat grace whatever its active flag says.
+    const machine = (id: string) => createMachineFixture({ id, presenceProtocolVersion: 1, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain', isShared: false,
         metadata: { host: id, platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, ['a', 'b', 'c'].map(machine));
@@ -192,7 +193,7 @@ it('keeps every other machine\'s Activity read and watch when one machine of the
     reads.length = 0;
     // Presence of one machine flips (a flapping or sleeping Machine). Its own read stops; a and b are untouched.
     await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
-        [machine('a'), machine('b'), { ...machine('c'), active: false, activeAt: 1 }]); });
+        [machine('a'), machine('b'), { ...machine('c'), active: false, activeAt: Date.now() + 1 }]); });
     await act(async () => { await vi.waitFor(() => expect(hook.getCurrent()[2]!.offline).toBe(true)); });
     expect({ reads, statuses: hook.getCurrent().map(entry => entry.status) }).toEqual({ reads: [], statuses: ['ready', 'ready', 'ready'] });
     expect(hook.getCurrent()[0]!.list).toBe(settled[0]!.list);

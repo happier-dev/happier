@@ -19,7 +19,7 @@ export type MachineGuardViewHookResult = MachineGuardViewState & Readonly<{
     refresh: () => void;
 }>;
 
-/** Guard is on when any of its automatic rules is (R29: every one is off by default). */
+/** Guard is on when any of its automatic rules is enabled. */
 export function isMachineGuardOn(policy: MachineGuardPolicyV1): boolean {
     return policy.memoryGuard.enabled || policy.idleSessions.enabled || policy.idleTerminals.enabled || policy.leftBehind.mode !== 'off';
 }
