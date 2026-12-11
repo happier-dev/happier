@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -10,7 +10,6 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { renderHook, act } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { flushHookEffects } from '@/dev/testkit';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
@@ -18,11 +17,15 @@ import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, ProviderConnectionsCatalogV1Sc
 import { ProviderContributionV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { VERCEL_AI_GATEWAY_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/vercel-ai-gateway/src/provider/contribution';
 
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 installSettingsViewCommonModuleMocks({ storage: 'real' });
 const account = createProviderSettingsAccountHarness();
 const rpc = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(rpc);
 await loadSyncSingletonForTests();
+const restoreActionExecutorLoader = await (await import('@/dev/testkit/harness/actionHomesHttpHarness')).installRealActionExecutorModuleLoader();
+await import('@/components/approvals/ActionConfirmationReview');
+afterAll(restoreActionExecutorLoader);
 afterEach(async () => { vi.useRealTimers(); standardCleanup(); await account.reset(); rpc.reset(); });
 
 describe('Provider usage presentation demand', () => {
@@ -311,13 +314,16 @@ describe('Provider usage presentation demand', () => {
         expect(requests()).toHaveLength(2);
     });
 
-    it('never prompts automatically, but shares an explicit refresh approval and preserves rejection across reopening', async () => {
+    it('never prompts automatically, answers an explicit refresh in its native review, and keeps the rejection across reopening', async () => {
         const { serverId } = await account.restore();
         await account.home.requireUiApproval(serverId, 'providers.usage.refresh');
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         const { useProviderConnectionUsage } = await import('./useProviderConnectionUsage');
         const { useProviderActionClient } = await import('@/providers/actions/useProviderActionClient');
         const { invalidateProviderConnectionUsage } = await import('@/sync/domains/connectedServices/accountUsage/providerConnectionUsageRefreshResource');
         let attempts = 0;
+        const refreshes = () => rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH);
         const mount = () => renderHook((active: boolean) => {
             const client = useProviderActionClient(serverId);
             return useProviderConnectionUsage({ scope: { serverId, accountId: 'account-a' }, connectionId: 'pc_a',
@@ -327,26 +333,25 @@ describe('Provider usage presentation demand', () => {
         const settings = await mount();
         await waitForHomeGovernance(() => expect(attempts).toBe(1));
         await waitForHomeGovernance(() => expect(settings.getCurrent().refreshing).toBe(false));
+        expect(confirm).not.toHaveBeenCalled();
         expect(settings.getCurrent().pendingApproval).toBeNull();
         expect(account.home.artifacts(serverId).list()).toHaveLength(0);
-        expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH)).toHaveLength(0);
+        expect(refreshes()).toHaveLength(0);
+        // The person's own press answers the Ask policy in the native review: no approval Artifact exists to follow.
         await act(async () => { settings.getCurrent().refresh!(); });
-        await waitForHomeGovernance(() => expect(settings.getCurrent().pendingApproval?.artifactId).toBeTruthy());
-        const picker = await mount();
-        const pending = settings.getCurrent().pendingApproval;
-        expect(picker.getCurrent().pendingApproval).toEqual(pending);
-        await settings.unmount();
-        expect(picker.getCurrent().pendingApproval).toEqual(pending);
-        await act(async () => { await decideApprovalAsInbox(serverId, pending!.artifactId, 'reject'); });
-        await waitForHomeGovernance(() => expect(picker.getCurrent().refreshing).toBe(false));
-        expect(rpc.state.requests.filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH)).toHaveLength(0);
+        await waitForHomeGovernance(() => expect(confirm).toHaveBeenCalledOnce());
+        await waitForHomeGovernance(() => expect(settings.getCurrent().refreshing).toBe(false));
+        expect(settings.getCurrent().pendingApproval).toBeNull();
+        expect(account.home.artifacts(serverId).list()).toHaveLength(0);
+        expect(refreshes()).toHaveLength(0);
         invalidateProviderConnectionUsage({ serverId, accountId: 'account-a', connectionId: 'pc_a', machineId: 'machine-a' });
-        await picker.rerender(false);
-        await picker.rerender(true);
-        expect(account.home.artifacts(serverId).list()).toHaveLength(1);
+        await settings.rerender(false);
+        await settings.rerender(true);
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(account.home.artifacts(serverId).list()).toHaveLength(0);
         await account.restore({ accountId: 'account-b' });
-        expect(picker.getCurrent().view).toBeNull();
-        expect(picker.getCurrent().pendingApproval).toBeNull();
+        expect(settings.getCurrent().view).toBeNull();
+        expect(settings.getCurrent().pendingApproval).toBeNull();
     });
 
     it('joins a late picker to the same actual credential authority after the settings reader has rebound', async () => {
