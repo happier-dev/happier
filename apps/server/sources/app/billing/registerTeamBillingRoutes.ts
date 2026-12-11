@@ -193,8 +193,7 @@ export function registerTeamBillingRoutes(
         attachValidation: true,
         schema: {
             body: TeamRefInputV1Schema,
-            response: { 200: TeamSeatsV1Schema, ...TEAM_BILLING_FAILURES,
-                502: z.strictObject({ error: z.literal("provider_unavailable") }) },
+            response: { 200: TeamSeatsV1Schema, ...TEAM_BILLING_FAILURES },
         },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ error: "invalid_team_input" });
@@ -245,26 +244,23 @@ export function registerTeamBillingRoutes(
             } as const;
         });
         if (!result.ok) return reply.code(teamErrorHttpStatusV1(result.error)).send({ error: result.error });
-        try {
-            // An inactive seat projection can still have a billable Polar contract.
-            const subscriptions = result.active ? null : await readLivePolarTeamSubscriptions(input.polar, teamId);
-            const hasObligation = subscriptions === null ? result.active : subscriptions.length > 0;
-            const scheduled = subscriptions === null ? result.cancellationScheduled
-                : hasObligation && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
-            return reply.send({
-                ...result.seats,
-                checkoutAvailable: result.seats.checkoutAvailable && !hasObligation && !result.cancellationPending,
-                billingActions: {
-                    portalAvailable: result.hadPaidSeats || hasObligation,
-                    cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
-                    cancellationPending: result.cancellationPending,
-                    cancellationScheduled: scheduled,
-                },
-            });
-        } catch (error) {
-            if (error instanceof PolarRequestError) return reply.code(502).send({ error: "provider_unavailable" });
+        const subscriptions = await readLivePolarTeamSubscriptions(input.polar, teamId).catch((error: unknown) => {
+            if (error instanceof PolarRequestError) return null;
             throw error;
-        }
+        });
+        const hasObligation = subscriptions === null ? result.active : subscriptions.length > 0;
+        const scheduled = subscriptions === null ? result.active && result.cancellationScheduled
+            : hasObligation && subscriptions.every(subscription => subscription.cancel_at_period_end === true);
+        return reply.send({
+            ...result.seats,
+            checkoutAvailable: subscriptions !== null && result.seats.checkoutAvailable && !hasObligation && !result.cancellationPending,
+            billingActions: {
+                portalAvailable: result.hadPaidSeats || hasObligation,
+                cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
+                cancellationPending: result.cancellationPending,
+                cancellationScheduled: scheduled,
+            },
+        });
     });
     teams.post(TEAM_BILLING_CHECKOUT_PATH, {
         preHandler: app.authenticate,
