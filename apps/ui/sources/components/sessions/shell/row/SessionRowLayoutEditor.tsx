@@ -129,7 +129,7 @@ export function SessionRowLayoutEditor(props: CustomModalInjectedProps & Readonl
                 <Item title={t('settingsSession.sessionList.statusWordsTitle')}
                     rightElement={<Switch value={draftWords} onValueChange={setWords} />} />
             </ItemGroup>
-            {draft.preset === 'custom' ? <ItemGroup title={t('sessionRowLayout.arrange')} description={t('sessionRowLayout.arrangeDescription')}>
+            {draft.preset === 'custom' ? <ItemGroup title={t('sessionRowLayout.arrange')} description={t('sessionRowLayout.arrangeDescription')} descriptionPlacement="above">
                 {/* Each line is a lane of compact chips, read the way the row reads them: drag a chip along its line to
                     reorder it; press it to move it to another line (the keyboard and screen-reader path too). */}
                 <SectionContentRow>

@@ -16,6 +16,8 @@ import { resolveSessionListRowIdentityMetrics } from '../resolveSessionListDensi
 import { SessionListIdentity } from '../SessionListIdentity';
 import { projectSessionRowStatus, SessionRowLayoutBody } from './SessionRowLayoutBody';
 import { SessionRowLineText } from './SessionRowLineText';
+import { SessionRowProgressChip } from './SessionRowReportsChip';
+import { SessionRowChangesStat, SessionRowPullRequestChip } from './SessionRowScmDetails';
 import type { SessionRowPreviewSample, SessionRowSamplePartSlot } from './sessionRowPreviewSamples';
 
 export const SESSION_ROW_SLOT_LABELS = {
@@ -93,11 +95,16 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
     const { showWord, showMark } = projectSessionRowStatus(lanes, status, words, false);
     // A calm row gives the status slot to its age.
     const showAge = sample?.age !== undefined && resolveWorkStatusRowMark(status) === 'none' && lanes.statusForm !== 'hideAge';
+    const labelOf = (slot: keyof typeof SESSION_ROW_SLOT_LABELS) => <SessionRowLineText tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
     const part = (slot: SessionRowSamplePartSlot) => {
-        if (!sample) return <SessionRowLineText tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
+        if (!sample) return labelOf(slot);
         const value = sample.parts[slot];
         return value ? <SessionRowLineText tone={slot === 'currentWork' ? 'secondary' : 'quiet'} icon={value.icon}>{value.text}</SessionRowLineText> : null;
     };
+    // The count, pull request and changes are the list's own chips, drawn from the sample's typed values.
+    const progress = !sample ? labelOf('progress') : sample.progress ? <SessionRowProgressChip sessionId={PREVIEW_SESSION.id} progress={sample.progress} /> : null;
+    const pullRequest = !sample ? labelOf('pullRequest') : sample.pullRequest ? <SessionRowPullRequestChip pullRequest={sample.pullRequest} /> : null;
+    const changes = !sample ? labelOf('changes') : sample.changes ? <SessionRowChangesStat changes={sample.changes} /> : null;
     return <SessionRowLayoutBody layout={lanes} sidebar={!phone} touchCompact={touchCompact} density="compact"
         identity={identity.leadingMark !== 'none' ? <SessionListIdentity
             session={PREVIEW_SESSION} display={identity.leadingMark === 'agent' ? 'agentLogo' : identity.leadingMark}
@@ -112,8 +119,8 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
                 animationEnabled={false} workingIndicator={PREVIEW_WORKING_INDICATOR} /> : null}
             {showAge ? <SessionRowLineText tone="quiet">{sample.age!}</SessionRowLineText> : null}
         </View> : null}
-        parts={{ currentWork: part('currentWork'), progress: part('progress'), project: part('project'), machine: part('machine'),
-            branch: part('branch'), engine: part('engine'), pullRequest: part('pullRequest'), changes: part('changes'),
+        parts={{ currentWork: part('currentWork'), progress, project: part('project'), machine: part('machine'),
+            branch: part('branch'), engine: part('engine'), pullRequest, changes,
             latestMessage: part('latestMessage'), tags: part('tags') }}
     />;
 });

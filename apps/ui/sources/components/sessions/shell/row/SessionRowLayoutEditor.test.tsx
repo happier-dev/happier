@@ -18,6 +18,8 @@ vi.mock('@/utils/platform/useViewportClass', async (importOriginal) => ({
 
 const { SessionRowLayoutEditor } = await import('./SessionRowLayoutEditor');
 const { SESSION_ROW_SLOT_LABELS, SessionRowLayoutPreview } = await import('./SessionRowLayoutPreview');
+const { SessionRowProgressChip } = await import('./SessionRowReportsChip');
+const { SessionRowChangesStat, SessionRowPullRequestChip } = await import('./SessionRowScmDetails');
 const { resolveSessionRowPreviewSamples } = await import('./sessionRowPreviewSamples');
 const { resolveSessionRowLayout } = await import('@/components/ui/lists/collection/collectionDisplaySettings');
 const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
@@ -124,14 +126,28 @@ describe('SessionRowLayoutEditor', () => {
   it('draws the sample Sessions differently where they hold different things', async () => {
     const screen = await renderEditor();
     await screen.pressByTestIdAsync('session-row-layout-preset:detailed');
-    const [working, approval, finished] = resolveSessionRowPreviewSamples();
+    const [, , finished] = resolveSessionRowPreviewSamples();
     const frameText = textOf(screen.findByTestId('session-row-layout-draft-preview:sidebar')!);
-    // Only the Session with a pull request draws one, and only the calm Session draws its age.
-    expect(frameText).toContain(approval!.parts.pullRequest!.text);
-    expect(frameText.split(approval!.parts.pullRequest!.text)).toHaveLength(2);
-    expect(working!.parts.pullRequest).toBeUndefined();
-    expect(frameText).toContain(finished!.age!);
+    // Only the calm Session draws its age.
     expect(frameText.split(finished!.age!)).toHaveLength(2);
+  });
+
+  // UI system boundary review BR-7: the count, pull request and changes are the list's own chips, not redrawn as text.
+  it('mounts the real progress, pull request and changes chips from the samples\' typed values', async () => {
+    const screen = await renderEditor();
+    await screen.pressByTestIdAsync('session-row-layout-preset:detailed');
+    const samples = resolveSessionRowPreviewSamples();
+    const frame = screen.findByTestId('session-row-layout-draft-preview:sidebar')!;
+    const within = (type: React.ComponentType<never>) => screen.findAllByType(type).filter((node) => {
+      for (let up = node.parent; up; up = up.parent) if (up === frame) return true;
+      return false;
+    });
+    expect(within(SessionRowPullRequestChip).map((node) => node.props.pullRequest))
+      .toEqual(samples.flatMap((sample) => (sample.pullRequest ? [sample.pullRequest] : [])));
+    expect(within(SessionRowChangesStat).map((node) => node.props.changes))
+      .toEqual(samples.flatMap((sample) => (sample.changes ? [sample.changes] : [])));
+    expect(within(SessionRowProgressChip).map((node) => node.props.progress))
+      .toEqual(samples.flatMap((sample) => (sample.progress ? [sample.progress] : [])));
   });
 
   it('draws the draft once on a phone, as the phone list, where the sheet has no Sessions column beside it', async () => {
