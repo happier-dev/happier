@@ -33,7 +33,7 @@ import {
 } from '@/app/kv/reservedAccountScopedKvRow';
 import type { ProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { profileTransferDomain, readProfileTransferControlInTx, profileTransferControlReadResponseV1 } from './profileTransferControl';
-import { readArtifactForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
+import { readArtifactsForCallerInTx, projectPlainArtifactSharingResourceV1 } from '@/app/artifacts/artifactAccessService';
 import { mutateProviderConnectionsRowInTx } from '@/app/account/providers/connectionRows';
 import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
@@ -206,8 +206,40 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content", { includeSettings: true });
     if (fence.status === 'account_not_found') return { status: 'account-not-found' };
     if (fence.status === 'account_inconsistent') return { status: 'account-inconsistent', reason: fence.reason };
-    if (mutations.some(mutation => mutation.operation !== 'import') && fence.account.currentness.encryptionMode === 'plain') {
-        const control = await readProfileTransferControlInTx(tx, input);
+    const accountMode = fence.account.currentness.encryptionMode;
+    const needsTransferControl = mutations.some(mutation => mutation.operation !== 'import') && accountMode === 'plain';
+    const kvItemsByKey = new Map<string, Readonly<{ physicalKey: string; domain: ReservedAccountScopedKvRowDomain<unknown> }>>();
+    kvItemsByKey.set(PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, {
+        physicalKey: PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY,
+        domain: profileReferenceGuardDomain,
+    });
+    if (needsTransferControl) {
+        kvItemsByKey.set(PROFILE_TRANSFER_ACCOUNT_KV_KEY, {
+            physicalKey: PROFILE_TRANSFER_ACCOUNT_KV_KEY,
+            domain: profileTransferDomain,
+        });
+    }
+    for (const mutation of mutations) {
+        if (mutation.operation === 'clone-legacy' && mutation.legacyCloneSource) {
+            const key = buildProfilePhysicalKey(mutation.legacyCloneSource.id);
+            if (!kvItemsByKey.has(key)) {
+                kvItemsByKey.set(key, { physicalKey: key, domain: profileRecordDomain });
+            }
+        }
+        if (mutation.operation === 'import' || mutation.operation === 'update' || mutation.operation === 'remove') {
+            const key = buildProfilePhysicalKey(mutation.id);
+            if (!kvItemsByKey.has(key)) {
+                kvItemsByKey.set(key, { physicalKey: key, domain: profileRecordDomain });
+            }
+        }
+    }
+    const preloadedKvRows = await readReservedAccountScopedKvRowsWithModeInTx<unknown>(tx, {
+        accountId: input.accountId,
+        mode: accountMode,
+        items: [...kvItemsByKey.values()],
+    });
+    if (needsTransferControl) {
+        const control = (preloadedKvRows.get(PROFILE_TRANSFER_ACCOUNT_KV_KEY) ?? { status: 'absent' }) as ReservedAccountScopedKvRowReadResult<ProfileTransferContentV1>;
         if (control.status !== 'present' && control.status !== 'absent' && control.status !== 'deleted') return control;
         try {
             if (!plainProfileDestinationAuthority(input.accountId, fence.account.settings,
@@ -217,12 +249,41 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
             throw error;
         }
     }
-    const guard = await readProfileReferenceGuardInTx(tx, input);
+    const guard = projectProfileReferenceGuardResult(
+        preloadedKvRows.get(PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY) ?? { status: 'absent' },
+    );
     if (guard.status !== 'ready') return guard;
     if (input.expectedReferenceGuardRevision !== undefined && guard.revision !== input.expectedReferenceGuardRevision) {
         return { status: 'conflict', revision: guard.revision === 'absent' ? -1 : guard.revision };
     }
-    let nextPlainSettings = fence.account.currentness.encryptionMode === 'plain'
+    const readPreloadedProfileRow = (id: string) => {
+        const result = (preloadedKvRows.get(buildProfilePhysicalKey(id)) ?? { status: 'absent' }) as ReservedAccountScopedKvRowReadResult<ProfileRecordContentV1>;
+        if (result.status === 'present') {
+            if (result.envelope.t === 'plain' && result.envelope.v.id !== id) return { status: 'invalid-stored-content' as const };
+            return { status: 'present' as const, revision: result.revision, content: result.envelope };
+        }
+        return result;
+    };
+    const neededArtifactIds = new Set<string>();
+    for (const mutation of mutations) {
+        if (mutation.operation === 'clone-legacy' && mutation.legacyCloneSource) {
+            const source = readPreloadedProfileRow(mutation.legacyCloneSource.id);
+            if (source.status === 'present') {
+                const sourceArtifactId = source.content.t === 'plain'
+                    ? (source.content.v.definition.kind === 'artifact' ? source.content.v.definition.artifactId : undefined)
+                    : mutation.legacyCloneSource.artifactRevision?.artifactId;
+                if (sourceArtifactId) neededArtifactIds.add(sourceArtifactId);
+            }
+        }
+        const artifactId = mutation.content?.t === 'plain'
+            ? (mutation.content.v.definition.kind === 'artifact' ? mutation.content.v.definition.artifactId : null)
+            : mutation.artifactRevision?.artifactId;
+        if (artifactId) neededArtifactIds.add(artifactId);
+    }
+    const preloadedArtifacts = neededArtifactIds.size > 0
+        ? await readArtifactsForCallerInTx(tx, input.accountId, [...neededArtifactIds])
+        : new Map<string, Awaited<ReturnType<typeof readArtifactsForCallerInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
+    let nextPlainSettings = accountMode === 'plain'
         ? admittedSettings === undefined ? openPlainAccountSettingsDbValue({ accountId: input.accountId, dbValue: fence.account.settings }) : admittedSettings : null;
     let settingsCleanup: ProfileRowMutationV1['settingsCleanup'];
     for (const mutation of mutations) {
@@ -231,7 +292,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
         if (mutation.operation === 'clone-legacy') {
             const capture = mutation.legacyCloneSource;
             if (!capture) return { status: 'invalid-reference' };
-            const source = await readProfileRowInTx(tx, { accountId: input.accountId, id: capture.id });
+            const source = readPreloadedProfileRow(capture.id);
             if (source.status === 'absent' || source.status === 'deleted') return {
                 status: 'conflict', revision: source.status === 'deleted' ? source.revision : -1 };
             if (source.status !== 'present') return source;
@@ -244,8 +305,8 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
             if (sourceArtifactId) {
                 const artifactCapture = capture.artifactRevision;
                 if (!artifactCapture || artifactCapture.artifactId !== sourceArtifactId) return { status: 'invalid-reference' };
-                const artifact = await readArtifactForCallerInTx(tx, { actorAccountId: input.accountId, artifactId: sourceArtifactId });
-                if (!artifact.ok || artifact.artifact.headerVersion !== artifactCapture.headerVersion
+                const artifact = preloadedArtifacts.get(sourceArtifactId);
+                if (!artifact || !artifact.ok || artifact.artifact.headerVersion !== artifactCapture.headerVersion
                     || artifact.artifact.bodyVersion !== artifactCapture.bodyVersion) return { status: 'invalid-reference' };
                 if (source.content.t === 'plain') {
                     const resource = projectPlainArtifactSharingResourceV1(artifact.artifact);
@@ -274,7 +335,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
             }
         }
         if (mutation.operation === 'import' || mutation.operation === 'update') {
-            const current = await readProfileRowInTx(tx, { accountId: input.accountId, id: mutation.id });
+            const current = readPreloadedProfileRow(mutation.id);
             if (current.status === 'deleted') return { status: 'conflict', revision: current.revision };
             if (current.status === 'absent' && mutation.operation === 'update') return { status: 'conflict', revision: -1 };
             if (current.status !== 'present' && current.status !== 'absent') return current;
@@ -282,7 +343,7 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
                 && mutation.content?.t === 'plain') previousReadonlyRecord = current.content.v;
         }
         if (mutation.operation === 'remove') {
-            const current = await readProfileRowInTx(tx, { accountId: input.accountId, id: mutation.id });
+            const current = readPreloadedProfileRow(mutation.id);
             if (current.status !== 'present' && current.status !== 'absent' && current.status !== 'deleted') return current;
             if (current.status === 'present' && current.content.t === 'plain') previousDefinition = current.content.v.definition;
         }
@@ -294,8 +355,8 @@ async function applyProfileRowsInTx(tx: Tx, input: ProfileRowsMutationInput,
         if (artifactId) {
             const capture = mutation.artifactRevision;
             if (!capture) return { status: 'invalid-reference' };
-            const current = await readArtifactForCallerInTx(tx, { actorAccountId: input.accountId, artifactId });
-            if (!current.ok || current.artifact.headerVersion !== capture.headerVersion
+            const current = preloadedArtifacts.get(artifactId);
+            if (!current || !current.ok || current.artifact.headerVersion !== capture.headerVersion
                 || current.artifact.bodyVersion !== capture.bodyVersion) return { status: 'invalid-reference' };
             if (mutation.content?.t === 'plain') {
                 const resource = projectPlainArtifactSharingResourceV1(current.artifact);

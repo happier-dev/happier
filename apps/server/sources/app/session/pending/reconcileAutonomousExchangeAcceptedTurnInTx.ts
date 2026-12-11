@@ -4,6 +4,8 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { getResolvedLazyDefinitionValue } from '@happier-dev/protocol/lazyZodSchema';
 import { TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { getDbProviderFromEnv } from '@/storage/prisma';
+import { storageSql } from '@/storage/storageSql';
 
 let resolvedStoredAutonomousExchangeStateSchema: typeof AutonomousExchangeStateV1Schema | null = null;
 function getStoredAutonomousExchangeStateSchema(): typeof AutonomousExchangeStateV1Schema {
@@ -126,6 +128,11 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
 
     const storedStateSchema = getStoredAutonomousExchangeStateSchema();
     const countedInputIds: string[] = [];
+    const pendingRootUpdates: Array<Readonly<{
+        id: string;
+        rowRevision: bigint;
+        next: ReturnType<typeof applyAutonomousExchangeAcceptedTurnV1>;
+    }>> = [];
     for (const input of inputs) {
         const rootSessionId = input.autonomousExchangeRootSessionId;
         const rootLocalId = input.autonomousExchangeRootLocalId;
@@ -143,13 +150,53 @@ export async function reconcileAutonomousExchangeAcceptedTurnInTx(
             cause: 'agent_session', deliveryKind: input.acceptedTurnKind === 'followUp' ? 'followUp' : 'newTurn',
             turnId: params.turnId, startsNewTurn: true,
         });
-        const updated = await tx.sessionMessage.updateMany({
-            where: { id: root.id, rowRevision: root.rowRevision },
-            data: { autonomousExchangeState: next, rowRevision: { increment: BigInt(1) } },
-        });
-        if (updated.count !== 1) throw new TransactionReplayRequiredError('autonomous-exchange-root-changed');
+        pendingRootUpdates.push({ id: root.id, rowRevision: root.rowRevision, next });
         countedRoots.add(key);
         countedInputIds.push(input.id);
+    }
+
+    if (pendingRootUpdates.length === 1 || typeof tx.$executeRaw !== 'function') {
+        for (const update of pendingRootUpdates) {
+            const updated = await tx.sessionMessage.updateMany({
+                where: { id: update.id, rowRevision: update.rowRevision },
+                data: { autonomousExchangeState: update.next, rowRevision: { increment: BigInt(1) } },
+            });
+            if (updated.count !== 1) throw new TransactionReplayRequiredError('autonomous-exchange-root-changed');
+        }
+    } else if (pendingRootUpdates.length > 1) {
+        const { sql, identifier } = storageSql();
+        const provider = getDbProviderFromEnv(process.env, 'postgres');
+        const table = identifier('SessionMessage');
+        const idCol = identifier('id');
+        const revCol = identifier('rowRevision');
+        const stateCol = identifier('autonomousExchangeState');
+        const updatedAtCol = identifier('updatedAt');
+        const now = new Date();
+        // Each root row binds id + state in CASE WHEN plus id + rowRevision in WHERE (4 bindings/item, +1 fixed for updatedAt).
+        for (const chunk of portableQueryChunks({ values: pendingRootUpdates, bindingsPerValue: 4, fixedBindings: 1 })) {
+            const whenClauses = chunk.map((update) => {
+                const serialized = JSON.stringify(update.next);
+                const jsonValue = provider === 'postgres'
+                    ? sql.sql`CAST(${serialized} AS jsonb)`
+                    : provider === 'mysql'
+                        ? sql.sql`CAST(${serialized} AS JSON)`
+                        : sql.sql`${serialized}`;
+                return sql.sql`WHEN ${idCol} = ${update.id} THEN ${jsonValue}`;
+            });
+            const whereClauses = chunk.map((update) =>
+                sql.sql`(${idCol} = ${update.id} AND ${revCol} = ${update.rowRevision})`,
+            );
+            const affected = await tx.$executeRaw(sql.sql`
+                UPDATE ${table}
+                SET ${stateCol} = CASE ${sql.join(whenClauses, ' ')} ELSE ${stateCol} END,
+                    ${revCol} = ${revCol} + 1,
+                    ${updatedAtCol} = ${now}
+                WHERE ${sql.join(whereClauses, ' OR ')}
+            `);
+            if (Number(affected) !== chunk.length) {
+                throw new TransactionReplayRequiredError('autonomous-exchange-root-changed');
+            }
+        }
     }
 
     for (const ids of portableQueryChunks({ values: countedInputIds, bindingsPerValue: 1, fixedBindings: 2 })) {

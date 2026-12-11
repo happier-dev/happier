@@ -12,6 +12,7 @@ import { admitServerMonitorProbeInTx } from '@/app/plans/accountPlanEntitlement'
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
 
 import type { probeHomeMonitor } from './homeMonitorProbe';
@@ -236,46 +237,140 @@ export function startHomeMonitorWorker(options: Readonly<{
             }
 
             let filledBatch = batch.length >= needed;
+            const waveCheckedAt = now();
+            type DueTrigger = (typeof batch)[number];
+            type InvalidClaim = Readonly<{ trigger: DueTrigger; due: Date }>;
+            type ValidClaim = Readonly<{
+                trigger: DueTrigger;
+                state: StoredHomeMonitor;
+                due: Date;
+                nextDeadline: Date;
+                identity: typeof activeHomeMonitorWhere & Readonly<{ id: string; revision: number }>;
+            }>;
+
+            const invalidClaims: InvalidClaim[] = [];
+            const validClaims: ValidClaim[] = [];
+            const remainingCapacity = Math.max(0, concurrency - running.size);
             for (const trigger of batch) {
-                if (controller.signal.aborted || running.size >= concurrency) break;
+                if (controller.signal.aborted) break;
                 const due = trigger.scheduledAt;
                 if (!due) continue;
-                const checkedAt = now();
                 const state = readStoredHomeMonitor(trigger.definitionEnvelope);
-                const identity = { ...activeHomeMonitorWhere, id: trigger.id, revision: trigger.revision };
-                const current = { ...identity, scheduledAt: due };
                 if (!state) {
                     warn({ module: 'home-monitor', triggerId: trigger.id }, 'Home monitor definition is invalid');
-                    await db.automationTrigger.updateMany({ where: current, data: { enabled: false, scheduledAt: null } });
+                    invalidClaims.push({ trigger, due });
                     filledBatch = true;
                     continue;
                 }
-                // Advance the due cursor before opening a socket. Only the successful owner may probe.
-                // A stopped process leaves the row eligible again at the next normal check.
-                const nextDeadline = new Date(checkedAt + state.definition.intervalSeconds * 1_000);
-                const claim = await db.automationTrigger.updateMany({ where: current, data: { scheduledAt: nextDeadline } });
-                if (claim.count === 0 || controller.signal.aborted) continue;
-                const claimed = { ...identity, scheduledAt: nextDeadline };
+                if (validClaims.length >= remainingCapacity) break;
+                validClaims.push({
+                    trigger,
+                    state,
+                    due,
+                    nextDeadline: new Date(waveCheckedAt + state.definition.intervalSeconds * 1_000),
+                    identity: { ...activeHomeMonitorWhere, id: trigger.id, revision: trigger.revision },
+                });
+            }
+
+            if (invalidClaims.length === 1) {
+                const { trigger, due } = invalidClaims[0]!;
+                await db.automationTrigger.updateMany({
+                    where: { ...activeHomeMonitorWhere, id: trigger.id, revision: trigger.revision, scheduledAt: due },
+                    data: { enabled: false, scheduledAt: null },
+                });
+            } else if (invalidClaims.length > 1) {
+                for (const chunk of portableQueryChunks({ values: invalidClaims, bindingsPerValue: 3, fixedBindings: 6 })) {
+                    await db.automationTrigger.updateMany({
+                        where: {
+                            ...activeHomeMonitorWhere,
+                            OR: chunk.map(({ trigger, due }) => ({ id: trigger.id, revision: trigger.revision, scheduledAt: due })),
+                        },
+                        data: { enabled: false, scheduledAt: null },
+                    });
+                }
+            }
+
+            const startClaimedJob = (entry: ValidClaim): void => {
+                if (controller.signal.aborted || running.size >= concurrency) return;
+                const claimed = { ...entry.identity, scheduledAt: entry.nextDeadline };
                 let parked = false;
-                const job = runClaimedTrigger(trigger, state, claimed, due, checkedAt, waveEnv, selfHostedUnlimited).then(
+                const job = runClaimedTrigger(entry.trigger, entry.state, claimed, entry.due, waveCheckedAt, waveEnv!, selfHostedUnlimited).then(
                     (outcome) => { parked = outcome.parked; },
                     (error: unknown) => {
-                        if (!controller.signal.aborted) reportFailure(error, trigger.id);
+                        if (!controller.signal.aborted) reportFailure(error, entry.trigger.id);
                     },
                 ).finally(() => {
-                    running.delete(trigger.id);
+                    running.delete(entry.trigger.id);
                     if (controller.signal.aborted) return;
                     if (queueMayHaveMoreDue || dirty) {
                         wake();
                     } else if (!parked) {
                         if (active) {
-                            earliestCompletedUnparkedAtMs = Math.min(earliestCompletedUnparkedAtMs, nextDeadline.getTime());
-                        } else if (nextDeadline.getTime() < armedTimerAtMs) {
-                            armNextWake(nextDeadline.getTime());
+                            earliestCompletedUnparkedAtMs = Math.min(earliestCompletedUnparkedAtMs, entry.nextDeadline.getTime());
+                        } else if (entry.nextDeadline.getTime() < armedTimerAtMs) {
+                            armNextWake(entry.nextDeadline.getTime());
                         }
                     }
                 });
-                running.set(trigger.id, job);
+                running.set(entry.trigger.id, job);
+            };
+
+            // Group valid claims by identical nextDeadline so same-interval bursts claim in 1 atomic UPDATE.
+            // If concurrent contention claims only a strict subset of a group, roll back the group tx and fall back to per-row CAS.
+            const claimsByNextDeadline = new Map<number, ValidClaim[]>();
+            for (const entry of validClaims) {
+                const key = entry.nextDeadline.getTime();
+                const group = claimsByNextDeadline.get(key);
+                if (group) group.push(entry);
+                else claimsByNextDeadline.set(key, [entry]);
+            }
+
+            class PartialClaimContention extends Error {}
+            for (const group of claimsByNextDeadline.values()) {
+                if (controller.signal.aborted || running.size >= concurrency) break;
+                const nextDeadline = group[0]!.nextDeadline;
+                if (group.length === 1) {
+                    const entry = group[0]!;
+                    const claim = await db.automationTrigger.updateMany({
+                        where: { ...entry.identity, scheduledAt: entry.due },
+                        data: { scheduledAt: nextDeadline },
+                    });
+                    if (claim.count === 1 && !controller.signal.aborted) startClaimedJob(entry);
+                    continue;
+                }
+                for (const chunk of portableQueryChunks({ values: group, bindingsPerValue: 3, fixedBindings: 6 })) {
+                    if (controller.signal.aborted || running.size >= concurrency) break;
+                    let batchOutcome: 'all' | 'none' | 'partial' = 'partial';
+                    try {
+                        batchOutcome = await inTx(async (tx) => {
+                            const claim = await tx.automationTrigger.updateMany({
+                                where: {
+                                    ...activeHomeMonitorWhere,
+                                    OR: chunk.map(({ trigger, due }) => ({ id: trigger.id, revision: trigger.revision, scheduledAt: due })),
+                                },
+                                data: { scheduledAt: nextDeadline },
+                            });
+                            if (claim.count === chunk.length) return 'all' as const;
+                            if (claim.count === 0) return 'none' as const;
+                            throw new PartialClaimContention();
+                        });
+                    } catch (error) {
+                        if (!(error instanceof PartialClaimContention)) throw error;
+                        batchOutcome = 'partial';
+                    }
+                    if (batchOutcome === 'all') {
+                        for (const entry of chunk) startClaimedJob(entry);
+                    } else if (batchOutcome === 'partial') {
+                        for (const entry of chunk) {
+                            if (controller.signal.aborted || running.size >= concurrency) break;
+                            const claim = await db.automationTrigger.updateMany({
+                                where: { ...entry.identity, scheduledAt: entry.due },
+                                data: { scheduledAt: nextDeadline },
+                            });
+                            if (claim.count === 1 && !controller.signal.aborted) startClaimedJob(entry);
+                        }
+                    }
+                }
             }
 
             if (running.size >= concurrency) {

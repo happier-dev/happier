@@ -238,11 +238,40 @@ export async function annotateExternalSessionCandidateGroups(
             if (isRetryableHomeOperationError(error)) return { state: 'unavailable' } as const;
             throw error;
         });
-        let currentness: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>> | undefined;
+        const pageOffsets: number[] = [];
         for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2) {
+            pageOffsets.push(offset);
+        }
+        type LookupPageResult = Awaited<ReturnType<typeof lookupPage>>;
+        const pageResults: Array<LookupPageResult | undefined> = new Array(pageOffsets.length);
+        const maxConcurrency = Math.min(4, pageOffsets.length);
+        let nextPageIndex = 0;
+        let stopDispatching = false;
+        const worker = async (): Promise<void> => {
+            while (!stopDispatching && !params.signal?.aborted) {
+                const pageIndex = nextPageIndex++;
+                if (pageIndex >= pageOffsets.length) return;
+                const lookup = await lookupPage(pageOffsets[pageIndex]!);
+                pageResults[pageIndex] = lookup;
+                if (lookup.state === 'unavailable') {
+                    stopDispatching = true;
+                    return;
+                }
+            }
+        };
+        if (maxConcurrency === 1) {
             throwIfAnnotationCancelled(params.signal);
-            const lookup = await lookupPage(offset);
-            if (lookup.state === 'unavailable') return result(true);
+            pageResults[0] = await lookupPage(pageOffsets[0]!);
+        } else {
+            await Promise.all(Array.from({ length: maxConcurrency }, () => worker()));
+        }
+        let currentness: Awaited<ReturnType<typeof readAccountEncryptionCurrentnessForRead>> | undefined;
+        let anyPageUnavailable = false;
+        for (const lookup of pageResults) {
+            if (!lookup || lookup.state === 'unavailable') {
+                anyPageUnavailable = true;
+                continue;
+            }
             if (lookup.sessions.length === 0) continue;
             currentness ??= await (dependencies.getAccountEncryptionCurrentness ?? readAccountEncryptionCurrentnessForRead)({
                 token: params.credentials.token,
@@ -282,7 +311,7 @@ export async function annotateExternalSessionCandidateGroups(
             }
         }
         throwIfAnnotationCancelled(params.signal);
-        return result(incompleteSourceKeys);
+        return result(incompleteSourceKeys || anyPageUnavailable);
     } catch (error) {
         if (!(error instanceof AccountEncryptionCurrentnessUnavailableError) && !params.signal?.aborted) throw error;
         // Keep positive annotations if optional enrichment stops before completion.

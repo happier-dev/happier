@@ -89,7 +89,7 @@ async function withGuestReview<T>(request: ReviewRequest, writable: boolean,
     if (!guestHash) return { type: 'missing' as const };
     const hash = createHash('sha256').update(request.params.lookupId).digest();
     const configEnv = await readRequestHomeEnv(request);
-    return await inTx(async tx => {
+    const run = async (tx: Tx) => {
         const admitted = await admitFragmentPublicShareInTx(tx, { hostname: request.hostname, ip: request.ip, hash, configEnv, consent: request.query.consent });
         if (admitted.type !== 'ok') return admitted;
         const access = await readGuestArtifactReviewInTx(tx, admitted.share, guestHash);
@@ -97,7 +97,10 @@ async function withGuestReview<T>(request: ReviewRequest, writable: boolean,
         const mode = access.review.commentMode;
         if (mode !== 'open' && (writable || mode !== 'view_only')) return { type: 'disabled' as const };
         return { type: 'review' as const, result: await operation(tx, access) };
-    }, { isolationLevel: 'Serializable' });
+    };
+    return writable
+        ? await inTx(run, { isolationLevel: 'Serializable' })
+        : await inReadSnapshot(run);
 }
 
 function sendGuestReview<T>(reply: import('fastify').FastifyReply, result: Awaited<ReturnType<typeof withGuestReview<T>>>) {
@@ -287,18 +290,31 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
     });
     app.get("/v1/public-shares/:shareId/access-log", { preHandler: app.authenticate, schema: { params: shareParams } }, async (request, reply) => {
         const result = await inReadSnapshot(async tx => {
-            const share = await tx.publicSessionShare.findUnique({ where: { id: request.params.shareId } });
+            const share = await tx.publicSessionShare.findUnique({
+                where: { id: request.params.shareId },
+                select: { id: true, sessionId: true, artifactId: true },
+            });
             if (!share) return { type: "missing" as const };
-            const subject = projectStoredContentPublicShare(share).subject;
+            const subject = share.artifactId
+                ? { kind: "artifact" as const, id: share.artifactId }
+                : { kind: "session" as const, id: share.sessionId! };
             if (!await canManageSubject(tx, subject, request.userId, readSessionAccessAuthenticationFromRequest(request))) return { type: "forbidden" as const };
-            const logs = await tx.publicShareAccessLog.findMany({ where: { publicShareId: share.id }, orderBy: { accessedAt: "desc" }, take: 50 });
+            const logs = await tx.publicShareAccessLog.findMany({
+                where: { publicShareId: share.id },
+                orderBy: { accessedAt: "desc" },
+                take: 50,
+                select: { id: true, accessedAt: true, ipAddress: true, userAgent: true },
+            });
             return { type: "ok" as const, accessLog: logs.map(log => ({ id: log.id, accessedAt: log.accessedAt.getTime(), ipAddress: log.ipAddress, userAgent: log.userAgent })) };
         });
         if (result.type !== "ok") return reply.code(result.type === "missing" ? 404 : 403).send({ error: "public_share_unavailable" });
         return reply.send({ accessLog: result.accessLog });
     });
     app.delete("/v1/public-shares/:shareId", { preHandler: app.authenticate, schema: { params: shareParams } }, async (request, reply) => {
-        const share = await db.publicSessionShare.findUnique({ where: { id: request.params.shareId } });
+        const share = await db.publicSessionShare.findUnique({
+            where: { id: request.params.shareId },
+            select: { id: true, sessionId: true, artifactId: true },
+        });
         if (!share) return reply.code(404).send({ error: "public_share_unavailable" });
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         if (share.sessionId) {
@@ -339,7 +355,20 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                 const guestHeader = request.headers[PUBLIC_SHARE_GUEST_SECRET_HEADER];
                 guestSecretHash = hashPublicShareGuestSecret(guestHeader);
                 if (guestHeader !== undefined && guestSecretHash === null) return { type: 'missing' as const };
-                const artifact = await tx.artifact.findFirst({ where: { id: share.artifactId, accountId: share.createdByUserId, ...artifactVisibleWhere }, include: { account: { select: RECIPIENT_READINESS_SELECT } } });
+                const artifact = await tx.artifact.findFirst({
+                    where: { id: share.artifactId, accountId: share.createdByUserId, ...artifactVisibleWhere },
+                    select: {
+                        id: true,
+                        accountId: true,
+                        header: true,
+                        headerVersion: true,
+                        body: true,
+                        bodyVersion: true,
+                        dataEncryptionKey: true,
+                        currentBlobId: true,
+                        account: { select: RECIPIENT_READINESS_SELECT },
+                    },
+                });
                 if (!artifact) return { type: "missing" as const };
                 const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(artifact.account);
                 if (mode.status !== "ready") return { type: "missing" as const };
@@ -367,7 +396,22 @@ export function registerStoredContentPublicShareRoutes(app: Fastify): void {
                     if (!pageGrant) return { type: "missing" as const };
                 }
                 messagesAccessToken = createPublicShareMessagesAccessToken({ publicShareId: share.id, sessionId: share.sessionId, tokenHashHex: hash.toString("hex") });
-                const rows = await tx.sessionMessage.findMany({ where: buildShareableSessionMessagePublicationWhere({ where: { sessionId: share.sessionId, sidechainId: null, ...(request.query.beforeSeq ? { seq: { lt: request.query.beforeSeq } } : {}) }, publication: session }), orderBy: { seq: "desc" }, take: request.query.limit + 1 }).then(row => decodeStoredSessionMessages(row));
+                const rows = await tx.sessionMessage.findMany({
+                    where: buildShareableSessionMessagePublicationWhere({ where: { sessionId: share.sessionId, sidechainId: null, ...(request.query.beforeSeq ? { seq: { lt: request.query.beforeSeq } } : {}) }, publication: session }),
+                    orderBy: { seq: "desc" },
+                    take: request.query.limit + 1,
+                    select: {
+                        id: true,
+                        seq: true,
+                        localId: true,
+                        content: true,
+                        contentBytes: true,
+                        surfaceItemReference: true,
+                        messageRole: true,
+                        createdAt: true,
+                        updatedAt: true,
+                    },
+                }).then(row => decodeStoredSessionMessages(row));
                 const hasMore = rows.length > request.query.limit;
                 if (!publicShareMessagesMatchSessionMode(rows.slice(0, request.query.limit), encryptionMode)) return { type: "missing" as const };
                 const messages = rows.slice(0, request.query.limit).map(row => {

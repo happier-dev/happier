@@ -12,7 +12,8 @@ import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness, type AccountRecipientEnvelopeReadinessRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
-import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
+import { buildPluginDomainAccountChangeEntityId, type PluginDomainDataCollectionChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
+import { PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 
 export function collectionAccessFactsSelect(actorAccountId?: string) {
     const { grants } = resourceGrantRelationsSelect(actorAccountId);
@@ -110,6 +111,113 @@ export async function publishCollectionSharingChangedInTx(tx: Tx, rowDbId: strin
     await publishLoadedCollectionSharingRowChangedInTx(tx, row, additionalAccountIds, options);
 }
 
+async function publishLoadedCollectionSharingRowsChangedInTx(
+    tx: Tx,
+    rows: readonly NonNullable<CollectionSharingPublishRow>[],
+    options?: Readonly<{ ownerAlreadyPublished: boolean }>,
+): Promise<void> {
+    if (rows.length === 0) return;
+    if (rows.length === 1) {
+        await publishLoadedCollectionSharingRowChangedInTx(tx, rows[0]!, [], options);
+        return;
+    }
+
+    type RecipientCollectionAccumulator = {
+        pluginId: string;
+        collectionId: string;
+        contractDigest: string;
+        revision: number;
+        rowIds: Set<string>;
+        full: boolean;
+    };
+
+    const byRecipientAndCollection = new Map<string, Map<string, RecipientCollectionAccumulator>>();
+    for (const row of rows) {
+        const audience = resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row));
+        const recipients = options?.ownerAlreadyPublished
+            ? audience.filter((accountId) => accountId !== row.accountId)
+            : audience;
+        if (recipients.length === 0) continue;
+        const collectionKey = `${row.pluginId}\u0001${row.collectionId}\u0001${row.contractDigest}`;
+        for (const accountId of recipients) {
+            let perAccount = byRecipientAndCollection.get(accountId);
+            if (!perAccount) {
+                perAccount = new Map();
+                byRecipientAndCollection.set(accountId, perAccount);
+            }
+            let entry = perAccount.get(collectionKey);
+            if (!entry) {
+                entry = {
+                    pluginId: row.pluginId,
+                    collectionId: row.collectionId,
+                    contractDigest: row.contractDigest,
+                    revision: row.revision,
+                    rowIds: new Set<string>(),
+                    full: false,
+                };
+                perAccount.set(collectionKey, entry);
+            } else if (row.revision > entry.revision) {
+                entry.revision = row.revision;
+            }
+            if (!entry.full) {
+                entry.rowIds.add(row.rowId);
+                if (entry.rowIds.size > PLUGIN_COLLECTION_CHANGE_MAX_ROW_IDS_V1) {
+                    entry.full = true;
+                    entry.rowIds.clear();
+                }
+            }
+        }
+    }
+
+    if (byRecipientAndCollection.size === 0) return;
+
+    // Group recipients who share the exact same coalesced hint so markAccountsChanged runs once per unique publication.
+    const groupedPublications = new Map<string, {
+        entityId: string;
+        hint: PluginDomainDataCollectionChangeHint;
+        accountIds: string[];
+    }>();
+    for (const [accountId, collections] of byRecipientAndCollection) {
+        for (const entry of collections.values()) {
+            const sortedRowIds = entry.full ? null : [...entry.rowIds].sort();
+            const hint: PluginDomainDataCollectionChangeHint = entry.full
+                ? {
+                    pluginDomain: 'dataCollection',
+                    pluginId: entry.pluginId,
+                    collectionId: entry.collectionId,
+                    contractDigest: entry.contractDigest,
+                    revision: entry.revision,
+                    full: true,
+                }
+                : {
+                    pluginDomain: 'dataCollection',
+                    pluginId: entry.pluginId,
+                    collectionId: entry.collectionId,
+                    contractDigest: entry.contractDigest,
+                    revision: entry.revision,
+                    rowIds: sortedRowIds!,
+                };
+            const entityId = buildPluginDomainAccountChangeEntityId(hint);
+            const groupKey = `${entityId}\u0001${entry.contractDigest}\u0001${entry.revision}\u0001${entry.full ? 'full' : sortedRowIds!.join('\u0002')}`;
+            const existing = groupedPublications.get(groupKey);
+            if (existing) {
+                existing.accountIds.push(accountId);
+            } else {
+                groupedPublications.set(groupKey, { entityId, hint, accountIds: [accountId] });
+            }
+        }
+    }
+
+    for (const publication of groupedPublications.values()) {
+        await markAccountsChanged(tx, {
+            kind: 'pluginDomain',
+            accountIds: publication.accountIds,
+            entityId: publication.entityId,
+            hint: publication.hint,
+        });
+    }
+}
+
 /** Batch-loads sharing publication metadata across many row DB ids in one chunked SELECT. */
 export async function publishCollectionSharingRowIdsChangedInTx(
     tx: Tx,
@@ -131,10 +239,12 @@ export async function publishCollectionSharingRowIdsChangedInTx(
         });
         for (const row of rows) loadedById.set(row.id, row);
     }
+    const orderedRows: NonNullable<CollectionSharingPublishRow>[] = [];
     for (const rowDbId of uniqueIds) {
         const row = loadedById.get(rowDbId);
-        if (row) await publishLoadedCollectionSharingRowChangedInTx(tx, row, [], options);
+        if (row) orderedRows.push(row);
     }
+    await publishLoadedCollectionSharingRowsChangedInTx(tx, orderedRows, options);
 }
 
 /** One metadata read per changed batch; private, unshared rows produce no audience work. */
@@ -174,9 +284,7 @@ export async function publishCollectionSharingRowsChangedInTx(tx: Tx, input: Rea
         });
         rows.push(...loaded);
     }
-    for (const row of rows) {
-        await publishLoadedCollectionSharingRowChangedInTx(tx, row, [], { ownerAlreadyPublished: true });
-    }
+    await publishLoadedCollectionSharingRowsChangedInTx(tx, rows, { ownerAlreadyPublished: true });
 }
 
 /** A logical deletion ends the audience and its keys in the same transaction. */
@@ -202,9 +310,7 @@ export async function endCollectionSharingInTx(tx: Tx, rowDbIds: readonly string
         rows.push(...loaded);
     }
     if (!rows.length) return;
-    for (const row of rows) {
-        await publishLoadedCollectionSharingRowChangedInTx(tx, row, [], { ownerAlreadyPublished: true });
-    }
+    await publishLoadedCollectionSharingRowsChangedInTx(tx, rows, { ownerAlreadyPublished: true });
     for (const chunk of portableQueryChunks({
         values: rows.map(row => row.id),
         bindingsPerValue: 1,
@@ -236,22 +342,29 @@ export async function readCollectionRecipientKeysInTx(tx: Tx, input: Readonly<{
 }>) {
     if (!input.rowIds.length) return new Map<string, string>();
     const uniqueRowIds = [...new Set(input.rowIds)];
-    const envelopes = (await Promise.all(
-        portableQueryChunks({ values: uniqueRowIds, bindingsPerValue: 1, fixedBindings: 5 }).map(chunk =>
-            tx.pluginCollectionKeyEnvelope.findMany({
-                where: {
-                    recipientAccountId: input.actorAccountId,
-                    row: {
-                        accountId: input.ownerAccountId,
-                        pluginId: input.pluginId,
-                        collectionId: input.collectionId,
-                        rowId: { in: [...chunk] },
-                    },
+    const envelopes: Array<{
+        encryptedDataKey: Uint8Array;
+        recipientContentPublicKeyFingerprint: string;
+        row: { rowId: string };
+    }> = [];
+    for (const chunk of portableQueryChunks({ values: uniqueRowIds, bindingsPerValue: 1, fixedBindings: 5 })) {
+        envelopes.push(...await tx.pluginCollectionKeyEnvelope.findMany({
+            where: {
+                recipientAccountId: input.actorAccountId,
+                row: {
+                    accountId: input.ownerAccountId,
+                    pluginId: input.pluginId,
+                    collectionId: input.collectionId,
+                    rowId: { in: [...chunk] },
                 },
-                include: { row: { select: { rowId: true } } },
-            }),
-        ),
-    )).flat();
+            },
+            select: {
+                encryptedDataKey: true,
+                recipientContentPublicKeyFingerprint: true,
+                row: { select: { rowId: true } },
+            },
+        }));
+    }
     if (!envelopes.length) return new Map<string, string>();
     const account = input.recipient?.account ?? await tx.account.findUnique({
         where: { id: input.actorAccountId }, select: RECIPIENT_READINESS_SELECT,
