@@ -1,7 +1,7 @@
 import '../theme.css';
 import * as React from 'react';
 import * as SplashScreen from 'expo-splash-screen';
-import { hideAppSplash } from '@/boot/hideAppSplash';
+import { hideAppSplash, scheduleHideAppSplashOnNextFrame } from '@/boot/hideAppSplash';
 import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
 import { FontAwesome, Ionicons } from '@expo/vector-icons';
@@ -988,11 +988,8 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
 
     // The Loading mark releases the native splash on its first frame (AppLaunchState); a ready boot releases it too.
     React.useEffect(() => {
-        if (initState) {
-            setTimeout(() => {
-                hideAppSplash();
-            }, 100);
-        }
+        if (!initState) return;
+        return scheduleHideAppSplashOnNextFrame();
     }, [initState]);
 
 
