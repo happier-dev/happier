@@ -346,6 +346,32 @@ const DOCKER_PLATFORM_CPU: Readonly<Record<string, string>> = {
 const selectMachineArch = (machine: Machine | null): string | null =>
   typeof machine?.metadata?.arch === 'string' ? machine.metadata.arch : null;
 
+/** Discloses P45 pre-migration backup owner/availability and migration-failure consequences (P41 §3.2b). */
+function describePreMigrationBackupNote(
+  ownServer: NonNullable<DeploymentMachineReviewV1['ownServer']>,
+  preMigrationBackup: DeploymentMachineReviewV1['preMigrationBackup'],
+): string | undefined {
+  const backupNote = preMigrationBackup?.status === 'available'
+    ? t('projects.deployments.settingsSections.migrationReviewBackupOwner', { service: preMigrationBackup.service })
+    : preMigrationBackup?.status === 'disabled'
+      ? preMigrationBackup.service
+        ? t('projects.deployments.settingsSections.migrationReviewBackupDisabledOwner', { service: preMigrationBackup.service })
+        : t('projects.deployments.settingsSections.migrationReviewBackupDisabled')
+      : preMigrationBackup?.status === 'unavailable'
+        ? t('projects.deployments.settingsSections.migrationReviewBackupUnavailable')
+        : ownServer.backupBeforeMigration === false
+          ? t('projects.deployments.settingsSections.migrationReviewBackupDisabled')
+          : t('projects.deployments.settingsSections.migrationReviewBackupUnavailable');
+  const policy = ownServer.migrationFailurePolicy;
+  const failureNote = !policy ? undefined
+    : policy === 'ask' ? t('projects.deployments.review.migrationFails.ask')
+      : policy === 'rollbackCodeOnly' ? t('projects.deployments.settingsSections.migrationReviewCodeOnlyCompatibility')
+        : preMigrationBackup?.status === 'available'
+          ? t('projects.deployments.settingsSections.migrationReviewRestoreWarning')
+          : t('projects.deployments.settingsSections.migrationReviewRestoreUnavailable');
+  return sentences(backupNote, failureNote);
+}
+
 /**
  * The review as approval fields (lab d3 review card): one row per fact, its name then its value, through the
  * shared approval-fields owner every Action approval reads with. Facts come from the host's review only.
@@ -431,13 +457,12 @@ function describeReviewFields(
       // How the new version replaces the old one says nothing on a first deploy, where nothing serves yet (R21-D7).
       ...field('rollout', t('projects.deployments.review.rollout'), replaces === null ? null
         : t(`projects.deployments.review.rollouts.${ownServer.rollout}`)),
-      // The migration leads; its backup and failure handling finish it beneath.
+      // The migration leads; its P45 backup owner/availability and failure handling finish it beneath (P41 §3.2b).
       ...field('beforeStart', t('projects.deployments.review.beforeStart'), ownServer.migration
         ? t('projects.deployments.review.migrationRuns', { service: ownServer.migration.service, command: ownServer.migration.argv.join(' ') })
-        : null, { note: sentences(
-        ownServer.backupBeforeMigration && t('projects.deployments.review.backupFirst'),
-        ownServer.migrationFailurePolicy && t(`projects.deployments.review.migrationFails.${ownServer.migrationFailurePolicy}`),
-      ) }),
+        : null, { note: ownServer.migration
+        ? describePreMigrationBackupNote(ownServer, 'preMigrationBackup' in review ? review.preMigrationBackup : undefined)
+        : undefined }),
       // A rollback's "previous release" would read as the version it goes back to: name the one that comes back (R14-D9).
       // A first deploy has nothing to bring back, so it promises nothing (R20-D8).
       ...field('ifItFails', t('projects.deployments.review.ifItFails'), replaces === null && ownServer.autoRestorePreviousRelease ? null

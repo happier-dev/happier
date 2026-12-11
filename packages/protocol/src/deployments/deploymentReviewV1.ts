@@ -33,6 +33,30 @@ export const DeploymentBuildSupportV1Schema = z.discriminatedUnion('status', [
 ]);
 export type DeploymentBuildSupportV1 = z.infer<typeof DeploymentBuildSupportV1Schema>;
 
+/** Host-resolved P45 pre-migration backup owner and availability; never carries credentials or secret values. */
+export const DeploymentPreMigrationBackupReviewV1Schema = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('available'),
+    service: z.string(),
+    adapter: z.literal('postgres-v1'),
+  }),
+  z.strictObject({
+    status: z.literal('disabled'),
+    service: z.optional(z.string()),
+  }),
+  z.strictObject({
+    status: z.literal('unavailable'),
+    reason: z.enum([
+      'no_backup_configuration',
+      'backup_not_needed',
+      'no_serving_deployment',
+      'unsupported_data_owner',
+      'missing_binding',
+    ]),
+  }),
+]);
+export type DeploymentPreMigrationBackupReviewV1 = z.infer<typeof DeploymentPreMigrationBackupReviewV1Schema>;
+
 /** Only the existing recreate path establishes this downtime class; not a duration or start-first guarantee. */
 export function projectDeploymentDowntimeClassV1(rollout: 'recreate' | 'startFirst' | undefined,
   hasServingReceipt: boolean): 'stopThenStart' | undefined {
@@ -117,6 +141,8 @@ const machineReview = {
     }),
   ),
   ownServer: z.optional(OwnServerEnvironmentConfigurationV1Schema),
+  /** Canonical P45 pre-migration backup owner and availability when `ownServer.migration` is configured. */
+  preMigrationBackup: z.optional(DeploymentPreMigrationBackupReviewV1Schema),
   target: z.strictObject({
     engine: z.enum(['native', 'dockerDesktop', 'unknown']),
     requiresAwakeComputerAndDockerDesktop: z.boolean(),

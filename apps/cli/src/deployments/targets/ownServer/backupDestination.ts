@@ -1,4 +1,5 @@
 import type { DeploymentBackupRestoreCaptureV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentPreMigrationBackupReviewV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { PluginError, BackupDestinationOpenV1ProtocolSchema, type BackupDestinationOpenV1, type BackupDestinationOpenInputV1 } from '@happier-dev/plugin-sdk';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -340,6 +341,45 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
                 : row.data.logicalBackup!.adapter === 'mongo-v1' ? 'mongo-v1' as const : 'postgres-v1' as const,
                 database: prepared.databases.get(row.binding!.name)! }),
     })) };
+}
+
+/** Canonical P45 pre-migration backup owner & support check using non-secret Environment metadata only.
+ * Never opens the destination, reads vault credentials, or widens protected binding access. */
+export function resolveOwnServerPreMigrationBackupReview(input: Readonly<{
+    environmentId: string;
+    configuration: DeploymentEnvironmentContentV1['backup'];
+    data?: NonNullable<DeploymentEnvironmentContentV1['template']>['data'];
+    bindings: readonly DeploymentEnvironmentContentV1['bindings'][number][];
+    backupBeforeMigration: boolean;
+    hasServingDeployment: boolean;
+}>): DeploymentPreMigrationBackupReviewV1 {
+    const configuration = input.configuration;
+    const owner = (() => {
+        if (!configuration) return { ok: false as const, reason: 'no_backup_configuration' as const };
+        if ('notNeeded' in configuration) return { ok: false as const, reason: 'backup_not_needed' as const };
+        if (configuration.ownership.environmentId !== input.environmentId) return { ok: false as const, reason: 'unsupported_data_owner' as const };
+        const source = configuration.sources.find(entry => entry.kind === 'dump');
+        if (!source) return { ok: false as const, reason: 'unsupported_data_owner' as const };
+        const data = input.data?.find(row => row.service === source.service);
+        if (data?.logicalBackup?.adapter !== 'postgres-v1'
+            || configuration.sources.filter(entry => entry.kind === 'dump' && entry.service === source.service).length !== 1) {
+            return { ok: false as const, reason: 'unsupported_data_owner' as const };
+        }
+        const databaseKey = data.logicalBackup.database;
+        const hasDatabaseBinding = databaseKey !== undefined && input.bindings.some(binding =>
+            binding.purpose === 'variable' && binding.phase === 'runtime' && binding.name === databaseKey);
+        const hasDestinationBindings = configuration.credentialBindings.every(identity =>
+            input.bindings.some(binding => binding.purpose === 'backupDestination'
+                && environmentSecretBindingIdentityV1(binding) === environmentSecretBindingIdentityV1(identity)));
+        if (!hasDatabaseBinding || !hasDestinationBindings) return { ok: false as const, reason: 'missing_binding' as const };
+        return { ok: true as const, service: source.service, adapter: 'postgres-v1' as const };
+    })();
+    if (!input.backupBeforeMigration) {
+        return { status: 'disabled', ...(owner.ok ? { service: owner.service } : {}) };
+    }
+    if (!owner.ok) return { status: 'unavailable', reason: owner.reason };
+    if (!input.hasServingDeployment) return { status: 'unavailable', reason: 'no_serving_deployment' };
+    return { status: 'available', service: owner.service, adapter: owner.adapter };
 }
 
 /** P41's current PostgreSQL migration receipt consumes the same selected-source

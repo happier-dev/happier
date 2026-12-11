@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { projectOwnServerDeploymentReview } from './ownServerDeploymentReview';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
-import { OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupConfigurationV1Schema, OwnServerDeploymentInputBasisV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentMachineReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 
 describe('own-server deployment review reference changes', () => {
     it('reviews requested build platforms without claiming that a different CPU means emulation', () => {
@@ -82,5 +83,102 @@ describe('own-server deployment review reference changes', () => {
             { name: 'DATABASE_URL', phase: 'runtime', route: { kind: 'iroh', observedPath: 'relay' } },
             { name: 'CACHE_URL', phase: 'runtime' },
         ]);
+    });
+
+    it('projects canonical P45 pre-migration backup owner and availability without widening secret access', () => {
+        const makeCase = () => {
+            const environment = createDeploymentEnvironmentDetailV1();
+            const receipt = createDeploymentReceiptDetailV1();
+            const link = environment.targetLinks[0]!.targetLink;
+            const databaseBinding = { purpose: 'variable' as const, name: 'DB_NAME', phase: 'runtime' as const,
+                source: { kind: 'value' as const, value: 'private-db-name-sentinel' } };
+            const destinationBinding = { purpose: 'backupDestination' as const, configKey: 'destination' as const, role: 'repositoryPassword' as const,
+                source: createDeploymentSecretVariableBindingV1({ name: 'BACKUP_PW', phase: 'runtime', resourceId: 'pw', resourceRevision: 1 }).source };
+            const templateBase = {
+                templateRef: { sourceId: 'apps', itemId: 'postgresql', version: '17', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` as const } },
+                services: ['app', 'db'],
+                definition: { kind: 'stored' as const, contentRevision: 1, composeDigest: `sha256:${'a'.repeat(64)}` as const },
+            };
+            environment.content.template = {
+                ...templateBase,
+                data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'DB_NAME' } }],
+            };
+            environment.content.backup = DeploymentBackupConfigurationV1Schema.parse({
+                configRevision: 1,
+                destinationRef: { pluginId: 'example.storage', localId: 's3' },
+                occurrenceId: 's3-main',
+                config: { endpoint: 'https://s3.example.invalid' },
+                credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+                sources: [{ kind: 'dump', sourceId: JSON.stringify(['dump', 'db']), service: 'db', consistency: 'logical' }],
+                ownership: { environmentId: environment.environment.id, prefix: 'env/db' },
+                retention: { kind: 'keepEverything' },
+            });
+            environment.content.bindings = [databaseBinding, destinationBinding];
+            environment.content.ownServer = {
+                rollout: 'recreate', autoRestorePreviousRelease: true,
+                migration: { service: 'app', argv: ['pnpm', 'db:migrate'] },
+                backupBeforeMigration: true, migrationFailurePolicy: 'rollbackCodeOnly',
+            };
+            const inputBasis = OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
+                environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+                targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+                members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+                bindings: environment.content.bindings, images: receipt.content.images, manifestFingerprint: 'review-fixture',
+                configInputDigests: [], physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services: ['app', 'db'], profiles: [],
+                ownServer: environment.content.ownServer });
+            const base = { machineId: 'runtime-a', environment, inputBasis, servingReceipt: receipt,
+                nativeReview: { inspection: 'complete' as const, services: [], risks: [] },
+                target: { engine: 'native' as const, requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' as const } };
+            return { environment, inputBasis, base };
+        };
+
+        // Available: bound P45 postgres-v1 owner with serving receipt and required bindings, never leaking values.
+        const available = makeCase();
+        const availableReview = DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(available.base));
+        expect(availableReview).toHaveProperty('preMigrationBackup', { status: 'available', service: 'db', adapter: 'postgres-v1' });
+        expect(JSON.stringify(availableReview)).not.toContain('private-db-name-sentinel');
+
+        // First deploy (no serving receipt): pre-migration backup is unavailable.
+        const firstDeploy = DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview({ ...available.base, servingReceipt: null }));
+        expect(firstDeploy).toHaveProperty('preMigrationBackup', { status: 'unavailable', reason: 'no_serving_deployment' });
+
+        // Deliberately off: discloses disabled choice with bound owner.
+        const disabled = makeCase();
+        disabled.environment.content.ownServer!.backupBeforeMigration = false;
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(disabled.base)))
+            .toHaveProperty('preMigrationBackup', { status: 'disabled', service: 'db' });
+
+        // Unconfigured backup: unavailable, never claims backup is available.
+        const unconfigured = makeCase();
+        delete unconfigured.environment.content.backup;
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(unconfigured.base)))
+            .toHaveProperty('preMigrationBackup', { status: 'unavailable', reason: 'no_backup_configuration' });
+
+        // Backup explicitly marked notNeeded: unavailable.
+        const notNeeded = makeCase();
+        notNeeded.environment.content.backup = { notNeeded: true };
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(notNeeded.base)))
+            .toHaveProperty('preMigrationBackup', { status: 'unavailable', reason: 'backup_not_needed' });
+
+        // Non-postgres data owner (mysql-v1): unsupported for pre-migration backup.
+        const unsupported = makeCase();
+        unsupported.environment.content.template = {
+            ...unsupported.environment.content.template!,
+            data: [{ engine: 'mysql', service: 'db', logicalBackup: { adapter: 'mysql-v1', database: 'DB_NAME' } }],
+        };
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(unsupported.base)))
+            .toHaveProperty('preMigrationBackup', { status: 'unavailable', reason: 'unsupported_data_owner' });
+
+        // Missing required binding: unavailable.
+        const missingBinding = makeCase();
+        missingBinding.inputBasis = { ...missingBinding.inputBasis, bindings: [] };
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview({ ...missingBinding.base, inputBasis: missingBinding.inputBasis })))
+            .toHaveProperty('preMigrationBackup', { status: 'unavailable', reason: 'missing_binding' });
+
+        // No migration configured: preMigrationBackup omitted.
+        const noMigration = makeCase();
+        delete noMigration.environment.content.ownServer!.migration;
+        expect(DeploymentMachineReviewV1Schema.parse(projectOwnServerDeploymentReview(noMigration.base)))
+            .not.toHaveProperty('preMigrationBackup');
     });
 });

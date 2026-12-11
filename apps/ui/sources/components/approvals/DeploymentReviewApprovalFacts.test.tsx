@@ -42,7 +42,13 @@ vi.mock('@/text', async () => {
     : key === 'projects.deployments.review.decisionPromote' ? `Promote ${String(params?.version)} to ${String(params?.environment)}`
     : key === 'projects.deployments.review.railwayVolumeWillKeep' ? `${key} ${params?.count}`
     : key === 'projects.deployments.review.folderContents'
-        ? `${params?.count} files · ${params?.size}` : key });
+        ? `${params?.count} files · ${params?.size}`
+    : key === 'projects.deployments.review.namedVolumeWillRemove'
+      ? review.namedVolumeWillRemove({ name: String(params?.name), provider: String(params?.provider) })
+    : key === 'projects.deployments.settingsSections.migrationReviewBackupOwner'
+      ? en.projects.deployments.settingsSections.migrationReviewBackupOwner({ service: String(params?.service) })
+    : key === 'projects.deployments.settingsSections.migrationReviewBackupDisabledOwner'
+      ? en.projects.deployments.settingsSections.migrationReviewBackupDisabledOwner({ service: String(params?.service) }) : key });
 });
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -124,6 +130,7 @@ describe('DeploymentReviewApprovalFacts', () => {
   });
 
   it.each([
+    [{ kind: 'removed', volume: { name: 'postgres-volume', provider: 'Railway' } }, 'postgres-volume', false],
     [{ kind: 'removed' }, 'projects.deployments.review.railwayVolumeWillRemove', false],
     [{ kind: 'kept', otherEnvironments: 2, url: 'https://railway.com/project/storefront/volume/orders' },
       'projects.deployments.review.railwayVolumeWillKeep 2', true],
@@ -752,5 +759,71 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     // A title-less pull request still reads by its number.
     expect(describeDeploymentPreviewCreateDecision(approval, 'field-guide-site', { ...create!, pullRequestTitle: null }))
       .toBe('Create a preview of field-guide-site for #4');
+  });
+
+  it('P41 §3.2b: discloses bound P45 pre-migration backup owner, availability, and migrated-schema compatibility', async () => {
+    const baseReview = {
+      machineId: 'machine-a',
+      environment: { id: 'env-1', name: 'Production' },
+      revision: { kind: 'repository' as const, sha: 'a'.repeat(40) },
+      replaces: { deploymentId: 'dep-0', revision: { kind: 'repository' as const, sha: 'b'.repeat(40) } },
+      inspection: 'complete' as const,
+      services: [{ name: 'app', ports: [] }, { name: 'db', ports: [] }],
+      risks: [],
+      target: { engine: 'native' as const, requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' as const },
+    };
+    const migration = { service: 'app', argv: ['pnpm', 'db:migrate'] };
+    const readBeforeStartNote = async (review: Record<string, unknown>) => {
+      await standardCleanup();
+      const screen = await renderScreen(
+        <DeploymentReviewApprovalFacts approval={{ review: review as never, promotion: null }} serverId={null} testID="mig" />,
+      );
+      return screen.getTextContent();
+    };
+
+    // Unavailable backup + rollbackCodeOnly: must NOT claim generic "Backs up the data first", must disclose unavailability + schema compatibility.
+    const unavailableCodeOnly = await readBeforeStartNote({
+      ...baseReview,
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: true, migrationFailurePolicy: 'rollbackCodeOnly' },
+      preMigrationBackup: { status: 'unavailable', reason: 'no_backup_configuration' },
+    });
+    expect(unavailableCodeOnly).not.toContain('projects.deployments.review.backupFirst');
+    expect(unavailableCodeOnly).toContain('projects.deployments.settingsSections.migrationReviewBackupUnavailable');
+    expect(unavailableCodeOnly).toContain('projects.deployments.settingsSections.migrationReviewCodeOnlyCompatibility');
+
+    // Available bound P45 data owner + restoreBackupAndRollbackCode: names bound owner and data-loss warning.
+    const availableRestore = await readBeforeStartNote({
+      ...baseReview,
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: true, migrationFailurePolicy: 'restoreBackupAndRollbackCode' },
+      preMigrationBackup: { status: 'available', service: 'db', adapter: 'postgres-v1' },
+    });
+    expect(availableRestore).toContain('Backs up db before migrating.');
+    expect(availableRestore).toContain('projects.deployments.settingsSections.migrationReviewRestoreWarning');
+
+    // Unavailable backup + restoreBackupAndRollbackCode: never claims automatic restore coverage.
+    const unavailableRestore = await readBeforeStartNote({
+      ...baseReview,
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: true, migrationFailurePolicy: 'restoreBackupAndRollbackCode' },
+      preMigrationBackup: { status: 'unavailable', reason: 'no_serving_deployment' },
+    });
+    expect(unavailableRestore).toContain('projects.deployments.settingsSections.migrationReviewBackupUnavailable');
+    expect(unavailableRestore).toContain('projects.deployments.settingsSections.migrationReviewRestoreUnavailable');
+    expect(unavailableRestore).not.toContain('projects.deployments.settingsSections.migrationReviewRestoreWarning');
+
+    // Deliberately disabled backup: shows that choice with the bound owner.
+    const disabled = await readBeforeStartNote({
+      ...baseReview,
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: false, migrationFailurePolicy: 'ask' },
+      preMigrationBackup: { status: 'disabled', service: 'db' },
+    });
+    expect(disabled).toContain('Pre-migration backup is off for db.');
+
+    // Older host omitting preMigrationBackup with backupBeforeMigration: true fails closed (never fabricates backup availability).
+    const olderHost = await readBeforeStartNote({
+      ...baseReview,
+      ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true, migration, backupBeforeMigration: true, migrationFailurePolicy: 'ask' },
+    });
+    expect(olderHost).toContain('projects.deployments.settingsSections.migrationReviewBackupUnavailable');
+    expect(olderHost).not.toContain('projects.deployments.review.backupFirst');
   });
 });

@@ -6,6 +6,7 @@ import type { DeploymentReferenceAddressV1 } from '@happier-dev/protocol/deploym
 import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { selectEnvironmentVariableBindingsForPhaseV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { projectNativeComposeBuildSupport } from '@/daemon/local/services/launch/nativeComposeImagePreparation';
+import { resolveOwnServerPreMigrationBackupReview } from './backupDestination';
 
 function referenceAddressesByBinding(addresses: readonly DeploymentReferenceAddressV1[]) {
     const result = new Map<string, { reference: DeploymentReferenceAddressV1; address: string | null }>();
@@ -59,6 +60,16 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         ...[...boundNames].filter(name => !usedNames.has(name)).map(name => ({ kind: 'unusedBinding' as const, name })),
         ...composeVariableNames.filter(name => !boundNames.has(name)).map(name => ({ kind: 'unboundVariable' as const, name })),
     ];
+    const preMigrationBackup = environment.content.ownServer?.migration
+        ? resolveOwnServerPreMigrationBackupReview({
+            environmentId: environment.environment.id,
+            configuration: environment.content.backup,
+            data: environment.content.template?.data,
+            bindings: inputBasis.bindings,
+            backupBeforeMigration: environment.content.ownServer.backupBeforeMigration !== false,
+            hasServingDeployment: servingReceipt !== null,
+        })
+        : undefined;
     return { ...nativeReview, machineId: input.machineId,
         ...(variableUseWarnings?.length ? { variableUseWarnings } : {}),
         ...(input.deferredTelemetryCollectorMachineId ? { deferredTelemetryCollectorMachineId: input.deferredTelemetryCollectorMachineId } : {}),
@@ -78,5 +89,6 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         rollbackStorage: { keepPreviousDeployments: environment.content.retainPreviousDeployments },
         ...(input.storage ? { storage: { warnings: [...input.storage.warnings] } } : {}),
         ...(environment.content.ownServer ? { ownServer: environment.content.ownServer } : {}),
+        ...(preMigrationBackup ? { preMigrationBackup } : {}),
         target: input.target };
 }
