@@ -804,11 +804,16 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
     }
     const project = () => ({ ...opened, quotaByQuery: new Map(quotaByQuery) });
     const projectProgressQuota = (rows: typeof progress[number]['sources']) => projectUsageQuotaCoverage(
-        rows, 'partial', requestedIndices.some(index => !rows[index]!.settled && !rows[index]!.errorCode));
+        rows, 'available', requestedIndices.some(index => !rows[index]!.settled && !rows[index]!.errorCode));
     if (!requestedIndices.length) {
         for (const view of progress) quotaByQuery.set(view.key, projectUsageQuotaCoverage(view.sources, 'available'));
         return project();
     }
+    // A cold admitted read is pending, not an unissued cache observation. Every
+    // skipped read above has already returned a terminal reason.
+    for (const view of progress) if (!quotaByQuery.get(view.key)?.value?.length) quotaByQuery.set(view.key, projectProgressQuota(view.sources));
+    let projected = project();
+    onProgress?.(projected);
     const publishProgress = (index: number, values?: ReadonlyMap<string, ConnectedServiceQuotaGetResultV1>, settled = false,
         failure?: Readonly<{ code: string; queryKeys?: readonly string[] }>): void => {
         requireCurrent(context, signal);
@@ -827,12 +832,11 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
             quotaByQuery.set(view.key, projectProgressQuota(view.sources));
             changed = true;
         }
-        if (changed) onProgress?.(project());
+        if (changed) {
+            projected = project();
+            onProgress?.(projected);
+        }
     };
-    // A cold admitted read is pending, not an unissued cache observation. Every
-    // skipped read above has already returned a terminal reason.
-    for (const view of progress) if (!quotaByQuery.get(view.key)?.value?.length) quotaByQuery.set(view.key, projectProgressQuota(view.sources));
-    onProgress?.(project());
     const sourceIndices = new Map(admissions.map(({ sourceKey }, index) => [sourceKey, index]));
     const indexForSource = (source: ConnectedServiceQuotaGetInputV1['source']): number => {
         const index = sourceIndices.get(createCanonicalJsonSigningInput(source));
@@ -884,8 +888,8 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
         requestedIndices.forEach(index => failSource(index, error));
     }
     requireCurrent(context, signal);
-    for (const view of progress) quotaByQuery.set(view.key, projectUsageQuotaCoverage(view.sources, 'available'));
-    return project();
+    // The last admitted revision already carries the settled coverage.
+    return projected;
 }
 
 type SessionAccountCurrentnessSource = ReturnType<typeof import('@/sync/runtime/orchestration/serverScopedRpc/fetchSessionByIdWithServerScope').createOperationAccountCurrentnessSource>;
@@ -2144,7 +2148,7 @@ export async function readUiUsageQueryBatch(
     // into its entry, never cached or rerun just to advance independent sources.
     const compose = (projectionSignal: AbortSignal | undefined): UsageQueryBatchResult | Promise<UsageQueryBatchResult> => {
         requireCurrent(context, projectionSignal);
-        if (quotaQueries.length) quota = projectUsageEnteredPrices(quota, context.accountLifetime.scope, quotaQueries);
+        const pricedQuota = quotaQueries.length ? projectUsageEnteredPrices(quota, context.accountLifetime.scope, quotaQueries) : quota;
         const failures = failedActivity && new Map(failedActivity);
         const projectedWork = work;
         const suppressions = accountOwner.coachSuppressions;
@@ -2157,7 +2161,7 @@ export async function readUiUsageQueryBatch(
                 if (answer) answer.prepared = prepared;
                 return prepared;
             },
-            work: projectedWork, howYouWork, howYouWorkSourcesByQuery: projectCurrentDetailPhases(), settledHowYouWorkQueries: new Set(settledHowYouWorkQueries), evidenceQueries, quota, pools, priorSlices, mcpCatalog,
+            work: projectedWork, howYouWork, howYouWorkSourcesByQuery: projectCurrentDetailPhases(), settledHowYouWorkQueries: new Set(settledHowYouWorkQueries), evidenceQueries, quota: pricedQuota, pools, priorSlices, mcpCatalog,
             coachSuppressions: suppressions,
             sourceLocations: Object.values(readOpenedQuotaScope(context)?.state.machines ?? {}).flatMap(machine => {
                 const displayLocation = readMachineName(machine);
@@ -2281,7 +2285,7 @@ export async function readUiUsageQueryBatch(
         // Issue accounting before its projection and dependent evidence.
         if (accountingAdmissions.length) await Promise.all(accountingAdmissions);
         accountingIssued = true;
-        publish();
+        if (requests.length) publish();
         const settleDependentEvidence = (query: UsageQuery, key: string, errorCode: string | undefined) => {
             if (query.includeWorkEvidence) work = work.map(source => getUsageQueryKey(source.query) === key
                 ? { query, status: 'error', errorCode } : source);

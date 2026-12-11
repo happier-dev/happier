@@ -8307,8 +8307,11 @@ describe('usage query captured Resource adapter', () => {
       includeQuotaExactHistory: exact, includeAccounting: false, includeCoach: false,
       includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
     const settledSources = new Set<string>();
+    let quotaPublications = 0;
     const reading = readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined, { onProgress: async (project) => {
-      for (const read of (await project()).results[0]?.quota ?? []) {
+      quotaPublications++;
+      const slice = (await project()).results[0]!;
+      for (const read of slice.quota ?? []) {
         if (read.pageFacts) settledSources.add(read.source.ref.accountId);
       }
     } });
@@ -8321,6 +8324,9 @@ describe('usage query captured Resource adapter', () => {
     const batch = await reading;
     const quota = batch.results[0]?.quota ?? [];
     expect(quota).toHaveLength(count);
+    if (count === 1 && exact) {
+      expect(quotaPublications, 'only pending, current, waiting work and history publish').toBe(4);
+    }
     expect(quota.map(read => read.waitingWork)).toEqual(sources.map(() => ({ status: 'available', entries: [], unboundEntries })));
     expect(home!.requests.filter(request => request.path.includes('/pending/reset-starts/read'))).toHaveLength(1);
     const allowanceBatches = home!.requests.filter(request => request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH)

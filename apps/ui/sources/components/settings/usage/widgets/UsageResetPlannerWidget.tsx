@@ -79,7 +79,6 @@ function resetEventDatum(event: UsagePlanEvent, title: string): HappierChartDatu
 export function UsageResetPlannerWidget(props: UsageBodyProps) {
   const plans = useUsagePlans(props.slice, props.model.refresh);
   const { projection, nameOf, nowMs } = plans;
-  const text = usePlanText();
   const presentation = useWidgetPresentation();
   // A tile keeps to the shared timeline, whose own rows are the exact list at that size.
   const tile = presentation?.size === 'small';
@@ -131,40 +130,10 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
     if (event.kind === 'reset' && event.window) return [{ account, kind: 'reset', meterId: event.window.meterId, eventKey: event.key }];
     return [];
   });
-  const walletRows = () => withCredits.map((account) => {
-    const name = nameOf(account);
-    const advice = adviseUsageBankedReset(account);
-    return (
-      <View key={account.key} style={styles.credits} testID={`${props.testID}.wallet.${account.accountId}`}>
-        <UsagePlanIdentity name={name} compact />
-        <AccountUsageResetsLine
-          testID={`${props.testID}.credits.${account.accountId}`}
-          recoveryCredits={account.recoveryCredits}
-          serviceId={buildQualifiedPluginContributionKey(account.service)}
-          accountId={account.accountId}
-          snapshotFetchedAtMs={account.observedAtMs}
-          now={nowMs}
-          onApplied={settle}
-          recoveryCreditsObservedAtMs={account.stale || !account.recoveryCredits ? null : account.observedAtMs}
-          onRetainRow={(retain) => retainWallet(account.key, retain)}
-        />
-        {advice ? (
-          <Text testID={`${props.testID}.wallet.${account.accountId}.advice`} style={[styles.listEvent, text.detail]}>
-            {t(
-              advice.kind === 'expires_before_reset'
-                ? 'usage.board.plans.walletExpiresFirst'
-                : 'usage.board.plans.walletOutlasts',
-              {
-                window: advice.window.label,
-                expires: formatMoment(advice.expiresAtMs, nowMs),
-                reset: formatMoment(advice.resetAtMs, nowMs),
-              },
-            )}
-          </Text>
-        ) : null}
-      </View>
-    );
-  });
+  const walletRows = withCredits.length > 0 ? (
+    <WalletRows accounts={withCredits} nameOf={nameOf} nowMs={nowMs} onApplied={settle}
+      retainWallet={retainWallet} testID={props.testID} />
+  ) : null;
   return (
     <View style={styles.body} testID={`${props.testID}.resets`}>
       {projection.hasSettledEmptySchedule ? (
@@ -207,9 +176,9 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
           {/* Several accounts with banked resets are one line; the account to spend one on is chosen on press (82C B5). */}
           {withCredits.length > 1 ? (
             <UsagePlanDisclosure title={walletSummary(withCredits, nowMs)} testID={`${props.testID}.wallet.summary`}>
-              {walletRows()}
+              {walletRows}
             </UsagePlanDisclosure>
-          ) : walletRows()}
+          ) : walletRows}
         </View>
       ) : null}
       {waiting.length > 0 ? (
@@ -258,6 +227,50 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
         promise={projection.hasSettledEmptySchedule ? undefined : t('usage.board.plans.resetsNoneConnected')} />
     </View>
   );
+}
+
+function WalletRows({ accounts, nameOf, nowMs, onApplied, retainWallet, testID }: Readonly<{
+  accounts: readonly UsagePlanAccount[];
+  nameOf: (account: UsagePlanAccount) => UsagePlanAccountName;
+  nowMs: number;
+  onApplied: () => void;
+  retainWallet: (accountKey: string, retain: boolean) => void;
+  testID: string;
+}>) {
+  const text = usePlanText();
+  return accounts.map(account => {
+    const advice = adviseUsageBankedReset(account);
+    return (
+      <View key={account.key} style={styles.credits} testID={`${testID}.wallet.${account.accountId}`}>
+        <UsagePlanIdentity name={nameOf(account)} compact />
+        <AccountUsageResetsLine
+          testID={`${testID}.credits.${account.accountId}`}
+          recoveryCredits={account.recoveryCredits}
+          serviceId={buildQualifiedPluginContributionKey(account.service)}
+          accountId={account.accountId}
+          snapshotFetchedAtMs={account.observedAtMs}
+          now={nowMs}
+          onApplied={onApplied}
+          recoveryCreditsObservedAtMs={account.stale || !account.recoveryCredits ? null : account.observedAtMs}
+          onRetainRow={retain => retainWallet(account.key, retain)}
+        />
+        {advice ? (
+          <Text testID={`${testID}.wallet.${account.accountId}.advice`} style={[styles.listEvent, text.detail]}>
+            {t(
+              advice.kind === 'expires_before_reset'
+                ? 'usage.board.plans.walletExpiresFirst'
+                : 'usage.board.plans.walletOutlasts',
+              {
+                window: advice.window.label,
+                expires: formatMoment(advice.expiresAtMs, nowMs),
+                reset: formatMoment(advice.resetAtMs, nowMs),
+              },
+            )}
+          </Text>
+        ) : null}
+      </View>
+    );
+  });
 }
 
 /**

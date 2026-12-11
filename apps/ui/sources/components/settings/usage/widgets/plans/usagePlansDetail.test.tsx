@@ -2,7 +2,7 @@ import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usage
 import * as React from 'react';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { act, type ReactTestInstance } from 'react-test-renderer';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { collectNodeText, flushHookEffects, renderScreen as renderScreenAtHost, standardCleanup } from '@/dev/testkit';
 import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { flattenTestStyle, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
@@ -729,6 +729,8 @@ it('says once that no plan has anything to compare yet, and keeps every plan one
 });
 
 it('collapses to one line while no plan has a price, even when ended windows were recorded (acceptance 11-21 #3)', async () => {
+  const projectRowInsight = vi.spyOn(await import('./usagePlansModel'), 'readUsagePlanFitAccountInsight');
+  onTestFinished(() => { projectRowInsight.mockRestore(); });
   const now = Date.now();
   const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 30, resetAtMs: now + DAY, windowDurationMs: 7 * DAY };
   const reads = ['first', 'second'].map((id) => {
@@ -744,7 +746,9 @@ it('collapses to one line while no plan has a price, even when ended windows wer
   const screen = await renderPlanAccessibility(<UsagePlanFitWidget {...bodyProps(reads)} id="usage_plan_fit" testID="fit" />);
   expect(screen.getTextContent()).toContain(t('usage.board.plans.planPricesAdd'));
   expect(screen.findByTestId('fit.plan.first')).toBeFalsy();
+  expect(projectRowInsight, 'the closed price disclosure projects no plan row insights').toHaveBeenCalledTimes(0);
   await screen.pressByTestIdAsync('fit.plans-header');
+  expect(new Set(projectRowInsight.mock.calls.map(([account]) => account.accountId))).toEqual(new Set(['first', 'second']));
   // The plans' own outcomes stay one press away.
   expect(screen.findByTestId('fit.plan.first.fit')).toBeTruthy();
 });
@@ -2801,6 +2805,8 @@ it('lets Pending messages leave the Usage page when no reset can hold them, and 
 });
 
 it('says several accounts\' banked resets in one line, each account one press away (82C B5)', async () => {
+  const projectAdvice = vi.spyOn(await import('./usagePlansModel'), 'adviseUsageBankedReset');
+  onTestFinished(() => { projectAdvice.mockRestore(); });
   const now = Date.now();
   const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 80, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };
   const banked = (accountId: string) => quotaRead(accountId, now, [weekly], {}, { recoveryCredits: { availableCount: 1,
@@ -2810,7 +2816,9 @@ it('says several accounts\' banked resets in one line, each account one press aw
   const line = t('usage.board.plans.walletSummary', { accounts: 4, resets: 1, each: true, expires: formatResetAtTime(now + 3 * DAY, now) });
   expect(screen.getTextContent()).toContain(line);
   expect(screen.findHostByTestId('reset.wallet.a')).toBeNull();
+  expect(projectAdvice, 'a closed Wallet projects no per-account advice').toHaveBeenCalledTimes(0);
   await screen.pressByTestIdAsync('reset.wallet.summary-header');
+  expect(new Set(projectAdvice.mock.calls.map(([account]) => account.accountId))).toEqual(new Set(['a', 'b', 'c', 'd']));
   expect(['a', 'b', 'c', 'd'].every(id => screen.findHostByTestId(`reset.wallet.${id}`) !== null)).toBe(true);
 });
 

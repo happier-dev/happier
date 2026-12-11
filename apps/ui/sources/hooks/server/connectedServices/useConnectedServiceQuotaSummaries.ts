@@ -192,7 +192,7 @@ function resolveAccountIdentity(input: Readonly<{
     };
 }
 
-function useConnectedServiceQuotaAccountModel() {
+function useConnectedServiceQuotaAccountModel(includePoolLabels = false) {
     const quotasEnabled = useFeatureEnabled('connectedServices.quotas');
     const profile = useProfile((profile) => ({
         connectedAccountsV4: profile.connectedAccountsV4,
@@ -256,7 +256,7 @@ function useConnectedServiceQuotaAccountModel() {
         ...quotaProfileInputs.filter(entry => !('ref' in entry)),
     ]), [profile.connectedAccountsV4, quotaProfileInputs]);
     const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
-        enabled: identityProfiles.length > 0,
+        enabled: identityProfiles.length > 0 || includePoolLabels,
     });
 
     const accountRows = React.useMemo(() => {
@@ -314,8 +314,10 @@ function useConnectedServiceQuotaAccountModel() {
 }
 
 /** Account labels subscribe to identity inputs only, independently of quota-cache publications. */
-export function useConnectedServiceAccountIdentities(): readonly ConnectedServiceQuotaAccountPresentation[] {
-    return useConnectedServiceQuotaAccountModel().accountIdentities;
+export function useConnectedServiceAccountIdentityPresentation(includePoolLabels: boolean) {
+    const { accountIdentities, labelsByKey, connectedServicesRegistrySnapshot, localizePluginText } =
+        useConnectedServiceQuotaAccountModel(includePoolLabels);
+    return { accountIdentities, labelsByKey, connectedServicesRegistrySnapshot, localizePluginText };
 }
 
 export function useConnectedServiceQuotaSummaries(options?: Readonly<{

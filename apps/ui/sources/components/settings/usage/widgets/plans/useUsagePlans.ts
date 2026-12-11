@@ -6,7 +6,7 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
 import { qualifyUsagePoolHeadline } from '@happier-dev/protocol/usage/usagePoolHeadline';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
-import { useConnectedServiceAccountIdentities } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
+import { useConnectedServiceAccountIdentityPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentConnectedAccountNames, presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { useStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useActiveMachineFacts, useMachineListForServerSelection } from '@/sync/domains/state/storage';
@@ -20,11 +20,9 @@ import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs
 import { SESSION_LIST_RELATIVE_TIME_CLOCK_INTERVAL_MS, useSessionListRuntimeDeadlineNowMs, useSessionListRuntimeNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveConnectedServiceRegistryEntryDisplayName, resolveQualifiedConnectedServiceRegistryDisplayName, resolveQualifiedConnectedServiceRegistryEntry } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
-import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { t } from '@/text';
 import { isUsageQuotaOwnershipUnproven } from '../usageBodyKit';
 import {
@@ -88,22 +86,18 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   const nowMs = useUsagePlansNowMs(observeClock);
   const quota = slice.quota;
   const projectionNowMs = usageMinute(nowMs);
-  const accountIdentities = useConnectedServiceAccountIdentities();
-  const registry = useProjectedConnectedServicesRegistry();
   const baseProjection = React.useMemo(
     () => projectUsagePlans(quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota),
     [quota, projectionNowMs, slice.pools, slice.sources, slice.sharedQuota],
   );
-  const localizePluginText = useProjectedPluginLocalizedTextResolver();
   const scope = useActiveServerAccountScope();
   const groups = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
     ? state.profile.connectedAccountGroupsV4 : NO_GROUPS);
   const admittedPools = React.useMemo(() => baseProjection.pools.filter(pool => groups.some(group =>
     group.ref.groupId === pool.groupId && group.ref.service.pluginId === pool.service.pluginId
       && group.ref.service.localId === pool.service.localId)), [baseProjection.pools, groups]);
-  const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
-    enabled: admittedPools.length > 0,
-  });
+  const { accountIdentities, labelsByKey, connectedServicesRegistrySnapshot: registry, localizePluginText } =
+    useConnectedServiceAccountIdentityPresentation(admittedPools.length > 0);
   const pooledHeadline = admittedPools.length === baseProjection.pools.length ? slice.pooledHeadline : undefined;
   const projection = React.useMemo(() => ({ ...baseProjection, pooledHeadline, pools: admittedPools.map(pool => ({
     ...pool,

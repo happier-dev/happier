@@ -247,7 +247,6 @@ export function projectUsagePlans(
     const ref = source.ref;
     const groupId =
       source.bindingKind === 'group_member' ? source.groupId : null;
-    if (accounts.some((account) => account.key === key)) continue;
     const snapshot = read?.current;
     const expired = isQuotaReadingExpired(readUsagePlanReadingExpiry(snapshot), nowMs);
     const paceByMeter = expired ? null : new Map(

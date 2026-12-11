@@ -94,7 +94,6 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
         onRetry={props.model.refresh} testID={`${props.testID}.state`} pendingInHeadline />
     </View>;
   }
-  const insightsOf = (account: UsagePlanAccount) => readUsagePlanFitAccountInsight(account, props.slice.planInsights);
   // Never-read accounts are one quiet line, not rows (R1), and a first read in flight is said by the state line under
   // the rows; a missing price shared by every row is said once (R9).
   const drawn = projection.accounts.filter(isUsagePlanAccountDrawn);
@@ -115,26 +114,9 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   const caveats = [noneEndedOnce ? t('usage.board.plans.fitNoneEndedOnce') : null,
     planFitGaps.attribution && !attributionInDetails ? t('usage.board.plans.attributionNote') : null,
     planFitGaps.history ? t('usage.board.plans.moreDetailLater') : null].filter((line): line is string => line !== null);
-  const planRows = (
-      <View style={styles.rows} accessibilityRole="list">
-        {drawn.map((account) => (
-          <PlanRow
-            key={account.key}
-            account={account}
-            name={nameOf(account)}
-            nowMs={nowMs}
-            target={target}
-            compact={tile}
-            serverId={props.serverId}
-            onSettled={props.model.refresh}
-            insights={insightsOf(account)}
-            noPriceSaidOnce={noPriceOnce}
-            sharedFitReason={sharedFitReason}
-            testID={`${props.testID}.plan.${account.accountId}`}
-          />
-        ))}
-      </View>
-  );
+  const planRows = <PlanFitRows accounts={drawn} nameOf={nameOf} nowMs={nowMs} target={target} compact={tile}
+    serverId={props.serverId} onSettled={props.model.refresh} planInsights={props.slice.planInsights}
+    noPriceSaidOnce={noPriceOnce} sharedFitReason={sharedFitReason} testID={`${props.testID}.plan`} />;
   // The recorded week and the pace target do not depend on plan prices or ended windows: every state keeps them.
   const recordedWeek = props.slice.planInsights?.recordedWeek.status === 'available'
     ? <RecordedWeek value={props.slice.planInsights.recordedWeek} compact={tile} testID={`${props.testID}.recordedWeek`} /> : null;
@@ -218,6 +200,29 @@ function UsagePlanFitCaveatLine({ testID, caveats, expanded, onToggle }: Readonl
 function isPlanRenewalKnown(account: UsagePlanAccount): boolean {
   const subscription = account.subscription;
   return subscription?.status === 'subscribed' && subscription.currentPeriodEndAtMs !== undefined && subscription.renewal !== 'unknown';
+}
+
+function PlanFitRows({ accounts, nameOf, planInsights, testID, ...rowProps }: Readonly<{
+  accounts: readonly UsagePlanAccount[];
+  nameOf(account: UsagePlanAccount): UsagePlanAccountName;
+  planInsights?: UsagePlanInsights;
+  testID: string;
+  nowMs: number;
+  target: number | null;
+  compact: boolean;
+  serverId: string;
+  onSettled(): void;
+  noPriceSaidOnce: boolean;
+  sharedFitReason: UsagePlanFit['reason'];
+}>) {
+  return (
+    <View style={styles.rows} accessibilityRole="list">
+      {accounts.map((account) => (
+        <PlanRow key={account.key} {...rowProps} account={account} name={nameOf(account)}
+          insights={readUsagePlanFitAccountInsight(account, planInsights)} testID={`${testID}.${account.accountId}`} />
+      ))}
+    </View>
+  );
 }
 
 function PlanRow(

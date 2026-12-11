@@ -25,6 +25,7 @@ import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedConnectedAccount
 import { refreshConnectedMetadataCatalog } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1, ConnectedPresentationRecordV1Schema } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import * as connectedMetadata from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
 import { installConnectedAccountDescriptorProjection } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
@@ -67,11 +68,13 @@ it('reads Connected Metadata only once there is an admitted pool to name on Home
     && [CONNECTED_PRESENTATION_ROWS_ROUTE_V1, CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1].some(path => path === request.path))
     .map(request => request.path).sort();
   const refresh = async () => {};
+  const subscribeMetadata = vi.spyOn(connectedMetadata, 'subscribeConnectedMetadataCatalog');
   const hook = await renderHook(() => useUsagePlans(slice, refresh), {
     wrapper: ({ children }) => React.createElement(InjectedAuthProvider, { credentials, children }),
     flushOptions: { cycles: 30 },
   });
   try {
+    expect(subscribeMetadata, 'a Plans placement needs one subscription for account and pool labels').toHaveBeenCalledTimes(1);
     expect(hook.getCurrent().projection.pools).toEqual([]);
     expect(metadataReads()).toEqual([]);
 
@@ -88,7 +91,7 @@ it('reads Connected Metadata only once there is an admitted pool to name on Home
     await act(async () => storage.getState().applyProfile({ ...profile, connectedAccountGroupsV4: [group] }));
     await expect.poll(() => hook.getCurrent().projection.pools[0]?.name).toBe('Named pool');
     expect(metadataReads()).toEqual([CONNECTED_PRESENTATION_ROWS_ROUTE_V1]);
-  } finally { await hook.unmount(); }
+  } finally { await hook.unmount(); subscribeMetadata.mockRestore(); }
 });
 
 it('does no Plans render work for quota-cache publications when its displayed slice and account identities stay put', async () => {
