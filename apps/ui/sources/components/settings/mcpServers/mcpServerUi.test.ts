@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 
-import { getAgentCore } from '@/agents/registry/registryCore';
+import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import {
     installMcpServersCommonModuleMocks,
 } from './mcpServersTestHelpers';
@@ -23,8 +23,9 @@ describe('resolveDetectedProviderName', () => {
     });
 
     it('resolves detected provider labels through the agent registry, including flavor aliases', () => {
-        expect(resolveDetectedProviderName('claude')).toBe(`tx:${getAgentCore('claude')?.displayNameKey}`);
-        expect(resolveDetectedProviderName('open-code')).toBe(`tx:${getAgentCore('opencode')?.displayNameKey}`);
+        // Agent presentation uses catalog names (6b667d8d208), not translated display keys.
+        expect(resolveDetectedProviderName('claude')).toBe('Claude');
+        expect(resolveDetectedProviderName('open-code')).toBe(formatAgentLikeIdForDisplay('opencode'));
     });
 
     it('falls back to the raw provider when no registered agent matches', () => {
