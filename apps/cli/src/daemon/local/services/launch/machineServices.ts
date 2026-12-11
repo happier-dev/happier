@@ -69,7 +69,8 @@ export function createMachineServicesRuntime(input: Readonly<{
         if (!input.onSummary || summaryOwner === owner) return;
         summarySubscription?.dispose();
         summaryOwner = owner;
-        const handles = () => [...owner.listMachineServices(), ...owner.listProjectServices(), ...owner.listInfrastructureServices()].filter(handle => {
+        // Shared daemonState summary is visible to non-custodian viewers; keep custodian-only infrastructure rows out of it.
+        const handles = () => [...owner.listMachineServices(), ...owner.listProjectServices()].filter(handle => {
             const address = handle.kind === 'workspace' ? handle.workspace : handle;
             return address.machineId === target.machineId
                 && (address.serverId === target.serverId || handle.homeServerIdentityId === target.serverId)
@@ -91,6 +92,7 @@ export function createMachineServicesRuntime(input: Readonly<{
             input.onSummary?.(summary);
         };
         summarySubscription = owner.machineServiceRows.subscribe(target.machineId, handles(), change => {
+            if (change.handle.kind === 'infrastructure') return;
             if (change.serverId === target.serverId || change.homeServerIdentityId === target.serverId) publish();
         });
         publish();

@@ -1,4 +1,3 @@
-import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { MachineServiceRowV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -6,6 +5,8 @@ import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { requesterActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createMachineServicesRuntime } from './machineServices';
 import { selectVisibleMachineProjectServices } from './machineServiceDisclosure';
 import {
     observeInstalledInfrastructureDeclarationChanges,
@@ -13,6 +14,7 @@ import {
     readInstalledInfrastructureServices,
     readInstalledTailscaledService,
     type InstalledInfrastructureIo,
+    type SystemdUnitMonitorEvent,
 } from './installedInfrastructureObservation';
 import type { DockerEngineEventSource } from './dockerEngineObservation';
 
@@ -138,7 +140,6 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
                 return { exitCode: 1, stdout: '', stderr: 'unexpected command' };
             },
             openDockerEvents: () => fakeEvents.events,
-            watchPath: () => ({ close() {} }),
         };
 
         const declarationChanges: string[] = [];
@@ -211,24 +212,25 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
                 }
                 return { exitCode: 1, stdout: '', stderr: '' };
             },
-            watchPath: () => ({ close() {} }),
         };
         const read = await readInstalledCloudflaredService('machine-cf', new AbortController().signal, io);
         expect(read).toEqual({ status: 'absent' });
     });
 
-    it('observes tailscaled.service through the same owner and updates on journal file changes', async () => {
+    it('observes tailscaled.service via unit-scoped systemd D-Bus PropertiesChanged without idle systemctl spawns and degrades on disconnect', async () => {
         const owner = createOwner();
         const target = { serverId: 'home', machineId: 'machine-ts' };
         const lifetime = new AbortController();
         let unitState = { load: 'loaded', active: 'active', sub: 'running' };
-        const watcher = new EventEmitter();
-        let watcherClosed = false;
+        let systemctlCalls = 0;
+        let monitoredUnit: string | undefined;
+        let emitMonitor: ((event: SystemdUnitMonitorEvent) => void) | undefined;
+        let monitorDisposed = false;
         const io: InstalledInfrastructureIo = {
             platform: 'linux',
-            engineId: 'engine-cf-1',
             async run(request) {
                 if (request.command === 'systemctl') {
+                    systemctlCalls += 1;
                     return {
                         exitCode: 0,
                         stdout: `LoadState=${unitState.load}\nActiveState=${unitState.active}\nSubState=${unitState.sub}\nActiveEnterTimestamp=Mon 2026-11-02 13:00:02 UTC\n`,
@@ -244,12 +246,13 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
                 }
                 return { exitCode: 1, stdout: '', stderr: 'unexpected' };
             },
-            watchPath(_path, onChange) {
-                watcher.on('change', onChange);
+            async openSystemdUnitMonitor(unit, onEvent) {
+                monitoredUnit = unit;
+                emitMonitor = onEvent;
                 return {
-                    close() {
-                        watcherClosed = true;
-                        watcher.off('change', onChange);
+                    async dispose() {
+                        monitorDisposed = true;
+                        emitMonitor = undefined;
                     },
                 };
             },
@@ -261,6 +264,8 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             if (read.status !== 'ready') return;
 
             await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, [read.declaration]);
+            expect(monitoredUnit).toBe('tailscaled.service');
+            expect(systemctlCalls).toBe(1);
             const [handle] = owner.listInfrastructureServices();
             expect(handle).toBeDefined();
             const runningRow = MachineServiceRowV1Schema.parse(owner.machineServiceRows.read(handle!));
@@ -274,14 +279,26 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             });
             expect(runningRow.unavailableReason).toBeUndefined();
 
-            // Transition running -> stopped triggered by journal change
+            // Transition running -> stopped triggered by unit-scoped PropertiesChanged
             unitState = { load: 'loaded', active: 'inactive', sub: 'dead' };
-            watcher.emit('change');
+            emitMonitor?.({ kind: 'changed' });
             await vi.waitFor(() => {
                 expect(owner.machineServiceRows.read(handle!)).toMatchObject({
                     state: 'stopped',
                     native: { phase: 'stopped', readiness: 'not_ready' },
                     health: { status: 'down', freshness: 'current', reason: 'stopped' },
+                });
+            });
+            expect(systemctlCalls).toBe(2);
+
+            // Unexpected monitor disconnect degrades freshness to unavailable + state unknown (never frozen current)
+            emitMonitor?.({ kind: 'closed', exitCode: 1, stderr: 'Connection reset by peer' });
+            await vi.waitFor(() => {
+                expect(owner.machineServiceRows.read(handle!)).toMatchObject({
+                    state: 'unknown',
+                    unavailableReason: 'unavailable',
+                    native: { phase: 'unknown' },
+                    health: { status: 'unknown', freshness: 'unavailable', reason: 'unavailable' },
                 });
             });
 
@@ -291,10 +308,54 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             await expect(selectVisibleMachineProjectServices(target, [handle!], custodianRequest(target, 'guest', target.machineId, true)))
                 .resolves.toEqual([]);
 
-            // Withdrawal closes watcher
+            // Withdrawal disposes monitor
             await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, []);
             expect(owner.listInfrastructureServices()).toEqual([]);
-            expect(watcherClosed).toBe(true);
+            expect(monitorDisposed).toBe(true);
+        } finally {
+            lifetime.abort();
+            await owner.dispose();
+        }
+    });
+
+    it('falls back to unknown + unavailable when the tailscaled systemd unit monitor cannot attach (never frozen current)', async () => {
+        const owner = createOwner();
+        const target = { serverId: 'home', machineId: 'machine-ts-nomon' };
+        const lifetime = new AbortController();
+        const io: InstalledInfrastructureIo = {
+            platform: 'linux',
+            async run(request) {
+                if (request.command === 'systemctl') {
+                    return { exitCode: 0, stdout: 'LoadState=loaded\nActiveState=active\nSubState=running\n', stderr: '' };
+                }
+                if (request.command === 'journalctl') {
+                    return { exitCode: 0, stdout: 'File path: /var/log/journal/test/system.journal\n', stderr: '' };
+                }
+                return { exitCode: 1, stdout: '', stderr: '' };
+            },
+            async openSystemdUnitMonitor() {
+                throw Object.assign(new Error('spawn busctl ENOENT'), { code: 'ENOENT' });
+            },
+        };
+
+        try {
+            const read = await readInstalledTailscaledService(target.machineId, lifetime.signal, io);
+            expect(read.status).toBe('ready');
+            if (read.status !== 'ready') return;
+
+            await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, [read.declaration]);
+            const [handle] = owner.listInfrastructureServices();
+            expect(handle).toBeDefined();
+            const row = MachineServiceRowV1Schema.parse(owner.machineServiceRows.read(handle!));
+            expect(row).toMatchObject({
+                serviceId: 'tailscaled',
+                state: 'unknown',
+                unavailableReason: 'unavailable',
+                native: { phase: 'unknown' },
+                health: { status: 'unknown', observedAtMs: null, freshness: 'unavailable', reason: 'unavailable' },
+            });
+            expect(row.health?.freshness).not.toBe('current');
+            expect(row.state).not.toBe('running');
         } finally {
             lifetime.abort();
             await owner.dispose();
@@ -305,9 +366,9 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
         const owner = createOwner();
         const target = { serverId: 'home', machineId: 'machine-ts-denied' };
         const lifetime = new AbortController();
+        const monitorSpy = vi.fn();
         const io: InstalledInfrastructureIo = {
             platform: 'linux',
-            engineId: 'engine-cf-1',
             async run(request) {
                 if (request.command === 'systemctl') {
                     // Even when systemctl reports active/running, system journal refusal MUST prevent showing healthy!
@@ -326,7 +387,7 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
                 }
                 return { exitCode: 1, stdout: '', stderr: '' };
             },
-            watchPath: () => ({ close() {} }),
+            openSystemdUnitMonitor: monitorSpy,
         };
 
         try {
@@ -335,6 +396,7 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             if (read.status !== 'ready') return;
 
             await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, [read.declaration]);
+            expect(monitorSpy).not.toHaveBeenCalled();
             const [handle] = owner.listInfrastructureServices();
             expect(handle).toBeDefined();
             const row = MachineServiceRowV1Schema.parse(owner.machineServiceRows.read(handle!));
@@ -362,14 +424,12 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
         const lifetime = new AbortController();
         const io: InstalledInfrastructureIo = {
             platform: 'linux',
-            engineId: 'engine-cf-1',
             async run(request) {
                 if (request.command === 'systemctl') {
                     return { exitCode: 1, stdout: '', stderr: 'Failed to connect to bus: Permission denied (EACCES)\n' };
                 }
                 return { exitCode: 1, stdout: '', stderr: '' };
             },
-            watchPath: () => ({ close() {} }),
         };
 
         try {
@@ -400,7 +460,6 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             async run() {
                 return { exitCode: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n', stderr: '' };
             },
-            watchPath: () => ({ close() {} }),
         };
         expect(await readInstalledTailscaledService('machine-ts', new AbortController().signal, notFoundIo))
             .toEqual({ status: 'absent' });
@@ -408,7 +467,6 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
         const darwinIo: InstalledInfrastructureIo = {
             platform: 'darwin',
             async run() { throw new Error('should not execute on darwin'); },
-            watchPath: () => ({ close() {} }),
         };
         expect(await readInstalledTailscaledService('machine-ts', new AbortController().signal, darwinIo))
             .toEqual({ status: 'absent' });
@@ -438,7 +496,6 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
                 return { exitCode: 1, stdout: '', stderr: 'not found' };
             },
             openDockerEvents: () => fakeEvents.events,
-            watchPath: () => ({ close() {} }),
         };
         const sources = await readInstalledInfrastructureServices('machine-all', new AbortController().signal, {
             io,
@@ -449,5 +506,48 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             ['cloudflared', 'ready'],
             ['tailscaled', 'ready'],
         ]);
+    });
+
+    it('excludes custodian-only infrastructure services from shared Machine summary counts', async () => {
+        const owner = createOwner();
+        const target = { serverId: 'home', machineId: 'machine-summary' };
+        const lifetime = new AbortController();
+        const summaries: Parameters<NonNullable<Parameters<typeof createMachineServicesRuntime>[0]['onSummary']>>[0][] = [];
+        const spy = vi.spyOn(pluginReloadController, 'tryAcquireRuntimeRegistry').mockReturnValue({
+            registry: { projectManagedServices: owner },
+            release: async () => {},
+        } as never);
+        const runtime = createMachineServicesRuntime({
+            target,
+            readMetadata: () => ({ status: 'ready', metadata: {} }),
+            captureMetadataPort: () => { throw new Error('unused'); },
+            onSummary: summary => summaries.push(summary),
+        });
+        try {
+            await runtime.reconcile();
+            expect(summaries).toEqual([{ running: 0, failing: 0 }]);
+
+            const running = { phase: 'running' as const, readiness: 'not_reported' as const, endpoint: null };
+            const stopped = { phase: 'stopped' as const, readiness: 'not_ready' as const, endpoint: null };
+            let push: ((obs: typeof running | typeof stopped) => void) | undefined;
+            await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, [{
+                identity: { kind: 'infrastructure', machineId: target.machineId, serviceId: 'tailscaled', declarationRevision: 'rev-1' },
+                name: 'Tailscale',
+                signal: lifetime.signal,
+                lifecycle: {
+                    async inspect() { return running; },
+                    async observe(listener) { push = listener; listener(running); return { async dispose() {} }; },
+                },
+            }]);
+            push?.(stopped);
+            expect(owner.listInfrastructureServices()).toHaveLength(1);
+            // Shared summary stays { running: 0, failing: 0 } — infrastructure rows never leak into non-custodian summary counts.
+            expect(summaries).toEqual([{ running: 0, failing: 0 }]);
+        } finally {
+            spy.mockRestore();
+            lifetime.abort();
+            await runtime.dispose();
+            await owner.dispose();
+        }
     });
 });

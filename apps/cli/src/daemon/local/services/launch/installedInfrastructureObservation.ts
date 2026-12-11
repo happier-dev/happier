@@ -1,5 +1,5 @@
-import { watch as watchFs } from 'node:fs';
 import { homedir } from 'node:os';
+import { createInterface } from 'node:readline';
 import {
     nativeCaddyProfile,
     nativeCloudflareConnectorContainerMatchesDeclaration,
@@ -8,6 +8,7 @@ import {
 } from '@happier-dev/cli-common/machineSetup';
 import type { ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
 import type { ManagedServiceUnavailableReasonV1 } from '@happier-dev/protocol/local/services/nativeLogsV1';
+import { spawnAuthorizedHostExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import type { InfrastructureServiceDeclaration } from '@/plugins/runtime/invocation/services/infrastructureManagedServices';
 import { readNativeComposeEngine } from './nativeComposeEngine';
@@ -32,6 +33,11 @@ export type InstalledInfrastructureRunResult = Readonly<{
     errorCode?: string;
 }>;
 
+export type SystemdUnitMonitorEvent =
+    | Readonly<{ kind: 'changed' }>
+    | Readonly<{ kind: 'error'; error: unknown }>
+    | Readonly<{ kind: 'closed'; exitCode: number | null; stderr?: string }>;
+
 export type InstalledInfrastructureIo = Readonly<{
     platform?: NodeJS.Platform;
     engineId?: string;
@@ -43,7 +49,11 @@ export type InstalledInfrastructureIo = Readonly<{
         signal: AbortSignal;
     }>): Promise<InstalledInfrastructureRunResult>;
     openDockerEvents?: () => DockerEngineEventSource;
-    watchPath?: (path: string, onChange: () => void, onError?: (error: unknown) => void) => Readonly<{ close(): void }>;
+    openSystemdUnitMonitor?: (
+        unit: string,
+        onEvent: (event: SystemdUnitMonitorEvent) => void,
+        signal: AbortSignal,
+    ) => Promise<Readonly<{ dispose(): Promise<void> }>>;
 }>;
 
 export type InstalledInfrastructureServiceRead =
@@ -70,6 +80,61 @@ function currentEnv(): Record<string, string> {
     return Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
 }
 
+function systemdUnitObjectPath(unit: string): string {
+    const escaped = Buffer.from(unit, 'utf8').reduce((acc, byte) => {
+        const isAlphaNum = (byte >= 0x30 && byte <= 0x39)
+            || (byte >= 0x41 && byte <= 0x5a)
+            || (byte >= 0x61 && byte <= 0x7a);
+        return acc + (isAlphaNum ? String.fromCharCode(byte) : `_${byte.toString(16).padStart(2, '0')}`);
+    }, '');
+    return `/org/freedesktop/systemd1/unit/${escaped}`;
+}
+
+async function defaultOpenSystemdUnitMonitor(
+    unit: string,
+    onEvent: (event: SystemdUnitMonitorEvent) => void,
+    signal: AbortSignal,
+): Promise<Readonly<{ dispose(): Promise<void> }>> {
+    signal.throwIfAborted();
+    const match = `type='signal',sender='org.freedesktop.systemd1',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='${systemdUnitObjectPath(unit)}'`;
+    const spawned = spawnAuthorizedHostExecLaunchForHost({
+        command: 'busctl',
+        args: ['--system', '--json=short', `--match=${match}`, 'monitor'],
+        cwd: homedir(),
+        env: { ...currentEnv(), LC_ALL: 'C' },
+        maxStdoutBytes: 0,
+        maxStderrBytes: 4096,
+        release() {},
+    }, { signal });
+    let disposed = false;
+    const lines = createInterface({ input: spawned.child.stdout, crlfDelay: Infinity });
+    lines.on('line', line => {
+        if (!disposed && !signal.aborted && line.trim()) onEvent({ kind: 'changed' });
+    });
+    lines.on('error', error => {
+        if (!disposed && !signal.aborted) onEvent({ kind: 'error', error });
+    });
+    void spawned.handle.waitForExit().then(
+        result => {
+            if (disposed || signal.aborted) return;
+            const exitCode = result.termination.observed.kind === 'exit' ? result.termination.observed.exitCode : null;
+            const stderr = new TextDecoder().decode(result.stderr);
+            onEvent({ kind: 'closed', exitCode, stderr });
+        },
+        error => {
+            if (!disposed && !signal.aborted) onEvent({ kind: 'error', error });
+        },
+    );
+    return {
+        async dispose() {
+            if (disposed) return;
+            disposed = true;
+            lines.close();
+            await spawned.handle.dispose();
+        },
+    };
+}
+
 function defaultIo(): InstalledInfrastructureIo {
     const { environmentIo } = createProjectNativeIo();
     return {
@@ -87,11 +152,7 @@ function defaultIo(): InstalledInfrastructureIo {
                 throw error;
             }
         },
-        watchPath: (path, onChange, onError) => {
-            const watcher = watchFs(path, () => onChange());
-            if (onError) watcher.on('error', onError);
-            return { close() { watcher.close(); } };
-        },
+        openSystemdUnitMonitor: defaultOpenSystemdUnitMonitor,
     };
 }
 
@@ -131,15 +192,6 @@ function mapSystemdObservation(properties: Map<string, string>): ManagedServiceN
         return healthSince === undefined ? running : { ...running, healthSince };
     }
     return unknown;
-}
-
-function parseJournalFilePaths(stdout: string): string[] {
-    const paths: string[] = [];
-    for (const section of stdout.split(/(?=^File path: )/mu)) {
-        const path = /^File path: (.+)$/mu.exec(section)?.[1]?.trim();
-        if (path && !paths.includes(path)) paths.push(path);
-    }
-    return paths;
 }
 
 /** Observes positively recipe-owned cloudflared containers via the same Docker engine
@@ -295,7 +347,6 @@ export async function readInstalledTailscaledService(
 
     let unavailableReason: ManagedServiceUnavailableReasonV1 | undefined;
     let observation: ManagedServiceNativeObservationV1 = unknown;
-    let journalPaths: string[] = [];
 
     if (isPermissionDenied(unitResult)) {
         unavailableReason = 'denied';
@@ -320,13 +371,11 @@ export async function readInstalledTailscaledService(
         if (isPermissionDenied(journalResult)) {
             unavailableReason = 'denied';
             observation = unknown;
-        } else if (journalResult.exitCode === 0) {
-            journalPaths = parseJournalFilePaths(journalResult.stdout);
         }
     }
 
     const declarationRevision = `${nativeTailscaledProfile.recipeId}/${nativeTailscaledProfile.unit}/${unavailableReason ?? 'accessible'}`;
-    const watchPath = io.watchPath ?? defaultIo().watchPath!;
+    const openSystemdUnitMonitor = io.openSystemdUnitMonitor ?? defaultOpenSystemdUnitMonitor;
 
     return {
         status: 'ready',
@@ -351,11 +400,17 @@ export async function readInstalledTailscaledService(
                         listener(unknown);
                         return { async dispose() {} };
                     }
-                    const watchers: Array<Readonly<{ close(): void }>> = [];
+                    let monitor: Readonly<{ dispose(): Promise<void> }> | undefined;
                     let closed = false;
                     let dirty = false;
                     let refreshing = false;
                     let pending = Promise.resolve();
+                    const markUnavailable = (reason: ManagedServiceUnavailableReasonV1) => {
+                        if (closed || lifetime.aborted) return;
+                        unavailableReason = reason;
+                        observation = unknown;
+                        listener(unknown);
+                    };
                     const refresh = async () => {
                         while (dirty && !closed && !lifetime.aborted) {
                             dirty = false;
@@ -363,18 +418,12 @@ export async function readInstalledTailscaledService(
                             try { nextResult = await runUnitShow(lifetime); }
                             catch (error) {
                                 if (lifetime.aborted || closed) return;
-                                if (isPermissionError(error)) {
-                                    unavailableReason = 'denied';
-                                    observation = unknown;
-                                    listener(unknown);
-                                }
+                                markUnavailable(isPermissionError(error) ? 'denied' : 'unavailable');
                                 return;
                             }
                             if (lifetime.aborted || closed) return;
                             if (isPermissionDenied(nextResult)) {
-                                unavailableReason = 'denied';
-                                observation = unknown;
-                                listener(unknown);
+                                markUnavailable('denied');
                                 return;
                             }
                             if (nextResult.exitCode !== 0) {
@@ -400,34 +449,30 @@ export async function readInstalledTailscaledService(
                             if (dirty && !closed && !lifetime.aborted) schedule();
                         });
                     };
-                    const onWatchError = (error: unknown) => {
+                    const onMonitorEvent = (event: SystemdUnitMonitorEvent) => {
                         if (closed || lifetime.aborted) return;
-                        if (isPermissionError(error)) {
-                            unavailableReason = 'denied';
-                            observation = unknown;
-                            listener(unknown);
+                        if (event.kind === 'changed') {
+                            schedule();
+                        } else if (event.kind === 'error') {
+                            markUnavailable(isPermissionError(event.error) ? 'denied' : 'unavailable');
+                        } else {
+                            markUnavailable(isPermissionDenied({ exitCode: event.exitCode, stdout: '', stderr: event.stderr }) ? 'denied' : 'unavailable');
                         }
                     };
-                    for (const path of journalPaths) {
-                        try {
-                            watchers.push(watchPath(path, schedule, onWatchError));
-                        } catch (error) {
-                            if (isPermissionError(error)) {
-                                unavailableReason = 'denied';
-                                observation = unknown;
-                                for (const watcher of watchers) watcher.close();
-                                watchers.length = 0;
-                                listener(unknown);
-                                return { async dispose() {} };
-                            }
-                        }
+                    try {
+                        monitor = await openSystemdUnitMonitor(nativeTailscaledProfile.unit, onMonitorEvent, lifetime);
+                    } catch (error) {
+                        lifetime.throwIfAborted();
+                        markUnavailable(isPermissionError(error) ? 'denied' : 'unavailable');
+                        return { async dispose() {} };
                     }
                     const dispose = async () => {
                         if (closed) return;
                         closed = true;
                         lifetime.removeEventListener('abort', abort);
-                        for (const watcher of watchers) watcher.close();
-                        watchers.length = 0;
+                        const active = monitor;
+                        monitor = undefined;
+                        await active?.dispose().catch(() => {});
                         await pending.catch(() => {});
                     };
                     const abort = () => { void dispose(); };
