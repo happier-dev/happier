@@ -105,7 +105,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
     const { storage } = await import('@/sync/domains/state/storage');
     const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
     const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-    const { createEncryptedTransferChunkEnvelope, createTransferRecipientKeyPair, decryptEncryptedTransferChunkEnvelope, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
+    const { createEncryptedTransferChunkEnvelope, createFiniteTransferRecipient, openFiniteTransfer, startFiniteTransfer } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferChunkEncryption');
     const { createTransferManifestHasher } = await import('@/sync/domains/transfers/runtime/transferRuntime/plumbing/transferManifestHasher');
 
     const name = options.name ?? 'clip.mp4';
@@ -170,7 +170,8 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
         aborted: boolean;
         finalizeAttempts: number;
     }[] = [];
-    const importRecipients = new Map<string, ReturnType<typeof createTransferRecipientKeyPair>>();
+    const importRecipients = new Map<string, Awaited<ReturnType<typeof createFiniteTransferRecipient>>>();
+    const finiteUploads = new Map<string, Awaited<ReturnType<typeof openFiniteTransfer>>>();
     const publications = new Map<string, string>();
     const finiteDownloads = new Map<string, { recipient: string; sender: Awaited<ReturnType<typeof startFiniteTransfer>> }>();
     const manifestHasher = createTransferManifestHasher();
@@ -221,12 +222,25 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
             try {
                 if (upload.aborted) return json({ success: false, error: 'Upload is no longer available' }, 404);
                 if (!body || typeof body !== 'object' || !('payloadBase64' in body)
-                    || typeof body.payloadBase64 !== 'string' || !('encryptedDataKeyEnvelopeBase64' in body)
-                    || typeof body.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid encrypted import chunk');
-                const chunk = await decryptEncryptedTransferChunkEnvelope({ transferId: upload.uploadId,
-                    sequence: Number(importMatch[3]), payloadBase64: body.payloadBase64,
-                    encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64,
-                    recipientSecretKeySeed: recipient.recipientSecretKeySeed });
+                    || typeof body.payloadBase64 !== 'string') throw new Error('Invalid encrypted import chunk');
+                const sequence = Number(importMatch[3]);
+                let reader = finiteUploads.get(upload.uploadId);
+                if (!reader) {
+                    if (!('encryptedDataKeyEnvelopeBase64' in body)
+                        || typeof body.encryptedDataKeyEnvelopeBase64 !== 'string') throw new Error('Invalid encrypted import chunk');
+                    reader = await openFiniteTransfer({
+                        context: { homeId, accountId, grantId: carrierGrantId ?? upload.uploadId, transferId: upload.uploadId, direction: 'upload' },
+                        manifest: {
+                            transferId: upload.uploadId,
+                            totalChunks: Math.max(1, Math.ceil(upload.input.source.sizeBytes / (64 * 1024))),
+                            sizeBytes: upload.input.source.sizeBytes,
+                            encryptedDataKeyEnvelopeBase64: body.encryptedDataKeyEnvelopeBase64,
+                        },
+                        recipient,
+                    });
+                    finiteUploads.set(upload.uploadId, reader);
+                }
+                const chunk = await reader.openChunk(sequence, body.payloadBase64);
                 const combined = new Uint8Array(upload.bytes.byteLength + chunk.byteLength);
                 combined.set(upload.bytes);
                 combined.set(chunk, upload.bytes.byteLength);
@@ -307,7 +321,7 @@ export async function createWorkspaceFileDownloadHarness(options: Readonly<{
                 if (deferred) { deferred.enter(); await deferred.wait; }
                 try {
                     const uploadId = `workspace-upload-${uploads.length + 1}`;
-                    const recipient = createTransferRecipientKeyPair();
+                    const recipient = await createFiniteTransferRecipient();
                     importRecipients.set(uploadId, recipient);
                     uploads.push({ uploadId, input, bytes: new Uint8Array(), finalized: false, aborted: false, finalizeAttempts: 0 });
                     return FilesystemUploadOutputSchema.parse({ success: true, status: 'accepted',
