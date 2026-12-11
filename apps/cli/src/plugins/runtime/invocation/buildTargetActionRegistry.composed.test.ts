@@ -110,7 +110,7 @@ import { PLUGIN_MANIFEST as RAILWAY_ACCOUNT_MANIFEST } from '../../../../../../p
 import { listDeploymentTargetsFromManifestsV1 } from '@happier-dev/deployments';
 import { plugin as databaseWorkbench } from '../../../../../../packages/plugins/database-workbench/src/manifest.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/database-protocol';
-import { type DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseOperationResultV1Schema, type DatabaseValueV1 } from '@happier-dev/plugin-sdk/database';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { createDeploymentDatabasesInvocationServicesForHost } from '@/deployments/targets/createDeploymentDatabasesInvocationServicesForHost';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -1973,7 +1973,7 @@ describe('buildTargetActionInvocationRegistry', () => {
                 consumer: { pluginId, localId: 'database' }, purpose: 'deploy-manage' as const,
             }, target: { kind: 'account' as const, account } };
             const providerIdentity = { providerAccountId: 'org', providerResourceId: 'project', providerEnvironment: 'br-main' };
-            const providerEnvironment = { kind: 'custom' as const, id: 'br-main' };
+            const providerEnvironment = { kind: 'native' as const, selection: { branchId: 'br-main' } };
             const selected = stored.state.environment.targetLinks[0]!;
             selected.targetLink.source = { kind: 'plugin', contribution: { pluginId, localId: 'database' } };
             selected.targetLink.targetKind = 'neon';
@@ -2073,15 +2073,28 @@ describe('buildTargetActionInvocationRegistry', () => {
             const invoke = (sql: string, parameters: readonly DatabaseValueV1[] = []) => target!.invoke({
                 pluginId: workbenchManifest.id, localId, input: { operation: 'statement.run', target: databaseTarget,
                     mode: 'read', statement: { sql, parameters } }, surface: 'cli',
-                approvalContext: { ...stored.request.context, authority: 'present_user' },
+                approvalContext: { ...stored.request.context, serverIdentityId: input.serverId, authority: 'present_user' },
             });
             const statementResult = await invoke(statement, [{ type: 'text', value: parameter }]);
-            expect(statementResult, JSON.stringify(statementResult)).toMatchObject({ status: 'executed', value: {
-                ok: true, results: [{ columns: [{ name: 'duplicate' }, { name: 'duplicate' }, { name: 'missing' }, { name: 'empty' }, { name: 'length' }],
-                    // Canonical SQL parameter confidentiality also protects an echoed value.
-                    rows: [{ cells: [{ type: 'text', value: '[REDACTED]' }, { type: 'text', value: 'original' },
-                        { type: 'null' }, { type: 'text', value: '' }, { type: 'text', value: String(Buffer.byteLength(parameter)) }] }], completeness: { complete: true } }],
-            } });
+            expect(statementResult.status).toBe('executed');
+            const statementValue = DatabaseOperationResultV1Schema.safeParse(
+                statementResult.status === 'executed' ? statementResult.value : null,
+            );
+            if (!statementValue.success || !statementValue.data.ok || !('results' in statementValue.data)) {
+                throw new Error('Expected a successful database statement result');
+            }
+            const [resultSet] = statementValue.data.results;
+            expect(statementValue.data.results).toHaveLength(1);
+            expect(resultSet?.columns.map(column => column.name)).toEqual(['duplicate', 'duplicate', 'missing', 'empty', 'length']);
+            expect(resultSet?.completeness.complete).toBe(true);
+            expect(resultSet?.rows).toHaveLength(1);
+            const [echoed, original, missing, empty, length] = resultSet?.rows[0]?.cells ?? [];
+            // Successful results retain confidential operands for the requester. Keep the operand out of assertion output.
+            expect(echoed?.type === 'text' && echoed.value === parameter).toBe(true);
+            expect(original?.type === 'text' && original.value === 'original').toBe(true);
+            expect(missing?.type).toBe('null');
+            expect(empty?.type === 'text' && empty.value === '').toBe(true);
+            expect(length?.type === 'text' && length.value === String(Buffer.byteLength(parameter))).toBe(true);
             const sql = requests.filter(request => new URL(request.url).pathname === '/sql');
             expect(sql).toHaveLength(1);
             expect(requests.filter(request => new URL(request.url).pathname.endsWith('/endpoints'))).toHaveLength(1);
