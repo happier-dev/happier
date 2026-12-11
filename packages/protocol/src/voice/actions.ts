@@ -25,8 +25,7 @@ function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
     }
     if (typeof require === 'function') {
       try {
-        const dynamicRequire = require;
-        cachedVoiceActionSpecsModule = dynamicRequire('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
+        cachedVoiceActionSpecsModule = require('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
         return cachedVoiceActionSpecsModule;
       } catch {
         // Fall through to built dist lookup.
@@ -36,8 +35,8 @@ function loadVoiceActionSpecsSync(): VoiceActionSpecsSyncModule {
     return cachedVoiceActionSpecsModule;
   }
   if (typeof require === 'function') {
-    const dynamicRequire = require;
-    cachedVoiceActionSpecsModule = dynamicRequire('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
+    // Metro binds a literal require to its module ID while keeping the catalog lazy.
+    cachedVoiceActionSpecsModule = require('../actions/actionSpecs.js') as VoiceActionSpecsSyncModule;
     return cachedVoiceActionSpecsModule;
   }
   throw new Error('Voice ActionSpec catalog cannot be loaded synchronously in this runtime');

@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 
 // Exercise Metro module evaluation and its real Fast Refresh export inspection
 // in cold graphs, where cyclic schema producers can still be initializing.
-async function projectColdSchemas(source: string, metro = true, refresh = false) {
+async function projectColdSchemas(source: string, metro = true, refresh = false, runtimeProcess: object = process) {
   const { build, transform } = await import('esbuild');
   const { transformAsync } = await import('@babel/core');
   const { default: metroPlugins } = await import('metro-transform-plugins');
@@ -27,7 +27,10 @@ async function projectColdSchemas(source: string, metro = true, refresh = false)
       });
       builder.onLoad({ filter: /.*/, namespace: 'metro-protocol' }, async ({ path: virtualPath }) => {
         const path = virtualPath.slice(0, -4);
-        const ts = await transform(await readFile(path, 'utf8'), { loader: 'ts', format: 'esm', target: 'esnext' });
+        const ts = await transform(await readFile(path, 'utf8'), {
+          loader: 'ts', format: 'esm', target: 'esnext',
+          ...(runtimeProcess === process ? {} : { define: { 'import.meta.url': 'undefined' } }),
+        });
         if (!metro) return { contents: ts.code, loader: 'js', resolveDir: dirname(path) };
         const js = await transformAsync(ts.code, { babelrc: false, configFile: false,
           plugins: refresh ? ['@babel/plugin-transform-modules-commonjs']
@@ -42,9 +45,22 @@ for (const key of Object.keys(module.exports)) refresh.register(module.exports[k
     } }],
   });
   const module = { exports: {} as { failures?: unknown[] } };
-  compileFunction(bundle.outputFiles[0].text, ['require', 'module', 'exports'])(createRequire(import.meta.url), module, module.exports);
+  compileFunction(bundle.outputFiles[0].text, ['require', 'module', 'exports', 'process'])(
+    createRequire(import.meta.url), module, module.exports, runtimeProcess,
+  );
   return module.exports.failures;
 }
+
+it('settles a Hosted Voice getExecutionRun call with missing runId in the bundled client runtime', async () => {
+  expect(await projectColdSchemas(`
+    import { decodeVoiceAssistantActions } from '@happier-dev/protocol/voice/actions';
+    export const failures = [decodeVoiceAssistantActions([{ t: 'getExecutionRun', args: {} }]).failure];
+  `, true, false, { env: process.env })).toMatchObject([{
+    ok: false,
+    errorCode: 'invalid_parameters',
+    details: { issues: [{ path: ['runId'] }] },
+  }]);
+}, 120_000);
 
 
 it('projects every ACTION_IDS input, output and deferred hint through the public UI catalog entry', async () => {
