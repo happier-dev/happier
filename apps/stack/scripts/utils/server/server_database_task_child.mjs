@@ -1,10 +1,14 @@
 // Child entry for `runServerDatabaseTask` (server_database_task.mjs). It runs with
 // cwd = the server directory, reads one JSON request on stdin, opens that server's
 // database, runs one task and prints one marked JSON line. Never run it directly.
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+
+import { ensureEnvFileUpdated } from '../env/env_file.mjs';
 
 const RESULT_KEY = 'happierServerDatabaseTask';
 const serverDir = process.cwd();
@@ -117,7 +121,20 @@ async function insertAccounts(db, accounts) {
   });
 }
 
-async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecretMatches, access }) {
+async function installTargetMasterSecret({ secret, path }) {
+  const directory = dirname(path);
+  const tempFile = join(directory, `.handy-master-secret.${randomUUID()}.tmp`);
+  try {
+    await mkdir(directory, { recursive: true });
+    await writeFile(tempFile, secret + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await rename(tempFile, path);
+  } catch (error) {
+    await rm(tempFile, { force: true }).catch(() => {});
+    throw new Error('[migrate] could not install the target master secret', { cause: error });
+  }
+}
+
+async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecretMatches, access, recovery }) {
   const existingAccounts = await targetDb.account.count();
   const existingSessions = await targetDb.session.count();
   const existingMessages = await targetDb.sessionMessage.count();
@@ -131,6 +148,11 @@ async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecret
     if (!targetMasterSecretMatches) {
       throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
     }
+  }
+  // An admitted target needs its recovery material before the first copied row can commit.
+  if (recovery) {
+    if (recovery.masterSecret) await installTargetMasterSecret(recovery.masterSecret);
+    await ensureEnvFileUpdated(recovery.env);
   }
   const copyAll = async (model, projectRows) => {
     const rows = await sourceDb[model].findMany();
@@ -190,6 +212,7 @@ const TASKS = {
         access: request.access,
         force: request.force === true,
         targetMasterSecretMatches: request.targetMasterSecretMatches === true,
+        recovery: request.recovery,
       }), { timeout: 2_147_483_647 });
     }),
 };

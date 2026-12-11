@@ -109,7 +109,15 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
     serverDir,
     createClientSource: `
       const session = {
-        count: async () => ${targetSessionCount},
+        count: async () => {
+          const blockedEnv = process.env.HSTACK_TEST_BLOCK_RECOVERY_ENV;
+          if (blockedEnv && provider === 'postgres') {
+            const { mkdir, rename } = await import('node:fs/promises');
+            await rename(blockedEnv, blockedEnv + '.saved');
+            await mkdir(blockedEnv);
+          }
+          return ${targetSessionCount};
+        },
         findMany: async () => provider === 'pglite' ? [{ id: 'source-session' }] : [],
         createMany: async () => {
           const { writeFile } = await import('node:fs/promises');
@@ -163,7 +171,7 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
   return { ...fixture, targetSecretPath, copiedSessionPath };
 }
 
-test('light-to-server installs and pins the source master secret after copying data', { skip: process.platform === 'win32' }, async (t) => {
+test('light-to-server installs and pins the source master secret', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0);
   const result = await runMigration(fixture);
 
@@ -357,7 +365,7 @@ for (const state of ['missing', 'empty']) {
   });
 }
 
-test('light-to-server refuses to report success when the destination master secret cannot be installed', { skip: process.platform === 'win32' }, async (t) => {
+test('light-to-server leaves the destination empty when the master secret cannot be installed', { skip: process.platform === 'win32' }, async (t) => {
   const fixture = await createCopyFixture(t, 0);
   const blockedPath = join(fixture.targetDataDir, 'directory');
   await mkdir(blockedPath);
@@ -367,5 +375,20 @@ test('light-to-server refuses to report success when the destination master secr
 
   assert.notEqual(result.code, 0);
   assert.match(result.stderr, /could not install the target master secret/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
   assert.equal(await readFile(fixture.targetSecretPath, 'utf8'), 'target-secret\n');
+});
+
+test('light-to-server leaves the destination empty when the recovery env cannot be updated', { skip: process.platform === 'win32' }, async (t) => {
+  const fixture = await createCopyFixture(t, 0);
+  fixture.env.HSTACK_TEST_BLOCK_RECOVERY_ENV = fixture.toEnvPath;
+  await appendFile(fixture.toEnvPath, 'HANDY_MASTER_SECRET=source-secret\n');
+  await writeFile(join(fixture.sourceDataDir, 'server-storage-keyring.json'),
+    JSON.stringify({ active: { id: 'storage', secret: 'storage-secret' } }));
+
+  const result = await runMigration(fixture);
+
+  assert.notEqual(result.code, 0);
+  assert.match(result.stderr, /EISDIR/);
+  await assert.rejects(readFile(fixture.copiedSessionPath), { code: 'ENOENT' });
 });

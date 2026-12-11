@@ -1,12 +1,10 @@
 import './utils/env/env.mjs';
-import { randomUUID } from 'node:crypto';
-import { cp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { cp, mkdir, readFile } from 'node:fs/promises';
+import { basename, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { parseArgs } from './utils/cli/args.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
-import { ensureEnvFileUpdated } from './utils/env/env_file.mjs';
 import { readEnvObjectFromFile } from './utils/env/read.mjs';
 import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { ensureDepsInstalled } from './utils/proc/pm.mjs';
@@ -49,19 +47,6 @@ async function readKeyringForMigration({ env, key, path }) {
     return JSON.parse(raw);
   } catch {
     throw new Error(`[migrate] ${key} contains invalid JSON`);
-  }
-}
-
-async function installTargetMasterSecret({ secret, path }) {
-  const directory = dirname(path);
-  const tempFile = join(directory, `.handy-master-secret.${randomUUID()}.tmp`);
-  try {
-    await mkdir(directory, { recursive: true });
-    await writeFile(tempFile, secret + '\n', { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    await rename(tempFile, path);
-  } catch (error) {
-    await rm(tempFile, { force: true }).catch(() => {});
-    throw new Error('[migrate] could not install the target master secret', { cause: error });
   }
 }
 
@@ -209,6 +194,13 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   // The target server's database owner reads the snapshot and writes the target.
   const targetMasterSecretMatches = force && (configuredTargetSecret
     || await readManagedServerMasterSecretFile(infra.secretFile)) === sourceSecret;
+  const masterSecret = managedTarget && !configuredTargetSecret
+    ? { secret: sourceSecret, path: infra.secretFile }
+    : undefined;
+  const updates = [...keyringUpdates];
+  if (masterSecret) {
+    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: masterSecret.path });
+  }
   const migratedCounts = await runServerDatabaseTask({
     serverDir: fullDir,
     provider: toProvider.provider,
@@ -217,16 +209,12 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     target: { provider: toProvider.provider, databaseUrl: infra.env.DATABASE_URL },
     force,
     targetMasterSecretMatches,
+    recovery: {
+      masterSecret,
+      env: { envPath: to.envPath, updates, ...(keyringUpdates.length ? { mode: 0o600 } : {}) },
+    },
     ...(json ? {} : { streamLabel: 'migrate' }),
   });
-
-  // The database copy owns admission. Publish the recovery material after it succeeds.
-  const updates = [...keyringUpdates];
-  if (managedTarget && !getEnvValue(toEnv, 'HANDY_MASTER_SECRET')) {
-    await installTargetMasterSecret({ secret: sourceSecret, path: infra.secretFile });
-    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: infra.secretFile });
-  }
-  await ensureEnvFileUpdated({ envPath: to.envPath, updates, ...(keyringUpdates.length ? { mode: 0o600 } : {}) });
 
   const toFilesDir = targetLayout.publicFilesDir;
   if (includeFiles) {

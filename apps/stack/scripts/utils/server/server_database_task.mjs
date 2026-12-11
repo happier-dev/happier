@@ -67,8 +67,9 @@ function parseTaskOutput(out) {
  * Runs one database task in a child process against a server's database:
  * `account-count`, `list-accounts`, `insert-accounts` ({ accounts }), `migration-ledger`
  * (each with `databaseUrl`, or `pgliteDbDir` [+ `pgliteLockPurpose`] for pglite), and
- * `copy-light-to-server` ({ source, target, force, targetMasterSecretMatches }, each side
- * a database spec with its own `provider`). Rejects with the task's error.
+ * `copy-light-to-server` ({ source, target, force, targetMasterSecretMatches, recovery },
+ * each side a database spec with its own `provider`). Recovery is published after
+ * target admission and before data writes. Rejects with the task's error.
  */
 export async function runServerDatabaseTask({ serverDir, provider: rawProvider, task, env = process.env, timeoutMs, streamLabel, ...input }) {
   const provider = normalizeProvider(rawProvider);
