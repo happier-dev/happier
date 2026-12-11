@@ -13,11 +13,10 @@ export function transcriptMessageRowOwnsId(
         (Array.isArray(item.thinkingGroupMessageIds) && item.thinkingGroupMessageIds.includes(messageId)));
 }
 
-const groupedRowByLead = new WeakMap<MessageRow, MessageRow>();
-
 export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string }>(params: Readonly<{
     items: readonly T[];
     getMessageById: (messageId: string) => Message | null;
+    captureGroupBodies?: boolean;
     rollbackRanges?: readonly SessionRollbackRangeV1[];
     rollbackActionsByMessageId?: Readonly<Record<string, unknown>>;
 }>): T[] {
@@ -35,6 +34,9 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
         }
 
         const historical = isMessageRolledBack({ message: firstMessage, rollbackRanges });
+        const messageBodies = params.captureGroupBodies && firstMessage?.kind === 'agent-text'
+            ? [firstMessage.text]
+            : undefined;
         let end = index + 1;
         while (end < params.items.length) {
             const next = asMessageRow(params.items[end]!);
@@ -43,6 +45,7 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
             const nextMessage = params.getMessageById(next.messageId);
             if (!isThinkingTranscriptMessage(nextMessage ?? undefined) ||
                 historical !== isMessageRolledBack({ message: nextMessage, rollbackRanges })) break;
+            if (nextMessage?.kind === 'agent-text') messageBodies?.push(nextMessage.text);
             end += 1;
         }
         const count = end - index;
@@ -51,20 +54,11 @@ export function groupAdjacentThinkingRows<T extends MessageRow | { kind: string 
             continue;
         }
 
-        const cached = groupedRowByLead.get(lead) as (T & MessageRow) | undefined;
-        const cachedIds = cached?.thinkingGroupMessageIds;
-        if (cached && cachedIds?.length === count &&
-            cachedIds.every((id, offset) => id === asMessageRow(params.items[index + offset]!)?.messageId)) {
-            output.push(cached);
-        } else {
-            const messageIds = [lead.messageId];
-            for (let offset = index + 1; offset < end; offset += 1) {
-                messageIds.push(asMessageRow(params.items[offset]!)!.messageId);
-            }
-            const grouped = { ...lead, thinkingGroupMessageIds: messageIds };
-            groupedRowByLead.set(lead, grouped);
-            output.push(grouped);
+        const messageIds = [lead.messageId];
+        for (let offset = index + 1; offset < end; offset += 1) {
+            messageIds.push(asMessageRow(params.items[offset]!)!.messageId);
         }
+        output.push({ ...lead, thinkingGroupMessageIds: messageIds, thinkingGroupMessageBodies: messageBodies });
         index = end - 1;
     }
     return output;

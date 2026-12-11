@@ -53,6 +53,20 @@ function renderButton(props: Partial<React.ComponentProps<typeof SelectMessageBu
 }
 
 describe('SelectMessageButton', () => {
+    it('announces a grouped action as mixed when only one member is selected', async () => {
+        const screen = await renderButton({ memberMessageIds: ['m1', 'm2'] });
+
+        await act(async () => {
+            screen.findByProps({ testID: 'enter-other' }).props.onPress();
+        });
+        expect(findPressableByTestId(screen, 'select-m1').props.accessibilityState).toMatchObject({ checked: 'mixed' });
+
+        await act(async () => {
+            findPressableByTestId(screen, 'select-m1').props.onPress();
+        });
+        expect(findPressableByTestId(screen, 'select-m1').props.accessibilityState).toMatchObject({ checked: true });
+    });
+
     it('does not render outside a selection provider', async () => {
         const screen = await renderScreen(
             <SelectMessageButton

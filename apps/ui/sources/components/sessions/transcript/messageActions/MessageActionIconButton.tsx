@@ -31,7 +31,7 @@ export function MessageActionIconButton(
     accessibilityRole?: React.ComponentProps<
       typeof IconButton
     >['accessibilityRole'];
-    checked?: boolean;
+    checked?: React.ComponentProps<typeof IconButton>['checked'];
     expanded?: boolean;
     hasPopup?: React.ComponentProps<typeof IconButton>['hasPopup'];
     disabled?: boolean;

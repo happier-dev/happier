@@ -41,11 +41,11 @@ export function SelectMessageButton(props: Readonly<{
     return (
         <MessageActionIconButton
             testID={props.testID}
-            icon={isSelectionToggle ? (row.isSelected ? 'check-square' : 'square') : 'check-circle'}
+            icon={isSelectionToggle ? (row.isPartiallySelected ? 'minus-square' : row.isSelected ? 'check-square' : 'square') : 'check-circle'}
             stateColor={row.isSelected ? theme.colors.state.active.foreground : undefined}
             selected={row.isSelected}
             accessibilityRole={isSelectionToggle ? 'checkbox' : 'button'}
-            checked={isSelectionToggle ? row.isSelected : undefined}
+            checked={isSelectionToggle ? (row.isPartiallySelected ? 'mixed' : row.isSelected) : undefined}
             accessibilityLabel={accessibilityLabel}
             invertedActionsLayout={props.invertedActionsLayout === true}
             onFocusChange={props.onFocusChange}

@@ -313,7 +313,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
     const items = React.useMemo<ChainTranscriptListItem[]>(() => {
         const groupThoughts = (rows: ChainTranscriptListItem[]) => {
             const grouped = sessionThinkingDisplayMode === 'inline'
-                ? groupAdjacentThinkingRows({ items: rows, getMessageById: getChainMessage })
+                ? groupAdjacentThinkingRows({ items: rows, getMessageById: getChainMessage, captureGroupBodies: true })
                 : rows;
             const retained = retainKeyedRows(previousItemsRef.current, grouped, (row) => row.id, { freeze: false });
             previousItemsRef.current = retained;
@@ -777,7 +777,7 @@ function ChainTranscriptListContent(props: ChainTranscriptListProps) {
                     }}
                     data={renderedItems}
                     dataKey={datasetKey}
-                    extraData={transcriptMessageSelection.selectionVersion}
+                    extraData={`${transcriptMessageSelection.selectionVersion}:${activeThinkingMessageId ?? ''}`}
                     keyExtractor={keyExtractor}
                     renderItem={renderItem}
                     frame={shellFrame}
