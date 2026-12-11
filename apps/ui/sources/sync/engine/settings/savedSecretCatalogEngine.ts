@@ -1,4 +1,5 @@
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { DEMO_UNAVAILABLE, isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageContext';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
@@ -48,6 +49,8 @@ function retainDemand(demand: Map<string, number>, scope: ServerAccountScope): (
 }
 
 function storageFailure(error: unknown): CatalogProjection {
+    // The Demo's refusal is a settled answer, not an unreachable Home; it keeps its typed code to the presenter.
+    if (isDemoUnavailable(error)) return { ok: false, error: { kind: 'unsupported', code: DEMO_UNAVAILABLE, retryable: false } };
     const code = classifyAccountStorageReadFailure(error);
     const kind = code === 'unauthorized' || code === 'forbidden' || code === 'unsupported' || code === 'unreachable'
         ? code : 'invalid';

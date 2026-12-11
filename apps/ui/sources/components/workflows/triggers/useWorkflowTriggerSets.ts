@@ -100,7 +100,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         demanded?: boolean;
         context?: NonNullable<Parameters<typeof listWorkflowTriggerPage>[1]>['context'];
         /** A settled exact Home binding failure; while resolving, the caller leaves this absent. */
-        unavailableAccount?: Readonly<{ retry?: () => void }>;
+        unavailableAccount?: Readonly<{ retry?: () => void; failure?: unknown }>;
     }>): {
     sets: readonly WorkflowTriggerSetV1[];
     healthSources: readonly WorkflowTriggerHealthSourceV1[];
@@ -433,7 +433,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         ? focused ? sets : snapshot.current?.identity === identity ? snapshot.current.sets : EMPTY_SETS
         : EMPTY_SETS : sets, attachedPage,
         healthSources: healthSnapshot?.identity === identity && lifetime?.isCurrent() ? healthSnapshot.sources : EMPTY_HEALTH_SOURCES,
-        failure: state.identity === identity && status === 'failed' ? state.failure : undefined,
+        failure: unavailableAccount ? unavailableAccount.failure : state.identity === identity && status === 'failed' ? state.failure : undefined,
         pullRequestLinks: sessionContext?.identity === identity && lifetime?.isCurrent() ? sessionContext.pullRequestLinks : undefined,
         loadMore, status: request === null ? 'ready' as const : status, retry,
         retryable: unavailableAccount === undefined || unavailableAccount.retry !== undefined, acknowledge };

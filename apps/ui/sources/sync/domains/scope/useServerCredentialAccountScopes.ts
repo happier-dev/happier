@@ -19,6 +19,7 @@ import {
     type ServerAccountScopeLifetime,
 } from './serverAccountScope';
 import {
+    readDemoServerCredentialAccountScope,
     resolveAdmittedEmbedServerCredentialAccountScope,
     resolveServerCredentialAccountScope,
     captureServerCredentialAccountScopeLifetime,
@@ -39,7 +40,7 @@ export type ServerCredentialAccountScopeBinding = ServerAccountScopeLifetime & R
 type UnboundScopeResolution =
     | Readonly<{ kind: 'resolving' }>
     | Readonly<{ kind: 'unknown_home' }>
-    | Readonly<{ kind: 'unavailable' }>
+    | Extract<ServerCredentialAccountScopeResolution, Readonly<{ kind: 'unavailable' }>>
     | Readonly<{ kind: 'signed_out' }>;
 type BoundScopeResolution = Readonly<{ kind: 'bound'; scope: ServerAccountScope }>;
 type ScopeResolutionLifetime = Readonly<{ revision: number; isCurrent: () => boolean }>;
@@ -84,6 +85,7 @@ function useCredentialScopeEntries(
     // The runtime renders this frame on admission/renewal. Rebind to that exact
     // Sync lifetime without reading or subscribing to ambient Account custody.
     const embedded = isEmbedWindowContext();
+    const synchronousScope = embedded || readDemoServerCredentialAccountScope('') !== null;
     const embedScopeRevision = embedded ? getSyncSingleton().getEmbedSessionRequestContext()?.revision : undefined;
     const resolveScopeId = embedded
         ? (serverId: string | null | undefined) => serverId?.trim() ?? ''
@@ -101,32 +103,35 @@ function useCredentialScopeEntries(
     const credentialTargetsKey = credentialTargets.size === 0 ? '[]' : JSON.stringify([...credentialTargets]);
     const embedEntriesRef = React.useRef<ReadonlyMap<string, ScopeEntry>>(new Map());
     const embedEntries = React.useMemo(() => {
-        if (!embedded) return embedEntriesRef.current;
+        if (!synchronousScope) return embedEntriesRef.current;
         const next = new Map<string, ScopeEntry>();
         for (const serverId of normalizedServerIds) {
-            const resolution = resolveAdmittedEmbedServerCredentialAccountScope(serverId);
+            const resolution = readDemoServerCredentialAccountScope(serverId) ?? resolveAdmittedEmbedServerCredentialAccountScope(serverId);
             if (resolution.kind === 'bound' && resolution.lifetime) {
                 next.set(serverId, { resolution: { kind: 'bound', scope: resolution.scope }, binding: {
                     ...resolution.lifetime, serverId, accountId: resolution.scope.accountId,
                     credentialKey: resolution.credentialKey,
                 } });
             } else {
-                // Keep document identity during renewal, not current authority.
-                next.set(serverId, embedEntriesRef.current.get(serverId) ?? UNAVAILABLE_ENTRY);
+                // The Demo's typed refusal is itself the settled answer; an embed keeps document identity
+                // during renewal, not current authority.
+                next.set(serverId, resolution.kind === 'unavailable' && resolution.reason
+                    ? { resolution }
+                    : embedEntriesRef.current.get(serverId) ?? UNAVAILABLE_ENTRY);
             }
         }
         embedEntriesRef.current = next;
         return next;
         // The exact set and Sync's existing admission revision are the binding inputs.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [embedded, embedScopeRevision, serverIdsKey]);
+    }, [synchronousScope, embedScopeRevision, serverIdsKey]);
     const resolutionLifetimesRef = React.useRef(new Map<string, ScopeResolutionLifetime>());
     const retirementCallbacksRef = React.useRef(new Map<string, Set<() => void>>());
     const mountedRef = React.useRef(true);
     // The first render already reads every requested Home as resolving, so the effect's resolving
     // publication below is not a state change and costs no render.
     const [entries, setEntries] = React.useState<ReadonlyMap<string, ScopeEntry>>(
-        () => new Map(embedded ? [] : normalizedServerIds.map((serverId) => [serverId, RESOLVING_ENTRY] as const)),
+        () => new Map(synchronousScope ? [] : normalizedServerIds.map((serverId) => [serverId, RESOLVING_ENTRY] as const)),
     );
     /** Homes whose latest settled read failed on this device's secure storage. */
     const unreadableServerIdsRef = React.useRef(new Set<string>());
@@ -152,7 +157,7 @@ function useCredentialScopeEntries(
     }, [credentialTargetsKey]);
 
     useRetainedActivityEffect(() => {
-        if (embedded) return;
+        if (synchronousScope) return;
         const trackedServerIds = new Set(normalizedServerIds);
         if ([...entries.keys()].some((serverId) => !trackedServerIds.has(serverId))) {
             setEntries((current) => {
@@ -297,9 +302,9 @@ function useCredentialScopeEntries(
         // The exact lookup targets identify the Home set. Credentials themselves
         // still retire through their canonical mutation subscription.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [credentialTargetsKey, embedScopeRevision]);
+    }, [credentialTargetsKey, embedScopeRevision, synchronousScope]);
 
-    return embedded ? embedEntries : entries;
+    return synchronousScope ? embedEntries : entries;
 }
 
 const SESSION_PROJECTION_LIFECYCLE: ServerCredentialAccountScopeProjectionLifecycle = {

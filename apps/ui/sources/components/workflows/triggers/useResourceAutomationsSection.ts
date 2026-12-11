@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { demoUnavailableError } from '@/sync/runtime/demoUnavailable';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -188,8 +189,11 @@ function useResourceAutomationSelection(props: Pick<ResourceSectionInput,
     const retryAccount = React.useCallback(() => {
         if (serverId) retryServerCredentialAccountScope(serverId);
     }, [serverId]);
+    // A Home that can never bind an Account scope (the Demo) carries its typed reason instead of offering a retry.
+    const refusedReason = resolution.kind === 'unavailable' ? resolution.reason : undefined;
     const unavailableAccount = accountLifetime === null && resolution.kind !== 'resolving'
-        ? { retry: resolution.kind === 'unavailable' ? retryAccount : undefined } : undefined;
+        ? refusedReason ? { failure: demoUnavailableError('account') }
+            : { retry: resolution.kind === 'unavailable' ? retryAccount : undefined } : undefined;
     const demanded = useLayoutPresentationActive();
     // The retained service page is explicitly its Machine's view; service is not a canonical subject.
     const subject: AutomationSubjectV1 | null = !props.subject ? null

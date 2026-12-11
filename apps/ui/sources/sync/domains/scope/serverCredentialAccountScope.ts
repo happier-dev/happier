@@ -10,13 +10,15 @@ import {
     subscribeServerProfiles,
 } from '@/sync/domains/server/serverProfiles';
 import { parseToken } from '@/utils/auth/parseToken';
+import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
 import { captureExceptionIfEnabled } from '@/utils/system/sentry';
 import { createServerAccountScope, type ServerAccountScope, type ServerAccountScopeLifetime } from './serverAccountScope';
 
 export type ServerCredentialAccountScopeResolution =
     | Readonly<{ kind: 'resolving' }>
     | Readonly<{ kind: 'unknown_home' }>
-    | Readonly<{ kind: 'unavailable' }>
+    /** `reason` names why no Account scope can ever bind here; absent means a device read failure worth retrying. */
+    | Readonly<{ kind: 'unavailable'; reason?: typeof DEMO_UNAVAILABLE }>
     | Readonly<{ kind: 'signed_out' }>
     | Readonly<{ kind: 'bound'; scope: ServerAccountScope; credentialKey?: string; lifetime?: ServerAccountScopeLifetime & Readonly<{ revision: number }> }>;
 
@@ -35,7 +37,7 @@ export function registerDemoServerCredentialAccountScope(lifetime: ServerAccount
     demoScope = { kind: 'bound', scope: lifetime.scope, lifetime: { ...lifetime, revision } };
 }
 
-const DEMO_SCOPE_UNAVAILABLE = Object.freeze({ kind: 'unavailable' } as const);
+const DEMO_SCOPE_UNAVAILABLE = Object.freeze({ kind: 'unavailable', reason: DEMO_UNAVAILABLE } as const);
 
 export function readDemoServerCredentialAccountScope(serverId: string) {
     if (!isDemoRuntimeInstalled()) return null;
