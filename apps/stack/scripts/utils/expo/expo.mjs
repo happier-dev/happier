@@ -1,4 +1,5 @@
 import { readMetroHttp } from './metro_http.mjs';
+import { SOURCE_UI_STATUS_PATH } from './source_ui_status.cjs';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ function resolveMetroStatusTimeoutMsFromEnv(env = process.env) {
   return STACK_LISTENER_OBSERVATION_TIMEOUT_MS;
 }
 
-/** @returns {Promise<{status: 'ready' | 'busy' | 'unavailable' | 'aborted'}>} */
+/** @returns {Promise<{status: 'ready' | 'busy' | 'unavailable' | 'aborted', reason?: string}>} */
 export async function observeExpoMetro({ port, timeoutMs = null, statusOnly = false, signal = null } = {}) {
   const p = Number(port);
   if (!Number.isFinite(p) || p <= 0) return { status: 'unavailable' };
@@ -31,6 +32,16 @@ export async function observeExpoMetro({ port, timeoutMs = null, statusOnly = fa
   for (const host of probeHosts) {
     if (signal?.aborted) return { status: 'aborted' };
     try {
+      // Expo's native /status reports packager liveness before Plugin UI
+      // admission. Current source devices expose the admission outcome here.
+      const sourceUi = await fetchText(`http://${host}:${p}${SOURCE_UI_STATUS_PATH}`);
+      if (signal?.aborted) return { status: 'aborted' };
+      if (sourceUi.busy) return { status: 'busy' };
+      if (sourceUi.sourceUiUnavailable) return { status: 'unavailable', reason: sourceUi.sourceUiUnavailable };
+      if (sourceUi.ok && (sourceUi.text === 'packager-status:running' || sourceUi.projectRoot)) {
+        return { status: 'ready' };
+      }
+      // Standalone or older Expo endpoints can still report packager health.
       const statusResponse = await fetchText(`http://${host}:${p}/status`);
       if (signal?.aborted) return { status: 'aborted' };
       if (statusResponse.busy) return { status: 'busy' };

@@ -1,4 +1,4 @@
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readdirSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -91,15 +91,10 @@ async function loadCanonicalUiPreflight(projectDir) {
 /** Retire Plugin UI graphs by reference: the inventory's graphs, graphs a live
  * process uses and the owner's historical age margin stay; a live Metro does
  * not pin superseded graphs (owner ruling 2026-11-15, growth fixes). */
-export async function reapExpoPluginUiArtifacts({ projectDir, inventoryPath, dryRun = false }) {
+export async function reapExpoPluginUiArtifacts({ projectDir, inventoryPath, dryRun = false, signal }) {
   const canonical = await loadCanonicalUiPreflight(projectDir);
-  if (!inventoryPath || !canonical?.module.reapBundledPluginUiArtifactStore) return null;
-  return canonical.module.reapBundledPluginUiArtifactStore({
-    artifactStoreDir: join(dirname(inventoryPath), 'artifacts'),
-    inventoryPaths: [inventoryPath],
-    dryRun,
-    retainCandidate: () => false,
-  });
+  if (!inventoryPath || !canonical?.module.reapPublishedPluginUiArtifactStore) return null;
+  return await canonical.module.reapPublishedPluginUiArtifactStore({ inventoryPath, dryRun, signal });
 }
 
 export async function hasUsableExpoWorkspaceLastGreen({ projectDir, env = process.env }) {

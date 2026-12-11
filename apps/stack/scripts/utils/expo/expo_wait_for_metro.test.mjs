@@ -1,8 +1,14 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { mkdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 
-import { looksLikeExpoMetro, waitForExpoMetroRunning } from './expo.mjs';
+import { looksLikeExpoMetro, observeExpoMetro, waitForExpoMetroRunning } from './expo.mjs';
+import { SOURCE_UI_STATUS_PATH, writeSourceUiStatus } from './source_ui_status.cjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { watchUiSourcePluginInventory } from '../../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs';
 
 test('Metro status permits a loaded response beyond the private 800ms probe cutoff', async () => {
   const server = createServer((_req, res) => {
@@ -160,6 +166,44 @@ test('looksLikeExpoMetro falls back to the root document when /status is unavail
     response.end('<!doctype html><html><div id="root"></div></html>');
   });
   assert.equal(await looksLikeExpoMetro({ port, timeoutMs: 1000 }), true);
+});
+
+test('a responsive Expo refuses readiness until its Plugin UI inventory is indexable', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-expo-source-ui-readiness-' });
+  const uiPackageDir = fixture.path('apps/ui');
+  const inventoryPath = fixture.path('inventory.js');
+  const asset = fixture.path('ca.json.bundle');
+  const candidatePath = fixture.path('inventory.next');
+  await mkdir(fixture.path('apps/cli'), { recursive: true });
+  await writeFile(fixture.path('apps/cli/package.json'), JSON.stringify({ bundledDependencies: [] }));
+  const publish = async () => {
+    await writeFile(candidatePath,
+      `const BUNDLED_PLUGIN_UI_APP_ASSET_0 = () => require(${JSON.stringify(asset)});\n`
+      + 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = [];\n');
+    await rename(candidatePath, inventoryPath);
+  };
+  await writeFile(asset, '{}');
+  await publish();
+  const watcher = new EventEmitter();
+  const bundler = { getWatcher: () => watcher, getDependencyGraph: async () => ({ doesFileExist: () => true }) };
+  const owner = watchUiSourcePluginInventory({ uiPackageDir,
+    env: { ...process.env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath },
+    metroServer: { getWatchFolders: () => [], getBundler: () => ({ getBundler: () => bundler }) },
+    metroConfig: { projectRoot: fixture.root, resolver: { sourceExts: ['js'], assetExts: ['bundle'] },
+      watcher: { additionalExts: [] } },
+  });
+  t.after(() => owner.close());
+  const port = await serve(t, (request, response) => {
+    if (request.url === SOURCE_UI_STATUS_PATH) return void writeSourceUiStatus(response, owner.ready);
+    response.end('packager-status:running');
+  });
+  assert.equal((await observeExpoMetro({ port })).status, 'ready');
+  await unlink(asset);
+  await publish();
+  assert.deepEqual(await observeExpoMetro({ port }),
+    { status: 'unavailable', reason: 'plugin_ui_inventory_unindexable' });
+  await writeFile(asset, '{}');
+  assert.equal((await observeExpoMetro({ port })).status, 'ready');
 });
 
 test('looksLikeExpoMetro falls back to IPv6 localhost', async t => {

@@ -10,13 +10,14 @@ import {
   syncSharedDepsForSourceDev as syncSharedDepsForSourceDevDefault,
 } from '../../stack/scripts/utils/proc/pm.mjs';
 import { waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
+import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { PLUGIN_UI_PUBLISHED_LINE } from '../../stack/scripts/utils/dev/expo_dev_supervision.mjs';
 import { fileDigestMetadataIdentity } from '../../stack/scripts/utils/fs/cached_file_digest.mjs';
 import { verifyUiPatchedDependencies } from '../tools/postinstall/verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs';
 import { prepareSourceUiAssets, publishSourceUiAssets, readSourceUiAssetsRecord,
   resolveSourceUiAssetsRecordPath } from './prepareSourceUiAssets.mjs';
 export { verifyUiPatchedDependencies } from '../tools/postinstall/verifyReactNativeEnrichedMarkdownWebStreamingPatch.mjs';
-export { retainBundledPluginUiArtifactsInventory, reapBundledPluginUiArtifactStore } from './generateBundledPluginUiArtifacts.mjs';
+export { retainBundledPluginUiArtifactsInventory } from './generateBundledPluginUiArtifacts.mjs';
 import {
   generateBundledPluginUiArtifacts as generateBundledPluginUiArtifactsDefault,
   resolveBundledPluginUiArtifactsOutputPath,
@@ -111,12 +112,29 @@ async function waitForMetroPluginUiInventory({ metroServer, metroConfig, invento
   return paths;
 }
 
+function withPluginUiPublication(artifactStoreDir, signal, action) {
+  // Warm startup and Metro refresh can publish from separate processes.
+  // Serialize retirement with selection through publication for this store.
+  return withJsonOwnerFileLock(action, {
+    lockPath: resolve(artifactStoreDir, '../.plugin-ui-publication.lock'),
+    errorLabel: 'source Plugin UI publication',
+    timeoutMs: Infinity,
+    signal,
+  });
+}
+
+export async function reapPublishedPluginUiArtifactStore({ inventoryPath, dryRun, signal }) {
+  const artifactStoreDir = resolve(dirname(inventoryPath), 'artifacts');
+  return await withPluginUiPublication(artifactStoreDir, signal, () => reapBundledPluginUiArtifactStore({
+    artifactStoreDir, inventoryPaths: [inventoryPath], dryRun, retainCandidate: () => false,
+  }));
+}
+
 export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env = process.env, signal, metroServer, metroConfig, preparePlugins = true } = {}) {
   const repoRoot = resolve(uiPackageDir, '../..');
   // The compiler import itself reads installed modules, before its subprocess
   // can apply dependency admission. Wait at this owning entry point first.
   await waitForDependencyRefresh({ installDir: repoRoot, env, signal });
-  const { prepareSourcePluginUiInventory } = await import('../../stack/scripts/build/build_source_web_ui.mjs');
   const requestedInventory = String(env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY ?? '').trim();
   if (requestedInventory && !isAbsolute(requestedInventory)) {
     throw new Error('HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY must be an absolute path');
@@ -125,6 +143,13 @@ export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env
   await mkdir(parent, { recursive: true });
   const outputPath = requestedInventory || resolve(parent, 'inventory.js');
   const artifactStoreDir = resolve(parent, 'artifacts');
+  return await withPluginUiPublication(artifactStoreDir, signal, () => prepareUiSourcePluginInventoryInStore({
+    repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins,
+  }));
+}
+
+async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, artifactStoreDir, env, signal, metroServer, metroConfig, preparePlugins }) {
+  const { prepareSourcePluginUiInventory } = await import('../../stack/scripts/build/build_source_web_ui.mjs');
   // The artifact owner already knows excluded compiler scratch and its age,
   // process custody and inventory references. Reuse it before allocating again.
   reapBundledPluginUiArtifactStore({ artifactStoreDir, inventoryPaths: [outputPath], stagingOnly: true });
@@ -132,7 +157,7 @@ export async function prepareUiSourcePluginInventory({ uiPackageDir = uiDir, env
   // assets outlive this call; the Stack retires them once no inventory names them.
   // Metro already excludes this canonical staging prefix at its crawl boundary;
   // otherwise deleting finished scratch races the fallback watcher's descent.
-  const outputDir = await mkdtemp(resolve(parent, `.happier-plugin-ui-stage-${process.pid}-`));
+  const outputDir = await mkdtemp(resolve(dirname(outputPath), `.happier-plugin-ui-stage-${process.pid}-`));
   const candidatePath = resolve(outputDir, 'inputs/inventory.js');
   const sourceAssetsRecordPath = resolveSourceUiAssetsRecordPath(candidatePath);
   try {

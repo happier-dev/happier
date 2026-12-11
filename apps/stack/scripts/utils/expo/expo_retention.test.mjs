@@ -1,13 +1,89 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import childProcess, { spawn } from 'node:child_process';
+import { basename, dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { reapExpoPluginUiArtifacts } from './command.mjs';
+
+test('startup retirement preserves a historical graph selected by an in-flight Plugin UI publication', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-expo-publication-retention-' });
+  const projectDir = fileURLToPath(new URL('../../../../ui/', import.meta.url));
+  const inventoryPath = fixture.path('inventory.js');
+  const root = fixture.path('artifacts/machine-ssh', 'a'.repeat(64));
+  const asset = join(root, 'ca.json.bundle');
+  await mkdir(root, { recursive: true });
+  await writeFile(asset, '{"status":"ready"}');
+  const historical = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  for (const path of [asset, root]) await utimes(path, historical, historical);
+  const inventory = 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = [];\n';
+  await writeFile(inventoryPath, inventory);
+
+  const { prepareUiSourcePluginInventory } = await import('../../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs');
+  const { resolveSourceUiAssetsRecordPath } = await import('../../../../ui/scripts/prepareSourceUiAssets.mjs');
+  const candidate = `const BUNDLED_PLUGIN_UI_APP_ASSET_0 = () => require(${JSON.stringify(asset)});\n${inventory}`;
+  // The compiler process has selected a historical, identical-byte graph. Its
+  // output is real on disk and the producer's publication and reaper stay real.
+  const compiler = `
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const [inventory, record, candidate] = process.argv.slice(1);
+    fs.mkdirSync(path.dirname(inventory), { recursive: true });
+    fs.writeFileSync(inventory, candidate);
+    fs.writeFileSync(record, JSON.stringify({ version: 1, assetPaths: [], outputPaths: [], publications: [] }));
+  `;
+  const selected = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (to === inventoryPath) { selected.resolve(); await release.promise; }
+    return rename(from, to);
+  });
+  const originalReaddir = fs.readdirSync;
+  t.mock.method(fs, 'readdirSync', (path, ...args) => path === '/proc' ? [] : originalReaddir(path, ...args));
+  const substituteCompiler = args => {
+    const index = args.findIndex(arg => typeof arg === 'string' && basename(arg) === 'build_source_web_ui.mjs');
+    if (index < 0) return null;
+    const { inventoryPath: output } = JSON.parse(args[index + 1]);
+    return ['-e', compiler, output, resolveSourceUiAssetsRecordPath(output), candidate];
+  };
+  const nativeSpawn = childProcess.spawn;
+  const fork = childProcess.fork;
+  t.mock.method(childProcess, 'spawn', (command, args, options) => {
+    const replacement = substituteCompiler(args);
+    return replacement ? nativeSpawn(process.execPath, replacement, options) : nativeSpawn(command, args, options);
+  });
+  t.mock.method(childProcess, 'fork', (modulePath, args, options) => {
+    const replacement = basename(modulePath) === 'proc.mjs' && substituteCompiler(JSON.parse(args[1]).args);
+    return replacement ? nativeSpawn(process.execPath, replacement, { ...options, stdio: ['ignore', 'pipe', 'pipe'] })
+      : fork(modulePath, args, options);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const preparation = prepareUiSourcePluginInventory({ uiPackageDir: projectDir,
+    env: { ...process.env, HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY: inventoryPath } });
+  try {
+    await Promise.race([selected.promise, preparation]);
+    const retirement = reapExpoPluginUiArtifacts({ projectDir, inventoryPath });
+    // Let retirement run against the incumbent inventory before releasing the
+    // rename, or release after the observation window if retirement is queued.
+    try { await Promise.race([retirement, delay(250)]); } finally { release.resolve(); }
+    assert.equal((await preparation).published, true);
+    await retirement;
+    assert.equal(await readFile(inventoryPath, 'utf8'), candidate);
+    assert.equal(await readFile(asset, 'utf8'), '{"status":"ready"}');
+  } finally {
+    release.resolve();
+    await preparation.catch(() => {});
+  }
+});
 
 test('a live Metro releases superseded plugin graphs by reference and keeps only graphs in use', { skip: process.platform !== 'linux' }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-expo-artifact-retention-' });

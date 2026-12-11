@@ -1,4 +1,5 @@
 import { get } from 'node:http';
+import { SOURCE_UI_UNAVAILABLE_HEADER } from './source_ui_status.cjs';
 
 // Observe the existing HTTP deadline, including whether the connection was accepted.
 // No second TCP probe: a connected, silent Metro is busy rather than absent.
@@ -23,6 +24,7 @@ export function readMetroHttp(url, { deadline, signal }) {
       ok: response.statusCode >= 200 && response.statusCode < 300,
       contentType: String(response.headers['content-type'] ?? '').toLowerCase(),
       projectRoot: String(response.headers['x-react-native-project-root'] ?? '').trim(),
+      sourceUiUnavailable: String(response.headers[SOURCE_UI_UNAVAILABLE_HEADER] ?? '').trim(),
       text,
     });
     const request = get(url, { agent: false }, res => {

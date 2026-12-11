@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { createArtifactAssetResponse } = require('./scripts/metroArtifactAssetResponse.cjs');
+const { SOURCE_UI_STATUS_PATH, writeSourceUiStatus } = require('../stack/scripts/utils/expo/source_ui_status.cjs');
 const fs = require("node:fs");
 const { resolveLocaleAsset } = require('./scripts/metroLocaleAssets.cjs');
 const { resolveWebProductionRouterCtx, shouldExcludeWebProductionDevRoutes } = require('./scripts/metroWebRouteExclusion.cjs');
@@ -1358,6 +1359,10 @@ config.server.enhanceMiddleware = (middleware, metroServer) => {
     };
     enhanced = (req, res, next) => {
       const url = new URL(req.url ?? '/', 'http://localhost');
+      if (url.pathname === SOURCE_UI_STATUS_PATH) {
+        void writeSourceUiStatus(res, async () => (await refresh).ready());
+        return;
+      }
       const isArtifactPath = value => artifactOnlyAssetExts.some(ext => value.endsWith(`.${ext}`));
       // Expo serves artifact assets through this query route. Ordinary images
       // do not consume the plugin inventory and must not re-read its byte graph.

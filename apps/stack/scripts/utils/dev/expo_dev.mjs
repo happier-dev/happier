@@ -818,12 +818,13 @@ async function startDevExpoServer({
     let restartOperation = null;
     let spawnedBefore = false;
     let retirementOperation = Promise.resolve();
+    const restartAbort = new AbortController();
     // Metro reports each Plugin UI publication; retire superseded graphs after it.
     const pluginUiRetirement = createPluginUiRetirement({
-      reap: () => reapExpoPluginUiArtifacts({ projectDir, inventoryPath: env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY }),
+      reap: () => reapExpoPluginUiArtifacts({ projectDir, inventoryPath: env.HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY,
+        signal: restartAbort.signal }),
       onError: () => writeSupervisorLine('Plugin UI retirement deferred: cleanup unavailable.'),
     });
-    const restartAbort = new AbortController();
     const stopping = () => closed || isShuttingDown?.() === true;
     const scheduleRestart = (restartAttempt) => {
       if (stopping()) return;

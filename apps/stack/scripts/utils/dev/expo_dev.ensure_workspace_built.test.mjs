@@ -588,10 +588,10 @@ test('Expo spawns with zero deletions from an accumulated plugin artifact backlo
       stages.push(stage);
     }
     await writeFile(inventoryPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = {};');
-    const owner = new URL('../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs', import.meta.url).href;
+    const owner = new URL('../../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs', import.meta.url).href;
     await mkdir(join(fixture.uiDir, 'scripts'), { recursive: true });
     await writeFile(join(fixture.uiDir, 'scripts/ensureWorkspacePackagesBuilt.mjs'),
-      `export { reapBundledPluginUiArtifactStore } from ${JSON.stringify(owner)};\nexport async function ensureUiWorkspacePackagesBuilt() { return { outputPath: ${JSON.stringify(inventoryPath)} }; }\n`);
+      `export { reapPublishedPluginUiArtifactStore } from ${JSON.stringify(owner)};\nexport async function ensureUiWorkspacePackagesBuilt() { return { outputPath: ${JSON.stringify(inventoryPath)} }; }\n`);
     result = await startFixtureExpo(fixture);
     assert.equal(result.ok, true);
     assert.equal((await Promise.all(stages.map(path => stat(path).then(() => 1, () => 0)))).reduce((a, b) => a + b, 0),
@@ -621,10 +621,10 @@ test('Expo is serving before plugin retirement runs and cleanup settles after re
     const historical = new Date(Date.now() - 48 * 60 * 60 * 1000);
     await utimes(stage, historical, historical);
     await writeFile(inventoryPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = {};');
-    const owner = new URL('../../../../ui/scripts/generateBundledPluginUiArtifacts.mjs', import.meta.url).href;
+    const owner = new URL('../../../../ui/scripts/ensureWorkspacePackagesBuilt.mjs', import.meta.url).href;
     await mkdir(join(fixture.uiDir, 'scripts'), { recursive: true });
     await writeFile(join(fixture.uiDir, 'scripts/ensureWorkspacePackagesBuilt.mjs'),
-      `export { reapBundledPluginUiArtifactStore } from ${JSON.stringify(owner)};\nexport async function ensureUiWorkspacePackagesBuilt() { return { outputPath: ${JSON.stringify(inventoryPath)} }; }\n`);
+      `export { reapPublishedPluginUiArtifactStore } from ${JSON.stringify(owner)};\nexport async function ensureUiWorkspacePackagesBuilt() { return { outputPath: ${JSON.stringify(inventoryPath)} }; }\n`);
     await writeFile(join(fixture.uiDir, 'node_modules/.bin/expo'), [
       '#!/usr/bin/env node',
       "const fs = require('node:fs');",
