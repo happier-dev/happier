@@ -3,9 +3,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { CurrentUiContextRecordRef } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { SideChatRouteClaimResult } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
 
-export type SideChatOpenResult =
-    | Readonly<{ status: 'applied' }>
-    | Readonly<{ status: 'unavailable'; reason: string }>;
+export type SideChatOpenResult = SideChatRouteClaimResult;
 
 /**
  * Whether an open left its window on screen: applied, or refused only because another renderer holds the route,
@@ -14,12 +12,6 @@ export type SideChatOpenResult =
  */
 export function isSideChatOpenPresented(result: SideChatOpenResult | Readonly<{ status: 'unavailable'; reason?: string }>): boolean {
     return result.status === 'applied' || result.reason === 'route_claim_refused';
-}
-
-export function readSideChatRouteClaimRefusal(result: SideChatRouteClaimResult): 'route_claim_unavailable' | 'route_claim_refused' | undefined {
-    if (result === 'unavailable') return 'route_claim_unavailable';
-    if (result === 'claimed_elsewhere') return 'route_claim_refused';
-    return undefined;
 }
 
 export function isSideChatBodyVisible(chat: SideChat, pageTookSeat: boolean): boolean {
@@ -295,15 +287,13 @@ export function createSideChatPresentation(
                 const refusal = await request.resolve(target);
                 if (refusal !== null) return { status: 'unavailable', reason: refusal };
             }
-            let claim: SideChatRouteClaimResult = 'claimed';
+            let result: SideChatRouteClaimResult = { status: 'applied' };
             if (!existing || (recordRef && (existing.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id))) {
                 if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
-                claim = await request.claim(target, recordRef);
+                result = await request.claim(target, recordRef);
             }
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
-            const reason = readSideChatRouteClaimRefusal(claim);
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
-            const result: SideChatOpenResult = reason ? { status: 'unavailable', reason } : { status: 'applied' };
             if (isSideChatOpenPresented(result)) presentation.open(target, recordRef);
             return result;
         },

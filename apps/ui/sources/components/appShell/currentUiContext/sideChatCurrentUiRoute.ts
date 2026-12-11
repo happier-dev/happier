@@ -1,3 +1,4 @@
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import { apiSocket } from '@/sync/api/session/apiSocket';
@@ -23,7 +24,9 @@ export function captureSideChatCurrentUiRoute(recordPin?: SideChatCurrentUiRoute
     return { rendererId: readSideChatRendererId(), ...(recordPin ? { recordPin } : {}) };
 }
 
-export type SideChatRouteClaimResult = 'claimed' | 'claimed_elsewhere' | 'unavailable';
+export type SideChatRouteClaimResult =
+    | Readonly<{ status: 'applied' }>
+    | Readonly<{ status: 'unavailable'; reason: string }>;
 
 /** An explicit reclaim may replace a different renderer's existing Session binding. */
 export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Readonly<{
@@ -34,23 +37,27 @@ export async function claimSideChatCurrentUiRoute(input: ServerAccountScope & Re
 }>): Promise<SideChatRouteClaimResult> {
     const lifetime = captureActiveServerAccountScopeLifetime();
     const rendererId = readSideChatRendererId();
-    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input) || (input.reclaim && !rendererId)) return 'unavailable';
+    if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, input) || (input.reclaim && !rendererId)) {
+        return { status: 'unavailable', reason: 'route_claim_unavailable' };
+    }
     const { sync } = await import('@/sync/sync');
     const isCurrent = () => lifetime.isCurrent() && readSideChatRendererId() === rendererId && (input.isCallerCurrent?.() ?? true);
-    let result: SideChatRouteClaimResult = 'unavailable';
+    let result: SideChatRouteClaimResult = { status: 'unavailable', reason: 'route_claim_unavailable' };
     try {
         await sync.patchSessionMetadataWithRetry(input.sessionId, metadata => {
             const previous = metadata.sideChatUiRouteV1;
             if (previous && previous.rendererId !== rendererId && input.reclaim !== true) {
-                result = 'claimed_elsewhere';
+                result = { status: 'unavailable', reason: 'route_claim_refused' };
                 return metadata;
             }
-            result = 'claimed';
+            result = { status: 'applied' };
             const recordPin = input.recordPin ?? previous?.recordPin;
             if (previous?.rendererId === rendererId && previous.recordPin?.kind === recordPin?.kind
                 && previous.recordPin?.id === recordPin?.id) return metadata;
             return { ...metadata, sideChatUiRouteV1: { rendererId, ...(recordPin ? { recordPin } : {}) } };
         }, { accountLifetime: { scope: lifetime.scope, isCurrent } });
         return result;
-    } catch { return 'unavailable'; }
+    } catch (error) {
+        return { status: 'unavailable', reason: readActionErrorCodeV1(error) ?? 'route_claim_unavailable' };
+    }
 }

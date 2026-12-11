@@ -15,7 +15,7 @@ describe('Side Chat presentation', () => {
         const open = () => presentation.openExisting(a, undefined, {
             isCurrent: () => true,
             resolve: async () => missing,
-            claim: async () => claimAllowed ? 'claimed' : 'unavailable',
+            claim: async () => claimAllowed ? { status: 'applied' } : { status: 'unavailable', reason: 'route_claim_unavailable' },
         });
         expect(await open()).toEqual({ status: 'unavailable', reason: 'not_found' });
         missing = null;
@@ -38,7 +38,7 @@ describe('Side Chat presentation', () => {
         expect(await presentation.openExisting(a, record, {
             isCurrent: () => true,
             resolve: async () => null,
-            claim: async () => 'claimed_elsewhere',
+            claim: async () => ({ status: 'unavailable', reason: 'route_claim_refused' }),
         })).toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
         expect(presentation.read()).toMatchObject([{ address: a, recordRef: record }]);
     });

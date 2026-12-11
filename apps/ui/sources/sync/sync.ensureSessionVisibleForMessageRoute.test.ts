@@ -267,6 +267,38 @@ async function applyEncryptedHomeForSessionListTest(credentials: import('@/auth/
 }
 
 describe('sync.ensureSessionVisibleForMessageRoute', () => {
+    it('preserves the metadata privacy refusal when opening a readable Session in Side Chat', async () => {
+        const sessionId = 'side-chat-metadata-privacy-refusal';
+        const row = createPlainSessionWithDisplayRecordFixture({ id: sessionId });
+        let metadataWriteRefused = false;
+        requestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path.split('?')[0] !== `/v2/sessions/${sessionId}`) return undefined;
+            if (init?.method !== 'PATCH') return Response.json({ session: row });
+            metadataWriteRefused = true;
+            return Response.json({ error: 'Session metadata privacy upgrade required', code: 'metadata_privacy_upgrade_required' }, { status: 409 });
+        });
+        const { sync } = await import('./sync');
+        const { claimSideChatCurrentUiRoute } = await import('@/components/appShell/currentUiContext/sideChatCurrentUiRoute');
+        const { createSideChatPresentation } = await import('@/components/sessions/sideChat/sideChatPresentation');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected authenticated Home scope');
+        const address = { serverId: lifetime.scope.serverId, sessionId };
+        const presentation = createSideChatPresentation(address.serverId, true);
+
+        await expect(presentation.openExisting(address, undefined, {
+            isCurrent: lifetime.isCurrent,
+            resolve: async () => {
+                await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, { hydrateMessages: false }))
+                    .resolves.toMatchObject({ kind: 'available' });
+                return null;
+            },
+            claim: target => claimSideChatCurrentUiRoute({ ...lifetime.scope, ...target }),
+        })).resolves.toEqual({ status: 'unavailable', reason: 'metadata_privacy_upgrade_required' });
+        expect(metadataWriteRefused).toBe(true);
+        expect(presentation.read()).toEqual([]);
+    });
+
     it.each(['plain', 'e2ee'] as const)('shares a mounted %s transcript acquisition with live admission and reopens without a snapshot', async (mode) => {
         const { createSocketIoBoundaryStub } = await import('@/dev/testkit/mocks/socketIo');
         const { RPC_ERROR_CODES } = await import('@happier-dev/protocol/rpc');

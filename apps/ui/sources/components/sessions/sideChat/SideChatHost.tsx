@@ -56,7 +56,7 @@ import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, readSideChatRouteClaimRefusal, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
 const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
@@ -326,7 +326,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             claim: async (target, pin) => {
                 const session = storage.getState().sessions[target.sessionId];
                 // Recipients may read the Session but cannot write its owner's private routing metadata.
-                if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return 'claimed';
+                if (session && !isSessionAccessOwner(session.access, session.accessLevel)) return { status: 'applied' };
                 return claimSideChatCurrentUiRoute({
                     ...target, accountId: lifetime.scope.accountId, recordPin: pin, isCallerCurrent: isCurrent,
                 });
@@ -371,8 +371,9 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         const result = await claimSideChatCurrentUiRoute({
             ...chat.address, accountId: lifetime.scope.accountId, recordPin: chat.recordRef, reclaim: true,
         });
-        const reason = readSideChatRouteClaimRefusal(result);
-        if (reason && lifetime.isCurrent()) Modal.alert(t('sideChat.reclaim'), resolveSideChatFailureMessage(reason));
+        if (result.status === 'unavailable' && lifetime.isCurrent()) {
+            Modal.alert(t('sideChat.reclaim'), resolveSideChatFailureMessage(result.reason));
+        }
     }, [lifetime]);
     const restoreOpener = React.useCallback(() => {
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
