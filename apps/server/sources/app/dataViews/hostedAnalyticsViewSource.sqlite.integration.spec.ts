@@ -1,18 +1,23 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { decodeBase64 } from 'privacy-kit';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+    ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1,
+} from '@happier-dev/protocol';
 import { encodeAnalyticsViewArtifact } from '@happier-dev/database-protocol/v1';
 import type { ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { plugin as analyticsViewsPlugin } from '@happier-dev/plugins-analytics-views/manifest';
-import {
-    ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, HAPPIER_CLOUD_PLANS_CONFIG_V1,
-} from '@happier-dev/protocol';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { HOSTED_DATA_VIEW_INVALIDATE_ACTION_ID_V1, HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import {
+    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+    PrivateBrokerAnalyticsViewDefinitionV1Schema,
+} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import {
     HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1,
     HostedDataViewReadResultSuccessV1Schema,
@@ -31,10 +36,13 @@ import { logger } from '@/utils/logging/log';
 import { inTx } from '@/storage/inTx';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { encryptString } from '@/modules/encrypt';
-import { runHostedAnalyticsViewSource } from './hostedAnalyticsViewSource';
-import { openHostedDataViewRunProjection } from './hostedDataViewRunProjection';
+import { decryptString } from '@/modules/encrypt';
+import { runHostedAnalyticsViewEffect } from './hostedAnalyticsViewEffect';
+import { runPrivateHostedDataView } from './runPrivateHostedDataView';
 import { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
+import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsPartitionReads';
+import { createBrokerTestAccount, createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
+import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 
 const serverId = `srv_${'a'.repeat(32)}`;
 const env = {
@@ -81,6 +89,7 @@ describe('hosted analytics Data View source', () => {
         const owner = await db.account.create({ data: {
             publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro', planSource: 'manual',
         } });
+        const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const { artifact, environment } = await createSource(owner.id);
         const id = randomUUID();
         const automationId = randomUUID();
@@ -90,11 +99,26 @@ describe('hosted analytics Data View source', () => {
         const bucketMs = 60_000;
         const until = Math.floor(scheduledAt / bucketMs) * bucketMs;
         const since = until - 2 * bucketMs;
+        const definition = { operation: 'trend' as const, input: { serverId, environmentId: environment.id, since, until, bucketMs } };
+        const brokerOrigin = 'https://private-broker.invalid';
+        const submissionToken = randomBytes(32).toString('base64url');
+        const binding = { brokerId: 'data-view-broker', homeId: serverId, accountId: owner.id,
+            tenantId: owner.id, projectId: environment.projectSourceId, resourceId: 'broker:analytics', resourceRevision: 1 };
+        const account = await createBrokerTestAccount({ homeId: serverId, accountId: owner.id });
+        const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+        const proofLifetimeMs = 60_000;
+        const storage = await createBrokerTestDatabase();
+        let broker: Awaited<ReturnType<typeof createPrivateDeploymentBroker>> | undefined;
         const rawTransportCanary = randomUUID();
         let queries = 0;
         const logSpies = (['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const)
             .map(level => vi.spyOn(logger, level));
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+            if (url.origin === brokerOrigin && broker) {
+                const workerResponse = await broker.app.inject({ method: 'POST', url: url.pathname,
+                    headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
+                return new Response(workerResponse.body, { status: workerResponse.statusCode });
+            }
             const sql = String(url.searchParams.get('query') ?? init.body).trim();
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
             if (sql.includes('grouping(bucket)')) {
@@ -108,11 +132,19 @@ describe('hosted analytics Data View source', () => {
             throw new Error('Unexpected ClickHouse query');
         });
         try {
+            await registerPrivateBrokerCredential(storage.url, {
+                binding, target: { kind: 'analytics_view', ownerAccountId: owner.id, environmentId: environment.id },
+                accountRecoveryPublicKey: account.enrollment.binding.ed25519Pk, enrollment: account.enrollment, proofLifetimeMs,
+            });
+            const workerBroker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+                submissionTokens: [submissionToken], key: { keyId: 'analytics-view-test', publicKey, privateKey }, analyticsEnv: env });
+            broker = workerBroker;
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', brokerOrigin);
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
             await withAuthenticatedTestApp(automationRoutes, async app => {
                 const published = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
                     id, viewArtifactId: artifact.id, viewRevision: artifact.bodyVersion,
-                    sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend',
-                        input: { serverId, environmentId: environment.id, since, until, bucketMs } } }),
+                    sourceJson: JSON.stringify({ kind: 'analytics_view', definition }),
                     consent: { cloudMayReadSource: true },
                 } });
                 expect(published.statusCode, published.body).toBe(200);
@@ -131,6 +163,34 @@ describe('hosted analytics Data View source', () => {
                     } }],
                 } });
                 expect(automation.statusCode, automation.body).toBe(200);
+                const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+                const issuedAt = Date.now();
+                const arm = { ...binding, operation: 'dataView.arm',
+                    issuedAt, expiresAt: issuedAt + proofLifetimeMs,
+                    automationId, triggerId, triggerRevision: trigger.revision, dataViewId: id, dataViewRevision: artifact.bodyVersion,
+                    schedule: { kind: 'once', scheduledAt }, startsAt: scheduledAt,
+                    source: { kind: 'analytics_view', ownerAccountId: owner.id, definition },
+                } as const;
+                const signed = await account.signDataView(arm);
+                const brokerHeaders = { authorization: `Bearer ${submissionToken}` };
+                const foreign = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
+                    headers: { 'x-test-user-id': other.id }, payload: signed });
+                expect(foreign.statusCode, foreign.body).toBe(403);
+                expect(foreign.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                const steps = [{ event: 'checkout_started' }, { event: 'purchase' }];
+                const funnel = { ...arm, source: { ...arm.source, definition: {
+                    operation: 'funnel' as const, input: { ...definition.input, steps },
+                } } };
+                const signedFunnel = await account.signDataView(funnel);
+                const reordered = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
+                    headers, payload: { ...signedFunnel, request: { ...funnel, source: { ...funnel.source,
+                        definition: { ...funnel.source.definition, input: { ...funnel.source.definition.input, steps: [...steps].reverse() } },
+                    } } } });
+                expect(reordered.statusCode, reordered.body).toBe(403);
+                expect(reordered.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
+                const armed = await app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1,
+                    headers, payload: signed });
+                expect(armed.statusCode, armed.body).toBe(200);
                 await runAutomationScheduleWorkerPass({ now: new Date() });
                 const run = await db.automationRun.findFirstOrThrow({ where: { automationId }, include: { assignments: true } });
                 expect(run).toMatchObject({
@@ -140,6 +200,28 @@ describe('hosted analytics Data View source', () => {
                     }),
                     assignments: [],
                 });
+                const view = await db.dataView.findUniqueOrThrow({ where: { id } });
+                const analyticsAddress = { serverId, environmentId: environment.id };
+                const privateRun = {
+                    homeId: serverId, accountId: owner.id, automationId, triggerId,
+                    triggerRevision: trigger.revision, dataViewId: id, dataViewRevision: artifact.bodyVersion,
+                    scheduledFor: scheduledAt, leaseExpiresAt: Date.now() + 30_000,
+                };
+                const substitutedAddress = await workerBroker.app.inject({ method: 'POST',
+                    url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders,
+                    payload: { ...privateRun, analyticsAddress: { serverId, environmentId: randomUUID() } } });
+                expect(substitutedAddress.statusCode, substitutedAddress.body).toBe(409);
+                expect(substitutedAddress.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
+                await db.account.update({ where: { id: owner.id }, data: { plan: 'lite' } });
+                const denied = await runPrivateHostedDataView(view, {
+                    runId: run.id, requesterAccountId: owner.id, automationId, triggerId, jobKind: 'data_view_run',
+                    dataViewId: id, dataViewRevision: artifact.bodyVersion, attempt: 1,
+                    causeTriggerRevision: trigger.revision, causeScheduledFor: scheduledAt,
+                    occurrenceKey: run.occurrenceKey!, leaseExpiresAt: new Date(privateRun.leaseExpiresAt),
+                }, process.env, new AbortController().signal);
+                expect(denied).toMatchObject({ ok: false, code: 'hosted_analytics_not_included' });
+                expect(queries).toBe(0);
+                await db.account.update({ where: { id: owner.id }, data: { plan: 'pro' } });
                 const worker = startGrowthWorker();
                 try {
                     const settled = await vi.waitFor(async () => {
@@ -164,6 +246,10 @@ describe('hosted analytics Data View source', () => {
                     ] },
                 });
                 expect(result.body.includes(rawTransportCanary)).toBe(false);
+                const replay = await workerBroker.app.inject({ method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+                    headers: brokerHeaders, payload: { ...privateRun, analyticsAddress, leaseExpiresAt: Date.now() + 30_000 } });
+                expect(replay.statusCode, replay.body).toBe(200);
+                expect(replay.json()).toMatchObject({ ok: true, result: { kind: 'analytics_view', rowCount: 2 } });
                 await runAutomationScheduleWorkerPass({ now: new Date() });
                 expect(await db.automationRun.count({ where: { automationId } })).toBe(1);
                 expect(await db.hostedUsageBucket.findMany({
@@ -206,6 +292,8 @@ describe('hosted analytics Data View source', () => {
         } finally {
             for (const spy of logSpies) spy.mockRestore();
             vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
+            try { await broker?.close(); } finally { await storage.close(); }
             harness.resetEnv(env);
         }
     });
@@ -289,8 +377,11 @@ describe('hosted analytics Data View source', () => {
                 expect(series).toMatchObject({ periods });
             });
             const view = await db.dataView.findUniqueOrThrow({ where: { id } });
-            const outcome = await runHostedAnalyticsViewSource({ view, expectedRevision: artifact.bodyVersion,
-                requesterAccountId: owner.id, env: process.env, signal: new AbortController().signal,
+            const source = PrivateBrokerAnalyticsViewDefinitionV1Schema.parse(JSON.parse(decryptString(
+                ['storage', 'dataViews', owner.id, view.id], new Uint8Array(view.hostedSourceCiphertext),
+            )));
+            const partition = hostedAnalyticsPartition({ kind: 'account', accountId: owner.id }, owner.id, environment.id);
+            const outcome = await runHostedAnalyticsViewEffect({ view, source, partition, env: process.env, signal: new AbortController().signal,
                 leaseExpiresAt: new Date(Date.now() + 20_000), alertSeries: { scheduledFor, seasonality: 'none' } });
             expect(outcome).toMatchObject({ status: 200, body: { ok: true, metricSeries: { periods } } });
         } finally {
@@ -299,24 +390,27 @@ describe('hosted analytics Data View source', () => {
         }
     });
 
-    it('uses the admitted requester, preserves access refusal, and seals only a bounded projection', async () => {
+    it('uses the admitted analytics partition, preserves access refusal, and returns a bounded projection', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
         const other = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
-        const { artifact, environment } = await createSource(owner.id);
+        const { environment } = await createSource(owner.id);
         const id = randomUUID();
         const input = { serverId, environmentId: environment.id, since: 0, until: Date.now() + 10_000, bucketMs: 60_000 };
-        const view = await db.dataView.create({ data: { id, accountId: owner.id, viewArtifactId: artifact.id, sourceKind: 'analytics_view',
-            sourceRef: { kind: 'analytics_view' }, revision: 3,
-            hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, id], JSON.stringify({ operation: 'trend', input })),
-            rowLimit: 1000, outputBytesLimit: 65536,
-        } });
+        const view = { id, revision: 3, rowLimit: 1000, outputBytesLimit: 65536 };
+        const source = { operation: 'trend', input } as const;
+        const partition = hostedAnalyticsPartition({ kind: 'account', accountId: owner.id }, owner.id, environment.id);
+        const read = (overrides: Partial<Parameters<typeof runHostedAnalyticsViewEffect>[0]> = {}) =>
+            runHostedAnalyticsViewEffect({ view, source, partition, env: process.env,
+                signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000), ...overrides });
         const queries: string[] = [];
+        const readPartitions: Array<string | null> = [];
         let oversized = false;
         let trendBuckets: readonly { bucket: number; events: number }[] | undefined;
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
             const sql = String(url.searchParams.get('query') ?? init.body).trim();
             queries.push(sql);
             if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            readPartitions.push(url.searchParams.get('param_partition'));
             if (sql.includes('grouping(bucket)') && trendBuckets) {
                 return new Response([
                     JSON.stringify({ isTotal: 1, bucket: 0, events: trendBuckets.reduce((sum, bucket) => sum + bucket.events, 0), actors: 0 }),
@@ -330,32 +424,28 @@ describe('hosted analytics Data View source', () => {
             throw new Error('Unexpected ClickHouse query');
         });
         const analyticsService = createHostedAnalyticsService(process.env);
-        const denied = await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: other.id, env: process.env,
-            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
+        const denied = await analyticsService.queryHostedAnalytics(other.id, { authenticationAuthority: 'present_user' }, 'trend', input);
         expect(denied).toMatchObject({ status: 404, body: { ok: false, code: 'deployment_unavailable' } });
         expect(queries).toHaveLength(0);
-        const result = await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env, analyticsService,
-            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
-        expect(result).toMatchObject({ status: 200, body: { ok: true } });
+        const missingSteps = await read({ source: { operation: 'funnel', input: {
+            serverId, environmentId: environment.id, since: input.since, until: input.until,
+        } } });
+        expect(missingSteps).toMatchObject({ status: 409, body: { ok: false, code: 'data_view_rearm_required' } });
+        expect(queries).toHaveLength(0);
+        const result = await read();
+        expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: 0 } });
         if (!result.body.ok) throw new Error(result.body.code);
-        expect(openHostedDataViewRunProjection({ accountId: owner.id, viewId: id },
-            new Uint8Array(result.body.projectionCiphertext)))
-            .toEqual({ sourceKind: 'analytics_view', projection: { totalEvents: 7, uniqueActors: null, buckets: [] } });
-        expect(result.body.projectionCiphertext.byteLength).toBeLessThanOrEqual(65536);
-        expect(await runHostedAnalyticsViewSource({ view: { ...view, outputBytesLimit: 64 }, analyticsService,
-            expectedRevision: 3, requesterAccountId: owner.id, env: process.env,
-            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) }))
+        expect(result.body.projection).toEqual({ totalEvents: 7, uniqueActors: null, buckets: [] });
+        expect(readPartitions).toEqual([partition]);
+        expect(await read({ view: { ...view, outputBytesLimit: 64 } }))
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_output_limit_exceeded' } });
-        expect(queries.filter(sql => sql.startsWith('CREATE TABLE'))).toHaveLength(1);
         expect(queries.some(sql => sql.includes('grouping(bucket)'))).toBe(true);
         const scheduledFor = Math.floor(Date.now() / input.bucketMs) * input.bucketMs;
         const from = scheduledFor - 7 * input.bucketMs;
         const authoredTrend = { ...input, since: from - input.bucketMs, until: scheduledFor - input.bucketMs };
-        const pinnedView = { ...view, hostedSourceCiphertext: encryptString(['storage', 'dataViews', owner.id, id],
-            JSON.stringify({ operation: 'trend', input: authoredTrend, measure: 'events' })) };
         trendBuckets = Array.from({ length: 6 }, (_, index) => ({ bucket: from + index * input.bucketMs, events: 100 }));
-        const readAlertSeries = (source = pinnedView) => runHostedAnalyticsViewSource({ view: source, expectedRevision: 3, requesterAccountId: owner.id,
-            env: process.env, analyticsService, signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000),
+        const readAlertSeries = (limits = view) => read({ view: limits,
+            source: { operation: 'trend', input: authoredTrend, measure: 'events' },
             alertSeries: { scheduledFor, seasonality: 'none' } });
         const alerts = await readAlertSeries();
         if (!alerts.body.ok || !alerts.body.metricSeries || 'unavailable' in alerts.body.metricSeries) {
@@ -364,16 +454,12 @@ describe('hosted analytics Data View source', () => {
         expect(evaluateWorkflowMetricSeries(alerts.body.metricSeries, {
             robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none',
         })).toMatchObject({ periodTo: scheduledFor, evaluation: { kind: 'anomaly', score: 'infinite' } });
-        expect(await readAlertSeries({ ...pinnedView, rowLimit: 6 }))
+        expect(await readAlertSeries({ ...view, rowLimit: 6 }))
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_row_limit_exceeded' } });
         trendBuckets = undefined;
         oversized = true;
-        expect(await runHostedAnalyticsViewSource({ view, expectedRevision: 3, requesterAccountId: owner.id, env: process.env,
-            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) }))
+        expect(await read())
             .toMatchObject({ status: 413, body: { ok: false, code: 'data_view_row_limit_exceeded' } });
-        expect((await runHostedAnalyticsViewSource({ view, expectedRevision: 4, requesterAccountId: owner.id, env: process.env,
-            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 20_000) })))
-            .toMatchObject({ status: 409, body: { ok: false, code: 'data_view_revision_invalidated' } });
 
         // Retention points belong to one cohort row; they are bounded by the encrypted output size.
         vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
@@ -384,14 +470,9 @@ describe('hosted analytics Data View source', () => {
             }
             throw new Error('Unexpected ClickHouse query');
         });
-        const retentionView = { ...view, hostedSourceCiphertext: encryptString(
-            ['storage', 'dataViews', owner.id, id], JSON.stringify({ operation: 'retention',
-                input: { serverId, environmentId: environment.id, since: input.since, until: input.until,
-                    dayOffsets: Array.from({ length: 1001 }, (_, index) => index) } }),
-        ) };
-        const retentionResult = await runHostedAnalyticsViewSource({ view: retentionView, expectedRevision: 3,
-            requesterAccountId: owner.id, env: process.env, signal: new AbortController().signal,
-            leaseExpiresAt: new Date(Date.now() + 20_000) });
+        const retentionResult = await read({ source: { operation: 'retention',
+            input: { serverId, environmentId: environment.id, since: input.since, until: input.until,
+                dayOffsets: Array.from({ length: 1001 }, (_, index) => index) } } });
         expect(retentionResult).toMatchObject({ status: 200, body: { ok: true, rowCount: 1 } });
 
         let queryStarted!: () => void;
@@ -405,9 +486,7 @@ describe('hosted analytics Data View source', () => {
             });
         });
         const cancel = new AbortController();
-        const pending = runHostedAnalyticsViewSource({ view, expectedRevision: 3,
-            requesterAccountId: owner.id, env: process.env,
-            signal: cancel.signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
+        const pending = read({ signal: cancel.signal });
         await querying;
         cancel.abort();
         const outcome = await Promise.race([pending, new Promise(resolve => setTimeout(() => resolve('hung'), 250))]);
@@ -424,9 +503,7 @@ describe('hosted analytics Data View source', () => {
             });
         });
         const cancelInitialization = new AbortController();
-        const pendingInitialization = runHostedAnalyticsViewSource({ view, expectedRevision: 3,
-            requesterAccountId: owner.id, env: process.env,
-            signal: cancelInitialization.signal, leaseExpiresAt: new Date(Date.now() + 20_000) });
+        const pendingInitialization = read({ signal: cancelInitialization.signal });
         await initializing;
         cancelInitialization.abort();
         expect(await pendingInitialization).toMatchObject({ status: 409, body: { ok: false, code: 'data_view_cancelled' } });
@@ -439,9 +516,7 @@ describe('hosted analytics Data View source', () => {
                 init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
             });
         });
-        const timedOut = await runHostedAnalyticsViewSource({ view, expectedRevision: 3,
-            requesterAccountId: owner.id, env: process.env,
-            signal: new AbortController().signal, leaseExpiresAt: new Date(Date.now() + 30) });
+        const timedOut = await read({ leaseExpiresAt: new Date(Date.now() + 30) });
         expect(timedOut).toMatchObject({ status: 504, body: { ok: false, code: 'data_view_query_timeout' } });
         expect(timedOutSignal?.aborted).toBe(true);
     });

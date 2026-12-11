@@ -1,4 +1,4 @@
-import { DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
@@ -162,6 +162,21 @@ export const AnalyticsViewSeriesInputV1Schema = defineProtocolObject({
 export type AnalyticsViewSeriesInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewSeriesInputV1Schema>;
 
 const consentFlag = defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]);
+const brokerCredential = defineProtocolObject({ resourceId: id, revision: artifactVersion }, closed);
+const brokerDatabaseSource = defineProtocolObject({
+    kind: defineProtocolLiteral('database_query'),
+    savedQuery: SavedDatabaseQueryRefV1Schema,
+    contentDigest: id,
+    engine: defineProtocolUnion([defineProtocolLiteral('postgresql'), defineProtocolLiteral('mysql')]),
+    credentialResourceId: id,
+    credentialRevision: artifactVersion,
+    definition: defineProtocolObject({
+        connectionRef: DatabaseConnectionRefV1Schema,
+        statement: DatabaseStatementV1Schema,
+        parameters: defineProtocolArray(defineProtocolObject({ name: id, defaultValue: DatabaseValueV1Schema.optional() }, closed)),
+        series: AnalyticsViewSeriesMappingV1Schema.optional(),
+    }, closed),
+}, closed);
 
 /** A person's consent for this View revision. The source and login come from their owners. */
 export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
@@ -173,10 +188,13 @@ export const AnalyticsViewHostedConsentInputV1Schema = defineProtocolObject({
     }, closed),
     termsAcceptance: defineProtocolObject({ version: defineProtocolLiteral(HAPPIER_CLOUD_TERMS_VERSION) }, closed).optional(),
     deliveryIntent: defineProtocolUnion([defineProtocolLiteral('alert'), defineProtocolLiteral('digest')]).optional(),
+    brokerPublication: defineProtocolObject({ id, credential: brokerCredential.optional() }, closed).optional(),
 }, closed);
 export type AnalyticsViewHostedConsentInputV1 = ProtocolSchemaOutput<typeof AnalyticsViewHostedConsentInputV1Schema>;
 
-export const AnalyticsViewHostedConsentResultV1Schema = defineProtocolObject({ id, revision: artifactVersion }, closed);
+export const AnalyticsViewHostedConsentResultV1Schema = defineProtocolObject({
+    id, revision: artifactVersion, brokerSource: brokerDatabaseSource.optional(),
+}, closed);
 
 export const ANALYTICS_VIEW_HOSTED_REQUIRES_VERIFIED_REVISION_V1 = 'hosted_requires_verified_revision';
 export type AnalyticsViewHostedTrustRefusalV1 = Readonly<{

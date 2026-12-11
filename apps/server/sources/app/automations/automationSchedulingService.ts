@@ -8,13 +8,19 @@ export function computeNextDueAtForAutomation(params: {
     scheduleExpr: string | null;
     timezone?: string | null;
     scheduledAt?: Date | null;
+    intervalAnchor?: Date;
 }): Date | null {
     if (params.scheduleKind === "once") return params.scheduledAt ?? null;
     if (params.scheduleKind === "interval") {
         if (typeof params.everyMs !== "number" || !Number.isFinite(params.everyMs) || params.everyMs <= 0) {
             return null;
         }
-        return new Date(params.now.getTime() + Math.floor(params.everyMs));
+        const now = params.now.getTime();
+        const period = Math.floor(params.everyMs);
+        if (!params.intervalAnchor) return new Date(now + period);
+        const anchor = params.intervalAnchor.getTime();
+        const elapsedPeriods = Math.max(0, Math.floor((now - anchor) / period) + 1);
+        return new Date(anchor + elapsedPeriods * period);
     }
 
     const expr = typeof params.scheduleExpr === "string" ? params.scheduleExpr.trim() : "";

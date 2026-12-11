@@ -28,6 +28,18 @@ describe("automationSchedulingService", () => {
         expect(due).toBeNull();
     });
 
+    it("keeps an installed Data View interval on its signed phase after a delayed wake", () => {
+        const due = computeNextDueAtForAutomation({
+            now: new Date("2026-02-12T10:16:23.000Z"),
+            scheduleKind: "interval",
+            everyMs: 15 * 60_000,
+            intervalAnchor: new Date("2026-02-12T10:00:00.000Z"),
+            scheduleExpr: null,
+        });
+
+        expect(due?.toISOString()).toBe("2026-02-12T10:30:00.000Z");
+    });
+
     it("computes next due time for cron schedules in UTC", () => {
         const now = new Date("2026-02-12T10:00:00.000Z");
         const due = computeNextDueAtForAutomation({

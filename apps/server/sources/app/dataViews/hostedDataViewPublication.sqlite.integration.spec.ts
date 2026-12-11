@@ -12,6 +12,7 @@ import { decryptString } from '@/modules/encrypt';
 import { createRouteTestBuilder } from '@/app/api/testkit/routeTestBuilder';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { updateArtifactTx, deleteArtifact } from '@/app/artifacts/artifactWriteService';
+import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
 import { inTx } from '@/storage/inTx';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/requirePresentUser';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -403,5 +404,23 @@ describe('hosted Data View publication', () => {
         expect(await publish(retired.id, secondId)).toMatchObject({ ok: true });
         expect(await deleteArtifact({ actorUserId: owner.id, artifactId: retired.id })).toMatchObject({ ok: true });
         expect(await db.dataView.findUnique({ where: { id: secondId } })).toBeNull();
+    });
+
+    it('erases a published Cloud view with its Account and retains another Account’s view', async () => {
+        async function createPublishedView() {
+            const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+            const artifact = await viewArtifact(account.id);
+            const id = randomUUID();
+            await expect(publishHostedDataView({ actorAccountId: account.id, id, viewArtifactId: artifact.id,
+                viewRevision: 1, source: { kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } },
+                consent: { cloudMayReadSource: true } })).resolves.toMatchObject({ ok: true, id });
+            return { accountId: account.id, id };
+        }
+
+        const owner = await createPublishedView();
+        const other = await createPublishedView();
+        await expect(deleteAccountForErasure({ accountId: owner.accountId })).resolves.toEqual({ status: 'deleted' });
+        expect(await db.dataView.findUnique({ where: { id: owner.id } })).toBeNull();
+        expect(await readHostedDataView({ actorAccountId: other.accountId, id: other.id })).toMatchObject({ ok: true });
     });
 });

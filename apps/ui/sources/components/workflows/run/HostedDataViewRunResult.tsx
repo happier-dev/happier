@@ -14,7 +14,7 @@ import { Text } from '@/components/ui/text/Text';
 import { getAutomationRunDetail } from '@/sync/api/automations/apiAutomations';
 import { listAutomationDefinitionRuns } from '@/sync/api/automations/apiAutomationRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
+import { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -24,10 +24,11 @@ import { formatWorkflowProblemMessage, isHostedWorkflowLoginIneligible } from '.
 type ReadState = { kind: 'closed' | 'loading' | 'unavailable' | 'failed' }
     | { kind: 'open'; result: Extract<HostedDataViewReadResultV1, { ok: true }> };
 type RenewalState = { kind: 'ready' | 'renewing' | 'renewed' } | { kind: 'failed'; message: string };
-type RenewalTarget = Readonly<{ automationId: string; artifactId: string; runCreatedAt: number; reason: string }>;
+type RenewalTarget = Readonly<{ automationId: string; artifactId: string; triggerId?: string; runCreatedAt: number; reason: string }>;
 
 /** A presentation affordance for the worker's typed hosted View and saved-login failures. */
 export function getHostedDataViewRenewalReason(code: string | null): string | null {
+    if (code === 'data_view_rearm_required') return t('workflows.bi.hostedResultNeedsRearm');
     if (code === 'resource_changed' || isHostedWorkflowLoginIneligible(code)) {
         return t('workflows.triggers.hosted.cloudReadableLogin');
     }
@@ -89,7 +90,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
 }>) {
     const [state, setState] = React.useState<ReadState>({ kind: 'closed' });
     const [renewalState, setRenewalState] = React.useState<RenewalState>({ kind: 'ready' });
-    const renewalDraft = React.useRef<Parameters<typeof renewHostedDataViewAutomation>[1]>({ publishedView: null });
+    const renewalDraft = React.useRef<ReturnType<typeof newHostedDataViewAutomationDraft> | null>(null);
     const [execute] = React.useState(() => createFrontDoorActionExecute());
     const request = React.useRef<AbortController | null>(null);
     const sideChat = useSideChat();
@@ -107,7 +108,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
     React.useEffect(() => {
         const retirement = accountLifetime.onRetire(() => {
             request.current?.abort();
-            renewalDraft.current.publishedView = null;
+            renewalDraft.current = null;
             setRenewalState({ kind: 'ready' });
             setState({ kind: 'closed' });
         });
@@ -158,6 +159,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
         setRenewalState({ kind: 'renewing' });
         const isCurrent = () => !controller.signal.aborted && accountLifetime.isCurrent();
         try {
+            renewalDraft.current ??= newHostedDataViewAutomationDraft(renewal.artifactId);
             const accepted = await renewHostedDataViewAutomation(renewal, renewalDraft.current, { accountLifetime, signal: controller.signal });
             if (isCurrent()) setRenewalState({ kind: accepted ? 'renewed' : 'ready' });
         } catch (error) {

@@ -8,6 +8,7 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { ScmBranchSourceRefSchema } from '../scm/remoteNormalization.js';
 
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
+import { PrivateBrokerDeploymentEffectReviewV1Schema } from './deploymentBrokerEffectV1.js';
 
 export { DeploymentHostedCredentialPinV1Schema };
 
@@ -57,6 +58,7 @@ export const DeploymentHostedDeployIntentInputV1Schema = lazyZodSchema(() => z.s
   commitSha: z.optional(ScmCommitOidSchema),
   reason: z.optional(z.string()),
   requestKey: z.optional(DeploymentIdentifierV1Schema),
+  brokerReview: z.optional(PrivateBrokerDeploymentEffectReviewV1Schema),
 }));
 export type DeploymentHostedDeployIntentInputV1 = z.infer<typeof DeploymentHostedDeployIntentInputV1Schema>;
 
@@ -78,7 +80,7 @@ export const DeploymentRollbackIntentInputV1Schema = lazyZodSchema(() => z.stric
 }));
 export const DeploymentHostedRollbackIntentInputV1Schema = lazyZodSchema(() => z.extend(
   z.pick(DeploymentHostedDeployIntentInputV1Schema, {
-    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true,
+    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true, brokerReview: true,
   }),
   { deploymentId: DeploymentRollbackInputV1Schema.shape.deploymentId },
 ));

@@ -8570,12 +8570,13 @@ values and tokens. Removing a key makes values sealed with it unreadable.
 
 ### Private deployment broker recovery (0.3 development)
 
-The Vercel inspection pilot uses a dedicated database and an isolated
+The private broker pilot uses a dedicated database and an isolated
 `SERVER_ROLE=worker` deployment. Only that worker holds the X-Wing private seed.
-The installed Account client seals the Vercel token to the public key before
-sending anything to Home. Home relays the envelope and signed requests using a
-submission token. The pilot supports Vercel inspection and credential enrollment,
-rotation, and withdrawal.
+The installed Account client seals Vercel tokens and hosted database logins to
+the public key before sending anything to Home. Home relays the envelope and
+signed requests using a submission token. The broker executes enrolled Vercel
+inspections, deployments and rollbacks, as well as scheduled SQL and native
+analytics Data Views.
 
 #### Provision and enroll
 
@@ -8601,17 +8602,32 @@ rotation, and withdrawal.
 4. Verify the Account recovery public key, tenant and Project owner with the
    operator channel. Run the same worker in one-shot mode by setting
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,
-   `target` (including `providerEnvironment`), `accountRecoveryPublicKey`, the
+   `target`, `accountRecoveryPublicKey`, the
    signed Account PQ `enrollment`, and the operator-selected `proofLifetimeMs`.
    The operator sends the package printed by this invocation to the installed
    Account client through the trusted channel. Use the same package and broker
    pin for the proof lifetime. The worker checks issuance and expiry against
    its clock, so keep the worker and enrolled client clocks synchronized.
-5. Issue a new Vercel token with the scope needed for inspection. Revoke a pilot
-   token previously saved as a Home-readable credential at Vercel and remove
-   the old Saved Secret. Enter the replacement only through the installed
-   client's private Vercel enrollment. Keep old Home backups subject to the
-   handling required for their historical credential access.
+5. Pin the exact Vercel Source, repository, provider project and Environment.
+   For a SQL View, pin the qualified connection and verified saved query
+   revision and content digest. For a native analytics View, pin its
+   Environment and the Account namespace that owns its events. Configure
+   `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the isolated worker for native
+   analytics runs.
+6. Issue a replacement Vercel token or database login with the access needed
+   for the reviewed effect. Revoke the Home-readable credential at its
+   provider and remove the old Saved Secret. Enter the replacement through the
+   installed client's private enrollment. Keep old Home backups subject to
+   the handling required for their historical credential access.
+
+#### Re-arm a scheduled Data View
+
+Open the View in the installed Account client and renew Cloud Schedule consent
+using the operator enrollment package. The signed arming binds the trigger,
+schedule, View revision and exact query. For a funnel, open the View with its
+concrete ordered steps before renewing. The broker runs the signed steps on
+the pinned analytics partition. A run with missing or stale arming reports
+`data_view_rearm_required`.
 
 #### Recover an unconfirmed request
 

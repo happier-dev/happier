@@ -10,10 +10,16 @@ import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
 import type { Fastify } from '../../types';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
-import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewSource';
-import { HostedDatabaseViewDefinitionSchema, publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
+import { HostedAnalyticsViewSourceSchema } from '@/app/dataViews/hostedAnalyticsViewDefinition';
+import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
+import { publishHostedDataView, readHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
 import { readHostedDataViewRunResult } from '@/app/dataViews/readHostedDataViewRunResult';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import {
+    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PrivateBrokerDataViewArmResultV1Schema, SignedPrivateBrokerDataViewArmV1Schema,
+} from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 const positiveInt = z.number().check(z.int(), z.positive());
 const nonempty = z.string().check(z.minLength(1));
@@ -49,6 +55,29 @@ function refusalStatus(code: string): 400 | 403 | 404 | 409 {
 }
 
 export function registerHostedDataViewRoutes(app: Fastify, env = process.env): void {
+    app.post(PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, {
+        preHandler: [app.authenticate, requirePresentUser],
+        schema: { body: SignedPrivateBrokerDataViewArmV1Schema, response: {
+            200: PrivateBrokerDataViewArmResultV1Schema,
+            403: z.union([ActionExecuteFailureSchema, PresentUserRequiredResponseSchema]),
+            409: ActionExecuteFailureSchema,
+        } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        if (request.userId !== request.body.request.accountId) {
+            return reply.code(403).send({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' });
+        }
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        reply.raw.once('close', abort);
+        if (reply.raw.destroyed) controller.abort();
+        try {
+            const result = await submitPrivateBrokerOperation(request.body, PrivateBrokerDataViewArmResultV1Schema, controller.signal);
+            return reply.code(result.ok ? 200 : result.errorCode === 'broker_signer_unavailable' ? 403 : 409).send(result);
+        } finally {
+            reply.raw.off('close', abort);
+        }
+    });
     app.get(HOSTED_DATA_VIEW_RESULT_PATH_V1, {
         preHandler: app.authenticate,
         config: { allowApiToken: true, allowScopedApiToken: true },

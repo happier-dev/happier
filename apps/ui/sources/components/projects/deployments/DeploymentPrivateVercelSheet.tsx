@@ -19,8 +19,8 @@ import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { preparePrivateDeploymentBrokerRequest } from '@/sync/api/deployments/deploymentActions';
-import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments as enrollments } from '@/sync/api/deployments/privateDeploymentEnrollment';
 import { t } from '@/text';
 
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
@@ -28,12 +28,6 @@ import { readDeploymentActionError } from './deploymentActionOutcome';
 import type { DeploymentActions } from './deploymentActions';
 import { deploymentSheetStyles } from './deploymentSheet';
 import type { PlatformInspectOutcome } from './platformTargetLink';
-
-// The imported package is public metadata. The token exists only in the form and the sealing call.
-const enrollments = createPersistentUiState('private-vercel-enrollment-v1', value => {
-    const parsed = DeploymentBrokerEnrollmentPackageV1Schema.safeParse(value);
-    return parsed.success ? parsed.data : null;
-});
 
 type Props = CustomModalInjectedProps & Readonly<{
     lifetime: ServerAccountScopeLifetime;
@@ -54,7 +48,7 @@ function isUncertainBrokerOutcome(code: string | null): boolean {
 export function DeploymentPrivateVercelSheet({ lifetime, projectSourceId, environmentId, target, platform, check, onClose }: Props) {
     const { theme } = useUnistyles();
     const fieldTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-    const key = serverAccountScopedResourceKey(lifetime.scope, projectSourceId);
+    const key = privateDeploymentEnrollmentKey(lifetime, projectSourceId);
     const [enrollment, setEnrollment] = React.useState(() => enrollments.read(key) ?? null);
     const [packageText, setPackageText] = React.useState('');
     const [token, setToken] = React.useState('');

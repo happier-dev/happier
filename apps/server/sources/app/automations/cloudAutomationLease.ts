@@ -1,0 +1,1 @@
+export const CLOUD_AUTOMATION_LEASE_MS = 30_000;

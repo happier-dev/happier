@@ -354,14 +354,27 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         }),
         create: (input) => current(() => createAutomationDefinition(account.credentials, input, account)),
-        reconcile: async (automationId, input) => {
+        reconcile: async (automationId, input, _previous, _beforeWrite, signal) => {
+            if (!input.enabled || input.removedTriggers.length > 0
+                || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.enabled === false)) {
+                const { disarmHostedDataViewBroker } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+                await disarmHostedDataViewBroker(automationId, triggerId => !input.enabled
+                    || input.removedTriggers.some(trigger => trigger.triggerId === triggerId)
+                    || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
+                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
+            }
             const detail = await current(() => reconcileAutomationDefinition(account.credentials, automationId, input, account));
             if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
             }
             return detail;
         },
-        delete: (automationId) => current(() => deleteAutomationDefinition(account.credentials, automationId, account)),
+        delete: async (automationId, _previous, signal) => {
+            const { disarmHostedDataViewBroker } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+            await disarmHostedDataViewBroker(automationId, () => true,
+                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
+            return current(() => deleteAutomationDefinition(account.credentials, automationId, account));
+        },
         runNow: (automationId, options) => current(() => runAutomationDefinitionNow(account.credentials, automationId, account, options)),
     };
     const prefetchedWorkflowArtifacts = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof account.workflowArtifacts.read>>>>();

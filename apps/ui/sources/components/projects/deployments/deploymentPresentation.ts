@@ -1,5 +1,8 @@
 import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentReceiptHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PrivateBrokerDeploymentEffectReviewV1Schema, type PrivateBrokerDeploymentEffectIntentV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { isNativeDeploymentPromotionSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentEnvironmentContentV1, DeploymentMachineResultV1, DeploymentReceiptFailureV1, DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
@@ -517,11 +520,35 @@ export function deploymentPreviewAvailability(
 export function readHostedDeploymentTarget(
   detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks'> | null | undefined,
   targetLinkId = detail?.runtimeTargetLink?.id,
+  operation?: PrivateDeploymentReview,
 ) {
   if (detail?.environment.controllerMachineId !== null || !targetLinkId) return null;
-  const principal = detail.targetLinks.find(link => link.targetLink.id === targetLinkId)?.content?.credentialPrincipal;
+  const selected = detail.targetLinks.find(link => link.targetLink.id === targetLinkId);
+  const principal = selected?.content?.credentialPrincipal;
   return principal?.kind === 'account' && principal.target.kind === 'hosted'
-    ? { targetLinkId, hostedCredential: principal.target.hostedCredential } : null;
+    ? { targetLinkId, hostedCredential: principal.target.hostedCredential,
+      ...privateDeploymentReview({ projectSourceId: detail.environment.projectSourceId, environmentId: detail.environment.id, targetLinkId,
+        expectedTargetLinkRevision: selected?.targetLink.revision, hostedCredential: principal.target.hostedCredential,
+        provider: selected?.content }, operation) }
+    : null;
+}
+
+type PrivateDeploymentReview = Pick<Extract<PrivateBrokerDeploymentEffectIntentV1, { operation: 'vercel.deploy' }>, 'operation' | 'branch' | 'commitSha'>
+  | Pick<Extract<PrivateBrokerDeploymentEffectIntentV1, { operation: 'vercel.rollback' }>, 'operation' | 'priorDeploymentId'>;
+
+export function privateDeploymentReview(scope: Readonly<{ projectSourceId?: string | null; environmentId: string; targetLinkId: string;
+  expectedTargetLinkRevision?: number; hostedCredential: Readonly<{ resourceId: string }>;
+  provider?: Partial<Pick<DeploymentTargetLinkProviderContentV1, 'providerIdentity' | 'providerEnvironment' | 'repositoryAccess'>> | null }>,
+  operation?: PrivateDeploymentReview) {
+  if (!operation || !scope.projectSourceId || !isPrivateBrokerCredentialResourceId(scope.hostedCredential.resourceId)) return {};
+  const review = PrivateBrokerDeploymentEffectReviewV1Schema.safeParse({
+    target: { projectSourceId: scope.projectSourceId, providerAccountId: scope.provider?.providerIdentity?.providerAccountId,
+      providerProjectId: scope.provider?.providerIdentity?.providerResourceId, providerEnvironment: scope.provider?.providerEnvironment,
+      repository: scope.provider?.repositoryAccess?.repository },
+    effect: { ...operation, environmentId: scope.environmentId, targetLinkId: scope.targetLinkId,
+      expectedTargetLinkRevision: scope.expectedTargetLinkRevision },
+  });
+  return review.success ? { brokerReview: review.data } : {};
 }
 
 /** Carry a receipt's known Git ref when repeating a provider build. */

@@ -557,7 +557,9 @@ export function WorkflowOccurrenceRunContent(props: Readonly<{
     const hostedViewArtifactId = currentDetail?.detail.hostedDataViewArtifactId;
     const hostedRenewalReason = run?.state === 'failed' ? getHostedDataViewRenewalReason(run.errorCode) : null;
     const hostedViewRenewal = automationId && hostedViewArtifactId && run && hostedRenewalReason
-        ? { automationId, artifactId: hostedViewArtifactId, runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
+        ? { automationId, artifactId: hostedViewArtifactId,
+            ...(run.cause.kind === 'trigger' && run.cause.triggerKind === 'schedule' ? { triggerId: run.cause.triggerId } : {}),
+            runCreatedAt: run.createdAt, reason: hostedRenewalReason } : undefined;
     const claimedByMachine = useServerScopedMachine(accountLifetime?.scope.serverId ?? '', run?.claimedByMachineId ?? '');
     const claimedByLabel = claimedByMachine ? getMachineDisplayName(claimedByMachine) : null;
 

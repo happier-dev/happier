@@ -23,7 +23,6 @@ import {
     mintManagedMachineSecretUseInTx,
     mintPluginWebhookSecretUseInTx,
     mintGrowthWorkerSecretUseInTx,
-    mintDataViewSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
 import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
@@ -236,61 +235,6 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         } finally {
             await app.close();
         }
-    });
-
-    it('mints a consented Data View login only for its admitted requester, Run and revision', async () => {
-        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' } });
-        const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
-        const resourceId = `data-view-login-${randomUUID()}`;
-        const content = { t: 'plain' as const, v: { v: 1 as const, name: 'Database login', kind: 'password' as const,
-            value: 'postgres://reader:password@db.example/app',
-            hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'data_view_query' as const }],
-        } };
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
-            accountId: owner.id, resourceId, displayName: 'Database login', kind: 'password',
-            encryptionMode: 'plain', storedContent: content,
-        }))).toMatchObject({ ok: true, value: { resourceId, revision: 1 } });
-        const view = await db.dataView.create({ data: { accountId: owner.id, viewArtifactId: randomUUID(), sourceKind: 'database_query',
-            sourceRef: { kind: 'database_query', id: randomUUID() }, revision: 1,
-            hostedSourceCiphertext: Buffer.from('server-sealed-query'), rowLimit: 1000, outputBytesLimit: 65536,
-            engine: 'postgresql', credentialResourceId: resourceId, credentialRevision: 1,
-        } });
-        const automation = await db.automation.create({ data: { accountId: owner.id, name: 'Hosted database view',
-            templateCiphertext: 'opaque-view-definition', templateVersion: 1, cloudJobKind: 'data_view_run',
-            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
-            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
-                scheduledAt: new Date(), nextRunAt: new Date() } },
-        }, include: { triggers: true } });
-        const trigger = automation.triggers[0]!;
-        const now = new Date();
-        const run = await db.automationRun.create({ data: { accountId: owner.id, automationId: automation.id, state: 'claimed',
-            cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: 1,
-            triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: trigger.revision,
-            causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: randomUUID(),
-            scheduledAt: now, dueAt: now,
-        } });
-        const input = { runId: run.id, requesterAccountId: owner.id,
-            workerIdentity: 'growth-worker', expiresAt: new Date(Date.now() + 60_000) };
-        const open = async (requesterAccountId: string) => inTx(async tx => {
-            const minted = await mintDataViewSecretUseInTx(tx, { ...input, requesterAccountId });
-            return minted.ok ? readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
-        });
-        expect(await open(owner.id)).toMatchObject({ ok: true, value: { resourceId, revision: 1,
-            secretValue: content.v.value } });
-        expect(await open(outsider.id)).toEqual({ ok: false, error: 'binding_not_found' });
-        expect(await inTx(tx => mintDataViewSecretUseInTx(tx, {
-            ...input, expiresAt: new Date(Date.now() - 1),
-        }))).toEqual({ ok: false, error: 'admission_expired' });
-        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2 } });
-        expect(await open(owner.id)).toEqual({ ok: false, error: 'resource_changed' });
-        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 1,
-            storedContent: encodePlainV1(resourceId, 'Database login', content.v.value),
-        } });
-        expect(await open(owner.id)).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
-        await db.dataView.update({ where: { id: view.id }, data: { revision: 2 } });
-        expect(await open(owner.id)).toEqual({ ok: false, error: 'binding_secret_mismatch' });
-        await db.dataView.update({ where: { id: view.id }, data: { revision: 1, invalidatedAt: new Date() } });
-        expect(await open(owner.id)).toEqual({ ok: false, error: 'binding_not_found' });
     });
 
     it('records a specific Cloud assent before a hosted worker can receive a new secret', async () => {

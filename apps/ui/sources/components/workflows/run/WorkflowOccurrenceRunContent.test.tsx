@@ -9,7 +9,7 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createAutomationRunFixture, createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowFinalResultStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1, WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -380,105 +380,98 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(path)).toHaveLength(1);
     });
 
-    it('offers renewal for a stale hosted login and leaves the existing schedule alone if the person declines', async () => {
-        const { row, artifactId } = await seedHostedViewOccurrence('resource_changed');
-        const screen = await open(row);
-        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
-        await screen.pressByTestIdAsync('hosted-data-view-result-renew');
-        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-cancel')).toBeTruthy());
-        await screen.pressByTestIdAsync('hosted-terms-cancel');
-        expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
-        expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
+    it('offers installed-client renewal for an unsigned hosted occurrence without changing its schedule', async () => {
+        const { Platform } = await import('react-native');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        try {
+            const { row, artifactId } = await seedHostedViewOccurrence('data_view_rearm_required');
+            const screen = await open(row);
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
+                .toBe('workflows.bi.hostedResultNeedsRearm'));
+            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle)
+                .toBe('workflows.bi.hostedBrokerSignerUnavailable'));
+            expect(harness.requests.some(request => request.method !== 'GET' && request.path === `/v1/artifacts/${artifactId}`)).toBe(false);
+            expect(harness.requests.some(request => request.method === 'PUT' && request.path === '/v3/automations/a1')).toBe(false);
+        } finally {
+            Object.defineProperty(Platform, 'OS', originalPlatform);
+        }
     });
 
-    it.each(['saved SQL', 'native Analytics'] as const)('renews a %s View with Cloud access to the saved revision and reconciles the existing schedule', async (viewKind) => {
-        const { row, artifactId, hostedDataViewId, view } = await seedHostedViewOccurrence(
-            viewKind === 'saved SQL' ? 'hosted_worker_use_not_allowed' : 'data_view_revision_invalidated', viewKind);
-        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
-        const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
-        const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
-        const { HAPPIER_CLOUD_TERMS_VERSION } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
-        const { PluginProjectedActionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
-        const { AnalyticsViewUpdateInputV1Schema } = await import('@happier-dev/database-protocol/v1');
-        const { AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
-        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
-        const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
-        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-        const machineId = 'view-controller';
-        const pluginId = ANALYTICS_VIEWS_PLUGIN_ID;
-        const executionOrigin = { serverIdentityId: RUN_HOME_IDENTITY,
-            materializationRef: { machineId, pluginId, materializationId: 'view-current' } };
-        const projected = (id: string, dangerLevel: 'writesRemote' | 'externalSideEffect') => ({
-            ...PluginProjectedActionV2Schema.parse({ id, pluginId, title: 'Saved View', confirmation: { title: 'Confirm' },
-                dangerLevel, scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' }, occurrenceId: 'view-current', available: true }),
-            executionOrigin, hostOrigin: { serverId, machineId, executionOrigin, phase: 'current' as const, interactionEnabled: true },
+    it('sends an installed Account signature covering the concrete funnel, schedule and trigger revision', async () => {
+        const { Platform } = await import('react-native');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { bindHostedDataViewBrokerSource, disarmHostedDataViewBrokerForArtifact, retainHostedDataViewBrokerEnrollment,
+            writeHostedDataViewBroker } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { encodeBase64, decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+        const { openAnalyticsViewArtifact, encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
+        const { PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PrivateBrokerDataViewEnrollmentPackageV1Schema,
+            SignedPrivateBrokerDataViewArmV1Schema, createPrivateBrokerDataViewArmSigningInputV1 } =
+            await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
+        const originalPlatform = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+        const secret = new Uint8Array(32).fill(37);
+        const signingKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
+        const wrappingKey = await createXWingDraft11Recipient(new Uint8Array(32).fill(49));
+        const accountId = 'account-a';
+        const environmentId = 'analytics-prod';
+        const homeId = RUN_HOME_IDENTITY;
+        const enrollment = PrivateBrokerDataViewEnrollmentPackageV1Schema.parse({
+            v: 1, binding: { homeId, accountId, brokerId: 'private-broker', tenantId: 'tenant', projectId: 'project',
+                resourceId: 'broker:analytics-prod', resourceRevision: 1 },
+            target: { kind: 'analytics_view', ownerAccountId: accountId, environmentId },
+            accountSigningPublicKey: encodeBase64(signingKey, 'base64url'),
+            wrappingKey: { keyId: 'broker-key', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') }, proofLifetimeMs: 30_000,
         });
-        const actionsById = {
-            [`${pluginId}/${ANALYTICS_VIEW_ACTION_IDS.update}`]: projected(ANALYTICS_VIEW_ACTION_IDS.update, 'writesRemote'),
-            [`${pluginId}/${ANALYTICS_VIEW_ACTION_IDS.hostedConsent}`]: projected(ANALYTICS_VIEW_ACTION_IDS.hostedConsent, 'externalSideEffect'),
-        };
-        const savedRevision = { headerVersion: 1, bodyVersion: 2 };
-        const publication = { id: hostedDataViewId, revision: 7 };
-        const effects: unknown[] = [];
-        await answerExternalActionAccountForHome(harness, serverId, { actionId: ACTION_INVOKE_ACTION_ID_V1, tokenEpoch: 0, machineId,
-            execute(input, context) {
-                const invocation = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(input);
-                const { authority, surface } = context.invocation;
-                const { accountId } = context.authorization.binding;
-                effects.push({ action: invocation.action, input: invocation.input, accountId, authority, surface });
-                if (invocation.action.localId === ANALYTICS_VIEW_ACTION_IDS.update) {
-                    return { artifactId, revision: savedRevision, executableChanged: false };
-                }
-                return publication;
-            },
-        });
-        await harness.setActionPolicy(serverId, [ACTION_INVOKE_ACTION_ID_V1, 'workflow.trigger.update'], 'ui', 'allowed');
-        const schedule = { id: '8322b1f8-07e8-44ab-bbc1-4d284e41f72f', revision: 4, kind: 'schedule', enabled: true,
-            createdAt: 1, updatedAt: 2, nextRunAt: 60_000, triggerDefinitionEnvelope: null,
-            schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } };
-        const definition = AutomationDefinitionDetailSchema.parse({ id: row.automationId, name: 'Morning revenue', description: 'Existing schedule',
-            enabled: true, templateVersion: 5, assignments: [], lastRunAt: 20, createdAt: 1, updatedAt: 20,
-            observationOnly: { kind: 'observationOnly', templateVersion: 5 }, targetType: null, existingSessionId: null, triggers: [schedule] });
-        const definitionPath = `/v3/automations/${row.automationId}`;
-        harness.answer(serverId, `GET ${definitionPath}`, { body: definition });
-        harness.answer(serverId, `PUT ${definitionPath}`, { select: input => {
-            effects.push({ reconciliation: input });
-            return { body: { ...definition, templateVersion: 6,
-                observationOnly: { kind: 'observationOnly', templateVersion: 6 } } };
-        } });
-        const withdraw = publishCommittedAppShellPluginUiProjection(() => ({ ...EMPTY_PLUGIN_UI_PROJECTION, actionsById }));
+        const query = { operation: 'funnel' as const, input: { serverId: homeId, environmentId,
+            since: 0, until: 60_000, bucketMs: 60_000, steps: [{ event: 'signup' }, { event: 'activated' }] } };
+        const definition = encodeAnalyticsViewArtifact({ title: 'Activation', source: { kind: 'product-analytics', query },
+            presentation: { kind: 'chart', measure: 'conversionFromStart' } });
+        const view = openAnalyticsViewArtifact({ ...definition, artifactId: 'view-activation', ownerAccountId: accountId,
+            access: 'owner', publicAudience: 'none', revision: { headerVersion: 1, bodyVersion: 2 } });
+        const signedBodies: unknown[] = [];
+        await connection?.dispose();
+        connection = null;
         try {
-            const screen = await open(row);
-            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renew')).toBeTruthy());
-            await screen.pressByTestIdAsync('hosted-data-view-result-renew');
-            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-accept')).toBeTruthy());
-            const consentLabel = screen.findByTestId('hosted-terms-accept')?.props.accessibilityLabel;
-            expect(effects).toEqual([]);
-            await screen.pressByTestIdAsync('hosted-terms-accept');
-            await screen.pressByTestIdAsync('hosted-terms-continue');
-            const requester = { accountId: 'account-a', authority: 'present_user', surface: 'ui' };
-            await waitForHomeGovernance(() => expect(effects, JSON.stringify({
-                renew: screen.findByTestId('hosted-data-view-result-renew')?.props.subtitle,
-                termsOpen: screen.findByTestId('hosted-terms-continue') !== null,
-                requests: harness.requests.map(request => `${request.method} ${request.path}`),
-            })).toEqual([
-                { ...requester, action: { pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.update },
-                    input: AnalyticsViewUpdateInputV1Schema.parse({ artifactId, expectedRevision: { headerVersion: 1, bodyVersion: 1 }, ...view }) },
-                { ...requester, action: { pluginId, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent },
-                    input: { viewRef: { artifactId, revision: savedRevision },
-                        consent: viewKind === 'saved SQL' ? { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true } : { cloudMayReadSource: true },
-                        termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } },
-                { reconciliation: AutomationDefinitionReconcileRequestSchema.parse({ expectedTemplateVersion: 5,
-                    name: definition.name, description: definition.description, enabled: true, assignments: [],
-                    cloudDataView: { dataViewId: publication.id, revision: publication.revision },
-                    triggers: [{ kind: 'existing', triggerId: schedule.id, expectedRevision: schedule.revision }], removedTriggers: [],
-                }) },
-            ]));
-            expect(consentLabel).toBe(viewKind === 'saved SQL' ? 'workflows.triggers.hosted.consent'
-                : 'workflows.triggers.hosted.sourceConsent');
-            await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-data-view-result-renewed')).toBeTruthy());
+            harness.answer(serverId, 'GET /v1/account/encryption', { body: { mode: 'e2ee', updatedAt: 0 } });
+            harness.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+            harness.answer(serverId, `POST ${PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1}`, { select: input => {
+                signedBodies.push(input);
+                return { body: { ok: true } };
+            } });
+            connection = await restoreServerAccountForTest({ serverUrl: 'https://run-detail.test', serverIdentityId: homeId,
+                accountId, credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                    secret: encodeBase64(secret, 'base64url') }, request: harness.request });
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime) throw new Error('Expected the installed Account scope');
+            const schedule = { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } as const;
+            const source = bindHostedDataViewBrokerSource(view, enrollment);
+            const trigger = { automationId: 'a1', triggerId: '8322b1f8-07e8-44ab-bbc1-4d284e41f72f', triggerRevision: 3 };
+            await writeHostedDataViewBroker(enrollment, { operation: 'dataView.arm', ...trigger, dataViewId: 'view-activation',
+                dataViewRevision: 2, schedule, startsAt: 60_000, source }, { accountLifetime });
+            const signed = SignedPrivateBrokerDataViewArmV1Schema.parse(signedBodies[0]);
+            expect(signed.request).toMatchObject({ operation: 'dataView.arm', homeId, accountId, triggerRevision: 3,
+                dataViewRevision: 2, schedule, source: { kind: 'analytics_view', definition: { ...query, measure: 'conversionFromStart' } } });
+            const signature = decodeBase64(signed.signature, 'base64url');
+            await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(signed.request), signature, signingKey))
+                .resolves.toBe(true);
+            if (signed.request.operation !== 'dataView.arm') throw new Error('Expected the signed schedule arm');
+            const changed = { ...signed.request, triggerRevision: signed.request.triggerRevision + 1 };
+            await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(changed), signature, signingKey))
+                .resolves.toBe(false);
+            retainHostedDataViewBrokerEnrollment(accountLifetime, view.artifactId, trigger, enrollment);
+            await disarmHostedDataViewBrokerForArtifact(view.artifactId, { accountLifetime });
+            const withdrawal = SignedPrivateBrokerDataViewArmV1Schema.parse(signedBodies[1]);
+            expect(withdrawal.request).toMatchObject({ operation: 'dataView.disarm', ...trigger, homeId, accountId });
+            await expect(verifyAccountMlDsa65(createPrivateBrokerDataViewArmSigningInputV1(withdrawal.request),
+                decodeBase64(withdrawal.signature, 'base64url'), signingKey)).resolves.toBe(true);
         } finally {
-            withdraw();
+            Object.defineProperty(Platform, 'OS', originalPlatform);
         }
     });
 

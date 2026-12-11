@@ -1,12 +1,14 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
-import { hasDeploymentReceiptContentV1, type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1 } from '@happier-dev/protocol';
 import {
     DeploymentTargetDeployInputV1Schema, DeploymentTargetRollbackInputV1Schema, DeploymentTargetRoleResultV1Schema,
     type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { DeploymentHostedCredentialPinV1Schema, type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentHostedCredentialPinV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID,
+    type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { SignedPrivateBrokerEffectV1Schema, type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import type { Tx } from '@/storage/inTx';
@@ -14,7 +16,6 @@ import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey, type Host
 import { deploymentFailure } from './deploymentAdmission';
 import type { AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { readPlainDeploymentReceiptContentInTx, readPlainDeploymentTargetLinkContentInTx, type DeploymentContentReference } from './deploymentStoredContent';
-import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 
 const ownedRoleFields = { deploymentId: true, expectedDeploymentRevision: true } as const;
 const legacyCredentialRef = z.optional(DeploymentTargetDeployInputV1Schema.shape.credentialRef);
@@ -27,10 +28,11 @@ const hostedReceipt = z.strictObject({
     target: targetKey,
     operation: storedOperation,
     credential: DeploymentHostedCredentialPinV1Schema,
+    brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
     authoredIntentDigest: z.optional(z.string()),
     outcome: z.optional(z.union([
         z.strictObject({ result: DeploymentTargetRoleResultV1Schema }),
-        z.strictObject({ error: z.string().check(z.minLength(1)) }),
+        z.strictObject({ error: z.string().check(z.minLength(1)), failureCause: z.optional(ActionFailureCauseV1Schema) }),
     ])),
 });
 export type HostedDeploymentReceipt = z.infer<typeof hostedReceipt>;
@@ -78,8 +80,7 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
     return { ok: true as const, target, claim, principal: { ...principal, target: principal.target } };
 }
 
-type HostedRequest = DeploymentDeployAdmissionInputV1 | DeploymentRollbackAdmissionInputV1
-    | ((DeploymentHostedDeployAdmissionInputV1 | DeploymentHostedRollbackAdmissionInputV1) & { actionOperationId: string });
+type HostedRequest = (DeploymentHostedDeployAdmissionInputV1 | DeploymentHostedRollbackAdmissionInputV1) & { actionOperationId: string };
 type HostedRollbackSource = Readonly<{
     contentArtifactId: string | null;
     contentHeaderVersion: number | null;
@@ -87,70 +88,60 @@ type HostedRollbackSource = Readonly<{
     id: string;
     environmentId: string;
     revision: number;
+    requestKey: string;
     targetLinkId: string;
     acceptedHostedOperation: unknown;
 }>;
 
-export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: string, input: HostedRequest,
+export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: string, input: HostedRequest, brokerEffect: SignedPrivateBrokerEffectV1,
     loaded: AdmittedDeploymentEnvironment, link: HostedTarget & DeploymentContentReference & Readonly<{ id: string; revision: number; sourceKind: string; detachedAt: Date | null }>,
     prior: HostedRollbackSource | null, authoredIntentDigest?: string,
 ) {
+    const request = brokerEffect.request;
     const credential = input.hostedCredential;
-    if (!credential || link.sourceKind !== 'plugin' || link.detachedAt) return deploymentFailure('unsupported_action');
-    const rollback = 'deploymentId' in input;
-    if (rollback && 'restoreBackupId' in input && input.restoreBackupId || !rollback && 'contentArtifactId' in input
-        && (input.pendingDeploy || input.whenBusy === 'supersede' || input.onFailure || input.services || input.approvalProfileId)) {
-        return deploymentFailure('unsupported_action');
-    }
-
-    const [gitTarget, candidate, credentialAdmitted] = await Promise.all([
-        readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link),
-        'contentArtifactId' in input ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, input)
-            : prior && hasDeploymentReceiptContentV1(prior) && prior.contentHeaderVersion !== null && prior.contentBodyVersion !== null
-                ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, {
-                    contentArtifactId: prior.contentArtifactId, contentHeaderVersion: prior.contentHeaderVersion,
-                    contentBodyVersion: prior.contentBodyVersion,
-                }) : null,
-        admitHostedDeploymentCredentialPinInTx(tx, requesterAccountId, credential),
-    ]);
+    if (link.sourceKind !== 'plugin' || link.detachedAt) return deploymentFailure('unsupported_action');
+    const gitTarget = await readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link);
     if (!gitTarget.ok) return gitTarget;
-    if (candidate && !candidate.ok) return candidate;
-    if (!credentialAdmitted) return deploymentFailure('deployment_access_denied');
     const { claim, principal, target } = gitTarget;
-    if (principal.target.kind === 'hosted' && principal.target.hostedCredential.resourceId !== credential.resourceId) {
+    if (target !== `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel` || principal.target.kind !== 'hosted'
+        || principal.target.hostedCredential.resourceId !== credential.resourceId) {
         return deploymentFailure('deployment_access_denied');
     }
     const source = loaded.admission.source;
-    const authoredContent = 'contentArtifactId' in input ? null : {
+    if (request.projectSourceId !== source.id || request.sourceRevision !== source.revision
+        || request.expectedTargetLinkRevision !== link.revision
+        || request.providerAccountId !== claim.providerIdentity.providerAccountId
+        || request.providerProjectId !== claim.providerIdentity.providerResourceId
+        || !isDeepStrictEqual(request.providerEnvironment, claim.providerEnvironment)
+        || !sameScmHostingRepositoryIdentity(request.repository, claim.repositoryAccess?.repository)) {
+        return deploymentFailure('deployment_conflict');
+    }
+    const rollback = request.operation === 'vercel.rollback';
+    const priorContent = prior?.contentArtifactId && prior.contentHeaderVersion !== null && prior.contentBodyVersion !== null
+        ? await readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, {
+            contentArtifactId: prior.contentArtifactId, contentHeaderVersion: prior.contentHeaderVersion, contentBodyVersion: prior.contentBodyVersion,
+        }) : null;
+    if (priorContent && !priorContent.ok) return priorContent;
+    const authoredContent = {
         sourceMethod: 'gitIntegration' as const,
-        sourceIntent: rollback ? candidate?.content?.sourceIntent
+        sourceIntent: rollback ? priorContent?.content?.sourceIntent
             : { kind: 'repositoryRef' as const, projectSourceId: source.id, sourceRevision: source.revision,
-                branch: input.branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !input.commitSha
-                    ? claim.preparedNative?.gitBranch ?? source.repository?.repository.defaultBranch : undefined),
-                commitSha: input.commitSha },
-        ...(!rollback && input.reason !== undefined ? { reason: input.reason } : {}),
+                branch: request.branch, commitSha: request.commitSha },
+        ...(!rollback && 'reason' in input && input.reason !== undefined ? { reason: input.reason } : {}),
         machines: [], images: [], machineResults: [], steps: [],
         platform: { ...claim, targetLinkRevision: link.revision,
             observation: { v: 1 as const, state: 'queued' as const, observedAtMs: (await readTransactionDatabaseTime(tx)).getTime() } },
     };
-    const reviewed = authoredContent ?? candidate?.content;
-    if (!reviewed || !('platform' in reviewed) || !reviewed.platform || reviewed.sourceMethod !== 'gitIntegration'
-        || (reviewed.sourceIntent?.kind !== 'repository' && reviewed.sourceIntent?.kind !== 'repositoryRef')) {
+    if (authoredContent.sourceIntent?.kind !== 'repository' && authoredContent.sourceIntent?.kind !== 'repositoryRef') {
         return deploymentFailure('unsupported_action');
     }
-    if (reviewed.sourceIntent.projectSourceId !== source.id
-        || (!(rollback && authoredContent) && reviewed.sourceIntent.sourceRevision !== source.revision)
-        || reviewed.platform.targetLinkRevision !== link.revision
-        || !isDeepStrictEqual(reviewed.platform.providerIdentity, claim.providerIdentity)
-        || !isDeepStrictEqual(reviewed.platform.providerEnvironment, claim.providerEnvironment)
-        || !isDeepStrictEqual(reviewed.platform.credentialPrincipal, claim.credentialPrincipal)) {
+    if (authoredContent.sourceIntent.projectSourceId !== source.id) {
         return deploymentFailure('deployment_conflict');
     }
 
     const operands = {
-        v: 1 as const, serverId: input.serverId, environmentId: input.environmentId, expectedRevision: 'expectedRevision' in input ? input.expectedRevision : loaded.row.revision,
+        v: 1 as const, serverId: input.serverId, environmentId: input.environmentId, expectedRevision: loaded.row.revision,
         actionOperationId: input.actionOperationId, targetLinkId: link.id, expectedTargetLinkRevision: link.revision,
-        ...(principal.target.kind === 'account' ? { credentialRef: principal.target.account } : {}),
         credentialPrincipal: principal,
         providerIdentity: claim.providerIdentity, providerEnvironment: claim.providerEnvironment,
         repositoryAccess: claim.repositoryAccess, preparedNative: claim.preparedNative,
@@ -161,6 +152,7 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         const priorOutcome = priorHosted?.outcome;
         if (!prior || prior.targetLinkId !== link.id
             || priorHosted?.target !== target || !priorOutcome || !('result' in priorOutcome)
+            || request.priorDeploymentId !== prior.id || priorHosted.brokerEffect?.request.operationId !== prior.id
             || !priorOutcome.result.providerDeploymentId
             || !isDeepStrictEqual(priorHosted.operation.operands.providerIdentity, claim.providerIdentity)
             || !isDeepStrictEqual(priorHosted.operation.operands.providerEnvironment, claim.providerEnvironment)) {
@@ -172,10 +164,10 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         } } };
     } else {
         operation = { role: 'deploy', operands: {
-            ...operands, sourceIntent: reviewed.sourceIntent, sourceMethod: 'gitIntegration',
+            ...operands, sourceIntent: authoredContent.sourceIntent, sourceMethod: 'gitIntegration',
         } };
     }
-    const admitted = hostedReceipt.safeParse({ target, operation, credential, authoredIntentDigest });
+    const admitted = hostedReceipt.safeParse({ target, operation, credential, brokerEffect, authoredIntentDigest });
     if (!admitted.success) return deploymentFailure('deployment_invalid');
     return { ok: true as const, receipt: admitted.data, authoredContent };
 }

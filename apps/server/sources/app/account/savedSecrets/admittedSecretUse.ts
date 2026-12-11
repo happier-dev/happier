@@ -12,7 +12,6 @@ const ADMITTED_SECRET_USE_BRAND = Symbol('happier.savedSecrets.admittedSecretUse
 export type AdmittedSecretDomainOwner =
     | 'plugin_webhook_endpoint'
     | 'managed_machine'
-    | 'deployment_environment'
     | 'data_view'
     | 'growth_worker';
 
@@ -337,45 +336,6 @@ export async function mintGrowthWorkerSecretUseInTx<P extends GrowthWorkerSecret
         bindingId: resource.id,
         workerIdentity: 'growth-worker',
         now: input.now ?? new Date(),
-    });
-}
-
-/** Pin the database login to one admitted hosted Data View occurrence. */
-export async function mintDataViewSecretUseInTx(
-    tx: Tx,
-    input: Readonly<{
-        runId: string;
-        requesterAccountId: string;
-        workerIdentity: string;
-        expiresAt: Date;
-        now?: Date;
-    }>,
-): Promise<AdmittedSecretUseMintResult<'always_on', 'data_view_query'>> {
-    const run = await tx.automationRun.findFirst({
-        where: { id: input.runId, accountId: input.requesterAccountId,
-            cloudJobKind: 'data_view_run', state: { in: ['claimed', 'running'] } },
-        select: { id: true, cloudDataViewId: true, cloudDataViewRevision: true },
-    });
-    if (!run?.cloudDataViewId || run.cloudDataViewRevision === null) {
-        return { ok: false, error: 'binding_not_found' };
-    }
-    const view = await tx.dataView.findFirst({
-        where: { id: run.cloudDataViewId, accountId: input.requesterAccountId, invalidatedAt: null },
-        select: { id: true, revision: true, credentialResourceId: true, credentialRevision: true },
-    });
-    if (!view) return { ok: false, error: 'binding_not_found' };
-    if (view.revision !== run.cloudDataViewRevision) {
-        return { ok: false, error: 'binding_secret_mismatch' };
-    }
-    if (!view.credentialResourceId || view.credentialRevision === null) {
-        return { ok: false, error: 'binding_not_found' };
-    }
-    return createAdmittedSecretUse({
-        domainOwner: 'data_view', requesterAccountId: input.requesterAccountId,
-        resourceId: view.credentialResourceId, expectedRevision: view.credentialRevision,
-        service: 'always_on', purpose: 'data_view_query', jobId: run.id,
-        bindingId: view.id, workerIdentity: input.workerIdentity,
-        expiresAt: input.expiresAt, now: input.now ?? new Date(),
     });
 }
 

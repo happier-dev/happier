@@ -89,6 +89,7 @@ export function resolveScheduledRunDueAt(params: Readonly<{
     timezone: string | null;
     nextRunAt: Date | null;
     scheduledAt?: Date | null;
+    intervalAnchor?: Date;
 }>): Date | null {
     return computeNextDueAtForAutomation(params);
 }
@@ -243,7 +244,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             id: true, automationId: true, revision: true, scheduleKind: true,
             scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
             definitionEnvelope: true,
-            automation: { select: { accountId: true, scopeSessionId: true } },
+            automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
         },
     })))).flat();
     const triggerById = new Map(triggerRows.map((row) => [row.id, row] as const));
@@ -472,6 +473,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
                 scheduleExpr: trigger.scheduleExpr,
                 timezone: trigger.timezone,
                 nextRunAt: trigger.nextRunAt,
+                intervalAnchor: trigger.automation.cloudJobKind === 'data_view_run' ? trigger.nextRunAt : undefined,
             });
             const key = nextRunAt === null ? "null" : String(nextRunAt.getTime());
             const group = recurringByNextRunAt.get(key);

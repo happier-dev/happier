@@ -1,8 +1,9 @@
-import { DeploymentTargetRoleResultV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { PrivateBrokerEffectResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { claimHostedDeploymentInTx, isHostedDeploymentExecutionActiveInTx, recoverStaleHostedDeploymentInTx, settleHostedDeploymentInTx,
     type HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { deploymentWriteIsolationLevel } from '@/app/deployments/deploymentEnvironmentService';
+import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
 import { db } from '@/storage/db';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -23,28 +24,25 @@ function hostedOperationScope() {
     return { acceptedControllerMachineId: null, acceptedHostedOperation: { not: getActivePrismaRuntime().DbNull } } as const;
 }
 
-async function runClaimedDeployment(job: HostedDeploymentExecution, signal: AbortSignal, executionTimeoutMs: number,
-    fetchProvider?: typeof fetch,
-) {
+async function runClaimedDeployment(job: HostedDeploymentExecution, signal: AbortSignal, executionTimeoutMs: number) {
     const deadline = AbortSignal.timeout(executionTimeoutMs);
     let outcome: Parameters<typeof settleHostedDeploymentInTx>[2];
     let state: Parameters<typeof settleHostedDeploymentInTx>[3];
-    try {
-        const { runHostedApiDeployment } = await import('./hostedWorkerExecution');
-        const run = await runHostedApiDeployment(job, AbortSignal.any([signal, deadline]), fetchProvider);
-        deadline.throwIfAborted();
-        if (!run.ok) {
-            outcome = { error: run.error };
-            state = 'failed';
+    const proof = job.receipt.brokerEffect;
+    if (!proof) {
+        // A pre-cutover queue item cannot acquire broker-owned authority.
+        outcome = { error: 'broker_operation_unavailable' };
+        state = 'failed';
+    } else {
+        const run = await submitPrivateBrokerOperation(proof, PrivateBrokerEffectResultV1Schema, AbortSignal.any([signal, deadline]));
+        if (run.ok) {
+            outcome = { result: run.result };
+            state = run.result.state === 'queued' || run.result.state === 'running' ? 'running_unverified' : run.result.state;
         } else {
-            const result = DeploymentTargetRoleResultV1Schema.parse(run.value);
-            outcome = { result };
-            state = result.state === 'queued' || result.state === 'running' ? 'running_unverified' : result.state;
+            const code = run.errorCode ?? run.error;
+            outcome = { error: code, ...(run.failureCause === undefined ? {} : { failureCause: run.failureCause }) };
+            state = code === 'broker_operation_outcome_uncertain' || isActionOutcomeUnknownErrorCodeV1(code) ? 'outcome_unknown' : 'failed';
         }
-    } catch (error) {
-        outcome = { error: deadline.aborted ? 'provider_outcome_unknown'
-            : signal.aborted ? 'cancelled' : error instanceof PluginError ? error.code : 'provider_outcome_unknown' };
-        state = 'outcome_unknown';
     }
     const environmentRemoved = await inTx(tx => settleHostedDeploymentInTx(tx, job, outcome, state), {
         ...queryScope, isolationLevel: deploymentWriteIsolationLevel(),
@@ -61,7 +59,6 @@ async function runClaimedDeployment(job: HostedDeploymentExecution, signal: Abor
 /** Drain reviewed receipts after a commit or reconnect. Idle queues have no timer. */
 export function startDeploymentWorker(options: Readonly<{
     redisEnabled?: boolean;
-    fetchProvider?: typeof fetch;
     staleRunningAfterMs?: number;
     executionTimeoutMs?: number;
 }> = {}) {
@@ -95,7 +92,7 @@ export function startDeploymentWorker(options: Readonly<{
             executing = { job, controller };
             if (stopped) controller.abort();
             try {
-                await runClaimedDeployment(job, controller.signal, executionTimeoutMs, options.fetchProvider);
+                await runClaimedDeployment(job, controller.signal, executionTimeoutMs);
             } finally {
                 executing = null;
             }

@@ -13,7 +13,6 @@ import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admit
 import type { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import type { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import type { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
-import type { createHostedAnalyticsService } from '@/app/deployments/hostedAnalyticsService';
 import { inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { subscribeHomeWorkerWake } from './homeWorkerWake';
@@ -67,9 +66,6 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv; redisEnabl
 }
 
 function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
-    let hostedAnalyticsServicePromise: Promise<ReturnType<typeof createHostedAnalyticsService>> | undefined;
-    const getHostedAnalyticsService = () => hostedAnalyticsServicePromise ??= import('@/app/deployments/hostedAnalyticsService')
-        .then(({ createHostedAnalyticsService }) => createHostedAnalyticsService(env));
     let growthMediaDeliveryPromise: Promise<ReturnType<typeof startHostedGrowthMediaDelivery>> | undefined;
     const getGrowthMediaDelivery = () => growthMediaDeliveryPromise ??= import('@/app/growth/hostedGrowthMediaDelivery')
         .then(({ startHostedGrowthMediaDelivery }) => startHostedGrowthMediaDelivery(env));
@@ -249,71 +245,30 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     });
                     return;
                 }
-                const alertSeries = delivery.kind === 'ready' && delivery.intent === 'alert'
-                    ? { scheduledFor: claim.causeScheduledFor, seasonality: delivery.condition.seasonality } : undefined;
-                const digestScheduledFor = delivery.kind === 'ready' && delivery.intent === 'digest' ? claim.causeScheduledFor : undefined;
-                let result;
-                if (view.sourceKind === 'analytics_view') {
-                    const [{ runHostedAnalyticsViewSource }, hostedAnalyticsService] = await Promise.all([
-                        import('@/app/dataViews/hostedAnalyticsViewSource'),
-                        getHostedAnalyticsService(),
-                    ]);
-                    result = await runHostedAnalyticsViewSource({ view, expectedRevision: claim.dataViewRevision, analyticsService: hostedAnalyticsService,
-                        requesterAccountId: claim.requesterAccountId, env, signal, leaseExpiresAt: claim.leaseExpiresAt, alertSeries, digestScheduledFor });
-                } else if (view.sourceKind === 'database_query') {
-                    const [
-                        { mintDataViewSecretUseInTx },
-                        { readHostedWorkerSavedSecretInTx },
-                        { readHomeConfigEnv },
-                        { readHostedDatabaseNetworkPolicy },
-                        { runHostedDatabaseViewSource },
-                    ] = await Promise.all([
-                        import('@/app/account/savedSecrets/admittedSecretUse'),
-                        import('@/app/account/savedSecrets/savedSecretResourceService'),
-                        import('@/app/home/settings/homeSettings'),
-                        import('@/app/home/settings/hostedDatabaseNetworkPolicy'),
-                        import('@/app/dataViews/hostedDatabaseViewSource'),
-                    ]);
-                    const credential = await inTx(async tx => {
-                        const minted = await mintDataViewSecretUseInTx(tx, {
-                            runId: claim.runId, requesterAccountId: claim.requesterAccountId,
-                            workerIdentity: workerId, expiresAt: claim.leaseExpiresAt,
-                        });
-                        return minted.ok ? readHostedWorkerSavedSecretInTx(tx, minted.value) : minted;
-                    });
-                    const networkPolicy = credential.ok && (view.engine === 'postgresql' || view.engine === 'mysql')
-                        ? readHostedDatabaseNetworkPolicy(await readHomeConfigEnv(env), view.engine)
-                        : undefined;
-                    result = credential.ok
-                        ? await runHostedDatabaseViewSource({ view, expectedRevision: claim.dataViewRevision,
-                            secretValue: credential.value.secretValue, signal, leaseExpiresAt: claim.leaseExpiresAt,
-                            networkPolicy, alertSeries, digestScheduledFor })
-                        : { status: 409 as const, body: { ok: false as const, code: credential.error } };
-                } else {
-                    result = { status: 400 as const, body: { ok: false as const, code: 'invalid_data_view_source' } };
-                }
+                const { runPrivateHostedDataView } = await import('@/app/dataViews/runPrivateHostedDataView');
+                const result = await runPrivateHostedDataView(view, claim, env, signal);
                 if (signal.aborted) return;
-                const cleanupCode = 'cleanupCode' in result.body && typeof result.body.cleanupCode === 'string'
-                    ? result.body.cleanupCode : null;
+                const cleanupCode = result.cleanupCode;
                 if (cleanupCode) {
                     warn({ module: 'growth-worker', runId: claim.runId, code: cleanupCode },
                         'Data View cleanup failed');
                 }
                 let outcome;
-                let projection = result.body.ok ? { ciphertext: result.body.projectionCiphertext, rowCount: result.body.rowCount } : undefined;
-                if (!result.body.ok) {
-                    outcome = { kind: 'failed' as const, errorCode: result.body.code };
+                let projection = result.ok ? { ciphertext: result.projectionCiphertext, rowCount: result.rowCount } : undefined;
+                if (!result.ok) {
+                    outcome = { kind: result.code === 'broker_operation_outcome_uncertain' ? 'outcome_uncertain' as const : 'failed' as const,
+                        errorCode: result.code };
                 } else if (delivery.kind === 'ready' && delivery.intent === 'alert') {
                     const { runArmedHostedDataViewAlert } = await import('./hostedWorkerExecution');
-                    outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, series: result.body.metricSeries, signal });
+                    outcome = await runArmedHostedDataViewAlert({ claim, workerId, alert: delivery, series: result.metricSeries, signal });
                 } else if (delivery.kind === 'ready') {
                     const [{ freezeHostedDataViewReport }, { runArmedHostedDataViewDigest }] = await Promise.all([
                         import('@/app/dataViews/hostedDataViewReport'),
                         import('./hostedWorkerExecution'),
                     ]);
-                    const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, new Uint8Array(result.body.projectionCiphertext), result.body.metricSeries);
+                    const report = freezeHostedDataViewReport(view, claim.causeScheduledFor, new Uint8Array(result.projectionCiphertext), result.metricSeries);
                     if (report) {
-                        projection = { ciphertext: report.ciphertext, rowCount: result.body.rowCount };
+                        projection = { ciphertext: report.ciphertext, rowCount: result.rowCount };
                         outcome = await runArmedHostedDataViewDigest({ claim, workerId, digest: delivery, report: report.snapshot, signal });
                     } else {
                         outcome = { kind: 'failed' as const, errorCode: 'data_view_result_unavailable' };

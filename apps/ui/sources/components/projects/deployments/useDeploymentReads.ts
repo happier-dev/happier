@@ -411,7 +411,8 @@ export function useEnvironmentRollbackMenu(controller: DeploymentReadControllerV
     else {
         const facts = read.snapshot.value?.facts;
         const target = facts?.retainedRollbackTarget;
-        const hosted = readHostedDeploymentTarget(read.environmentSnapshot.value);
+        const hosted = target && readHostedDeploymentTarget(read.environmentSnapshot.value, undefined,
+            { operation: 'vercel.rollback', priorDeploymentId: target.deploymentId });
         result = target ? { status: 'ready', target, input: { environmentId, deploymentId: target.deploymentId, ...hosted } }
             : facts?.retainedPreviousCount === null ? { status: 'unavailable', reason: 'deployment_content_unavailable', retryable: true }
                 : { status: 'empty' };

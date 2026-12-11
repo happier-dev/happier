@@ -18,7 +18,12 @@ import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/e
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createBrokerEffectSigningInputV1, SignedPrivateBrokerEffectV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
+import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { bindPresentUserActionConfirmation } from '@/sync/ops/actions/presentUserConfirmation';
@@ -93,7 +98,7 @@ it.each(['plain', 'e2ee'] as const)('creates a zero-Machine Environment through 
     expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
 });
 
-it.each(['deploy', 'rollback'] as const)('runs zero-Machine %s through the signed-in Home', async operation => {
+it.each(['deploy', 'rollback'] as const)('preserves the broker refusal for a legacy zero-Machine %s', async operation => {
     const writer = requireAccount();
     const input = { serverId, environmentId: 'hosted-env', targetLinkId: 'hosted-link',
         hostedCredential: { resourceId: 'hosted-provider-token', resourceRevision: 1 },
@@ -105,18 +110,76 @@ it.each(['deploy', 'rollback'] as const)('runs zero-Machine %s through the signe
         environment: { ...detail.environment, id: input.environmentId, controllerMachineId: null },
         targetLinks: detail.targetLinks.map(item => item.targetLink),
     } });
-    const receipt = { ok: true, environmentId: input.environmentId, revision: 3,
-        deploymentId: 'hosted-receipt', deploymentRevision: 1, state: 'queued' };
     homes.answer(serverId, `POST ${path}`, { select: payload => {
         expect(payload).toEqual({ ...input, serverId: writer.serverIdentityId, requestKey: 'hosted-request' });
-        return { body: receipt };
+        return { status: 503, body: { ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' } };
     } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
     const deployed = await createDefaultActionExecutor().executeConfirmed(`deployments.${operation}`, input, {
         ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-request',
     });
-    expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: true, result: receipt });
+    expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: false, errorCode: 'broker_operation_unavailable' });
     expect(homes.requestsFor(path)).toHaveLength(1);
+});
+
+it('signs the reviewed native deploy through the installed Action and refuses a substituted project before Home submission', async () => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    account?.dispose();
+    const secret = new Uint8Array(32).fill(27);
+    serverId = await homes.addHome({ name: 'Installed broker', serverUrl: 'https://installed-broker.test',
+        serverIdentityId: 'srv_installed_broker', accountId: 'owner', currentAccount: true, active: false, accountEncryptionMode: 'e2ee',
+        credentials: { token: createAccountTokenForTests('owner', { currentAccount: true }), secret: encodeBase64(secret, 'base64url') } });
+    homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+        body: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+    });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const homeId = writer.serverIdentityId!;
+    const signingKey = await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(secret));
+    const wrap = await createXWingDraft11Recipient(new Uint8Array(32).fill(19));
+    wrap.secretKey.fill(0);
+    const hostedCredential = { resourceId: 'broker:vercel', resourceRevision: 1 };
+    const target = { projectSourceId: 'source', repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' },
+        providerAccountId: 'team_bound', providerProjectId: 'prj_bound', providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } as const;
+    const enrollmentKey = privateDeploymentEnrollmentKey(writer.accountLifetime, target.projectSourceId);
+    privateDeploymentEnrollments.set(enrollmentKey, {
+        v: 1, binding: { homeId, accountId: writer.accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project', ...hostedCredential },
+        target: { ...target, sourceRevision: 3 }, proofLifetimeMs: 60_000,
+        accountSigningPublicKey: encodeBase64(signingKey, 'base64url'), wrappingKey: { keyId: 'wrapping', publicKey: encodeBase64(wrap.publicKey, 'base64url') },
+    });
+    try {
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const effect = { operation: 'vercel.deploy', environmentId: 'environment', targetLinkId: 'target', expectedTargetLinkRevision: 2, branch: 'main' } as const;
+        const input = { serverId, environmentId: effect.environmentId, targetLinkId: effect.targetLinkId, branch: effect.branch,
+            hostedCredential, brokerReview: { target, effect } };
+        const operationId = 'cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9';
+        const environmentPath = `/v1/deployments/environments/${effect.environmentId}`;
+        const path = `${environmentPath}/deploy`;
+        const detail = createDeploymentEnvironmentDetailV1();
+        homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
+            environment: { ...detail.environment, id: effect.environmentId, projectSourceId: target.projectSourceId, controllerMachineId: null },
+            targetLinks: detail.targetLinks.map(item => item.targetLink),
+        } });
+        let captured: ReturnType<typeof SignedPrivateBrokerEffectV1Schema.parse> | undefined;
+        const receipt = { ok: true, environmentId: effect.environmentId, revision: 3, deploymentId: operationId, deploymentRevision: 1, state: 'queued' };
+        homes.answer(serverId, `POST ${path}`, { select: payload => {
+            expect(payload).not.toHaveProperty('brokerReview');
+            captured = SignedPrivateBrokerEffectV1Schema.parse((payload as { brokerEffect?: unknown }).brokerEffect);
+            expect(captured.request).toMatchObject({ ...effect, ...target, homeId, sourceRevision: 3, operationId });
+            return { body: receipt };
+        } });
+        const context = { ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: operationId };
+        const executor = createDefaultActionExecutor();
+        const substituted = await executor.executeConfirmed('deployments.deploy', { ...input,
+            brokerReview: { target: { ...target, providerProjectId: 'prj_substituted' }, effect } }, context);
+        expect(substituted, JSON.stringify(substituted)).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+        expect(homes.requestsFor(path)).toHaveLength(0);
+        const deployed = await executor.executeConfirmed('deployments.deploy', input, context);
+        expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: true, result: receipt });
+        if (!captured) throw new Error('Expected the installed Action to send its signed operation');
+        await expect(verifyAccountMlDsa65(createBrokerEffectSigningInputV1(captured.request),
+            decodeBase64(captured.signature, 'base64url'), signingKey)).resolves.toBe(true);
+    } finally { privateDeploymentEnrollments.remove(enrollmentKey); }
 });
 
 it('reads structured target options from the signed-in Home without a Machine', async () => {

@@ -151,6 +151,25 @@ async function createConsentFixture(options: {
 }
 
 describe('hosted consent through the declared analytics view Action', () => {
+    it('receipts the exact published SQL operands for an independently enrolled Broker credential', async () => {
+        const fixture = await createConsentFixture({ loginUnavailable: true });
+        const brokerCredential = { resourceId: 'broker:orders-login', revision: 4 };
+        const brokerPublication = { id: '814a27d7-6557-4aeb-ae6f-fde6721d8600', credential: brokerCredential };
+        try {
+            const result = await fixture.consent({ brokerPublication });
+            const publication = fixture.publishRequests[0]!;
+            expect(publication.id).toBe(brokerPublication.id);
+            const source = JSON.parse(publication.sourceJson);
+            expect(source).toMatchObject({ kind: 'database_query', savedQuery: sourceRef, engine: 'postgresql',
+                credentialResourceId: brokerCredential.resourceId, credentialRevision: brokerCredential.revision,
+                definition: { connectionRef, statement: { sql, parameters: [{ type: 'text', value: 'paid' }] },
+                    parameters: parameterDefinitions } });
+            expect(result).toEqual({ id: publication.id, revision: publication.viewRevision, brokerSource: source });
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     it('binds native alert publication to the selected Channels destination and reuses the View on retry', async () => {
         const fixture = await createConsentFixture({ analyticsSource: nativeSource, loseFirstReply: true });
         const deliveryBinding = { connectionId: 'selected-connection', connectionRevision: 3,

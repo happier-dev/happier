@@ -1,7 +1,6 @@
 import { isAutomationArmingSecretAllowedV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { isAdmittedSecretUse, type AdmittedSecretUse, type AdmittedDeploymentTargetCheckSecretUse } from './admittedSecretUse';
@@ -1347,12 +1346,10 @@ function emitHostedWorkerSecretAudit(
  */
 export async function readHostedWorkerMaterialInTx(
     tx: Tx,
-    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | HostedDeploymentExecution,
+    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse,
     options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
 ): Promise<HostedWorkerMaterialResult> {
     if (!isAdmittedSecretUse(admitted)) {
-        const { isHostedDeploymentExecution } = await import('@/app/deployments/deploymentService');
-        if (isHostedDeploymentExecution(admitted)) return await readHostedDeploymentOperationSecretInTx(tx, admitted);
         emitHostedWorkerSecretAudit(null, { outcome: 'invalid_usage_context' });
         return { ok: false, error: 'invalid_usage_context' };
     }
@@ -1387,7 +1384,7 @@ export async function readHostedWorkerMaterialInTx(
 
 export async function readHostedWorkerSavedSecretInTx(
     tx: Tx,
-    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | HostedDeploymentExecution,
+    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse,
     options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
 ): Promise<HostedWorkerSavedSecretResult> {
     const result = await readHostedWorkerMaterialInTx(tx, admitted, options);
@@ -1507,30 +1504,6 @@ function readHostedWorkerConsentedContent(
         return { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
     }
     return { ok: true as const, value: stored.v };
-}
-
-/** The Deployment Receipt owner supplies the exact active operation and credential pin. */
-async function readHostedDeploymentOperationSecretInTx(tx: Tx,
-    execution: HostedDeploymentExecution,
-): Promise<HostedWorkerSavedSecretResult> {
-    const { readActiveHostedDeploymentCredentialInTx } = await import('@/app/deployments/deploymentService');
-    const credential = await readActiveHostedDeploymentCredentialInTx(tx, execution);
-    const use = {
-        domainOwner: 'deployment_environment',
-        requesterAccountId: execution.requesterAccountId,
-        bindingId: execution.environmentId,
-        jobId: execution.actionOperationId,
-        workerIdentity: 'deployment_worker',
-        service: 'always_on',
-        purpose: 'api_deploy',
-    } as const;
-    if (!credential) {
-        emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
-        return { ok: false, error: 'binding_not_found' };
-    }
-    return await readConsentedHostedWorkerSavedSecretValueInTx(tx, {
-        ...use, resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
-    }, undefined, { ownerOnly: true });
 }
 
 async function readConsentedHostedWorkerSavedSecretInTx(

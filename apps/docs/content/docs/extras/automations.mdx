@@ -837,21 +837,22 @@ The Workflows page lists your Workflows as a **Table** or as **Cards**. The
 sidebar beside it and the phone page list them as rows. **Runs** lists every Run
 you started, grouped by date, project or Workflow.
 
-When you schedule a Product Analytics Data View that uses Happier Cloud, approve
-Cloud access to the saved analytics query. A hosted trend alert uses the measure
+To schedule a Product Analytics or saved SQL Data View on Happier Cloud, open
+the installed app and use the private broker enrollment package from your
+operator. Approve access to the saved query and, for SQL, enroll a read-only
+database login. For a scheduled funnel, save its exact ordered steps in the
+View before approving the schedule. A hosted trend alert uses the measure
 saved in the chart. For a checkout conversion alert, save an ordered funnel with
 a period width in the View. The alert and its backtest measure the share of actors
 who start and finish the funnel within each complete period. A period with starts
 and zero completions contributes 0%. A period with zero starts has no rate.
-For a saved SQL Data View, approve
-access to both the query and its delegated database login. The same permissions
-apply when you choose **Renew Cloud access** for a newer View revision.
 
 On a successful hosted Data View Run, choose **View Data View result** to open
 the retained result. SQL results show the returned rows and columns. Choose
 **New side chat** from the result to ask about that Run.
-After a View edit, a person must re-approve Cloud publication for the saved
-revision, which they can do by choosing **Renew Cloud access** on the failed Run.
+After a View edit or when an existing schedule needs signed consent, choose
+**Renew Cloud access** on the failed Run in the installed app and approve its
+current query and schedule.
 Older successful Runs keep their results after renewal. Removing the hosted Data
 View erases those retained results.
 

@@ -321,6 +321,15 @@ function resolveWorkflowProblemCopy(
         });
     }
     if (code === null && error instanceof WorkflowActionError) {
+        if (error.rawCode === 'broker_signer_unavailable') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerSignerUnavailable', repair: 'none',
+        });
+        if (error.rawCode === 'broker_enrollment_invalid' || error.rawCode === 'broker_scope_mismatch') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedBrokerPackageInvalid', repair: 'none',
+        });
+        if (error.rawCode === 'data_view_rearm_required') return present(null, {
+            ...GENERIC_SHAPE, messageKey: 'workflows.bi.hostedResultNeedsRearm', repair: 'none',
+        });
         if (isHostedWorkflowLoginIneligible(error.rawCode)) return present(null, {
             ...GENERIC_SHAPE, messageKey: 'workflows.triggers.hosted.cloudReadableLogin', repair: 'none',
         });

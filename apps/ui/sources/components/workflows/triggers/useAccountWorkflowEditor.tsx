@@ -187,6 +187,23 @@ export function useAccountWorkflowEditor(props: Readonly<{
                     confirmText: t(next ? 'workflows.triggers.popover.turnOn' : 'workflows.triggers.popover.turnOff'),
                 })) return;
             if (!lifetime?.isCurrent()) return;
+            if (next && set.hostedDataViewArtifactId) {
+                const triggerId = row.triggerId ?? (set.triggers.length === 1 ? set.triggers[0]?.id : undefined);
+                if (!triggerId) throw new WorkflowActionError({ rawCode: 'data_view_rearm_required', message: 'data_view_rearm_required' });
+                const { newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } =
+                    await import('@/sync/domains/workflows/hostedDataViewAutomation');
+                const controller = new AbortController();
+                const retirement = lifetime.onRetire(() => controller.abort());
+                try {
+                    if (await renewHostedDataViewAutomation({ automationId: set.automationId, artifactId: set.hostedDataViewArtifactId, triggerId },
+                        newHostedDataViewAutomationDraft(set.hostedDataViewArtifactId), { accountLifetime: lifetime, signal: controller.signal }, true)) {
+                        reconcileWrite();
+                    }
+                } finally {
+                    retirement.dispose();
+                }
+                return;
+            }
             const write = await writeAccountTriggerEnabled(set, row.triggerId, next, props.accountLifetime);
             reconcileWrite(write.set);
         } catch (error) {

@@ -28,7 +28,7 @@ import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisibilityV1.js';
-import { deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
+import { deriveWorkflowObservationTriggerIdentityV1 } from '../../workflows/workflowInvocationIdentityV1.js';
 import {
   WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema,
   WorkflowSubjectsListRequestV1Schema, type WorkflowSubjectsListRequestV1, type WorkflowSubjectsListResultV1,
@@ -1494,10 +1494,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (input.observationOnly) {
         if (scope) refuse('invalid_input');
         const requestId = caller?.actionRequestId;
-        const identity = requestId ? [WORKFLOW_TRIGGER_ADD_ACTION_ID, caller?.runtimeAccountId ?? '', requestId] : null;
-        const automationId = identity ? deriveWorkflowReplacementId([...identity, 'automation']) : deps.newId('automation');
-        const triggerId = AutomationTriggerIdSchema.parse(
-          identity ? deriveWorkflowReplacementId([...identity, 'trigger']) : deps.newId('trigger'));
+        const identity = requestId ? deriveWorkflowObservationTriggerIdentityV1(caller?.runtimeAccountId ?? '', requestId) : null;
+        const automationId = identity?.automationId ?? deps.newId('automation');
+        const triggerId = AutomationTriggerIdSchema.parse(identity?.triggerId ?? deps.newId('trigger'));
         const observationOnly = { ...input.observationOnly, templateVersion: 1 };
         const arming = await prepareArming(input, { automationId, templateVersion: 1 },
           { observationOnly, cloudDataView: input.cloudDataView }, caller?.signal);

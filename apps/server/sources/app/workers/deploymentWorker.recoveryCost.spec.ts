@@ -30,9 +30,6 @@ vi.mock("@/app/deployments/deploymentEnvironmentService", () => ({
 vi.mock("./homeWorkerWake", () => ({
     subscribeHomeWorkerWake: () => () => {},
 }));
-vi.mock("./hostedWorkerExecution", () => ({
-    runHostedApiDeployment: vi.fn(),
-}));
 vi.mock("@/utils/logging/log", () => ({ warn: vi.fn(), log: vi.fn() }));
 
 const { startDeploymentWorker, HOSTED_DEPLOYMENT_RECOVERY_BATCH_SIZE } = await import("./deploymentWorker");

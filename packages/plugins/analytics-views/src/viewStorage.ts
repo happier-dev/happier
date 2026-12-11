@@ -91,7 +91,7 @@ export async function consentToHostedAnalyticsView(
     connectionReadAction: PluginContributionRef,
 ) {
     const { artifactId, revision } = input.viewRef;
-    const { consent, termsAcceptance, deliveryIntent } = input;
+    const { consent, termsAcceptance, deliveryIntent, brokerPublication } = input;
     if (!consent.cloudMayReadSource) {
         throw new PluginError({ code: 'data_view_consent_required' });
     }
@@ -104,6 +104,11 @@ export async function consentToHostedAnalyticsView(
     }
     const source = resolveAnalyticsViewHostedSourceV1(current.source);
     if (source.kind === 'machine_only') throw new PluginError({ code: source.code });
+    if (brokerPublication && (deliveryIntent !== undefined || consent.deliveryBinding !== undefined
+        || (source.kind === 'database_query') !== (brokerPublication.credential !== undefined)
+        || (current.hostedDataViewId !== undefined && current.hostedDataViewId !== brokerPublication.id))) {
+        throw new PluginError({ code: 'data_view_invalid_request' });
+    }
     if (source.kind === 'database_query' && !consent.cloudMayReadDatabaseLogin) {
         throw new PluginError({ code: 'data_view_consent_required' });
     }
@@ -111,13 +116,13 @@ export async function consentToHostedAnalyticsView(
     const series = deliveryIntent === 'alert' && databaseView ? current.presentation.series : undefined;
     const publication = source.kind === 'database_query'
         ? { source: await readHostedDatabaseQuerySource(context, source.savedQuery, current.parameters ?? [],
-            queryReadAction, connectionReadAction, series), consent }
+            queryReadAction, connectionReadAction, series, brokerPublication?.credential), consent }
         : { source: (source.definition.operation === 'funnel' || (deliveryIntent === 'alert' && source.definition.operation === 'trend')) && !databaseView
             ? { ...source, definition: { ...source.definition, measure: current.presentation.measure } } : source,
             consent: { cloudMayReadSource: true,
                 ...(consent.deliveryBinding === undefined ? {} : { deliveryBinding: consent.deliveryBinding }) } };
 
-    const hostedDataViewId = current.hostedDataViewId ?? crypto.randomUUID();
+    const hostedDataViewId = current.hostedDataViewId ?? brokerPublication?.id ?? crypto.randomUUID();
     const isBoundPublication = deliveryIntent === (consent.deliveryBinding === undefined ? undefined : 'alert');
     // Keep the publication identity stable if Home accepts the View and its response is lost.
     const viewRef = current.hostedDataViewId === undefined && isBoundPublication
@@ -132,7 +137,11 @@ export async function consentToHostedAnalyticsView(
     }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new PluginError({ code: 'approval_required', details: result });
     if (!result.ok) throw new PluginError({ code: result.code });
-    return { id: result.id, revision: result.revision };
+    if (brokerPublication && (result.id !== hostedDataViewId || result.revision !== viewRef.revision.bodyVersion)) {
+        throw new PluginError({ code: 'data_view_revision_conflict' });
+    }
+    return { id: result.id, revision: result.revision,
+        ...(brokerPublication && publication.source.kind === 'database_query' ? { brokerSource: publication.source } : {}) };
 }
 
 async function readHostedDatabaseQuerySource(
@@ -142,6 +151,7 @@ async function readHostedDatabaseQuerySource(
     queryReadAction: PluginContributionRef,
     connectionReadAction: PluginContributionRef,
     series: AnalyticsViewSeriesMappingV1 | undefined,
+    brokerCredential: NonNullable<AnalyticsViewHostedConsentInputV1['brokerPublication']>['credential'],
 ) {
     const { actions } = context.services;
     const options = { signal: context.signal };
@@ -168,8 +178,14 @@ async function readHostedDatabaseQuerySource(
     if (isPluginActionApprovalRequestCreated(referencedConnection)) {
         throw new PluginError({ code: 'approval_required', details: referencedConnection });
     }
-    const { engine, secretId, sharedSecretRef } = referencedConnection as ProtocolSchemaOutput<typeof DatabaseConnectionSavedSecretReadResultV1Schema>;
+    const connection = referencedConnection as ProtocolSchemaOutput<typeof DatabaseConnectionSavedSecretReadResultV1Schema>;
+    const { engine } = connection;
     if (engine !== 'postgresql' && engine !== 'mysql') throw new PluginError({ code: 'data_view_invalid_request' });
+    const executable = { kind: 'database_query' as const, savedQuery, contentDigest: definition.contentDigest,
+        engine, definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) } };
+    if (brokerCredential) return { ...executable, credentialResourceId: brokerCredential.resourceId, credentialRevision: brokerCredential.revision };
+
+    const { secretId, sharedSecretRef } = connection;
     const reference = sharedSecretRef === undefined ? undefined : parseSavedSecretRefV1(sharedSecretRef);
     const resourceId = reference?.kind === 'shared_resource' ? reference.resourceId : secretId;
     if (resourceId === undefined) throw new PluginError({ code: 'data_view_access_denied' });
@@ -182,9 +198,5 @@ async function readHostedDatabaseQuerySource(
     const { resources } = eligibility as PluginActionResultById[typeof SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1];
     const credential = resources[0]!;
 
-    return {
-        kind: 'database_query', savedQuery, contentDigest: definition.contentDigest,
-        engine, credentialResourceId: credential.resourceId, credentialRevision: credential.revision,
-        definition: { statement, connectionRef, parameters: definition.parameters, ...(series ? { series } : {}) },
-    };
+    return { ...executable, credentialResourceId: credential.resourceId, credentialRevision: credential.revision };
 }

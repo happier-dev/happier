@@ -1,7 +1,8 @@
 import { readHostedDeploymentGitTargetInTx } from './deploymentHostedOperation';
 import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -384,8 +385,15 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             ...input, pluginId: plugin.contribution.pluginId, targetKind: input.targetKind,
         });
         if (!placement.ok) return placement;
-        if (authored && (placement.principal.target.kind !== 'hosted' || !await admitHostedDeploymentCredentialPinInTx(
-            tx, actorAccountId, placement.principal.target.hostedCredential))) return deploymentFailure('deployment_access_denied');
+        if (authored) {
+            if (placement.principal.target.kind !== 'hosted') return deploymentFailure('deployment_access_denied');
+            const credential = placement.principal.target.hostedCredential;
+            // A broker reference associates only public metadata with this Link. The broker owns credential admission.
+            const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
+                ? placement.target === `${PRIVATE_VERCEL_BROKER_PLUGIN_ID}/vercel`
+                : await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
+            if (!available) return deploymentFailure('deployment_access_denied');
+        }
     }
     const contentFailure = !preparation?.creatingEnvironment && loaded.row.controllerMachineId && 'contentArtifactId' in input
         ? await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input,

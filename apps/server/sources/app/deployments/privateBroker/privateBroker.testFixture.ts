@@ -8,6 +8,8 @@ import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createBrokerOperationSigningInputV1, type PrivateBrokerOperationRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createPrivateBrokerDataViewArmSigningInputV1, type PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { createBrokerEffectSigningInputV1, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { FramedPgliteSocketServer } from '@/storage/pgliteFramedSocketServer.mjs';
 
@@ -33,6 +35,9 @@ export async function createBrokerTestAccount(scope: Readonly<{ homeId: string; 
     const binding = { ...scope, v: 1 as const, ed25519Pk: encodeBase64(locator.publicKey, 'base64url'),
         mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
         xWingDraft11Pk: encodeBase64(accountRecipient.publicKey, 'base64url'), predecessorInstallations: [] };
+    const sign = async <T>(request: T, message: Uint8Array) => ({ request, signature: encodeBase64(await signInitialAccountMlDsa65Proof(
+        message, recoverySecret, randomBytes,
+    ), 'base64url') });
     return {
         enrollment: { binding,
             incumbentSignature: encodeBase64(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), locator.secretKey), 'base64url'),
@@ -40,10 +45,8 @@ export async function createBrokerTestAccount(scope: Readonly<{ homeId: string; 
                 createAccountPqPossessionSigningInput(binding), recoverySecret, randomBytes,
             ), 'base64url'),
         },
-        async sign(request: PrivateBrokerOperationRequestV1) {
-            return { request, signature: encodeBase64(await signInitialAccountMlDsa65Proof(
-                createBrokerOperationSigningInputV1(request), recoverySecret, randomBytes,
-            ), 'base64url') };
-        },
+        sign: (request: PrivateBrokerOperationRequestV1) => sign(request, createBrokerOperationSigningInputV1(request)),
+        signDataView: (request: PrivateBrokerDataViewRequestV1) => sign(request, createPrivateBrokerDataViewArmSigningInputV1(request)),
+        signEffect: (request: PrivateBrokerEffectRequestV1) => sign(request, createBrokerEffectSigningInputV1(request)),
     };
 }

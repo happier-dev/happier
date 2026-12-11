@@ -6,6 +6,7 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 
 import { DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerCredentialBindingV1Schema,
     PrivateBrokerTargetPinV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { PrivateBrokerDataViewEnrollmentPackageV1Schema, PrivateBrokerDataViewPinV1Schema } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { awaitShutdown, onShutdown } from '@/utils/process/shutdown';
 import { createPrivateDeploymentBroker, registerPrivateBrokerCredential } from './privateDeploymentBroker';
 
@@ -34,19 +35,27 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
         try {
             if (pinFile) {
                 const instructions = z.strictObject({ binding: PrivateBrokerCredentialBindingV1Schema,
-                    target: PrivateBrokerTargetPinV1Schema, proofLifetimeMs: DeploymentBrokerEnrollmentPackageV1Schema.shape.proofLifetimeMs,
+                    target: z.union([PrivateBrokerTargetPinV1Schema, PrivateBrokerDataViewPinV1Schema]),
+                    proofLifetimeMs: DeploymentBrokerEnrollmentPackageV1Schema.shape.proofLifetimeMs,
                     accountRecoveryPublicKey: z.string(), enrollment: z.unknown(),
                 }).parse(JSON.parse(await readFile(pinFile, 'utf8')));
                 if (instructions.binding.brokerId !== brokerId) throw new Error('Operator package targets another broker');
                 const pinned = await registerPrivateBrokerCredential(databaseUrl, instructions);
-                const enrollment = DeploymentBrokerEnrollmentPackageV1Schema.parse({
+                const schema = 'kind' in pinned.target ? PrivateBrokerDataViewEnrollmentPackageV1Schema : DeploymentBrokerEnrollmentPackageV1Schema;
+                const enrollment = schema.parse({
                     ...pinned, v: 1,
                     wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                 });
                 process.stdout.write(`${JSON.stringify(enrollment)}\n`);
                 return;
             }
-            const broker = await createPrivateDeploymentBroker({ databaseUrl, brokerId, key: { keyId, publicKey, privateKey }, submissionTokens });
+            const broker = await createPrivateDeploymentBroker({ databaseUrl, brokerId, key: { keyId, publicKey, privateKey }, submissionTokens,
+                analyticsEnv: {
+                    HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL: env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL,
+                    HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,
+                },
+                databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: env.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST },
+            });
             try {
                 await broker.app.listen({ host: '127.0.0.1', port });
             } catch (error) {

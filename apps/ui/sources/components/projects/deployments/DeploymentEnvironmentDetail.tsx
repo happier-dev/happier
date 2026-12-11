@@ -817,8 +817,9 @@ export const DeploymentEnvironmentDetail = React.memo(
     } : null;
     const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
       if (!deploy || !targetLinkId) return;
-      const hosted = readHostedDeploymentTarget(detail, targetLinkId);
-      await press(() => deploy(hosted ? { environmentId, ...hosted }
+      const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
+      const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch });
+      await press(() => deploy(hosted ? { environmentId, ...hosted, ...(hosted.brokerReview && branch ? { branch } : {}) }
         : { environmentId, targetLinkId, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
     const liveSource = active.snapshot.value?.facts?.source ?? null;
@@ -829,7 +830,8 @@ export const DeploymentEnvironmentDetail = React.memo(
     const pressRedeploy = async () => {
       if (!deploy || availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
-        await press(() => deploy({ environmentId, ...hostedRuntime, ...hostedSource }));
+        const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource });
+        await press(() => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource }));
       } else if (liveSha) {
         await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId,
           ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));

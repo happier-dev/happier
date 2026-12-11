@@ -2008,17 +2008,9 @@ describe('Account Workflow Library and settings', () => {
         expect(writes()).toHaveLength(0);
     });
 
-    it.each([
-        { viewKind: 'saved SQL', decision: 'declines' },
-        { viewKind: 'saved SQL', decision: 'accepts' },
-        { viewKind: 'native Analytics', decision: 'accepts' },
-        { viewKind: 'machine-only Analytics', decision: 'cannot give' },
-    ] as const)('handles a Cloud Data View schedule for $viewKind when the person $decision consent', async ({ viewKind, decision }) => {
+    it.each(['saved SQL', 'native Analytics'] as const)('requires the installed signer before scheduling a %s View in the browser', async (viewKind) => {
         const { encodeAnalyticsViewArtifact } = await import('@happier-dev/database-protocol/v1');
-        const { ACTION_INVOKE_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
-        const { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
         const { deriveArtifactStoredKindV1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
-        const { HAPPIER_CLOUD_TERMS_VERSION } = await import('@happier-dev/protocol/auth/hostedTermsAcceptance');
         const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const { WorkflowsColumnActions } = await import('../column/WorkflowsColumnActions');
@@ -2030,8 +2022,7 @@ describe('Account Workflow Library and settings', () => {
             presentation: { kind: 'table' },
         } : {
             title,
-            source: { kind: 'product-analytics', ...(viewKind === 'machine-only Analytics' ? { collectorMachineId: project.machineId } : {}),
-                query: { operation: 'trend', input: { serverId, environmentId: 'analytics-environment', since: 0, until: 3_600_000, bucketMs: 3_600_000 } } },
+            source: { kind: 'product-analytics', query: { operation: 'trend', input: { serverId, environmentId: 'analytics-environment', since: 0, until: 3_600_000, bucketMs: 3_600_000 } } },
             presentation: { kind: 'chart', measure: 'events' },
         });
         await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id,
@@ -2042,61 +2033,6 @@ describe('Account Workflow Library and settings', () => {
             const preview = AutomationSchedulePreviewRequestSchema.safeParse(raw);
             return { body: preview.success ? { status: 'ready', nextRunAt: Date.now() } : listRows() };
         } });
-        const target = { dataViewId: 'published-revenue', revision: 1 };
-        const machineTarget = { kind: 'machine', machineId: project.machineId };
-        const action = { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_ACTION_IDS.hostedConsent };
-        const occurrenceId = 'published-view-authoring';
-        const publish = vi.fn((_input: unknown, _context: unknown) => ({ id: target.dataViewId, revision: target.revision }));
-        if (decision !== 'declines') {
-            const { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
-            const { buildQualifiedPluginContributionKey } = await import('@happier-dev/protocol/plugins/contributionKey');
-            const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
-                PluginAvailabilityIntentsListActionOutputV1Schema, PluginAvailabilityMaterializationsReadActionOutputV1Schema,
-            } = await import('@happier-dev/protocol/plugins/availability');
-            const { RPC_METHODS } = await import('@happier-dev/protocol/rpc');
-            const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
-            const { installSessionActionRpcBoundary } = await import('@/dev/testkit/harness/sessionActionRpcBoundary');
-            const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
-            const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-            const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
-            await setServerProfileIdentityForUrl(getActiveServerSnapshot().serverUrl, 'srv_hosted_view_schedule');
-            publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
-            home.answer(serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], {
-                body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 0, snapshots: [] }),
-            });
-            home.answer(serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], { select: raw => {
-                const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(raw);
-                return { body: PluginAvailabilityIntentsListActionOutputV1Schema.parse({ availabilityCursor: 0, pluginIds: [], failedPluginIds: [],
-                    intentReads: (pluginIds ?? []).map(pluginId => ({ pluginId, response: { availabilityCursor: 0,
-                        hostingCapability: { enabled: false }, intent: null, release: null, packageAssets: [], uiArtifacts: [],
-                    } })),
-                }) };
-            } });
-            const describe = buildDeferredDaemonProjectionSections(DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
-                projectionDigest: 'a'.repeat(64),
-                projection: { v: 2, generation: 1, actionsById: { [buildQualifiedPluginContributionKey(action)]: {
-                    pluginId: action.pluginId, id: action.localId, occurrenceId,
-                    title: 'Consent to host analytics view', available: true,
-                    execution: { target: 'daemon' }, dangerLevel: 'externalSideEffect', scopes: ['global'], surfaces: ['ui', 'cli', 'plugin'],
-                    confirmation: { title: 'Let Happier Cloud read this query and database login?' },
-                } } } }));
-            installSessionActionRpcBoundary(request => {
-                expect(request.method).toBe(`${project.machineId}:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`);
-                const read = (request.params as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>).sectionRead;
-                return read ? describe.read(read.digest, read.offset, read.includeDigests) : describe.manifest;
-            });
-            const boundary = await answerExternalActionAccountForHome(home, serverId, { actionId: ACTION_INVOKE_ACTION_ID_V1,
-                machineId: project.machineId, tokenEpoch: 0, requesterInvocation: 'required',
-                execute: (input, { target, authorization, invocation }) => publish(input, {
-                    target, accountId: authorization.binding.accountId, invocation,
-                }),
-            });
-            const machine = createHydratedPlainMachineFixture({ id: project.machineId, accountId: 'account-a', machine: {
-                activeAt: Date.now(), access: boundary.machine.access, installationId: boundary.machine.installationId,
-                installationPublicKey: boundary.machine.installationPublicKey,
-            } });
-            await publishMachineInventoryForTest({ serverId, accountId: 'account-a' }, [machine]);
-        }
         const screen = await renderAccountScreen(<WorkflowsColumnActions canCreate />);
         const menu = (testID: string) => screen.findAllByType(DropdownMenu).find(node => node.props.testID === testID);
         const view = () => menu('workflows-column-new-trigger-data-view');
@@ -2115,41 +2051,9 @@ describe('Account Workflow Library and settings', () => {
         await screen.pressByTestIdAsync(submit);
         const scheduleWrites = () => home.requests.filter(request => request.method === 'POST' && request.path === '/v3/automations');
         expect(scheduleWrites()).toEqual([]);
-        if (decision === 'cannot give') {
-            await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
-            expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
-            expect(publish).not.toHaveBeenCalled();
-            expect(scheduleWrites()).toEqual([]);
-            return;
-        }
-        await waitForHomeGovernance(() => expect(screen.findByTestId('hosted-terms-cancel')).not.toBeNull());
-        const consentLabel = screen.findByTestId('hosted-terms-accept')?.props.accessibilityLabel;
-        if (decision === 'accepts') {
-            expect(publish).not.toHaveBeenCalled();
-            await screen.pressByTestIdAsync('hosted-terms-accept');
-            await screen.pressByTestIdAsync('hosted-terms-continue');
-            await waitForHomeGovernance(() => expect(rows, screen.getTextContent()).toHaveLength(1));
-            expect(publish).toHaveBeenCalledExactlyOnceWith({ action, expectedContributorOccurrenceId: occurrenceId, input: {
-                viewRef: { artifactId: id, revision: { headerVersion: 1, bodyVersion: 1 } },
-                consent: viewKind === 'saved SQL' ? { cloudMayReadSource: true, cloudMayReadDatabaseLogin: true } : { cloudMayReadSource: true },
-                termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
-            } }, { target: machineTarget, accountId: 'account-a',
-                invocation: expect.objectContaining({ surface: 'ui', authority: 'present_user', caller: { kind: 'host' },
-                    presentUserConfirmation: expect.objectContaining({ actionId: ACTION_INVOKE_ACTION_ID_V1,
-                        accountId: 'account-a', target: machineTarget }) }),
-            });
-            expect(consentLabel).toBe(viewKind === 'saved SQL' ? 'workflows.triggers.hosted.consent(title=Revenue by day)'
-                : 'workflows.triggers.hosted.sourceConsent(title=Revenue by day)');
-            expect(scheduleWrites()).toHaveLength(1);
-            expect(scheduleWrites()[0]?.input).toMatchObject({ cloudDataView: target, observationOnly: { kind: 'observationOnly' } });
-            expect(rows[0]).toMatchObject({ workflowDefinitionId: null, scopeSessionId: null, assignments: [],
-                observationOnly: { kind: 'observationOnly' }, triggers: [{ kind: 'schedule' }] });
-            expect(rows[0]?.executionRecipe).toBeUndefined();
-            expect(home.requests.filter(request => request.method !== 'GET' && request.path.startsWith('/v1/artifacts'))).toEqual([]);
-            return;
-        }
-        await screen.pressByTestIdAsync('hosted-terms-cancel');
-        expect(view()?.props.selectedId).toBe(`view:${id}`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflows-column-new-trigger-popover-failure')).toBeTruthy());
+        expect(screen.getTextContent()).toContain('workflows.bi.hostedBrokerSignerUnavailable');
+        expect(screen.findByTestId('hosted-terms-accept')).toBeNull();
         expect(scheduleWrites()).toEqual([]);
     });
 

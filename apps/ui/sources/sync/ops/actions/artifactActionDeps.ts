@@ -384,6 +384,10 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.delete': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
+                    if (context.surface === 'ui' && context.authority === 'present_user') {
+                        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+                        await disarmHostedDataViewBrokerForArtifact(args.artifactId, { accountLifetime: account.accountLifetime, signal });
+                    }
                     const rawSettings = await account.readRawSettings();
                     account.assertCurrent();
                     signal?.throwIfAborted();

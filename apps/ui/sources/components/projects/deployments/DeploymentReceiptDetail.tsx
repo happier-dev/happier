@@ -420,8 +420,9 @@ export const DeploymentReceiptDetail = React.memo(
         return;
       }
       const operation: UiActionOperation = { actionRequestId: randomUUID(), rollbackResponseRecovery: {} };
+      const reviewed = readHostedDeploymentTarget(environmentValue, undefined, { operation: 'vercel.rollback', priorDeploymentId: deploymentId });
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
-        ...(hosted ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation));
+        ...(reviewed ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation));
     };
     // Deploy again builds this receipt's own source through the Environment's runtime link, as "Redeploy" does.
     const availability = environmentValue ? deploymentDeployAvailability(environmentValue) : null;
@@ -451,7 +452,8 @@ export const DeploymentReceiptDetail = React.memo(
       if (!deploy || !againTarget) return;
       setLatestPress('deploy');
       if (hosted && hostedSource) {
-        void againPress.press(() => deploy({ environmentId, ...hosted, ...hostedSource }));
+        const reviewed = readHostedDeploymentTarget(environmentValue, againTarget, { operation: 'vercel.deploy', ...hostedSource });
+        void againPress.press(() => deploy({ environmentId, ...(reviewed ?? hosted), ...hostedSource }));
       } else if (againSha) {
         void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sha: againSha,
           ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));

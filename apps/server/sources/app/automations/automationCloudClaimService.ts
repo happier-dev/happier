@@ -28,7 +28,8 @@ import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
 
-export const CLOUD_AUTOMATION_LEASE_MS = 30_000;
+import { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
+export { CLOUD_AUTOMATION_LEASE_MS } from './cloudAutomationLease';
 
 type CloudClaimBase = Readonly<{
     runId: string;

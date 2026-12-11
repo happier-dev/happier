@@ -252,4 +252,34 @@ describe('reviewed private Vercel inspection signer', () => {
         expect(await preparePrivateBrokerOperation(authority, enrollment, { ...renamedSource, projectSourceId: 'other' },
             { operation: 'withdraw' })).toBeNull();
     });
+
+    it('binds the reviewed deploy source and target Link to the installed Account signature', async () => {
+        const { authority, expected } = await fixture();
+        const { preparePrivateBrokerDeploymentEffect } = await import('./actionAccountAutomationArming');
+        const { createBrokerEffectSigningInputV1 } = await import('@happier-dev/protocol/deployments/deploymentBrokerEffectV1');
+        const { verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const source = { projectSourceId: 'source', sourceRevision: 4,
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } } as const;
+        const enrollment = {
+            v: 1 as const, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',
+                resourceId: 'broker:vercel', resourceRevision: 1 },
+            target: { ...source, providerAccountId: 'team_exact', providerProjectId: 'prj_exact',
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } } },
+            accountSigningPublicKey: expected.requesterBinding.binding.mlDsa65Pk,
+            wrappingKey: { keyId: 'test-wrap', publicKey: expected.requesterBinding.binding.xWingDraft11Pk }, proofLifetimeMs: 1_234,
+        };
+        const intent = { operation: 'vercel.deploy', environmentId: 'environment', targetLinkId: 'target',
+            expectedTargetLinkRevision: 1, branch: 'reviewed-branch' } as const;
+        const operationId = 'cee8fa9f-abc1-4ad0-9c4a-0f65a3da5ff9';
+        expect(await preparePrivateBrokerDeploymentEffect(authority, enrollment, { ...source, sourceRevision: 5 }, intent, operationId)).toBeNull();
+        const proof = await preparePrivateBrokerDeploymentEffect(authority, enrollment, source, intent, operationId);
+        expect(proof?.request).toMatchObject({ ...intent, operationId, projectSourceId: source.projectSourceId });
+        if (!proof || proof.request.operation !== 'vercel.deploy') throw new Error('Expected the reviewed deploy to sign');
+        const verify = (request: typeof proof.request) => verifyAccountMlDsa65(createBrokerEffectSigningInputV1(request),
+            decodeBase64(proof.signature, 'base64url'), decodeBase64(enrollment.accountSigningPublicKey, 'base64url'));
+        await expect(verify(proof.request)).resolves.toBe(true);
+        await expect(verify({ ...proof.request, branch: 'substituted-branch' })).resolves.toBe(false);
+        await expect(verify({ ...proof.request, targetLinkId: 'other-target' })).resolves.toBe(false);
+    });
 });

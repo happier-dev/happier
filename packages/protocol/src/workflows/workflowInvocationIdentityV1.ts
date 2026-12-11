@@ -3,6 +3,7 @@ import { bytesToHex } from '@noble/hashes/utils.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { WorkflowDefinitionV1 } from './workflowV1.js';
 import type { ActionId } from '../actions/actionIds.js';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { isDeploymentBackupConfigureNativeAdmissionV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_UPDATES_ROLLOUT_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -50,6 +51,15 @@ export function deriveWorkflowReplacementId(parts: readonly unknown[]): string {
   hex[12] = '5';
   hex[16] = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
   return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`;
+}
+
+/** A new observation's Automation and trigger share the Action's stable request identity. */
+export function deriveWorkflowObservationTriggerIdentityV1(accountId: string, requestId: string) {
+  const identity = [WORKFLOW_TRIGGER_ADD_ACTION_ID, accountId, requestId];
+  return {
+    automationId: deriveWorkflowReplacementId([...identity, 'automation']),
+    triggerId: deriveWorkflowReplacementId([...identity, 'trigger']),
+  };
 }
 
 /** Stable identity for one child position within its parent Action invocation. */

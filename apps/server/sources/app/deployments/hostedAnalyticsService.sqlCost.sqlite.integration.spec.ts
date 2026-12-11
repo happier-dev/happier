@@ -222,6 +222,20 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
             .toEqual({ trendTx: 1, funnelTx: 1 });
     });
 
+    it('requires a scheduled funnel to carry concrete steps instead of opening the Deployment artifact', async () => {
+        const f = await createEnvironmentFixture();
+        const service = createHostedAnalyticsService(process.env);
+        const auth = { authenticationAuthority: 'account_automation' as const };
+        const window = { serverId, environmentId: f.environmentId, since: 0, until: Date.now() + 10_000 };
+
+        expect(await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', window)).toMatchObject({
+            status: 409, body: { ok: false, code: 'data_view_rearm_required' },
+        });
+        expect(await service.queryHostedAnalytics(f.ownerId, auth, 'funnel', {
+            ...window, steps: [{ event: 'signed_start' }, { event: 'signed_finish' }],
+        })).toMatchObject({ status: 200, body: { ok: true, result: { definition: null } } });
+    });
+
     it('verifies public analytics origin in a single DeploymentDomain SQL query and ingests batches without per-event Redis locks', async () => {
         const f = await createEnvironmentFixture();
         const service = createHostedAnalyticsService(process.env);

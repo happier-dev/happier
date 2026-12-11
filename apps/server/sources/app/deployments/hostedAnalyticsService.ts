@@ -20,9 +20,11 @@ import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { log } from '@/utils/logging/log';
 import { canEditDeploymentEnvironmentData, type DeploymentAuthentication } from './deploymentAdmission';
-import { loadDeploymentEnvironmentForReadInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
+import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
+import { createHostedAnalyticsPartitionReads, hostedAnalyticsPartition as hostedPartition } from './hostedAnalyticsPartitionReads';
+import { admitHostedAnalyticsReadInTx } from './hostedAnalyticsReadAdmission';
 
 const unavailable = refuse(503, 'hosted_analytics_not_configured');
 const storeUnavailable = refuse(503, 'analytics_store_unavailable');
@@ -32,12 +34,6 @@ const environmentErasurePrefix = 'hosted-analytics.environment-erasure.v1:';
 
 function refuse(status: number, code: string, detail?: Readonly<Record<string, unknown>>) {
     return { status, body: { ok: false as const, code, ...detail } };
-}
-
-function hostedPartition(owner: ProjectSourceOwnerV1, sourceCreatorAccountId: string, environmentId: string) {
-    // Team Sources retain their creator Account as the storage namespace. Team membership never changes it.
-    const accountId = owner.kind === 'account' ? owner.accountId : sourceCreatorAccountId;
-    return `hosted:${accountId}:${environmentId}`;
 }
 
 const inFlightPrefix = (accountId: string, environmentId?: string) =>
@@ -136,7 +132,7 @@ type EventRequest = PublicRequest & Readonly<{
 }>;
 type Address = Readonly<{ serverId: string; environmentId: string }>;
 type Schema<I> = { safeParse(value: unknown): { success: true; data: I } | { success: false } };
-type LoadedEnvironment = Extract<Awaited<ReturnType<typeof loadDeploymentEnvironmentForReadInTx>>, { ok: true }>;
+type LoadedEnvironment = Extract<Awaited<ReturnType<typeof admitHostedAnalyticsReadInTx>>, { ok: true }>;
 
 /** Owns hosted event admission, metering and the conversion from Environment authority to a storage partition. */
 export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
@@ -452,6 +448,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         operation: string, value: unknown, signal?: AbortSignal) {
         if (!store) return unavailable;
         const clickhouse = store;
+        const reads = createHostedAnalyticsPartitionReads(clickhouse, signal);
 
         async function runWithSnapshot<I extends Address, S>(
             schema: Schema<I>,
@@ -462,25 +459,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
             if (!parsed.success) return refuse(400, 'invalid_analytics_query');
             const input = parsed.data;
             const admitted = await inReadSnapshot(async tx => {
-                const loaded = await loadDeploymentEnvironmentForReadInTx(
-                    tx, actorAccountId, input.serverId, input.environmentId, authentication,
-                );
+                const loaded = await admitHostedAnalyticsReadInTx(tx, actorAccountId, input, authentication, env);
                 if (!loaded.ok) {
-                    return { ok: false as const, response: refuse(loaded.error === 'deployment_access_denied' ? 403 : 404, loaded.error) };
-                }
-                if (loaded.row.deletedAt !== null) {
-                    return { ok: false as const, response: refuse(404, 'deployment_unavailable') };
-                }
-                // The owner's plan (Account or Team pool) decides read eligibility through the same admission as ingest,
-                // asked for one event against an empty month. Preserve configuration and owner refusals.
-                const { owner } = loaded.admission;
-                const included = await admitHostedAnalyticsEventsInTx(tx,
-                    owner.kind === 'account' ? owner.accountId : owner, 0, 1, env, new Date());
-                if (!included.ok) {
-                    return { ok: false as const, response: included.error === 'hosted_analytics_events_limit' && included.limit === 0
-                        ? refuse(403, 'hosted_analytics_not_included')
-                        : refuse(included.error === 'hosted_analytics_events_limit' ? 429 : 503, included.error,
-                            { limit: included.limit, current: included.current }) };
+                    return { ok: false as const, response: refuse(loaded.status, loaded.code, loaded.detail) };
                 }
                 if (operation === 'deleteActor' && !loaded.admission.canManage && !canEditDeploymentEnvironmentData(loaded.admission, loaded.row)) {
                     return { ok: false as const, response: refuse(403, 'deployment_access_denied') };
@@ -515,11 +496,11 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                     ]);
                     return { trend, previous, pageviews, breakdowns: { device, service, path, referrer, event, browser } };
                 });
-                case 'trend': return await run(schemas.trend.input, input => clickhouse.queryTrend({ ...input, signal }));
+                case 'trend': return await run(schemas.trend.input, reads.trend);
                 case 'webVitals': return await run(schemas.webVitals.hostedInput, input => clickhouse.queryWebVitals({ ...input, signal }));
                 case 'referralChannels': return await run(schemas.referralChannels.hostedInput, input => clickhouse.queryReferralChannels({ ...input, signal }));
-                case 'breakdown': return await run(schemas.breakdown.input, input => clickhouse.queryBreakdown({ ...input, signal }));
-                case 'retention': return await run(schemas.retention.input, input => clickhouse.queryRetention({ ...input, signal }));
+                case 'breakdown': return await run(schemas.breakdown.input, reads.breakdown);
+                case 'retention': return await run(schemas.retention.input, reads.retention);
                 case 'live': return await run(schemas.live.input, ({ partition }) => clickhouse.queryLive({ partition, until: Date.now() + 1 }));
                 case 'names': return await run(schemas.names.input, input => clickhouse.listCatalog({ ...input, kind: 'names' }));
                 case 'properties': return await run(schemas.properties.input, input => clickhouse.listCatalog({ ...input, kind: 'properties' }));
@@ -529,6 +510,9 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                     HostedAnalyticsFunnelReadInputV1Schema,
                     async (tx, input, loaded) => {
                         if (input.steps) return undefined;
+                        if (authentication.authenticationAuthority === 'account_automation') {
+                            throw new HostedAnalyticsQueryRefusal('data_view_rearm_required', 409);
+                        }
                         const [content] = await readPlainDeploymentContentsInTx(tx, actorAccountId, [{
                             owner: loaded.admission.owner, reference: loaded.row, access: 'read',
                             expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, open: readDeploymentEnvironmentArtifactV1,
@@ -536,7 +520,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                         return content;
                     },
                     async (input, _loaded, storedContent) => {
-                        if (input.steps) return { definition: null, ...await clickhouse.queryFunnel({ ...input, steps: input.steps, signal }) };
+                        if (input.steps) return { definition: null, ...await reads.funnel({ ...input, steps: input.steps }) };
                         if (!storedContent || !storedContent.ok) {
                             throw new HostedAnalyticsQueryRefusal(storedContent ? storedContent.error : 'deployment_content_unavailable');
                         }
@@ -546,14 +530,14 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                         const active = selectFunnel(funnels, input.funnelId);
                         if (!active && input.funnelId !== undefined) throw new HostedAnalyticsQueryRefusal('funnel_not_found');
                         return active
-                            ? { definition, activeFunnelId: active.id, funnels, ...await clickhouse.queryFunnel({ ...input, steps: active.steps, signal }) }
+                            ? { definition, activeFunnelId: active.id, funnels, ...await reads.funnel({ ...input, steps: active.steps }) }
                             : { definition, funnels, steps: [] };
                     },
                 );
                 default: return refuse(400, 'invalid_analytics_query');
             }
         } catch (error) {
-            if (error instanceof HostedAnalyticsQueryRefusal) return refuse(404, error.code);
+            if (error instanceof HostedAnalyticsQueryRefusal) return refuse(error.status, error.code);
             return storeUnavailable;
         }
     }
@@ -562,7 +546,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
 }
 
 class HostedAnalyticsQueryRefusal extends Error {
-    constructor(readonly code: string) {
+    constructor(readonly code: string, readonly status = 404) {
         super(code);
     }
 }

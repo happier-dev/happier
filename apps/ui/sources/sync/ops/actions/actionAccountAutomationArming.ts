@@ -11,6 +11,8 @@ import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/enc
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createBrokerOperationSigningInputV1, DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerOperationRequestV1Schema,
     type PrivateBrokerTargetPinV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { createBrokerEffectSigningInputV1, PrivateBrokerEffectRequestV1Schema, type PrivateBrokerDeploymentEffectIntentV1,
+    type SignedPrivateBrokerEffectV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -57,7 +59,7 @@ type PreparedScopedAutomationArmingGrant = Readonly<{
     grant: AutomationArmingGrantV1;
 }>;
 
-type InstalledAccountSigningAuthority = Readonly<{
+export type InstalledAccountSigningAuthority = Readonly<{
     homeId: string | undefined;
     accountId: string;
     credentials: AuthCredentials;
@@ -71,12 +73,57 @@ function readInstalledAccountSigningAuthority(authority: InstalledAccountSigning
     return { credentials, homeId, accountId };
 }
 
+export async function signInstalledPrivateBrokerProof(authority: InstalledAccountSigningAuthority,
+    accountSigningPublicKey: string, message: Uint8Array): Promise<string | null> {
+    const admitted = readInstalledAccountSigningAuthority(authority);
+    if (!admitted) return null;
+    const recoverySecret = decodeCanonicalBase64UrlFixedLength(admitted.credentials.secret, 32);
+    if (!recoverySecret) return null;
+    try {
+        const signature = await signPinnedInitialAccountMlDsa65Proof({ message, recoverySecret, randomBytes: getRandomBytes,
+            accountMlDsa65Pk: accountSigningPublicKey });
+        return authority.isCurrent() ? signature : null;
+    } finally {
+        recoverySecret.fill(0);
+    }
+}
+
 export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId'>
     & Partial<Pick<PrivateBrokerTargetPinV1, 'sourceRevision' | 'repository'>>;
 export type PrivateBrokerOperationIntent = Readonly<
     | { operation: 'vercel.inspect' | 'withdraw' }
     | { operation: 'enroll' | 'rotate'; token: string }
 >;
+
+function readReviewedBrokerEnrollment(authority: InstalledAccountSigningAuthority, trustedEnrollment: unknown,
+    source: ReviewedPrivateBrokerSource, requireCurrentSource: boolean) {
+    const admitted = readInstalledAccountSigningAuthority(authority);
+    const parsed = DeploymentBrokerEnrollmentPackageV1Schema.safeParse(trustedEnrollment);
+    if (!admitted || !parsed.success) return null;
+    const { binding, target } = parsed.data;
+    if (binding.homeId !== admitted.homeId || binding.accountId !== admitted.accountId
+        || target.projectSourceId !== source.projectSourceId) return null;
+    if (requireCurrentSource) {
+        const repository = normalizeScmHostingRepositoryIdentity(source.repository);
+        if (!repository || target.sourceRevision !== source.sourceRevision
+            || createCanonicalJsonSigningInput(target.repository) !== createCanonicalJsonSigningInput(repository)) return null;
+    }
+    return parsed.data;
+}
+
+export async function preparePrivateBrokerDeploymentEffect(authority: InstalledAccountSigningAuthority,
+    trustedEnrollment: unknown, source: ReviewedPrivateBrokerSource, intent: PrivateBrokerDeploymentEffectIntentV1,
+    operationId: string): Promise<SignedPrivateBrokerEffectV1 | null> {
+    const enrollment = readReviewedBrokerEnrollment(authority, trustedEnrollment, source, true);
+    if (!enrollment) return null;
+    const issuedAt = Date.now();
+    const expiresAt = issuedAt + enrollment.proofLifetimeMs;
+    const parsed = PrivateBrokerEffectRequestV1Schema.safeParse({ ...enrollment.binding, ...enrollment.target, ...intent,
+        operationId, issuedAt, expiresAt });
+    if (!parsed.success) return null;
+    const signature = await signInstalledPrivateBrokerProof(authority, enrollment.accountSigningPublicKey, createBrokerEffectSigningInputV1(parsed.data));
+    return signature && Date.now() < expiresAt ? { request: parsed.data, signature } : null;
+}
 
 /** Withdrawal signs the existing binding. Other operations also require the currently reviewed Source. */
 export async function preparePrivateBrokerOperation(
@@ -85,43 +132,26 @@ export async function preparePrivateBrokerOperation(
     source: ReviewedPrivateBrokerSource,
     intent: PrivateBrokerOperationIntent,
 ): Promise<SignedPrivateBrokerOperationV1 | null> {
-    const admitted = readInstalledAccountSigningAuthority(authority);
-    const parsed = DeploymentBrokerEnrollmentPackageV1Schema.safeParse(trustedEnrollment);
-    if (!admitted || !parsed.success) return null;
-    const { binding, target, wrappingKey, proofLifetimeMs, accountSigningPublicKey } = parsed.data;
-    if (binding.homeId !== admitted.homeId || binding.accountId !== admitted.accountId
-        || target.projectSourceId !== source.projectSourceId) return null;
-    if (intent.operation !== 'withdraw') {
-        const repository = normalizeScmHostingRepositoryIdentity(source.repository);
-        if (!repository || target.sourceRevision !== source.sourceRevision
-            || createCanonicalJsonSigningInput(target.repository) !== createCanonicalJsonSigningInput(repository)) return null;
-    }
+    const enrollment = readReviewedBrokerEnrollment(authority, trustedEnrollment, source, intent.operation !== 'withdraw');
+    if (!enrollment) return null;
+    const { binding, target, wrappingKey, proofLifetimeMs, accountSigningPublicKey } = enrollment;
 
-    const recoverySecret = decodeCanonicalBase64UrlFixedLength(admitted.credentials.secret, 32);
-    if (!recoverySecret) return null;
-    try {
-        const { operation } = intent;
-        const resourceRevision = operation === 'rotate' || operation === 'withdraw' ? binding.resourceRevision + 1 : binding.resourceRevision;
-        const scope = { ...binding, ...target, resourceRevision };
-        let envelope;
-        if ('token' in intent) {
-            const publicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
-            if (!publicKey || !intent.token.trim()) return null;
-            envelope = await sealPrivateBrokerCredentialV1({ keyId: wrappingKey.keyId, publicKey }, scope, intent.token.trim(), getRandomBytes);
-        }
-        if (!authority.isCurrent()) return null;
-        const issuedAt = Date.now();
-        const expiresAt = issuedAt + proofLifetimeMs;
-        const request = PrivateBrokerOperationRequestV1Schema.safeParse({ ...scope, operation, issuedAt, expiresAt,
-            ...(envelope ? { envelope } : {}), ...(operation === 'vercel.inspect' ? { operationId: randomUUID() } : {}) });
-        if (!request.success) return null;
-        const message = createBrokerOperationSigningInputV1(request.data);
-        const signature = await signPinnedInitialAccountMlDsa65Proof({ message, recoverySecret, randomBytes: getRandomBytes,
-            accountMlDsa65Pk: accountSigningPublicKey });
-        return signature && authority.isCurrent() && Date.now() < expiresAt ? { request: request.data, signature } : null;
-    } finally {
-        recoverySecret.fill(0);
+    const { operation } = intent;
+    const resourceRevision = operation === 'rotate' || operation === 'withdraw' ? binding.resourceRevision + 1 : binding.resourceRevision;
+    const scope = { ...binding, ...target, resourceRevision };
+    let envelope;
+    if ('token' in intent) {
+        const publicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+        if (!publicKey || !intent.token.trim()) return null;
+        envelope = await sealPrivateBrokerCredentialV1({ keyId: wrappingKey.keyId, publicKey }, scope, intent.token.trim(), getRandomBytes);
     }
+    const issuedAt = Date.now();
+    const expiresAt = issuedAt + proofLifetimeMs;
+    const request = PrivateBrokerOperationRequestV1Schema.safeParse({ ...scope, operation, issuedAt, expiresAt,
+        ...(envelope ? { envelope } : {}), ...(operation === 'vercel.inspect' ? { operationId: randomUUID() } : {}) });
+    if (!request.success) return null;
+    const signature = await signInstalledPrivateBrokerProof(authority, accountSigningPublicKey, createBrokerOperationSigningInputV1(request.data));
+    return signature && Date.now() < expiresAt ? { request: request.data, signature } : null;
 }
 
 type ExpectedArmingScope = Readonly<{

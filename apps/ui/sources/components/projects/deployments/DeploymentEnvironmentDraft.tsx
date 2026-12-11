@@ -92,7 +92,7 @@ import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLin
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRefs/presentSavedSecretReferencePicker';
-import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
+import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, privateDeploymentReview, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
 import { openDeploymentFolderWorkspace, openDeploymentSourceCheckoutAfterRefusal, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
@@ -196,8 +196,11 @@ async function deployCreatedEnvironment(input: Readonly<{
   /** The repository ref it deploys; null for a definition that carries its own (Compose, image, folder, catalog app). */
   ref: string | null;
   controllerMachineId: string | null;
-  /** The Home's consented token: the Home deploys the platform's Git integration itself, with no Machine. */
+  /** The broker credential identifies the provider Git integration without a Machine. */
   hostedCredential?: DeploymentHostedCredentialPin;
+  hostedProvider?: Extract<PreparedPlatformTargetLink, { kind: 'existing' }>['provider'];
+  projectSourceId?: string;
+  targetLinkRevision?: number;
   platform: boolean;
   sourceMethod: DeploymentSourceMethodV1 | undefined;
   checkoutInteraction: Parameters<typeof openDeploymentSourceCheckoutAfterRefusal>[3];
@@ -207,11 +210,14 @@ async function deployCreatedEnvironment(input: Readonly<{
 }>): Promise<DeploymentActionOutcome> {
   const { hostedCredential } = input;
   if (input.controllerMachineId === null && hostedCredential) {
-    // No Machine and no checkout: the platform builds the branch from its own Git integration when the Home asks.
     return runDeploymentAction(() => {
       input.onDispatch();
+      const branch = input.ref ?? undefined;
       return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, hostedCredential,
-        ...(input.ref !== null ? { branch: input.ref } : {}) }, undefined, input.confirm);
+        ...(branch !== undefined ? { branch } : {}), ...privateDeploymentReview({ projectSourceId: input.projectSourceId,
+          environmentId: input.environmentId, targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.targetLinkRevision,
+          hostedCredential, provider: input.hostedProvider }, { operation: 'vercel.deploy', branch }),
+      }, undefined, input.confirm);
     });
   }
   try {
@@ -891,6 +897,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           }
         }
         let runtimeTargetLinkId: string | null = null;
+        let runtimeTargetLinkRevision: number | undefined;
         if (!createdEnvironment) {
           if (!run) return;
           const created = await run();
@@ -925,6 +932,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           attemptedLink = undefined;
           if (retryLink) setRefusal(null);
           runtimeTargetLinkId = linked.targetLinkId;
+          runtimeTargetLinkRevision = 'targetLinkRevision' in linked ? linked.targetLinkRevision : undefined;
           createdPlatformResourceName = 'createdResourceName' in linked ? linked.createdResourceName : undefined;
         }
         // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
@@ -957,8 +965,10 @@ export const DeploymentEnvironmentDraft = React.memo(
             } : {}) };
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
+            projectSourceId: createdEnvironment.projectSourceId, targetLinkRevision: runtimeTargetLinkRevision,
             controllerMachineId, platform: onPlatform, sourceMethod,
-            ...(place.kind === 'home' ? { hostedCredential: readPreparedPlatformHostedCredential(platformProvider) ?? undefined } : {}),
+            ...(place.kind === 'home' ? { hostedCredential: readPreparedPlatformHostedCredential(platformProvider) ?? undefined,
+              hostedProvider: platformProvider?.kind === 'existing' ? platformProvider.provider : undefined } : {}),
             // Setup is the review (R6 D4): what its press showed answers Deploy's carried review; only new facts ask.
             confirm: (request) => {
               const { actionId, input, preview } = request;

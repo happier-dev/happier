@@ -1,8 +1,5 @@
-import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
-import { AnalyticsViewSeriesMappingV1Schema, computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
-import { DatabaseConnectionRefV1Schema, DatabaseStatementV1Schema, DatabaseValueV1Schema } from '@happier-dev/plugin-sdk/database';
-import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
+import { computeSavedDatabaseQueryContentDigestV1, type SavedDatabaseQueryRefV1, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
@@ -10,14 +7,8 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolve
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HostedDataViewDeliveryBindingV1Schema, type HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
-
-export const HostedDatabaseViewDefinitionSchema = z.strictObject({
-    statement: asProtocolZod(DatabaseStatementV1Schema),
-    connectionRef: asProtocolZod(DatabaseConnectionRefV1Schema),
-    parameters: z.array(z.strictObject({ name: z.string().check(z.minLength(1)),
-        defaultValue: z.optional(asProtocolZod(DatabaseValueV1Schema)) })),
-    series: z.optional(asProtocolZod(AnalyticsViewSeriesMappingV1Schema)),
-});
+import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
+import { HOSTED_DATA_VIEW_LIMITS } from './hostedDataViewEffect';
 
 type DatabaseSource = Readonly<{
     kind: 'database_query';
@@ -26,7 +17,7 @@ type DatabaseSource = Readonly<{
     engine: 'postgresql' | 'mysql';
     credentialResourceId: string;
     credentialRevision: number;
-    definition: Readonly<z.output<typeof HostedDatabaseViewDefinitionSchema>>;
+    definition: Readonly<HostedDatabaseViewDefinition>;
 }>;
 type AnalyticsSource = Readonly<{ kind: 'analytics_view'; definition: Readonly<Record<string, unknown>> }>;
 export type HostedDataViewSource = DatabaseSource | AnalyticsSource;
@@ -47,9 +38,6 @@ type PublicationError = 'data_view_invalid_request' | 'data_view_consent_require
     | 'data_view_revision_conflict' | 'needs_machine_or_cloud_delivery_consent';
 type PublicationResult = Readonly<{ ok: true; id: string; revision: number }>
     | Readonly<{ ok: false; code: PublicationError }>;
-
-const ROW_LIMIT = 1000;
-const OUTPUT_BYTES_LIMIT = 65536;
 
 /** A delivery binding is usable only on its present-person consented View revision. */
 export async function readHostedDataViewDeliveryBindingInTx(tx: Tx, input: Readonly<{
@@ -158,8 +146,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
             sourceContentDigest,
             revision: input.viewRevision,
             hostedSourceCiphertext: encryptString(['storage', 'dataViews', input.actorAccountId, id], JSON.stringify(input.source.definition)),
-            rowLimit: ROW_LIMIT,
-            outputBytesLimit: OUTPUT_BYTES_LIMIT,
+            ...HOSTED_DATA_VIEW_LIMITS,
             engine: input.source.kind === 'database_query' ? input.source.engine : null,
             credentialResourceId: input.source.kind === 'database_query' ? input.source.credentialResourceId : null,
             credentialRevision: input.source.kind === 'database_query' ? input.source.credentialRevision : null,

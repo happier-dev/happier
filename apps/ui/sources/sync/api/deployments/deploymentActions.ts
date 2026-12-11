@@ -10,6 +10,7 @@ import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/worksp
 import { admitDeploymentRepositoryCaptureWorkspaceV1, DeploymentTemplateInstantiateResultV1Schema, DeploymentMoveToRepositoryResultV1Schema, resolveDeploymentMoveToRepositoryExecutionMachineIdV1, type DeploymentTemplateInstantiateInputV1, type DeploymentMoveToRepositoryInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTemplateInstantiationPartialV1, resolveDeploymentTemplateExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { admitPresentUserConfirmationV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -38,7 +39,9 @@ import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { preparePrivateBrokerDeploymentEffect, preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { privateDeploymentEnrollmentKey, privateDeploymentEnrollments } from './privateDeploymentEnrollment';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
@@ -229,25 +232,63 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
         const spec = getActionSpec(actionId);
         if (!spec.serverTransport) return failure('unsupported_action');
         const hostedIntent = !('contentArtifactId' in input) && 'hostedCredential' in input
-            ? actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentHostedDeployAdmissionInputV1Schema.parse(input)
-                : actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? DeploymentHostedRollbackAdmissionInputV1Schema.parse(input)
-                : null
-            : null;
+            && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) ? input : null;
+        const hostedCredential = hostedIntent?.hostedCredential;
         const transportInput = { ...input, serverId: account.serverIdentityId ?? account.serverId,
             ...(hostedIntent ? { requestKey: hostedIntent.requestKey ?? context.actionRequestId } : {}) };
         const bound = bindHomeDomainHttpRequestV1({ transport: spec.serverTransport,
             inputSchema: 'hostedTelemetryFunnel' in input ? DeploymentEnvironmentUpdateStorageInputV1Schema
                 : isDeploymentTargetLinkActionIdV1(actionId) ? DeploymentTargetLinkStorageInputV1Schema
                 : DeploymentActionInputSchemasV1[actionId], input: transportInput });
-        const body = actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
+        let body = actionId === DEPLOYMENT_CANCEL_ACTION_ID_V1
             ? DeploymentCancelTransitionInputV1Schema.parse({ ...transportInput, kind: 'cancel' }) : bound.body;
-        const response = await requestHomeDomain<DeploymentActionOutputV1>({ scope: account.accountLifetime.scope,
+        if (hostedIntent && hostedCredential && isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {
+            const review = 'brokerReview' in hostedIntent ? hostedIntent.brokerReview : undefined;
+            if (!review || Platform.OS === 'web' || context.surface !== 'ui' || context.authority !== 'present_user'
+                || context.actionCaller?.kind !== 'host' || account.credentialAuthorityKind !== 'account'
+                || (context.presentUserApproval?.actionId !== actionId && !admitPresentUserConfirmationV1(actionId, input, context))) {
+                return failure('broker_signer_unavailable');
+            }
+            const effect = review.effect;
+            if (effect.environmentId !== hostedIntent.environmentId || effect.targetLinkId !== hostedIntent.targetLinkId
+                || (effect.operation === 'vercel.deploy'
+                    ? actionId !== DEPLOYMENT_DEPLOY_ACTION_ID_V1
+                        || effect.branch !== ('branch' in hostedIntent ? hostedIntent.branch : undefined)
+                        || effect.commitSha !== ('commitSha' in hostedIntent ? hostedIntent.commitSha : undefined)
+                    : actionId !== DEPLOYMENT_ROLLBACK_ACTION_ID_V1
+                        || effect.priorDeploymentId !== ('deploymentId' in hostedIntent ? hostedIntent.deploymentId : undefined))) {
+                return failure('deployment_conflict');
+            }
+            const enrollment = privateDeploymentEnrollments.read(privateDeploymentEnrollmentKey(account.accountLifetime, review.target.projectSourceId));
+            if (!enrollment || enrollment.binding.resourceId !== hostedCredential.resourceId
+                || enrollment.binding.resourceRevision !== hostedCredential.resourceRevision) return failure('broker_signer_unavailable');
+            const { sourceRevision, ...enrolledTarget } = enrollment.target;
+            if (createCanonicalJsonSigningInput(review.target) !== createCanonicalJsonSigningInput(enrolledTarget)) {
+                return failure('deployment_conflict');
+            }
+            const operationId = hostedIntent.requestKey ?? context.actionRequestId ?? randomUUID();
+            const signed = await preparePrivateBrokerDeploymentEffect({
+                homeId: account.serverIdentityId, accountId: account.accountId, credentials: account.credentials,
+                isCurrent: () => account.accountLifetime.isCurrent() && !context.signal?.aborted,
+            }, enrollment, { ...review.target, sourceRevision }, effect, operationId);
+            if (!signed) return failure('broker_signer_unavailable');
+            account.assertCurrent();
+            const { brokerReview: _review, ...request } = hostedIntent;
+            const storageInput = { ...request, serverId: account.serverIdentityId ?? account.serverId, requestKey: operationId, brokerEffect: signed };
+            body = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentHostedDeployAdmissionInputV1Schema.parse(storageInput)
+                : DeploymentHostedRollbackAdmissionInputV1Schema.parse(storageInput);
+        }
+        const response = await requestHomeDomain<DeploymentActionOutputV1, string>({ scope: account.accountLifetime.scope,
             path: bound.path, method: bound.method, input: body, schema: DeploymentActionOutputSchemasV1[actionId],
+            ...(hostedIntent ? { errorSchema: ActionExecuteFailureSchema.shape.errorCode } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write', signal: context.signal,
             requestAuthority: { request: account.request,
                 assertCurrent: () => account.assertResultCurrent(spec.sideEffectClass) },
         });
         if (!response.ok) return { ...failure(homeDomainFailureCode(response.failure)),
+            ...(response.failure.requestId === undefined ? {} : { requestId: response.failure.requestId }),
+            ...(response.failure.failureCause === undefined ? {} : { failureCause: response.failure.failureCause }),
+            ...(response.failure.effectAttempted === undefined ? {} : { effectAttempted: response.failure.effectAttempted }),
             ...(response.failure.details === undefined ? {} : { details: response.failure.details }) };
         return response.value;
     }

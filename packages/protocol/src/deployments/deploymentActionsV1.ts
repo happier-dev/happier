@@ -100,13 +100,17 @@ export { DeploymentDeployIntentInputV1Schema, type DeploymentDeployIntentInputV1
 export { DeploymentDeploySemanticInputV1Schema, type DeploymentDeploySemanticInputV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentEnvironmentRefV1Schema, type DeploymentEnvironmentRefV1 } from './deploymentEnvironmentRefV1.js';
 import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema,
-    isPrivateBrokerCredentialResourceId } from './deploymentIdentifiersV1.js';
+} from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, DeploymentEnvironmentContentCasV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestIdV1Schema,
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 
 
-import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderEnvironmentV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
+import { SignedPrivateBrokerEffectV1Schema } from './deploymentBrokerEffectV1.js';
+
+export { PrivateBrokerCredentialBindingV1Schema, PrivateBrokerTargetPinV1Schema } from './deploymentBrokerScopeV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from './deploymentBindingPatchV1.js';
 export { DeploymentBindingsPatchInputV1Schema, type DeploymentBindingsPatchInputV1,
   DeploymentEnvironmentSecretScopeV1Schema, type DeploymentEnvironmentSecretScopeV1 } from './deploymentBindingPatchV1.js';
@@ -422,8 +426,9 @@ export const DeploymentDeployAdmissionInputV1Schema = lazyZodSchema(() => z.pipe
     { message: 'Pending intent belongs to the accepted Action operation.' })),
   z.transform(input => bindDeploymentReceiptOperation(input)),
 ));
-export const DeploymentHostedDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentHostedDeployIntentInputV1Schema, {
+export const DeploymentHostedDeployAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedDeployIntentInputV1Schema, { brokerReview: true }), {
   actionOperationId: z.optional(DeploymentIdentifierV1Schema),
+  brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
 }));
 export type DeploymentHostedDeployAdmissionInputV1 = z.infer<typeof DeploymentHostedDeployAdmissionInputV1Schema>;
 export const DeploymentDeployStorageInputV1Schema = lazyZodSchema(() => z.union([
@@ -436,8 +441,9 @@ export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.pi
   }).check(z.refine(hasDeploymentReceiptOperation)),
   z.transform(input => bindDeploymentReceiptOperation(input)),
 ));
-export const DeploymentHostedRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentHostedRollbackIntentInputV1Schema, {
+export const DeploymentHostedRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(z.omit(DeploymentHostedRollbackIntentInputV1Schema, { brokerReview: true }), {
   actionOperationId: z.optional(DeploymentIdentifierV1Schema),
+  brokerEffect: z.optional(SignedPrivateBrokerEffectV1Schema),
 }));
 export type DeploymentHostedRollbackAdmissionInputV1 = z.infer<typeof DeploymentHostedRollbackAdmissionInputV1Schema>;
 export const DeploymentRollbackStorageInputV1Schema = lazyZodSchema(() => z.union([
@@ -460,6 +466,9 @@ export type DeploymentMachineUnavailableV1 = z.infer<typeof DeploymentMachineUna
 export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
   z.extend(ArtifactQuotaExceededV1Schema, { ok: z.literal(false) }),
   DeploymentInvalidV1Schema,
+  z.strictObject({ ...ActionExecuteFailureSchema.shape,
+    errorCode: z.enum(['broker_signer_unavailable', 'broker_operation_unavailable']),
+    error: z.enum(['broker_signer_unavailable', 'broker_operation_unavailable']) }),
   z.strictObject({ ...ActionExecuteFailureSchema.shape,
     errorCode: z.literal('unsupported_action'), error: z.literal('unsupported_action'),
     effectAttempted: z.literal(false), details: DeploymentTeardownRefusalDetailsV1Schema,
@@ -571,18 +580,6 @@ export type DeploymentTargetLinkAlreadyLinkedResultV1 = z.infer<typeof Deploymen
 
 
 const privateBrokerBase64url = z.regex(/^[A-Za-z0-9_-]+$/u);
-
-export const PrivateBrokerCredentialBindingV1Schema = lazyZodSchema(() => z.strictObject({
-    brokerId: DeploymentIdentifierV1Schema, homeId: DeploymentIdentifierV1Schema, accountId: DeploymentIdentifierV1Schema,
-    tenantId: DeploymentIdentifierV1Schema, projectId: DeploymentIdentifierV1Schema,
-    resourceId: DeploymentIdentifierV1Schema.check(z.refine(isPrivateBrokerCredentialResourceId)), resourceRevision: DeploymentRevisionV1Schema,
-}));
-
-export const PrivateBrokerTargetPinV1Schema = lazyZodSchema(() => z.strictObject({
-    projectSourceId: DeploymentIdentifierV1Schema, sourceRevision: DeploymentRevisionV1Schema,
-    providerAccountId: DeploymentIdentifierV1Schema, providerProjectId: DeploymentIdentifierV1Schema,
-    repository: ScmHostingRepositoryIdentityV1Schema, providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
-}));
 
 export const DeploymentBrokerEnrollmentPackageV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), binding: PrivateBrokerCredentialBindingV1Schema, target: PrivateBrokerTargetPinV1Schema,

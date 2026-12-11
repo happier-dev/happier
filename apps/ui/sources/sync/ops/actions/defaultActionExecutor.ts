@@ -133,6 +133,8 @@ import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServe
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { CURRENT_SESSION_PRESENTATION_APPLY_RPC_METHOD, type CurrentSessionPresentationActionResultV1 } from '@happier-dev/protocol/sessions/presentation/currentSessionPresentationV1';
 import { projectActionFailureCauseV1, createActionExecuteFailureError, parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
+import { HostedDataViewRemoveInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { createUiProviderActionExecuteV1 } from './providerActionDeps';
 import { executeActionOperationActionV1 } from '@happier-dev/protocol/actions/executor/actionOperationActions';
 import { SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, projectSessionSpawnNewActionInputV2, type SessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -6492,6 +6494,11 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
     homeDomainAction: async (args) => {
       account.assertCurrent();
       if (isSessionOrganizationResourceAction(args.actionId)) return await organizationResourceAction(args);
+      if (args.actionId === HOSTED_DATA_VIEW_REMOVE_ACTION_ID_V1 && args.context?.surface === 'ui' && args.context.authority === 'present_user') {
+        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+        const { viewArtifactId } = HostedDataViewRemoveInputV1Schema.parse(args.input);
+        await disarmHostedDataViewBrokerForArtifact(viewArtifactId, { accountLifetime: account.accountLifetime, signal: args.signal });
+      }
       if (getActionSpec(args.actionId).sideEffectClass !== 'read') return await homeDomainAction(args);
       const result = await withActionAccountRequestSignal(account, args.signal, signal => homeDomainAction({ ...args, ...(signal ? { signal } : {}) }));
       homeReads?.onHomeDomainReadResponse?.(args.actionId);
