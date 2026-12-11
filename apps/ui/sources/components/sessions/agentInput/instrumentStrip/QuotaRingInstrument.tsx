@@ -54,23 +54,22 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
     const { mode, toggle, close, hoverProps, popoverLayer } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' });
 
     const { viewModel } = props;
-    // Each globally selected window reports the percentage left.
+    // Keep the drawn windows independent of the chosen headline number.
     const rings = !viewModel ? [] : viewModel.usageRings.length > 0
         ? viewModel.usageRings
         : [{
             meterId: viewModel.effectiveMeter.meterId,
             label: viewModel.effectiveMeter.label,
             usedPct: viewModel.usedPct,
-            ringValueLabel: viewModel.ringValueLabel,
             valueLabel: viewModel.valueLabel,
             tone: viewModel.tone,
         }];
-    // One ring reads as before; extra rings are named so each one can be told apart.
-    const ringAccessibilityValues = rings.length === 1 && viewModel
-        ? [viewModel.badgeLabel]
-        : rings.map((ring) => `${ring.label} ${ring.valueLabel}`);
+    const ringAccessibilityValues = rings.map((ring) => `${ring.label} ${ring.valueLabel}`);
     const accessibilityLabel = t('agentInput.providerUsage.accessibilityLabel', {
-        value: viewModel ? ringAccessibilityValues.join(', ') : t('usage.board.page.readFailedTitle'),
+        value: viewModel ? [...new Set([
+            `${viewModel.ringValueWindowLabel} ${viewModel.ringValueText}`,
+            ...ringAccessibilityValues,
+        ])].join(', ') : t('usage.board.page.readFailedTitle'),
     });
     const providerCaption = viewModel?.scopePrefix ?? viewModel?.providerDisplayName;
     // Each ring says what is left beside it ("9% left"), at every width: a bare number inside the ring
@@ -90,7 +89,8 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                     {viewModel ? (
                         <View style={styles.rings}>
                             {rings.map((ring, index) => {
-                                const testIDSuffix = index === 0 ? '' : `:${ring.meterId}`;
+                                const isPrimary = index === 0;
+                                const testIDSuffix = isPrimary ? '' : `:${ring.meterId}`;
                                 return (
                                     <View key={ring.meterId} style={styles.ring}>
                                         {props.showLabels === true || rings.length > 1 ? (
@@ -99,7 +99,7 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                                                 style={instrumentStripStyles.instrumentLabelText}
                                                 numberOfLines={1}
                                             >
-                                                {ring.label}
+                                                {isPrimary ? viewModel.ringValueWindowLabel : ring.label}
                                             </Text>
                                         ) : null}
                                         <TokenUsageRing
@@ -116,7 +116,7 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                                             style={instrumentStripStyles.instrumentValueText}
                                             numberOfLines={1}
                                         >
-                                            {ring.valueLabel}
+                                            {isPrimary ? viewModel.ringValueText : ring.valueLabel}
                                         </Text>
                                     </View>
                                 );

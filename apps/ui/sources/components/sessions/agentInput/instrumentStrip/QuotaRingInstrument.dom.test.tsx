@@ -34,6 +34,8 @@ const VIEW_MODEL = {
     primaryValueSemantics: 'remaining',
     valueLabel: '60% left',
     ringValueLabel: '60',
+    ringValueWindowLabel: '5-hour',
+    ringValueText: '60% left',
     badgeLabel: '60% left',
     scopePrefix: null,
     detailRightLabel: 'Resets in 2h',
@@ -123,6 +125,23 @@ describe('QuotaRingInstrument', () => {
         await renderRing({ viewModel: pinnedViewModel, showLabels: true });
         expect(text('session-instrument-quota-meter-label')).toBe('5-hour');
         expect(text('session-instrument-quota-meter-label:seven_day')).toBe('Weekly');
+    });
+
+    it('shows the chosen Weekly number when only the Session window is drawn', async () => {
+        const viewModel: ViewModel = {
+            ...VIEW_MODEL,
+            ringValueLabel: '25',
+            ringValueWindowLabel: 'Weekly',
+            ringValueText: '25% left',
+            usageRings: [{ meterId: 'session', label: 'Session', usedPct: 40,
+                ringValueLabel: '60', valueLabel: '60% left', tone: 'neutral' }],
+        };
+
+        const trigger = await renderRing({ viewModel, showLabels: true });
+        expect(trigger.querySelector('[data-testid="session-instrument-quota-ring-value"]')?.textContent).toBe('25% left');
+        expect(trigger.querySelector('[data-testid="session-instrument-quota-meter-label"]')?.textContent).toBe('Weekly');
+        expect(trigger.getAttribute('aria-label')).toContain('Weekly 25% left');
+        expect(trigger.getAttribute('aria-label')).toContain('Session 60% left');
     });
 
     it.each([false, true])('opens the same quota popover after a failed first read (Retry available: %s)', async (canRetry) => {
