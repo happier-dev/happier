@@ -163,7 +163,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                         return 'closed';
                     }
                     if (result.status === 'unknown') throw new Error('GitHub star status unavailable');
-                    return { kind: 'star', count: await readStars(signal), login: result.status === 'unstarred' ? result.login : undefined };
+                    return { kind: 'star', count: await readStars(signal), ...(result.status === 'unstarred' ? { login: result.login, source: result.source } : {}) };
                 },
                 show: (presentation) => {
                     if (presentation === 'closed') return;
@@ -241,7 +241,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
                 void closeAsk(admitted, 'star');
             } else if (outcome?.status === 'account_changed') {
                 // The Machine's GitHub account changed since the card named it: name the new one and ask again.
-                setCard({ lifetime: admitted, machineId, presentation: { ...presentation, login: outcome.login } });
+                setCard({ lifetime: admitted, machineId, presentation: { ...presentation, login: outcome.login, source: outcome.source } });
                 setState('ready');
             } else {
                 setState('web');

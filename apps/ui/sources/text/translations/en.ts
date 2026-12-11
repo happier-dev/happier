@@ -25972,6 +25972,7 @@ const enSupporterAsk = {
         thankYou: "Thank you",
         openGithub: "Open GitHub",
         starringAs: ({ login }: { login: string }) => `as @${login} · GitHub CLI`,
+        starringAsConnected: ({ login }: { login: string }) => `as @${login} · GitHub`,
         starWithCount: ({ count }: { count: string }) => `Star · ${count}`,
     };
 

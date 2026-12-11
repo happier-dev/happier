@@ -1542,6 +1542,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         thankYou: "謝謝",
         openGithub: "開啟 GitHub",
         starringAs: ({ login }: { login: string }) => `以 @${login} 的身分 · GitHub CLI`,
+        starringAsConnected: ({ login }: { login: string }) => `以 @${login} 的身分 · GitHub`,
         starWithCount: ({ count }: { count: string }) => `加星 · ${count}`,
     },
     planSurface: {

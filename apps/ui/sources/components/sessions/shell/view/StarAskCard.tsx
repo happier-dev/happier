@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { GithubStarStatusResultV1 } from '@happier-dev/protocol/plans/githubStarV1';
 import { ActivityIndicator, View } from 'react-native';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -23,9 +24,12 @@ import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferenc
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
+/** Where the Machine's GitHub account comes from: the GitHub CLI's login or a connected GitHub account. */
+export type StarAskAccountSource = Extract<GithubStarStatusResultV1, { status: 'unstarred' }>['source'];
+
 export type StarAskPresentation =
   | { kind: 'supporter_prompt' }
-  | { kind: 'star'; count: number | null; login?: string };
+  | { kind: 'star'; count: number | null; login?: string; source?: StarAskAccountSource };
 
 /** How long the thanks stays on the card before it fades away. */
 const THANKS_HOLD_MS = 2_600;
@@ -151,8 +155,10 @@ export function StarAskCard(
                 )}
               </Text>
               {who && !done ? (
-                <Text style={styles.meta} numberOfLines={1}>
-                  {t('supporterAsk.starringAs', { login: who })}
+                <Text style={styles.meta} numberOfLines={1} testID="session-supporter-ask-account">
+                  {props.presentation.kind === 'star' && props.presentation.source === 'github'
+                    ? t('supporterAsk.starringAsConnected', { login: who })
+                    : t('supporterAsk.starringAs', { login: who })}
                 </Text>
               ) : null}
             </View>

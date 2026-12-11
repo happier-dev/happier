@@ -67,4 +67,16 @@ describe('StarAskCard', () => {
         });
         expect(onThanksFinished).toHaveBeenCalledTimes(1);
     });
+
+    it.each([
+        ['gh', 'supporterAsk.starringAs'],
+        ['github', 'supporterAsk.starringAsConnected'],
+    ] as const)('names where the GitHub account comes from (%s)', async (source, key) => {
+        const { StarAskCard } = await import('./StarAskCard');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(
+            <StarAskCard presentation={{ ...STAR, source }} state="ready" primary={vi.fn()} dismiss={vi.fn()} onThanksFinished={vi.fn()} />,
+        );
+        expect(textOf(screen, 'session-supporter-ask-account')).toBe(t(key, { login: 'ada' }));
+    });
 });

@@ -1562,6 +1562,7 @@ export const zhHans: TranslationStructure = {
         thankYou: "谢谢",
         openGithub: "打开 GitHub",
         starringAs: ({ login }: { login: string }) => `以 @${login} 的身份 · GitHub CLI`,
+        starringAsConnected: ({ login }: { login: string }) => `以 @${login} 的身份 · GitHub`,
         starWithCount: ({ count }: { count: string }) => `点星 · ${count}`,
     },
     planSurface: {

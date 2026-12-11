@@ -1341,6 +1341,7 @@ export const de: TranslationStructure = {
         thankYou: "Danke",
         openGithub: "GitHub öffnen",
         starringAs: ({ login }: { login: string }) => `als @${login} · GitHub CLI`,
+        starringAsConnected: ({ login }: { login: string }) => `als @${login} · GitHub`,
         starWithCount: ({ count }: { count: string }) => `Stern geben · ${count}`,
     },
     planSurface: {

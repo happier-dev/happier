@@ -1576,6 +1576,7 @@ export const ru: TranslationStructure = {
         thankYou: "Спасибо",
         openGithub: "Открыть GitHub",
         starringAs: ({ login }: { login: string }) => `от имени @${login} · GitHub CLI`,
+        starringAsConnected: ({ login }: { login: string }) => `от имени @${login} · GitHub`,
         starWithCount: ({ count }: { count: string }) => `Поставить звезду · ${count}`,
     },
     planSurface: {

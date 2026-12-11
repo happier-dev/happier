@@ -1529,6 +1529,7 @@ export const ca: TranslationStructure = {
         thankYou: "Gràcies",
         openGithub: "Obre GitHub",
         starringAs: ({ login }: { login: string }) => `com a @${login} · GitHub CLI`,
+        starringAsConnected: ({ login }: { login: string }) => `com a @${login} · GitHub`,
         starWithCount: ({ count }: { count: string }) => `Dona una estrella · ${count}`,
     },
     planSurface: {
