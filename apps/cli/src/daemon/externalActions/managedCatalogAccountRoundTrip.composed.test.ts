@@ -73,6 +73,7 @@ import { settingsDefaults } from '../../../../ui/sources/sync/domains/settings/s
 import { createLightSqliteHarness, createAccountTokenForTests, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { enableAuthentication } from '../../../../server/sources/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '../../../../server/sources/app/api/utils/enableErrorHandlers';
+import { enableSchemaValidation } from '../../../../server/sources/app/api/utils/enableSchemaValidation';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountSettingsRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountSettingsRoutes';
 import { registerConnectedAccountConfigurationRowsRoutes } from '../../../../server/sources/app/account/connectedAccounts/registerConfigurationRowsRoutes';
@@ -736,7 +737,7 @@ describe('managed catalog original Account transport', () => {
     app.decorate('resolveCurrentSessionMachine', async ({ accountId, sessionId }: { accountId: string; sessionId: string }) => {
       return accountId === recipient.id && sessionId === liveSessionId ? machineId : null;
     });
-    app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     enableErrorHandlers(app); enableAuthentication(app);
     registerAccountEncryptionRoutes(app); registerAccountSettingsRoutes(app); registerPromptLibraryRoutes(app);
     registerConnectedAccountConfigurationRowsRoutes(app);
