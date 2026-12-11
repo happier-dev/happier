@@ -91,6 +91,14 @@ async function serve(
 }
 
 describe('Community Index publisher client', () => {
+  it('keeps an invalid public listing address in the typed report outcome', async () => {
+    await expect(reportCommunityListing(
+      { kind: 'public', catalogUrl: 'https://foreign-community-index.test/v1/community-index/catalog.json' },
+      'not a valid slug',
+      { kind: 'malware', details: 'Malformed listing reference.' },
+    )).resolves.toEqual({ ok: false, code: 'failed' });
+  });
+
   it('refuses disabled publication before requesting a connected publisher credential', async () => {
     const cloudEndpoint = 'https://cloud.example.test';
     const cloudIdentityId = 'srv_cloud_community';
@@ -263,7 +271,7 @@ describe('Community Index publisher client', () => {
       appealCommunityListing(homeDestination(scope), 'line-icons', 'The mark is my own.'),
     ).resolves.toEqual({ ok: true, value: { id: 'report-9' } });
     await expect(
-      reportCommunityListing(scope, 'line-icons', {
+      reportCommunityListing({ kind: 'governed', scope }, 'line-icons', {
         kind: 'malware',
         details: 'Bundles a script.',
       }),

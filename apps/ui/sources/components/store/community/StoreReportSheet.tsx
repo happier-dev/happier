@@ -15,9 +15,14 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { reportCommunityListing } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import {
+  reportCommunityListing,
+  type CommunityIndexPublisherFailure,
+  type CommunityIndexReportTarget,
+} from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { t } from '@/text';
+
+import { storePublishFailureMessage } from '../publish/storePublication';
 
 const REPORT_KINDS = [
   'abuse',
@@ -29,13 +34,16 @@ type ReportKind = (typeof REPORT_KINDS)[number];
 
 export type StoreReportSheetProps = CustomModalInjectedProps &
   Readonly<{
-    /** The Home whose Store lists the item. */
-    scope: ServerAccountScope;
+    /** The exact Store Index selected by the listing. */
+    target: CommunityIndexReportTarget;
     slug: string;
     name: string;
   }>;
 
-type Phase = 'draft' | 'sending' | 'failed' | 'sent';
+type Phase =
+  | Readonly<{ kind: 'draft'; failure: CommunityIndexPublisherFailure | null }>
+  | Readonly<{ kind: 'sending' }>
+  | Readonly<{ kind: 'sent' }>;
 
 /**
  * Report a Community listing to its Store's moderators: one reason, what's wrong, and for copyright the good-faith
@@ -50,38 +58,38 @@ export function StoreReportSheet(
   const [kind, setKind] = React.useState<ReportKind | null>(null);
   const [details, setDetails] = React.useState('');
   const [consent, setConsent] = React.useState(false);
-  const [phase, setPhase] = React.useState<Phase>('draft');
-  const { setChrome, onClose, scope, slug, name } = props;
+  const [phase, setPhase] = React.useState<Phase>({ kind: 'draft', failure: null });
+  const { setChrome, onClose, target, slug, name } = props;
   const copyright = kind === 'copyright_dmca';
   const canSend =
+    phase.kind === 'draft' &&
     kind !== null &&
     details.trim().length > 0 &&
-    (!copyright || consent) &&
-    phase !== 'sending';
+    (!copyright || consent);
 
   const send = React.useCallback(async () => {
     if (!canSend || kind === null) return;
-    setPhase('sending');
-    const result = await reportCommunityListing(scope, slug, {
+    setPhase({ kind: 'sending' });
+    const result = await reportCommunityListing(target, slug, {
       kind,
       details: details.trim(),
     });
-    setPhase(result.ok ? 'sent' : 'failed');
-  }, [canSend, details, kind, scope, slug]);
+    setPhase(result.ok ? { kind: 'sent' } : { kind: 'draft', failure: result });
+  }, [canSend, details, kind, slug, target]);
 
   React.useEffect(() => {
     setChrome?.({
       kind: 'card',
       header: 'question',
-      screenKey: phase === 'sent' ? 'sent' : 'draft',
+      screenKey: phase.kind === 'sent' ? 'sent' : 'draft',
       title:
-        phase === 'sent'
+        phase.kind === 'sent'
           ? t('capabilities.store.community.report.sent')
           : t('capabilities.store.community.report.title', { name }),
       subtitle: t('capabilities.store.community.report.subtitle'),
       footer: (
         <CorePluginUiPresentationScope inherit>
-          {phase === 'sent' ? (
+          {phase.kind === 'sent' ? (
             <ModalCardFooterActions>
               <RoundButton
                 title={t('common.done')}
@@ -97,7 +105,7 @@ export function StoreReportSheet(
                 title={t('capabilities.store.community.report.send')}
                 testID="store.report.send"
                 disabled={!canSend}
-                loading={phase === 'sending'}
+                loading={phase.kind === 'sending'}
                 onPress={() => {
                   void send();
                 }}
@@ -109,8 +117,8 @@ export function StoreReportSheet(
     });
   }, [canSend, name, onClose, phase, send, setChrome]);
 
-  if (phase === 'sent') return <View testID="store.report.sent" />;
-  const disabled = phase === 'sending';
+  if (phase.kind === 'sent') return <View testID="store.report.sent" />;
+  const disabled = phase.kind === 'sending';
   const options = REPORT_KINDS.map((id) => ({
     id,
     title: t(`capabilities.store.community.report.kinds.${id}.title`),
@@ -156,12 +164,14 @@ export function StoreReportSheet(
             onChange={setConsent}
           />
         ) : null}
-        {phase === 'failed' ? (
+        {phase.kind === 'draft' && phase.failure ? (
           <SurfaceStateCard
             kind="error"
             size="line"
             testID="store.report.failure"
-            title={t('capabilities.store.community.report.failed')}
+            title={phase.failure.code === 'failed'
+              ? t('capabilities.store.community.report.failed')
+              : storePublishFailureMessage(phase.failure)}
           />
         ) : null}
       </View>

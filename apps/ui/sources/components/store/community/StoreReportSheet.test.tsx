@@ -6,6 +6,7 @@ import {
   serveActionHomes,
   type ServedHomeRequest,
 } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import type { CommunityIndexReportTarget } from '@/sync/api/communityIndex/apiCommunityIndexPublisher';
 import { t } from '@/text';
 
 vi.mock('react-native', async () =>
@@ -27,7 +28,7 @@ afterEach(async () => {
   await standardCleanup();
 });
 
-async function open(answer: (request: ServedHomeRequest) => Response) {
+async function open(answer: (request: ServedHomeRequest) => Response, target?: CommunityIndexReportTarget) {
   const posts: ServedHomeRequest[] = [];
   served = await serveActionHomes({
     homes: [{ key: 'home', serverUrl: 'https://home.example.test', accountId }],
@@ -39,7 +40,7 @@ async function open(answer: (request: ServedHomeRequest) => Response) {
     },
   });
   showStoreReportSheet({
-    scope: { serverId: served.homes.home!.id, accountId },
+    target: target ?? { kind: 'governed', scope: { serverId: served.homes.home!.id, accountId } },
     slug: 'line-icons',
     name: 'Line icons',
   });
@@ -109,6 +110,27 @@ describe('Report a Store listing', () => {
     }
   });
 
+  it('sends public copyright notices anonymously through the DMCA route', async () => {
+    const { screen, posts } = await open(
+      () => Response.json({ id: 'n-public' }, { status: 201 }),
+      { kind: 'public', catalogUrl: 'https://home.example.test/v1/community-index/catalog.json' },
+    );
+    try {
+      await screen.pressByTestIdAsync('store.report.kind:copyright_dmca');
+      screen.changeTextByTestId('store.report.details', 'Mika Tanaka, https://example.test/original');
+      await screen.pressByTestIdAsync('store.report.consent');
+      await screen.pressByTestIdAsync('store.report.send');
+
+      await vi.waitFor(() => expect(posts).toHaveLength(1));
+      expect(posts[0]!.path).toBe('/v1/community-index/listings/line-icons/dmca');
+      expect(posts[0]!.body).toEqual({ details: 'Mika Tanaka, https://example.test/original' });
+      expect(posts[0]!.accountId).toBeNull();
+      expect(posts[0]!.headers.get('Authorization')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the report and names the failure when the Home refuses it', async () => {
     const { screen } = await open(() =>
       Response.json({ error: 'not_found' }, { status: 404 }),
@@ -125,7 +147,7 @@ describe('Report a Store listing', () => {
         expect(screen.findByTestId('store.report.failure')).not.toBeNull(),
       );
       expect(screen.getTextContent()).toContain(
-        t('capabilities.store.community.report.failed'),
+        t('capabilities.store.community.publish.errors.not_found'),
       );
       expect(screen.findByTestId('store.report.details')?.props.value).toBe(
         'Promotes another product.',

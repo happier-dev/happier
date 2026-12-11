@@ -28,7 +28,7 @@ import { StoreStarterListing, type StoreStarterListingState } from './StoreStart
 import { StorePayloadPreview } from './catalog/StorePayloadPreviewView';
 import { isStoreArtifactPayload } from './catalog/storePayloadPreview';
 import { showStoreReportSheet } from './community/showStoreReportSheet';
-import { useCommunityReportScope } from './community/useCommunityReportScope';
+import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { storeKindWord } from './catalog/storeKindCopy';
 import { storeCommunityFacts } from './catalog/storeCommunityFacts';
@@ -160,7 +160,8 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
 }>): React.ReactNode {
     const read = useRegistryItem({ kind, sourceId: reference.sourceId, itemId: reference.itemId,
         ...(reference.version ? { version: reference.version } : {}) });
-    const reportScope = useCommunityReportScope(reference.sourceId);
+    const reportTarget = useCommunityReportTarget(reference.sourceId);
+    const reportScope = reportTarget?.kind === 'governed' ? reportTarget.scope : null;
     const recipient = useActiveServerAccountScope();
     const engagementMenu = useStoreListingEngagementMenu(reportScope, read.item?.summary);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
@@ -170,11 +171,11 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
             <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
                 mark={<StoreItemMark facts={{ kind, title: item.summary.title }} size={40} />}
                 facts={{ extra: storeListingFacts(item.summary, storeKindWord(kind)) }} testID={`store.${kind}.header`}
-                {...(engagementMenu.length > 0 || reportScope ? { menuItems: [
+                {...(engagementMenu.length > 0 || reportTarget ? { menuItems: [
                     ...engagementMenu,
-                    ...(reportScope ? [{ id: 'report', title: t('capabilities.store.community.report.entry'),
+                    ...(reportTarget ? [{ id: 'report', title: t('capabilities.store.community.report.entry'),
                         icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
-                            scope: reportScope, slug: item.summary.itemId, name: item.summary.title }) }] : []),
+                            target: reportTarget, slug: item.summary.itemId, name: item.summary.title }) }] : []),
                 ] } : {})} />
             {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload)
                 ? <StorePayloadPreview payload={item.payload} title={item.summary.title} /> : null}
@@ -202,7 +203,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 return { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [engagementMenu, kind, recipient, reportScope]);
+    }), [engagementMenu, kind, recipient, reportScope, reportTarget]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

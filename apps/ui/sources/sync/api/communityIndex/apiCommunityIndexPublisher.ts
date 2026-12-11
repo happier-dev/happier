@@ -11,8 +11,11 @@ import {
   CommunityIndexActionErrorV1Schema,
   CommunityIndexListingUpdateReceiptV1Schema,
   CommunityIndexMineV1Schema,
+  CommunityIndexPublicReportInputV1Schema,
+  CommunityIndexReportDetailsInputV1Schema,
   CommunityIndexReportReceiptV1Schema,
   CommunityIndexPublishReceiptV1Schema,
+  communityIndexListingUrlV1,
   type CommunityIndexPresentUserReportInputV1Schema,
   type CommunityIndexMetadataPatchV1,
   type CommunityIndexPublishInputV1,
@@ -114,6 +117,11 @@ export type CommunityIndexPublisherFailure =
 export type CommunityIndexPublisherResult<T> =
   | Readonly<{ ok: true; value: T }>
   | CommunityIndexPublisherFailure;
+
+/** A report stays on its own Index: the matched Home's Action or an admitted public catalog endpoint. */
+export type CommunityIndexReportTarget =
+  | Readonly<{ kind: 'governed'; scope: ServerAccountScope }>
+  | Readonly<{ kind: 'public'; catalogUrl: string }>;
 
 function projectPublisherFailure(status: number | undefined, body: unknown): CommunityIndexPublisherFailure | null {
   const quota = ArtifactQuotaExceededV1Schema.safeParse(body);
@@ -276,9 +284,40 @@ export function appealCommunityListing(destination: StorePublishDestination, slu
     CommunityIndexReportReceiptV1Schema, signal);
 }
 
-export function reportCommunityListing(scope: ServerAccountScope, slug: string,
+async function submitPublicCommunityIndexReport(
+  target: Extract<CommunityIndexReportTarget, { kind: 'public' }>,
+  slug: string,
+  input: z.input<typeof CommunityIndexPresentUserReportInputV1Schema>,
+  signal?: AbortSignal,
+): Promise<CommunityIndexPublisherResult<z.output<typeof CommunityIndexReportReceiptV1Schema>>> {
+  const publicInput = input.kind === 'copyright_dmca'
+    ? CommunityIndexReportDetailsInputV1Schema.safeParse({ details: input.details })
+    : CommunityIndexPublicReportInputV1Schema.safeParse(input);
+  if (!publicInput.success) return { ok: false, code: 'failed' };
+  try {
+    const listing = new URL(communityIndexListingUrlV1(target.catalogUrl, slug));
+    const path = `${listing.pathname}/${input.kind === 'copyright_dmca' ? 'dmca' : 'report'}`;
+    const request = createServerFetchAtEndpoint({ endpointUrl: listing.origin, credentials: null });
+    const response = await request(path, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(publicInput.data),
+      credentials: 'omit',
+      ...(signal ? { signal } : {}),
+    }, { includeAuth: false, retry: 'none' });
+    if (!response.ok) return projectPublisherFailure(response.status, await response.json().catch(() => undefined))
+      ?? { ok: false, code: 'failed' };
+    const receipt = CommunityIndexReportReceiptV1Schema.safeParse(await response.json());
+    return receipt.success ? { ok: true, value: receipt.data } : { ok: false, code: 'failed' };
+  } catch {
+    return { ok: false, code: 'failed' };
+  }
+}
+
+export function reportCommunityListing(target: CommunityIndexReportTarget, slug: string,
   input: z.input<typeof CommunityIndexPresentUserReportInputV1Schema>, signal?: AbortSignal,
 ) {
-  return executeCommunityIndexAction(scope, COMMUNITY_INDEX_ACTION_IDS_V1.report, { ...input, slug },
+  if (target.kind === 'public') return submitPublicCommunityIndexReport(target, slug, input, signal);
+  return executeCommunityIndexAction(target.scope, COMMUNITY_INDEX_ACTION_IDS_V1.report, { ...input, slug },
     CommunityIndexReportReceiptV1Schema, signal);
 }

@@ -90,9 +90,9 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
 });
 
 async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate',
-    handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>) {
+    handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>, sourceServerUrl?: string) {
     const serverUrl = `https://store-parity-${suffix}.test`;
-    const sourceUrl = `${serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' ? '/v1/community-index' : ''}/catalog.json`;
+    const sourceUrl = `${sourceServerUrl ?? serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const source: RegistrySourceV1 = { id: sourceId, title: 'Catalog', url: sourceUrl,
         format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind], enabled: true, addedAt: 1 };
@@ -290,7 +290,7 @@ it('browses, installs, updates and reports the same Community Workflow through i
         receivedReports.push(JSON.parse(String(init.body)));
         return Response.json({ id: 'report-weekly-review' }, { status: 201 });
     });
-    expect(await reportCommunityListing(recipient.scope, itemId, report)).toEqual({ ok: true, value: { id: 'report-weekly-review' } });
+    expect(await reportCommunityListing({ kind: 'governed', scope: recipient.scope }, itemId, report)).toEqual({ ok: true, value: { id: 'report-weekly-review' } });
     expect(receivedReports).toEqual([report]);
 });
 
@@ -356,6 +356,82 @@ it('reports a live Community listing to its own Home from the listing’s menu',
         await waitForHomeGovernance(() => expect(dialogs.show).toHaveBeenCalledTimes(1));
         expect(dialogs.show.mock.calls[0]![0]).toMatchObject({ props: { slug: 'hello', name: 'Hello' } });
     } finally { restorePopover(); }
+});
+
+it('reports a Community listing through its foreign public Index without forwarding Home credentials', async () => {
+    const firstForeignOrigin = 'https://foreign-community-index-one.test';
+    const secondForeignOrigin = 'https://foreign-community-index-two.test';
+    const slug = 'unsafe-template';
+    const received: Array<Readonly<{ url: string; init: RequestInit | undefined }>> = [];
+    const listingReads: string[] = [];
+    const { sourceId } = await setup('asset-public-report', 'asset', async (url, init) => {
+        if (url === `${firstForeignOrigin}/v1/community-index/listings/${slug}/versions/2`
+            || url === `${secondForeignOrigin}/v1/community-index/listings/${slug}/versions/2`) {
+            listingReads.push(url);
+            return Response.json({ fetchedAt: 1,
+            summary: { sourceId: deriveMarketplaceSourceId(`${firstForeignOrigin}/v1/community-index/catalog.json`), kind: 'asset', itemId: slug, title: 'Unsafe template', version: '2',
+                assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+            payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png',
+                contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] } });
+        }
+        if (url === `${secondForeignOrigin}/v1/community-index/listings/${slug}/report`) {
+            received.push({ url, init });
+            return Response.json({ id: 'report-foreign' }, { status: 201 });
+        }
+        return null;
+    }, firstForeignOrigin);
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: slug, version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).not.toBeNull());
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { applyPromptLibraryCatalogAcknowledgedRecord, getPromptLibraryCatalogValue } =
+            await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const scope = storage.getState().settingsScope;
+        const snapshot = getPromptLibraryCatalogValue(scope, 'registry-sources');
+        if (!scope || !snapshot.value || typeof snapshot.revision !== 'number') throw new Error('Expected the live registry-source setting');
+        await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: {
+            ...snapshot.value,
+            sources: snapshot.value.sources.map(source => source.id === sourceId
+                ? { ...source, url: `${secondForeignOrigin}/v1/community-index/catalog.json` }
+                : source),
+        } }, snapshot.revision + 1, true));
+        await waitForHomeGovernance(() => expect(listingReads).toContain(
+            `${secondForeignOrigin}/v1/community-index/listings/${slug}/versions/2`));
+        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.report')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.listing.report');
+        await waitForHomeGovernance(() => expect(dialogs.show).toHaveBeenCalledTimes(1));
+        const modal = dialogs.show.mock.calls[0]![0]!;
+        let footer: React.ReactNode = null;
+        const report = await renderScreen(React.createElement(modal.component, {
+            ...modal.props,
+            onClose: () => {},
+            setChrome: (chrome: { footer?: React.ReactNode }) => { footer = chrome.footer ?? null; },
+        }));
+        try {
+            report.changeTextByTestId('store.report.details', 'Collects credentials.');
+            await report.pressByTestIdAsync('store.report.kind:malware');
+            await waitForHomeGovernance(() => expect(footer).not.toBeNull());
+            const controls = await renderScreen(<>{footer}</>);
+            try {
+                await controls.pressByTestIdAsync('store.report.send');
+            } finally { await controls.unmount(); }
+            await waitForHomeGovernance(() => expect(received).toHaveLength(1));
+            expect(received[0]).toMatchObject({
+                url: `${secondForeignOrigin}/v1/community-index/listings/${slug}/report`,
+                init: { method: 'POST', credentials: 'omit' },
+            });
+            expect(new Headers(received[0]!.init?.headers).get('Authorization')).toBeNull();
+            expect(JSON.parse(String(received[0]!.init?.body))).toEqual({ kind: 'malware', details: 'Collects credentials.' });
+            await waitForHomeGovernance(() => expect(report.findByTestId('store.report.sent')).not.toBeNull());
+        } finally { await report.unmount(); }
+    } finally {
+        restorePopover();
+        await screen.unmount();
+    }
 });
 
 it('sends Like and Follow through the listing source’s typed Community Actions', async () => {
