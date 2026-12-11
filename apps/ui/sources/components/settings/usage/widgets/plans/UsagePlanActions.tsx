@@ -165,7 +165,7 @@ function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscri
   const entered = props.account.subscription?.enteredMonthlyPrice;
   const [amount, setAmount] = React.useState(entered ? String(entered.amount) : '');
   const [currency, setCurrency] = React.useState(entered?.currency ?? '');
-  const draft = useCurrentUiContextLocalCommands([
+  useCurrentUiContextLocalCommands([
     { key: 'amount', title: t('usage.board.plans.monthlyPriceAmount'), invoke: value => {
       if (typeof value !== 'string') return false;
       setAmount(value);
@@ -185,11 +185,11 @@ function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscri
   return <View style={priceStyles.root}>
     <View style={priceStyles.line}>
       <FieldItem label={t('usage.board.plans.monthlyPriceAmount')} style={priceStyles.amount}>
-        <FieldTextInput testID={`${props.testID}.amount`} value={amount} onChangeText={value => { void draft.invoke('amount', value); }}
+        <FieldTextInput testID={`${props.testID}.amount`} value={amount} onChangeText={setAmount}
           accessibilityLabel={t('usage.board.plans.monthlyPriceAmount')} keyboardType="decimal-pad" inputMode="decimal" />
       </FieldItem>
       <FieldItem label={t('usage.board.plans.monthlyPriceCurrency')} style={priceStyles.currency}>
-        <FieldTextInput testID={`${props.testID}.currency`} value={currency} onChangeText={value => { void draft.invoke('currency', value); }}
+        <FieldTextInput testID={`${props.testID}.currency`} value={currency} onChangeText={setCurrency}
           accessibilityLabel={t('usage.board.plans.monthlyPriceCurrency')} autoCapitalize="characters" />
       </FieldItem>
       <View style={priceStyles.actions}>

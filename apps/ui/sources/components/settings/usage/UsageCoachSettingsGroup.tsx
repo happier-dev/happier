@@ -36,7 +36,7 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
                     : [...preferences.disabledChecks.filter(check => check !== id), id] }, invocation);
             } })),
         { key: 'model-menu', title: t('usage.board.coach.detector_model_misfit'),
-            invoke: (input) => setModelOpen(typeof input === 'boolean' ? input : !modelOpen) },
+            invoke: (input) => setModelOpen(current => typeof input === 'boolean' ? input : !current) },
         ...(modelOpen ? MODEL_MODES.map<CurrentUiContextLocalCommand>(modelSuggestion => ({ key: `model:${modelSuggestion}`,
             title: `${t('usage.board.coach.detector_model_misfit')}: ${t(`usage.board.coach.modelMode_${modelSuggestion}`)}`,
             invoke: async (_input, _context, invocation) => {
@@ -54,7 +54,7 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
                     showChevron={false} onPress={() => choose(!enabled)}
                     rightElement={<Switch value={enabled} onValueChange={choose} testID={`${props.testID}.check.${id}.toggle`} />} />;
             })}
-            <DropdownMenu testID={`${props.testID}.model`} open={modelOpen} closeOnSelect={false} onOpenChange={open => { void commands.invoke('model-menu', open); }}
+            <DropdownMenu testID={`${props.testID}.model`} open={modelOpen} closeOnSelect={false} onOpenChange={setModelOpen}
                 selectedId={modelMode} itemTrigger={{ title: t('usage.board.coach.detector_model_misfit'),
                     subtitle: t('usage.board.coach.modelEvidenceDescription'), showSelectedSubtitle: false }}
                 items={MODEL_MODES.map(id => ({ id, title: t(`usage.board.coach.modelMode_${id}`) }))}
