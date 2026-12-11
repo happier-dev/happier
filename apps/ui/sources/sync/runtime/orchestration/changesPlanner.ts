@@ -13,6 +13,7 @@ import {
     ACCOUNT_SCOPED_RESEAL_ACCOUNT_CHANGE_ENTITY_ID_V1,
     AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID,
     isAutomationDefinitionChangeV1,
+    isAutomationTriggerDispositionChangeEntityIdV1,
     ChangeKindSchema,
     HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
     homeGovernanceChangeAffectsSessionVisibilityV1,
@@ -913,7 +914,7 @@ export function planSyncActionsFromChanges(
         }
 
         if (kind === 'automation') {
-            invalidateAutomations = true;
+            if (!isAutomationTriggerDispositionChangeEntityIdV1(change.entityId)) invalidateAutomations = true;
             continue;
         }
 
@@ -1260,10 +1261,11 @@ export const AUTOMATION_SETTINGS_CHANGE_ENTITY_ID = 'automation-settings';
 
 export function isAutomationNonRunChangeEntityId(entityId: string): boolean {
     return entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID
-        || entityId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID;
+        || entityId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID
+        || isAutomationTriggerDispositionChangeEntityIdV1(entityId);
 }
 
-/** Source-status and Automation settings writes never change Run windows (attention or latest). */
+/** Attention and Latest consume Automation Run changes. Trigger History owns disposition changes. */
 export function plannedChangesAffectAutomationRuns(planned: PlannedChangeActions): boolean {
     if (planned.unsupportedChanges.length > 0) return true;
     return planned.changes.some(change =>

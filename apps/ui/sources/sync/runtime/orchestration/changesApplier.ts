@@ -15,7 +15,7 @@ import { runTasksWithLimit } from './runTasksWithLimit';
 import { materializeProjectAccountRowPage } from './projectAccountRowPage';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { canonicalSessionDraftAddressV2, type SessionDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readAutomationRunSummaryAutomationIdV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { readSessionUpdatedMessageChangeHintV1, isMachineProjectionChangeKindV1, readAutomationRunSummaryAutomationIdV1, isAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { log } from '@/log';
 
 export type TodoSocketUpdate = Readonly<{
@@ -316,7 +316,8 @@ export async function applyPlannedChangeActions(params: {
     }
     if (planned.invalidate.feed) tasks.push(() => params.invalidate.feed?.() ?? Promise.resolve());
     if (planned.invalidate.automations) {
-        const automationChanges = planned.changes.filter(change => change.kind === 'automation');
+        const automationChanges = planned.changes.filter(change =>
+            change.kind === 'automation' && !isAutomationTriggerDispositionChangeEntityIdV1(change.entityId));
         // The canonical status writer names this sentinel and never writes Runs.
         // Run-summary rows update only the named Automation Run windows and never alter definitions.
         // Unknown, mixed and ordinary Automation ids retain the full recovery read.

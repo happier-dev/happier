@@ -22,7 +22,7 @@ export async function listStoredWorkflowRuns(
     operation: z.infer<typeof WorkflowRunListStorageOperationSchema>,
 ) {
     const { request, subjectIndex, includeSubjectActiveWaits, pageByteLimit } = operation;
-    if (request.subject !== undefined || subjectIndex && request.projection !== undefined
+    if (request.subject !== undefined || subjectIndex && (request.projection !== undefined || request.includeTriggerDispositions)
         || includeSubjectActiveWaits && !subjectIndex) {
         throw new WorkflowRunServiceError("invalid_input");
     }

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
-import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
+import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, readWorkflowRunChangeHintV1 } from "@happier-dev/protocol/changes";
 
 import {
     admitAccountWritePolicy,
@@ -45,6 +45,8 @@ import {
     type PluginJsonSchemaV2,
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
+import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 } from "@happier-dev/protocol/automations/automationTriggerDispositionV1";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -86,6 +88,8 @@ import { claimAutomationRun } from "./automationClaimService";
 import { decodeAutomationRunCause } from "./automationRunCauseCodec";
 import { createAutomation, setAutomationEnabled } from "./automationCrudService";
 import { startAutomationRun } from "./automationRunService";
+import { failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
+import { appendAutomationTriggerDispositionsInTx, listAutomationTriggerDispositionsInSnapshot } from "./automationTriggerDispositionStore";
 
 const ACCOUNT_ID = "account-automation-event-admission";
 const MACHINE_ID = "machine-automation-event-admission";
@@ -1691,6 +1695,8 @@ describe("Automation Event admission", () => {
             hostEvidence: await plainHostEvidence() });
         expect(spoofed.results).toMatchObject([{ kind: "skipped", reason: "filtered" }]);
         expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(0);
+        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+            .resolves.toEqual([expect.objectContaining({ disposition: "no_matching_event" })]);
 
         const admitted = await admitAutomationEventV1({ accountId: ACCOUNT_ID, caller,
             input: { ...input(), subjectContexts: [{ role: "operand", subject: {
@@ -2133,6 +2139,8 @@ describe("Automation Event admission", () => {
             results: [{ kind: "blocked", reason: "noEnabledAssignment", checkpointSafe: false }],
         });
         await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(0);
+        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+            .resolves.toEqual([expect.objectContaining({ disposition: "source_unavailable", reasonCode: "noEnabledAssignment" })]);
     });
 
     it("settles a paused Bot Event as bot_paused and admits only fresh input after resume", async () => {
@@ -2291,6 +2299,112 @@ describe("Automation Event admission", () => {
             }],
         });
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
+    it("only projects a new Event occurrence once its Run has settled", async () => {
+        await seed();
+        const request = { accountId: ACCOUNT_ID, caller, input: input() };
+        const admitted = (await admitAutomationEventV1(request)).results[0];
+        if (admitted?.kind !== "admitted") throw new Error("Expected a new Event Run");
+        await expect(admitAutomationEventV1(request)).resolves.toMatchObject({
+            results: [{ kind: "rejoined", runId: admitted.runId }],
+        });
+
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        const history = async () => {
+            const response = await app.inject({
+                method: "GET", url: `/v3/automations/${AUTOMATION_ID}/runs`,
+                headers: { "x-test-user-id": ACCOUNT_ID },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return AutomationV3RunListResponseSchema.parse(response.json());
+        };
+        try {
+            const queued = await history();
+            expect(queued.runs).toHaveLength(1);
+            expect(queued.dispositions ?? []).toEqual([]);
+
+            await expect(inTx(tx => failAutomationRunWithoutContentInTx({
+                tx, accountId: ACCOUNT_ID, runId: admitted.runId, previousState: "queued",
+                where: {}, settleWorkflowCustody: false, errorCode: "fixture_run_failed", now: new Date(),
+            }))).resolves.toMatchObject({ changed: true });
+            const change = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: {
+                    accountId: ACCOUNT_ID, kind: "account", entityId: `workflow-run:${admitted.runId}`,
+                } },
+                select: { hint: true },
+            });
+            expect(readWorkflowRunChangeHintV1(change.hint)).toMatchObject({
+                summary: { triggerId: TRIGGER_ID, automationId: AUTOMATION_ID },
+            });
+            expect((await history()).dispositions).toEqual([expect.objectContaining({
+                triggerId: TRIGGER_ID, runId: admitted.runId,
+                disposition: "failed", reasonCode: "fixture_run_failed", contentLocked: false,
+            })]);
+        } finally { await app.close(); }
+    });
+
+    it("keeps the first rejected rule in the bounded, transactional Event trigger history", async () => {
+        await seed({ filter: { v: 1, all: [
+            { op: "eq", field: "/action", value: "opened" },
+            { op: "eq", field: "/action", value: "closed" },
+        ] } });
+        const window = DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1;
+        const oldestObservedAt = new Date(0);
+        const historyScope = { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID };
+        const inserted = await db.automationTriggerDisposition.createManyAndReturn({
+            data: Array.from({ length: window }, (_, index) => ({
+                ...historyScope,
+                observedAt: new Date(oldestObservedAt.getTime() + index),
+                disposition: "no_matching_event",
+            })),
+            select: { id: true, observedAt: true },
+        });
+        const oldest = inserted.find(entry => entry.observedAt.getTime() === oldestObservedAt.getTime())!;
+        await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: input() })).resolves.toMatchObject({
+            results: [{ kind: "skipped", reason: "filtered" }],
+        });
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
+        try {
+            const response = await app.inject({
+                method: "GET", url: `/v3/automations/${AUTOMATION_ID}/runs`,
+                headers: { "x-test-user-id": ACCOUNT_ID },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const { runs, dispositions } = AutomationV3RunListResponseSchema.parse(response.json());
+            expect(runs).toEqual([]);
+            expect(dispositions).toHaveLength(window);
+            expect(dispositions?.[0]).toEqual({
+                v: 1, id: expect.any(String), automationId: AUTOMATION_ID, triggerId: TRIGGER_ID,
+                observedAt: expect.any(Number), disposition: "filter_rejected", reasonCode: "filtered",
+                filterRuleIndex: 1, contentLocked: false,
+            });
+            expect(dispositions?.map(entry => entry.id)).not.toContain(oldest.id);
+            expect(await db.automationTriggerDisposition.count({ where: historyScope })).toBe(window);
+            const changeKey = { accountId: ACCOUNT_ID, kind: "automation" as const,
+                entityId: buildAutomationTriggerDispositionChangeEntityIdV1(TRIGGER_ID) };
+            const beforeRollback = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: changeKey }, select: { cursor: true },
+            });
+            const rollback = new Error("fixture abort after writing a disposition");
+            await expect(inTx(async (tx) => {
+                await appendAutomationTriggerDispositionsInTx(tx, {
+                    accountId: ACCOUNT_ID, observedAt: new Date(Date.now() + 1), entries: [
+                        { ...historyScope, disposition: "source_unavailable", reasonCode: "fixture_rolled_back" },
+                    ],
+                });
+                throw rollback;
+            })).rejects.toThrow(rollback);
+            expect(await db.automationTriggerDisposition.count({
+                where: { ...historyScope, reasonCode: "fixture_rolled_back" },
+            })).toBe(0);
+            expect(await db.automationTriggerDisposition.count({ where: historyScope })).toBe(window);
+            expect(await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: changeKey }, select: { cursor: true },
+            })).toEqual(beforeRollback);
+        } finally { await app.close(); }
     });
 
     it("keeps two same-source triggers independent through replay, currentness, pause, and deletion", async () => {
@@ -2542,6 +2656,41 @@ describe("Automation Event admission", () => {
         expect((admitted.results[0] as { runId: string }).runId)
             .toBe((admitted.results[1] as { runId: string }).runId);
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(1);
+    });
+
+    it.each(["default", "allow_concurrent"] as const)("uses the sealed %s overlap policy for the same E2EE Event subject", async (policy) => {
+        await seed();
+        const { e2ee } = await configureE2eeEventAutomation();
+        const admit = async (occurrenceId: string) => {
+            const event = input({ occurrenceId });
+            const { seq } = await db.account.findUniqueOrThrow({ where: { id: ACCOUNT_ID }, select: { seq: true } });
+            const hostEvidence = AutomationEventAdmitEncryptedHostEvidenceV1Schema.parse(
+                encryptedHostEvidence({ event, snapshot: e2ee.snapshot, accountCurrentness: { ...e2ee.accountCurrentness, version: seq } }),
+            );
+            return await admitAutomationEventV1({
+                accountId: ACCOUNT_ID,
+                caller,
+                input: event,
+                hostEvidence: {
+                    ...hostEvidence,
+                    definitions: hostEvidence.definitions.map(definition => ({
+                        ...definition,
+                        workflowSubject: { subjectKind: "plugin", subjectKey: "A".repeat(43) },
+                        ...(policy === "default" ? {} : { overlapPolicy: policy }),
+                    })),
+                },
+            });
+        };
+        await expect(admit("first-encrypted-event")).resolves.toMatchObject({ results: [{ kind: "admitted" }] });
+        await expect(admit("another-encrypted-event")).resolves.toMatchObject({
+            results: [policy === "allow_concurrent" ? { kind: "admitted" } : { kind: "skipped", reason: "overlap_coalesced" }],
+        });
+        if (policy === "default") {
+            await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+                .resolves.toEqual([expect.objectContaining({
+                    disposition: "no_matching_event", reasonCode: "overlap_coalesced", contentLocked: true,
+                })]);
+        }
     });
 
     it("admits an encrypted Event through a delegated Team pool while its source Machine is offline", async () => {
@@ -3194,6 +3343,13 @@ describe("Automation Event admission", () => {
             results: [{ kind: "rejoined", runId: first.runId }],
         });
         await expect(readSubject()).resolves.toEqual(index);
+
+        await expect(admitAutomationEventV1({
+            ...request, input: input({ payload: event.payload, occurrenceId: "another-delivery-for-the-same-entry" }),
+        })).resolves.toMatchObject({ results: [{ kind: "skipped", reason: "overlap_coalesced" }] });
+        await expect(db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).resolves.toBe(1);
+        await expect(listAutomationTriggerDispositionsInSnapshot(db, { accountId: ACCOUNT_ID, triggerId: TRIGGER_ID }))
+            .resolves.toEqual([expect.objectContaining({ disposition: "no_matching_event", reasonCode: "overlap_coalesced" })]);
     });
 
     it("commits an Event Run wake and hands its initial revision to the incumbent claim owner", async () => {

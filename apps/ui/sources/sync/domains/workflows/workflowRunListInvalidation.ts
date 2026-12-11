@@ -1,6 +1,6 @@
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { buildAutomationRunSummaryChangeEntityIdV1, isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { buildAutomationRunSummaryChangeEntityIdV1, buildAutomationTriggerDispositionChangeEntityIdV1, isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
 import {
@@ -62,6 +62,7 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
     runId?: string;
     runIds?: readonly string[];
+    triggerId?: string;
     occurrence?: Readonly<{ automationId: string; readNotCurrent: () => boolean }>;
     /** Exact source whose live grants determine this demanded Run's access. */
     sourceArtifactId?: string | null;
@@ -84,6 +85,7 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
 }>): () => void {
     const readNotCurrent = params.occurrence?.readNotCurrent ?? params.readNotCurrent;
     const watchedRunIds = params.runIds ? new Set(params.runIds) : undefined;
+    const triggerEntityId = params.triggerId === undefined ? undefined : buildAutomationTriggerDispositionChangeEntityIdV1(params.triggerId);
     const releaseDemand = params.retainDemand !== false && params.source !== 'automation'
         ? retainWorkflowRunReadDemand(params.lifetime)
         : () => {};
@@ -130,8 +132,16 @@ export function subscribeVisibleWorkflowRunListInvalidation(params: Readonly<{
             // Clearing history or deleting the Automation can remove this occurrence.
             || (id === occurrence.automationId && event.changeKinds?.includes('automation') === true)
             || isAccountCurrentnessEntityIdV1(id)) === true;
-        if (!accessChanged && !occurrenceChanged && !accountChangeAffectsWorkflowRunList(event, entityIdSet, params.runId, params.source)) return;
+        const triggerChanged = triggerEntityId !== undefined && (entityIdSet?.has(triggerEntityId) === true
+            || (event.workflowRunChanges !== undefined && Array.from(event.workflowRunChanges.values()).some(
+                change => change.summary?.triggerId === params.triggerId,
+            )));
+        if (!triggerChanged && !accessChanged && !occurrenceChanged && !accountChangeAffectsWorkflowRunList(event, entityIdSet, params.runId, params.source)) return;
         if (!params.isVisibleWindowLoaded()) return;
+        if (triggerChanged) {
+            params.invalidate({ summaryCurrent: false });
+            return;
+        }
         const runIds = !accessChanged && event.entityIds !== undefined && event.source !== 'connected'
             ? event.entityIds.flatMap(id => {
                 if (!id.startsWith('workflow-run:')) return [];

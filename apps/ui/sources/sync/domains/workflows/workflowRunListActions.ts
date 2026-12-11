@@ -62,6 +62,7 @@ export type WorkflowRunListFilter = Readonly<{
     origin?: 'automation' | 'direct';
     automationId?: string;
     triggerId?: string;
+    includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string;
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
     originDiscussionId?: string;
@@ -87,6 +88,7 @@ export type WorkflowRunListPage = Readonly<{
     nextCursor: string | undefined;
     invocationProvenance?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance'];
     activeWaits?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['activeWaits'];
+    triggerDispositions?: readonly NonNullable<ReturnType<typeof WorkflowRunListResultV1Schema.parse>['triggerDispositions']>[number][];
 }>;
 
 /**
@@ -142,7 +144,8 @@ export async function listWorkflowRuns(params: Readonly<{
         ...(result.supportsAnotherRoundByRunId ? { supportsAnotherRoundByRunId: result.supportsAnotherRoundByRunId } : {}),
         ...(result.callerAccessByRunId ? { callerAccessByRunId: result.callerAccessByRunId } : {}),
         ...(result.invocationProvenance ? { invocationProvenance: result.invocationProvenance } : {}),
-        ...(result.activeWaits === undefined ? {} : { activeWaits: result.activeWaits }) };
+        ...(result.activeWaits === undefined ? {} : { activeWaits: result.activeWaits }),
+        ...(result.triggerDispositions === undefined ? {} : { triggerDispositions: result.triggerDispositions }) };
 }
 
 /** Complete membership for a demanded relation, following the server's response-byte continuations. */

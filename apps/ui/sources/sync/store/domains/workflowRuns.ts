@@ -1,5 +1,6 @@
 import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, mergeWorkflowNotificationConditionV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, type WorkflowNotificationConditionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunPrivateMetadataV1, WorkflowRunGetResultV1, WorkflowInvocationGetResultV1, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { z } from 'zod';
 
@@ -129,6 +130,7 @@ export type WorkflowRunsDomain = {
         mode: 'replace' | 'append';
         attentionRunIds?: readonly string[];
         activeWaits?: WorkflowRunListWindow['activeWaits'];
+        triggerDispositions?: WorkflowRunListWindow['triggerDispositions'];
         lastSuccessfulReadAt?: number;
     }>) => void;
     /**
@@ -204,6 +206,7 @@ export type WorkflowRunListWindow = Readonly<{
     attentionRunIds?: readonly string[];
     /** Opened, access-filtered Wait facts from the same authorized page as these Runs. */
     activeWaits?: readonly import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowInvocationDetailV1[];
+    triggerDispositions?: readonly AutomationTriggerDispositionEntryV1[];
     lastSuccessfulReadAt?: number;
 }>;
 
@@ -1016,7 +1019,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
             }
             return { ...state, workflowRunsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),
-        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, lastSuccessfulReadAt }) =>
+        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, triggerDispositions, lastSuccessfulReadAt }) =>
             set((state) => {
                 const previous = state.workflowRunListWindows[windowId];
                 // Membership proves ids/order only. Never publish unopened summaries
@@ -1049,7 +1052,10 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                     const pageRunIdSet = new Set(pageRunIds);
                     windowWaits = [...previous.activeWaits.filter(wait => !pageRunIdSet.has(wait.index.runId)), ...activeWaits];
                 }
+                const dispositions = mode === 'append' ? previous?.triggerDispositions : triggerDispositions;
                 const window: WorkflowRunListWindow = { ...membership,
+                    ...(dispositions === undefined ? {} : { triggerDispositions: previous?.triggerDispositions && sameStrictJsonValue(previous.triggerDispositions, dispositions)
+                        ? previous.triggerDispositions : dispositions }),
                     ...(windowWaits === undefined ? {} : { activeWaits: previous?.activeWaits && sameStrictJsonValue(previous.activeWaits, windowWaits)
                         ? previous.activeWaits : windowWaits }),
                     runIds: previous && sameStrictJsonValue(previous.runIds, membership.runIds) ? previous.runIds : membership.runIds,

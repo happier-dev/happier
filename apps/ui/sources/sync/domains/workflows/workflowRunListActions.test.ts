@@ -118,6 +118,26 @@ it.each([false, true])('prefills with one starter-scoped page despite newer team
 });
 
 describe('workflow Run list Action client through the Account storage transport', () => {
+    it('keeps a rejected event in its trigger window across Run page continuation', async () => {
+        const { refreshRunWindow, loadMoreRunWindow } = await import('@/components/workflows/library/workflowLibraryReads');
+        const windowId = 'trigger:trigger-1';
+        const storeId = workflowRunListWindowStoreKey(windowId, { serverId, accountId });
+        const disposition = { v: 1, id: 'rejected-1', triggerId: 'trigger-1', automationId: 'automation-1',
+            disposition: 'filter_rejected', observedAt: 25, contentLocked: true, filterRuleIndex: 0 };
+        const page = { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} };
+        home.answer(serverId, route, { select: input => {
+            const request = (input as { request?: Record<string, unknown> })?.request;
+            if (request?.cursor === 'next-run-page') return { body: page };
+            return { body: { ...page, nextCursor: 'next-run-page',
+                ...(request?.includeTriggerDispositions === true ? { triggerDispositions: [disposition] } : {}) } };
+        } });
+
+        await refreshRunWindow(windowId);
+        expect(storage.getState().workflowRunListWindows[storeId]).toMatchObject({ triggerDispositions: [disposition] });
+        await loadMoreRunWindow(windowId);
+        expect(storage.getState().workflowRunListWindows[storeId]).toMatchObject({ triggerDispositions: [disposition], nextCursor: null });
+    });
+
     it.each(['exhausted burst', 'non-exhausted burst', 'active removal'] as const)(
         'authoritatively refreshes the loaded full-window frontier: %s', async (scenario) => {
             const { Dimensions } = await import('react-native');

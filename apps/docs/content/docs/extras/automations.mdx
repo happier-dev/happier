@@ -577,6 +577,11 @@ trigger** checks the configured draft against that retained observation's
 event identity, source, filter, and observation age. It reports whether the
 event matches without replaying the event, saving the draft, or starting a Run.
 
+In 0.3 development builds, open a trigger’s **History** to see its recent
+observations and their outcomes, including filter rejections and failed Runs.
+A Run appears as completed only after it finishes. History records new
+observations after this change and keeps protected event content locked on Home.
+
 An event trigger is observed in one of three ways, and the difference matters
 operationally:
 

@@ -8,12 +8,13 @@ import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/a
 import { BrowserTargetSwitcher, type BrowserTargetChoice } from '@/components/browser/surfaces/BrowserTargetSwitcher';
 import { SessionRunningProgramsPill, type SessionRunningProgramItem } from '@/components/sessions/localServices/SessionRunningProgramsPill';
 import { SessionExternalRestrictedBanner } from '@/components/sessions/work/SessionExternalRestrictedBanner';
-import { WorkflowTriggerRunHistory } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
+import { WorkflowTriggerRunHistoryContent } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
 import { WorkspaceWorktreeListSection } from '@/components/workspaces/scm/worktrees/WorkspaceWorktreeListSection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
 const NOOP = () => {};
@@ -90,6 +91,22 @@ const DISPOSITIONS: readonly AutomationTriggerDispositionEntryV1[] = [
         contentLocked: true,
     },
 ];
+
+const HISTORY_WINDOW: WorkflowRunWindow = {
+    accountLifetime: null,
+    serverId: null,
+    status: 'loaded',
+    failure: null,
+    rows: [],
+    runIds: [],
+    triggerDispositions: DISPOSITIONS,
+    knownAt: NOW_MS,
+    hasMore: false,
+    loadingMore: false,
+    loadMoreFailed: false,
+    retry: NOOP,
+    loadMore: NOOP,
+};
 
 const RUNNING_PROGRAMS: readonly SessionRunningProgramItem[] = [
     {
@@ -215,11 +232,11 @@ export default function BrowserWorkflowsDevScreen() {
                 <View style={styles.section} testID="dev-scene-history">
                     <Text style={styles.heading}>Scene 2 · Trigger history dispositions</Text>
                     <View style={styles.surface}>
-                        <WorkflowTriggerRunHistory
+                        <WorkflowTriggerRunHistoryContent
                             automationId="auto-invoices"
                             triggerId="trig-invoices"
                             triggerName="File new invoices"
-                            dispositions={DISPOSITIONS}
+                            read={HISTORY_WINDOW}
                         />
                     </View>
                 </View>

@@ -864,7 +864,12 @@ export async function readRunWindowPage(windowId: WorkflowRunListWindowId, curso
     // membership-only badges keep their existing public projection/frontier.
     const limit = projection === undefined && readMode !== 'complete'
         ? readWorkflowRunListViewportPageLimit() : undefined;
-    const page = await listWorkflowRuns({ filter: buildWorkflowRunListFilter(windowId), cursor, projection, limit, signal, accountLifetime });
+    const filter = buildWorkflowRunListFilter(windowId);
+    const page = await listWorkflowRuns({
+        filter: filter.triggerId !== undefined && cursor === undefined && projection === undefined
+            ? { ...filter, includeTriggerDispositions: true } : filter,
+        cursor, projection, limit, signal, accountLifetime,
+    });
     assertWorkflowRunWindowScope(windowId, page.runs);
     return { ...page, automationRuns: [], nextCursor: page.nextCursor ?? null };
 }
@@ -937,6 +942,7 @@ export function refreshRunWindow(
                 const automationRuns = [...page.automationRuns];
                 const metadataByRunId = { ...page.metadataByRunId };
                 const activeWaits = page.activeWaits === undefined ? undefined : [...page.activeWaits];
+                const triggerDispositions = page.triggerDispositions;
                 const supportsAnotherRoundByRunId = { ...page.supportsAnotherRoundByRunId };
                 const callerAccessByRunId = { ...page.callerAccessByRunId };
                 while (page.nextCursor !== null) {
@@ -961,6 +967,7 @@ export function refreshRunWindow(
                 }
                 page = { runs, automationRuns, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId,
                     ...(activeWaits === undefined ? {} : { activeWaits }),
+                    triggerDispositions,
                     ...(projection === undefined ? {} : { projection }), nextCursor: page.nextCursor };
             }
             const store = getStorage().getState();
@@ -974,6 +981,7 @@ export function refreshRunWindow(
                 supportsAnotherRoundByRunId: page.supportsAnotherRoundByRunId,
                 callerAccessByRunId: page.callerAccessByRunId,
                 activeWaits: page.activeWaits,
+                triggerDispositions: page.triggerDispositions,
                 nextCursor: page.nextCursor ?? null,
                 mode: 'replace',
             });
@@ -1056,6 +1064,7 @@ export type WorkflowRunWindow = Readonly<{
     /** The window's rows, in its order, from the one Account-scoped Run store. */
     rows: ReturnType<typeof useWorkflowRunRows>;
     activeWaits?: readonly NonNullable<RunWindowPage['activeWaits']>[number][];
+    triggerDispositions?: RunWindowPage['triggerDispositions'];
     runIds: readonly string[];
     knownAt: number | null;
     hasMore: boolean;
@@ -1104,6 +1113,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
     );
     const storedIds = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined, windowSubscriptionScope);
     const activeWaits = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined, windowSubscriptionScope);
+    const triggerDispositions = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.triggerDispositions : undefined, windowSubscriptionScope);
     const storedProjection = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined, windowSubscriptionScope);
     const hasNextCursor = useStorage((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null, windowSubscriptionScope);
     const runIds = enabled && owned && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
@@ -1144,6 +1154,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
             reader.unsubscribe ??= subscribeVisibleWorkflowRunListInvalidation({
                 lifetime,
                 retainDemand: false,
+                ...((windowId.startsWith('trigger:')) ? { triggerId: buildWorkflowRunListFilter(windowId).triggerId } : {}),
                 ...(windowId !== 'automationAttention' && windowId !== 'automationLatest' && windowId.startsWith('exact:') ? { runIds: buildWorkflowRunListFilter(windowId).runIds } : {}),
                 source: windowId === 'automationAttention' || windowId === 'automationLatest' ? 'automation' : 'workflow',
                 discoverSourceArtifacts: windowId !== 'automationAttention' && windowId !== 'automationLatest',
@@ -1196,6 +1207,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         failure: owned ? status.failure : null,
         rows,
         activeWaits,
+        triggerDispositions,
         runIds,
         knownAt,
         hasMore: owned && hasNextCursor,
@@ -1203,7 +1215,7 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         loadMoreFailed: owned && status.loadMoreFailed,
         retry,
         loadMore,
-    }), [activeWaits, enabled, hasNextCursor, knownAt, lifetime, loadMore, needsPromotion, owned, retry, rows, runIds, scope?.serverId, scopeKey, status]);
+    }), [activeWaits, enabled, hasNextCursor, knownAt, lifetime, loadMore, needsPromotion, owned, retry, rows, runIds, scope?.serverId, scopeKey, status, triggerDispositions]);
 }
 
 /** Test seam: forget module read state between cases (the Run store is reset by its own owner). */

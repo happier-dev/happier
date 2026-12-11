@@ -373,6 +373,11 @@ describe("verified webhook/channel ingress -> admitAutomationEventV1 (Gate 2 pt 
                 }),
             });
 
+            await expect(db.automationTriggerDisposition.findMany({
+                where: { automationId: automation.id },
+                select: { triggerId: true, runId: true, disposition: true },
+            })).resolves.toEqual([{ triggerId: run.triggerId, runId: run.id, disposition: null }]);
+
             // Reply settlement reuses the existing PluginWebhookDelivery record (zero new tables).
             const enrolledMachine = await db.machine.create({
                 data: {

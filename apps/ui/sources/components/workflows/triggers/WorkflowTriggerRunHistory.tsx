@@ -9,7 +9,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { useWorkflowRunWindow, type WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { WorkflowRunWindowRow } from '../library/WorkflowRunWindowRow';
@@ -440,8 +440,7 @@ function noRunStarted(): void {}
 
 const EMPTY_OPEN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
-/** Mounted only for the expanded trigger; the shared Run window owns reads and pagination. */
-export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunHistory(props: Readonly<{
+type WorkflowTriggerRunHistoryProps = Readonly<{
     automationId: string;
     triggerId: string;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -453,9 +452,19 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
     trigger?: OnceScheduleSource;
     /** The server's reason this recurring schedule waits, from the same trigger set read. */
     hold?: ScheduleHold;
-    /** Optional bounded trigger disposition trail entries; omitted/empty renders at zero cost. */
-    dispositions?: readonly AutomationTriggerDispositionEntryV1[];
+}>;
+
+/** Mounted only for the expanded trigger; the shared Run window owns reads and pagination. */
+export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunHistory(props: WorkflowTriggerRunHistoryProps) {
+    const read = useWorkflowRunWindow(`trigger:${props.triggerId}`, { accountLifetime: props.accountLifetime });
+    return <WorkflowTriggerRunHistoryContent {...props} read={read} />;
+});
+
+/** The History layout also renders a static Run window in the development showcase. */
+export const WorkflowTriggerRunHistoryContent = React.memo(function WorkflowTriggerRunHistoryContent(props: WorkflowTriggerRunHistoryProps & Readonly<{
+    read: WorkflowRunWindow;
 }>) {
+    const { read } = props;
     const { theme } = useUnistyles();
     const width = useWindowWidth();
     const isWide = width >= WIDE_DISPOSITION_ROW_MIN_WIDTH;
@@ -470,7 +479,6 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
         });
     });
 
-    const read = useWorkflowRunWindow(`trigger:${props.triggerId}`, { accountLifetime: props.accountLifetime });
     const automation = useAutomation(props.automationId, { serverId: props.accountLifetime?.scope.serverId });
     const observationWarning = formatAutomationTriggerObservationWarning(
         automation?.triggers.find(trigger => trigger.id === props.triggerId), automation?.enabled,
@@ -491,11 +499,7 @@ export const WorkflowTriggerRunHistory = React.memo(function WorkflowTriggerRunH
             && cause.evidence.scheduledFor === spentTrigger.schedule?.scheduledAt;
     })?.summary ?? (latest?.origin.kind === 'automation' && latest.origin.cause === undefined ? latest : undefined);
     const spent = spentTrigger ? presentSpentOnceSchedule(spentTrigger, occurrence?.state) : null;
-    const matchingDispositions = React.useMemo(() => {
-        if (!props.dispositions || props.dispositions.length === 0) return null;
-        const filtered = props.dispositions.filter(entry => entry.triggerId === props.triggerId);
-        return filtered.length > 0 ? filtered : null;
-    }, [props.dispositions, props.triggerId]);
+    const matchingDispositions = read.triggerDispositions?.length ? read.triggerDispositions : null;
     const filteredDispositions = React.useMemo(() => {
         if (!matchingDispositions) return null;
         return matchingDispositions.filter(entry => matchesDispositionFilter(entry, dispositionFilter));

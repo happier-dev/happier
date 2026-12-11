@@ -74,7 +74,7 @@ import {
     toAutomationDefinitionListItemApiDto,
 } from "@/app/automations/automationApiProjection";
 import { loadAutomationEventStatusProjections } from "@/app/automations/automationEventStatusProjection";
-import { listTriggerDispositionsForAutomation } from "@/app/automations/automationEventAdmissionService";
+import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
 import { readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
@@ -1340,20 +1340,9 @@ export function registerAutomationV3Routes(
             attention: request.query?.attention,
         });
         if (!result) return reply.code(404).send({ error: "automation_not_found" });
-        const previewDispositions = listTriggerDispositionsForAutomation({
-            automationId: request.params.id,
-            canDecryptContent: false,
+        const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, {
+            accountId: request.userId, automationId: request.params.id,
         });
-        let dispositions = previewDispositions;
-        if (previewDispositions.length > 0) {
-            const accountCurrentness = await getCurrentAutomationAccountCurrentness(request.userId);
-            if (accountCurrentness?.mode === "plain") {
-                dispositions = listTriggerDispositionsForAutomation({
-                    automationId: request.params.id,
-                    canDecryptContent: true,
-                });
-            }
-        }
         return {
             runs: result.runs.map(toAutomationRunV3ListApiDto),
             nextCursor: result.nextCursor,

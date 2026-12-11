@@ -22,6 +22,7 @@ import { AutomationDefinitionListResponseSchema } from "@happier-dev/protocol/au
 import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
+import { appendAutomationTriggerDispositionsInTx } from '@/app/automations/automationTriggerDispositionStore';
 import type { Prisma } from "@prisma/client";
 
 // Native database boundary only: all SQL, snapshots, policy and keys stay real.
@@ -118,6 +119,12 @@ it("filters trigger history before paging and binds continuation to that trigger
             workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "unopened retained content" };
     }) });
     await db.automationRunAssignment.createMany({ data: runIds.map(runId => ({ runId, machineId: machine.id, priority: 0 })) });
+    const observedAt = new Date(Date.UTC(2026, 10, 1, 0, 0, 5));
+    await inTx(tx => appendAutomationTriggerDispositionsInTx(tx, { accountId: owner.id, observedAt, entries: [
+        { automationId: automation.id, triggerId, disposition: 'filter_rejected' },
+        { automationId: automation.id, triggerId, runId: runIds[2]! },
+        { automationId: automation.id, triggerId: siblingTriggerId, disposition: 'source_unavailable' },
+    ] }));
     const app = createAuthenticatedTestApp();
     registerWorkflowRunStorageRoutes(app);
     await app.ready();
@@ -125,23 +132,37 @@ it("filters trigger history before paging and binds continuation to that trigger
         url: "/v3/automations/runs/workflow-storage", headers: { "x-test-user-id": accountId },
         payload: { operation: "list", request: { automationId: automation.id, ...request }, pageByteLimit: 1_000_000 } });
     try {
-        const firstResponse = await read({ triggerId, limit: 1 });
+        let historyQueries = 0;
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.action === 'queryRaw' && request.args !== null && typeof request.args === 'object'
+                && 'sql' in request.args && typeof request.args.sql === 'string'
+                && request.args.sql.includes('AutomationTriggerDisposition')) historyQueries++;
+        } });
+        const firstResponse = await read({ triggerId, includeTriggerDispositions: true, limit: 1 }).finally(stop);
         expect(firstResponse.statusCode, firstResponse.body).toBe(200);
+        expect(historyQueries).toBe(1);
         const first: Awaited<ReturnType<typeof listWorkflowRuns>> = firstResponse.json();
         expect(first.runs.map(run => run.id)).toEqual([runIds[2]]);
+        expect(first.triggerDispositions).toHaveLength(2);
+        expect(first.triggerDispositions).toEqual(expect.arrayContaining([
+            expect.objectContaining({ triggerId, disposition: 'failed', runId: runIds[2], observedAt: observedAt.getTime() }),
+            expect.objectContaining({ triggerId, disposition: 'filter_rejected', contentLocked: false }),
+        ]));
         expect(first.nextCursor).toBeTypeOf("string");
         const secondResponse = await read({ triggerId, limit: 1, cursor: first.nextCursor });
         expect(secondResponse.statusCode, secondResponse.body).toBe(200);
         expect(secondResponse.json()).toMatchObject({ runs: [{ id: runIds[0] }] });
         expect(secondResponse.json().nextCursor).toBeUndefined();
+        expect(secondResponse.json().triggerDispositions).toBeUndefined();
         expect((await read({ triggerId: siblingTriggerId })).json()).toMatchObject({ runs: [{ id: runIds[1] }] });
         expect((await read({ triggerId: crypto.randomUUID() })).json()).toMatchObject({ runs: [] });
-        expect((await read({ triggerId }, other.id)).json()).toMatchObject({ runs: [] });
-        const teamResponse = await read({ triggerId }, viewer.id);
+        expect((await read({ triggerId, includeTriggerDispositions: true }, other.id)).json()).toMatchObject({ runs: [], triggerDispositions: [] });
+        const teamResponse = await read({ triggerId, includeTriggerDispositions: true }, viewer.id);
         expect(teamResponse.statusCode, teamResponse.body).toBe(200);
         expect(teamResponse.json().runs.map((run: { id: string }) => run.id)).toEqual([runIds[2]]);
+        expect(teamResponse.json().triggerDispositions).toEqual([expect.objectContaining({ triggerId, runId: runIds[2] })]);
         await db.artifactGrant.deleteMany({ where: { principalKind: 'team', artifactId: artifact.id, teamId: team.id } });
-        expect((await read({ triggerId }, viewer.id)).json()).toMatchObject({ runs: [] });
+        expect((await read({ triggerId, includeTriggerDispositions: true }, viewer.id)).json()).toMatchObject({ runs: [], triggerDispositions: [] });
         expect((await read({})).json().runs.map((run: { id: string }) => run.id)).toEqual([...runIds].reverse());
         expect((await read({ triggerId: siblingTriggerId, cursor: first.nextCursor })).statusCode).toBe(422);
         expect((await read({ cursor: first.nextCursor })).statusCode).toBe(422);

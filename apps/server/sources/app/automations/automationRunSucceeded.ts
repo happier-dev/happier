@@ -1,4 +1,5 @@
-import { markAccountChanged, markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
+import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 import { publishQueuedAutomationRuleMachineWakesInTx } from "@/app/workflows/workflowRunMachineRouting";
 import { readMachineAvailabilityStateInTx } from "@/app/machines/machineStateGuards";
 import { afterTx, type Tx } from "@/storage/inTx";
@@ -33,6 +34,18 @@ const AUTOMATION_TERMINAL_EVENT_BY_STATE = {
     outcome_uncertain: "run_outcome_uncertain",
     skipped: "run_skipped",
 } as const satisfies Record<AutomationTerminalState, string>;
+
+function uninitializedEventRunChangeHint(run: AutomationRunItem): { workflowRun: WorkflowRunChangeHintV1 } | undefined {
+    if (run.causeTriggerKind !== "pluginEvent" || run.triggerId === null) return undefined;
+    return {
+        workflowRun: {
+            // The accepted snapshot write establishes the source artifact and audience together.
+            summary: { sourceArtifactId: null, automationId: run.automationId, triggerId: run.triggerId },
+            attentionChanged: true,
+            previousCursor: null,
+        },
+    };
+}
 
 /** One non-content failure writer serves preclaim refusal and missing requester custody. */
 export async function failAutomationRunWithoutContentInTx(params: Readonly<{
@@ -169,9 +182,8 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     // Initialized Workflows publish through their transition owner. A refusal
     // before that handoff still needs to refresh the same canonical History row.
     if (run.workflowAcceptedSnapshotEnvelope === null) {
-        await markAccountChanged(params.tx, {
-            accountId: params.accountId, kind: "account", entityId: `workflow-run:${run.id}`,
-        });
+        await markAccountProjectionChanges(params.tx, "account", new Map([[ `workflow-run:${run.id}`, [params.accountId] ]]),
+            uninitializedEventRunChangeHint(run));
     }
     const cursor = await markAutomationRunSummaryChangedTx(params.tx, {
         accountId: params.accountId,
@@ -272,6 +284,7 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
     const seenReviewSessionIds = new Set<string>();
     const settledRuns: AutomationRunItem[] = [];
     const workflowRunEntityRecipients = new Map<string, readonly string[]>();
+    let workflowRunChangeHint: ReturnType<typeof uninitializedEventRunChangeHint>;
     for (const run of runs) {
         const settledRun: AutomationRunItem = {
             ...run,
@@ -293,6 +306,7 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
         }
         if (settledRun.workflowAcceptedSnapshotEnvelope === null) {
             workflowRunEntityRecipients.set(`workflow-run:${settledRun.id}`, [params.accountId]);
+            workflowRunChangeHint ??= uninitializedEventRunChangeHint(settledRun);
         }
     }
     await advanceAutomationScheduleCursorsAfterTerminalRunsTx({
@@ -301,7 +315,7 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
         now: params.now,
     });
     if (workflowRunEntityRecipients.size > 0) {
-        await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients);
+        await markAccountProjectionChanges(params.tx, "account", workflowRunEntityRecipients, workflowRunChangeHint);
     }
     const summaryCursors = await markAutomationRunSummariesChangedTx(params.tx, {
         accountId: params.accountId,

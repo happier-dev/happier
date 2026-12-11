@@ -1,5 +1,5 @@
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventFilterV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventFilterV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -7,13 +7,6 @@ import { projectPluginAutomationSubjectsV1 } from '@happier-dev/protocol/automat
 import { automationSubjectMatchesV1, projectAdmittedEventWorkflowSubjectV1, type WorkflowRunTriageSubjectIndexV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import {
-    DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
-    projectTriggerDispositionTrailV1,
-    type AutomationTriggerDispositionCodeV1,
-    type AutomationTriggerDispositionEntryV1,
-    type AutomationTriggerDispositionTrailV1,
-} from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { isDeploymentReceiptEventSourceV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { buildAutomationPluginEventOccurrenceEvidenceV1, deriveAutomationOccurrenceKeyV1, type AutomationOccurrenceKeyV1, type AutomationPluginEventOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
@@ -42,7 +35,7 @@ import {
 import { linkPluginWebhookAutomationRunInTx } from "@/app/plugins/webhooks/automationCustody";
 import { createVerifiedWebhookIngressEventDedupeKeyV1 } from "@/app/plugins/webhooks/deliveryIdentity";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { matchesAutomationAccountContentIdentityAtFence } from "./automationAccountCurrentness";
@@ -71,7 +64,9 @@ import {
     admitAutomationRunsTx,
     matchesAutomationRunOccurrenceEvidenceEquality,
     type AutomationRunAdmissionIneligibleReason,
+    type AutomationRunAdmissionResult,
 } from "./automationRunAdmissionService";
+import { appendAutomationTriggerDispositionsInTx, type AutomationTriggerDispositionWrite } from './automationTriggerDispositionStore';
 import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
 import { ManagedRefusalCodeV1Schema } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
@@ -113,6 +108,11 @@ export async function admitHomeMonitorTransitionInTx(params: {
             },
         }],
     });
+    if (result) {
+        const entries: AutomationTriggerDispositionWrite[] = [];
+        collectTriggerRunDisposition(entries, trigger, result);
+        await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
+    }
     return result;
 }
 
@@ -408,221 +408,72 @@ function resultForEveryDefinition(
     });
 }
 
-let triggerDispositionSequence = 0;
-
-function assignGroupResultInTx(
-    tx: Tx,
+function assignGroupResult(
     results: Array<AutomationEventAdmitItemResultV1 | undefined>,
-    group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
+    group: Readonly<{ indexes: readonly number[] }>,
     result: AutomationEventAdmitItemResultV1,
 ): void {
     for (const index of group.indexes) results[index] = result;
-    const triggerId = group.definition.triggerId;
-    const automationId = group.definition.automationId;
-    if (triggerId && automationId) {
-        const disposition = classifyAutomationAdmissionDispositionV1(result);
-        const runId = result.kind === "admitted" || result.kind === "rejoined" ? result.runId : undefined;
-        // Distinguish newly admitted (queued/pending) and rejoined runs from executed runs honestly.
-        const reasonCode = "reason" in result && typeof result.reason === "string"
-            ? result.reason
-            : result.kind === "admitted"
-                ? "admitted"
-                : result.kind === "rejoined"
-                    ? "rejoined"
-                    : undefined;
-        const observedAt = Date.now();
-        triggerDispositionSequence += 1;
-        const entry: TriggerDispositionRecordInputV1 = {
-            id: `${triggerId}:${observedAt}:${triggerDispositionSequence}:${group.key}`,
-            triggerId,
-            automationId,
-            disposition,
-            observedAt,
-            ...(runId ? { runId } : {}),
-            ...(reasonCode ? { reasonCode } : {}),
-        };
-        afterTx(tx, () => {
-            recordTriggerDispositionV1(entry);
-        });
-    }
 }
 
-export function classifyAutomationAdmissionDispositionV1(
+type EvaluatedTrigger = Readonly<{ id: string; automationId: string }>;
+
+function collectTriggerDisposition(
+    entries: AutomationTriggerDispositionWrite[],
+    trigger: EvaluatedTrigger,
     result: AutomationEventAdmitItemResultV1,
-): AutomationTriggerDispositionCodeV1 {
+    metadata?: Readonly<{ reasonCode?: string; filterRuleIndex?: number }>,
+): void {
+    const identity = { triggerId: trigger.id, automationId: trigger.automationId };
     switch (result.kind) {
+        case "rejoined":
+            return;
+        case "admitted":
+            entries.push({ ...identity, runId: result.runId });
+            return;
         case "blocked":
         case "refreshDefinition":
-            return "source_unavailable";
+            entries.push({ ...identity, disposition: "source_unavailable", reasonCode: metadata?.reasonCode ?? result.reason });
+            return;
         case "skipped":
-            // Only explicit filter rejections map to `filter_rejected`; non-filter skips
-            // (freshness, observation start, overlap coalescing, retired/paused) map to `no_matching_event`
-            // with their exact `reasonCode` preserved on the disposition entry.
-            return result.reason === "filtered" ? "filter_rejected" : "no_matching_event";
-        case "admitted":
-        case "rejoined":
-            return "admitted_ran";
+            entries.push({
+                ...identity,
+                disposition: result.reason === "filtered" ? "filter_rejected" : "no_matching_event",
+                reasonCode: metadata?.reasonCode ?? result.reason,
+                filterRuleIndex: metadata?.filterRuleIndex,
+            });
+            return;
         case "observed":
-            return "no_matching_event";
+            entries.push({ ...identity, disposition: "no_matching_event", reasonCode: metadata?.reasonCode });
     }
 }
 
-export type TriggerDispositionRecordInputV1 = Readonly<{
-    id: string;
-    triggerId: string;
-    automationId: string;
-    disposition: AutomationTriggerDispositionCodeV1;
-    observedAt: number;
-    runId?: string;
-    reasonCode?: string;
-    filterRuleIndex?: number;
-    contentLocked?: boolean;
-    payloadExcerpt?: string;
-}>;
-
-export type BoundedTriggerDispositionTrailStoreV1 = Readonly<{
-    record(entry: TriggerDispositionRecordInputV1): void;
-    readTrail(params: Readonly<{
-        triggerId: string;
-        canDecryptContent: boolean;
-        sourceUnavailable?: Readonly<{ code?: string; observedAt: number }> | null;
-        limit?: number;
-    }>): AutomationTriggerDispositionTrailV1;
-    listForAutomation(params: Readonly<{
-        automationId: string;
-        canDecryptContent: boolean;
-        limit?: number;
-    }>): readonly AutomationTriggerDispositionEntryV1[];
-}>;
-
-export const DEFAULT_MAX_TRACKED_TRIGGERS_V1 = 2000;
-
-/**
- * Lazy per-trigger bounded ring store for explainable trigger history dispositions.
- * Keeps zero startup backfill, caps memory to `maxPerTrigger` entries per trigger
- * and `maxTrackedTriggers` total triggers (LRU), and indexes triggers by automation.
- */
-export function createBoundedTriggerDispositionTrailStore(params?: Readonly<{
-    maxPerTrigger?: number;
-    maxTrackedTriggers?: number;
-}>): BoundedTriggerDispositionTrailStoreV1 {
-    const maxPerTrigger = Math.max(1, params?.maxPerTrigger ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1);
-    const maxTrackedTriggers = Math.max(1, params?.maxTrackedTriggers ?? DEFAULT_MAX_TRACKED_TRIGGERS_V1);
-    const byTrigger = new Map<string, AutomationTriggerDispositionEntryV1[]>();
-    const byAutomation = new Map<string, Set<string>>();
-
-    return {
-        record(input) {
-            const entry: AutomationTriggerDispositionEntryV1 = {
-                v: 1,
-                id: input.id,
-                triggerId: input.triggerId,
-                automationId: input.automationId,
-                disposition: input.disposition,
-                observedAt: input.observedAt,
-                ...(input.runId !== undefined ? { runId: input.runId } : {}),
-                ...(input.reasonCode !== undefined ? { reasonCode: input.reasonCode } : {}),
-                ...(input.filterRuleIndex !== undefined ? { filterRuleIndex: input.filterRuleIndex } : {}),
-                contentLocked: input.contentLocked ?? false,
-                ...(input.payloadExcerpt !== undefined && !input.contentLocked ? { payloadExcerpt: input.payloadExcerpt } : {}),
-            };
-            let list = byTrigger.get(input.triggerId);
-            if (list) {
-                // Refresh LRU order on write.
-                byTrigger.delete(input.triggerId);
-                byTrigger.set(input.triggerId, list);
-            } else {
-                while (byTrigger.size >= maxTrackedTriggers) {
-                    const evicted = byTrigger.entries().next();
-                    if (evicted.done) break;
-                    const [evictedTriggerId, evictedEntries] = evicted.value;
-                    byTrigger.delete(evictedTriggerId);
-                    for (const evictedEntry of evictedEntries) {
-                        const indexedTriggers = byAutomation.get(evictedEntry.automationId);
-                        if (!indexedTriggers) continue;
-                        indexedTriggers.delete(evictedTriggerId);
-                        if (indexedTriggers.size === 0) {
-                            byAutomation.delete(evictedEntry.automationId);
-                        }
-                    }
-                }
-                list = [];
-                byTrigger.set(input.triggerId, list);
-            }
-            list.push(entry);
-            if (list.length > maxPerTrigger) {
-                list.splice(0, list.length - maxPerTrigger);
-            }
-            let automationTriggers = byAutomation.get(input.automationId);
-            if (!automationTriggers) {
-                automationTriggers = new Set();
-                byAutomation.set(input.automationId, automationTriggers);
-            }
-            automationTriggers.add(input.triggerId);
-        },
-        readTrail(readParams) {
-            const raw = byTrigger.get(readParams.triggerId) ?? [];
-            return projectTriggerDispositionTrailV1({
-                triggerId: readParams.triggerId,
-                entries: raw,
-                canDecryptContent: readParams.canDecryptContent,
-                sourceUnavailable: readParams.sourceUnavailable,
-                limit: readParams.limit ?? maxPerTrigger,
-            });
-        },
-        listForAutomation(readParams) {
-            const limit = Math.max(1, Math.min(readParams.limit ?? maxPerTrigger, maxPerTrigger));
-            const triggerIds = byAutomation.get(readParams.automationId);
-            if (!triggerIds || triggerIds.size === 0) return [];
-            const matching: AutomationTriggerDispositionEntryV1[] = [];
-            for (const triggerId of triggerIds) {
-                const entries = byTrigger.get(triggerId);
-                if (!entries) continue;
-                for (const entry of entries) {
-                    if (entry.automationId === readParams.automationId) {
-                        matching.push(entry);
-                    }
-                }
-            }
-            matching.sort((a, b) => b.observedAt - a.observedAt);
-            return matching.slice(0, limit).map((entry): AutomationTriggerDispositionEntryV1 => {
-                if (!readParams.canDecryptContent || entry.contentLocked) {
-                    const { payloadExcerpt: _omitted, ...safeMetadata } = entry;
-                    return {
-                        ...safeMetadata,
-                        contentLocked: true,
-                    };
-                }
-                return {
-                    ...entry,
-                    contentLocked: false,
-                };
-            });
-        },
-    };
+function collectTriggerRunDisposition(
+    entries: AutomationTriggerDispositionWrite[],
+    trigger: EvaluatedTrigger,
+    result: AutomationRunAdmissionResult,
+): void {
+    if (result.kind === "rejoined") return;
+    if (result.kind === "ineligible") {
+        collectTriggerDisposition(entries, trigger, ineligibleAdmissionResult(result.reason), { reasonCode: result.reason });
+    } else {
+        collectTriggerDisposition(entries, trigger, occurrenceResult(result.kind, result.run));
+    }
 }
 
-const defaultTriggerDispositionTrailStore = createBoundedTriggerDispositionTrailStore();
-
-export function recordTriggerDispositionV1(entry: TriggerDispositionRecordInputV1): void {
-    defaultTriggerDispositionTrailStore.record(entry);
-}
-
-export function readTriggerDispositionTrailV1(params: Readonly<{
-    triggerId: string;
-    canDecryptContent: boolean;
-    sourceUnavailable?: Readonly<{ code?: string; observedAt: number }> | null;
-    limit?: number;
-}>): AutomationTriggerDispositionTrailV1 {
-    return defaultTriggerDispositionTrailStore.readTrail(params);
-}
-
-export function listTriggerDispositionsForAutomation(params: Readonly<{
-    automationId: string;
-    canDecryptContent: boolean;
-    limit?: number;
-}>): readonly AutomationTriggerDispositionEntryV1[] {
-    return defaultTriggerDispositionTrailStore.listForAutomation(params);
+async function appendEvaluatedGroupDispositionsInTx(params: {
+    tx: Tx;
+    accountId: string;
+    observedAt: Date;
+    evaluated: ReadonlyMap<number, EvaluatedTrigger>;
+    results: readonly AutomationEventAdmitItemResultV1[];
+    entries?: AutomationTriggerDispositionWrite[];
+}): Promise<void> {
+    const entries = params.entries ?? [];
+    for (const [index, trigger] of params.evaluated) {
+        collectTriggerDisposition(entries, trigger, params.results[index]!);
+    }
+    await appendAutomationTriggerDispositionsInTx(params.tx, { accountId: params.accountId, observedAt: params.observedAt, entries });
 }
 
 function assertAllResults(
@@ -787,11 +638,6 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             throw error;
         }
 
-        const assignGroupResult = (
-            targetResults: Array<AutomationEventAdmitItemResultV1 | undefined>,
-            group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
-            result: AutomationEventAdmitItemResultV1,
-        ): void => assignGroupResultInTx(tx, targetResults, group, result);
 
         const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             params.hostEvidence.definitions.length,
@@ -940,6 +786,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
             })
             : null;
         const candidates: EncryptedCandidate[] = [];
+        const evaluated = new Map<number, EvaluatedTrigger>();
         for (const group of missing) {
             const definition = group.definition;
             const trigger = currentTriggers.get(definition.triggerId);
@@ -1026,6 +873,7 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 continue;
             }
 
+            evaluated.set(group.indexes[0]!, trigger);
             if (precedesDeploymentTriggerCreation(trigger, params.hostEvidence.eventRef, definition.occurredAt)) {
                 assignGroupResult(results, group, skipped("beforeObservationStart"));
                 continue;
@@ -1174,12 +1022,18 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
                 );
                 continue;
             }
+            if (admitted.kind === "rejoined") evaluated.delete(candidate.group.indexes[0]!);
             assignGroupResult(results, candidate.group, occurrenceResult(admitted.kind, admitted.run));
         }
-        return assertAllResultsWithReadyContinuation({
+
+        const response = assertAllResultsWithReadyContinuation({
             accountCurrentness: params.hostEvidence.accountCurrentness,
             results,
         });
+        await appendEvaluatedGroupDispositionsInTx({
+            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results,
+        });
+        return response;
     }, { transactionClass: "automation-event-admit-encrypted" }));
 }
 
@@ -1429,7 +1283,9 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
                 },
             })),
         });
-        for (const admitted of admissions) {
+        const entries: AutomationTriggerDispositionWrite[] = [];
+        for (const [index, admitted] of admissions.entries()) {
+            collectTriggerRunDisposition(entries, missing[index]!.trigger, admitted);
             if (admitted.kind === "ineligible") {
                 firstIneligible ??= admitted.reason;
                 continue;
@@ -1437,6 +1293,7 @@ async function admitVerifiedWebhookIngressEventInTx(params: Readonly<{
             if (admitted.kind === "admitted") anyAdmitted = true;
             runIds.push(admitted.run.id);
         }
+        await appendAutomationTriggerDispositionsInTx(tx, { accountId, observedAt: now, entries });
     }
 
     if (runIds.length === 0) {
@@ -1564,14 +1421,18 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         terminalSkippedReason?: "no_work";
     }>;
     const candidates: SepCandidate[] = [];
-    let firstSkipReason:
-        | "filtered"
-        | "outsideFreshness"
-        | "beforeObservationStart"
-        | "overlap_coalesced"
-        | "observationTargetChanged"
-        | "temporarilyUnavailable"
-        | null = null;
+    const entries: AutomationTriggerDispositionWrite[] = [];
+    type SkipReason = Extract<VerifiedSep3415WebhookEventAdmissionResultV1, { kind: "skipped" }>["reason"];
+    let firstSkipReason: SkipReason | undefined;
+    function skipTrigger(trigger: EvaluatedTrigger, reason: SkipReason, filterRuleIndex?: number): void {
+        firstSkipReason ??= reason;
+        const result = reason === "temporarilyUnavailable"
+            ? blocked(reason)
+            : reason === "observationTargetChanged"
+                ? refresh(reason)
+                : skipped(reason);
+        collectTriggerDisposition(entries, trigger, result, { filterRuleIndex });
+    }
 
     for (const item of prepared) {
         const existing = existingByOccurrence.get(occurrenceLookupKey(
@@ -1626,12 +1487,12 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
         const observationStartsAt = item.trigger.observationStartsAt?.getTime();
         if (observationStartsAt !== undefined && event.observationReceivedAt <= observationStartsAt) {
-            firstSkipReason ??= "beforeObservationStart";
+            skipTrigger(item.trigger, "beforeObservationStart");
             continue;
         }
 
         if (item.trigger.definitionEnvelope === null) {
-            firstSkipReason ??= "temporarilyUnavailable";
+            skipTrigger(item.trigger, "temporarilyUnavailable");
             continue;
         }
         const definitionBinding = readAutomationTriggerDefinitionBinding({
@@ -1644,7 +1505,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             triggerSourceSelectorId: item.trigger.sourceSelectorId,
         });
         if (definitionBinding === null) {
-            firstSkipReason ??= "temporarilyUnavailable";
+            skipTrigger(item.trigger, "temporarilyUnavailable");
             continue;
         }
         const outer = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
@@ -1663,7 +1524,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             ? AutomationEventTriggerDefinitionStoredPayloadV1Schema.safeParse(openedDefinition.definition)
             : null;
         if (!triggerDefinition || !triggerDefinition.success) {
-            firstSkipReason ??= "temporarilyUnavailable";
+            skipTrigger(item.trigger, "temporarilyUnavailable");
             continue;
         }
         if (
@@ -1678,12 +1539,13 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             observationReceivedAt: event.observationReceivedAt,
             maximumObservationAgeMs: triggerDefinition.data.maximumObservationAgeMs,
         })) {
-            firstSkipReason ??= "outsideFreshness";
+            skipTrigger(item.trigger, "outsideFreshness");
             continue;
         }
         const effectiveFilter = triggerDefinition.data.filter ?? event.fallbackFilter ?? null;
-        if (effectiveFilter && !evaluateAutomationEventFilterV1(effectiveFilter, event.payload)) {
-            firstSkipReason ??= "filtered";
+        const filterResult = evaluateAutomationEventFilterResultV1(effectiveFilter, event.payload);
+        if (!filterResult.matched) {
+            skipTrigger(item.trigger, "filtered", filterResult.filterRuleIndex);
             continue;
         }
         let terminalSkippedReason: "no_work" | undefined;
@@ -1694,7 +1556,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             });
             if (!preflight.admit) {
                 if (preflight.skippedReason === "source_unavailable") {
-                    firstSkipReason ??= "temporarilyUnavailable";
+                    skipTrigger(item.trigger, "temporarilyUnavailable");
                     continue;
                 }
                 terminalSkippedReason = preflight.skippedReason;
@@ -1749,7 +1611,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
                 activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
             });
             if (overlap.action === "skip") {
-                firstSkipReason ??= "overlap_coalesced";
+                skipTrigger(candidate.item.trigger, "overlap_coalesced");
                 continue;
             }
         }
@@ -1808,6 +1670,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         for (let i = 0; i < admissions.length; i += 1) {
             const admitted = admissions[i]!;
             const candidate = admissibleCandidates[i]!;
+            collectTriggerRunDisposition(entries, candidate.item.trigger, admitted);
             if (admitted.kind === "ineligible") {
                 firstIneligible ??= admitted.reason;
                 continue;
@@ -1818,6 +1681,9 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         }
     }
 
+    await appendAutomationTriggerDispositionsInTx(tx, {
+        accountId, observedAt: new Date(event.observationReceivedAt), entries,
+    });
     if (runIds.length > 0 && firstOccurrenceKey !== null) {
         return {
             kind: anyAdmitted ? "admitted" : "rejoined",
@@ -1981,16 +1847,13 @@ export async function admitAutomationEventV1(
             throw error;
         }
 
-        const assignGroupResult = (
-            targetResults: Array<AutomationEventAdmitItemResultV1 | undefined>,
-            group: DefinitionGroup<Readonly<{ triggerId: string; automationId: string }>>,
-            result: AutomationEventAdmitItemResultV1,
-        ): void => assignGroupResultInTx(tx, targetResults, group, result);
 
         const results: Array<AutomationEventAdmitItemResultV1 | undefined> = Array<AutomationEventAdmitItemResultV1 | undefined>(
             input.definitions.length,
         ).fill(undefined);
         const candidates: Candidate[] = [];
+        const evaluated = new Map<number, EvaluatedTrigger>();
+        const entries: AutomationTriggerDispositionWrite[] = [];
         const missingGroups: DefinitionGroup[] = [];
         const existingOccurrences = await findAutomationOccurrencesTx({
             tx,
@@ -2227,6 +2090,7 @@ export async function admitAutomationEventV1(
                 const observationStartsAt = trigger.observationStartsAt?.getTime();
                 if (observationStartsAt === undefined
                     || input.observationReceivedAt <= observationStartsAt) {
+                    evaluated.set(group.indexes[0]!, trigger);
                     assignGroupResult(
                         results,
                         group,
@@ -2240,6 +2104,7 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, refresh("observationTargetChanged"));
                 continue;
             }
+            evaluated.set(group.indexes[0]!, trigger);
             if (precedesDeploymentTriggerCreation(trigger, input.eventRef, input.occurredAt)) {
                 assignGroupResult(results, group, skipped("beforeObservationStart"));
                 continue;
@@ -2298,6 +2163,7 @@ export async function admitAutomationEventV1(
                         !== durablePushInvocation.sourceInstanceId
                 )
             ) {
+                evaluated.delete(group.indexes[0]!);
                 assignGroupResult(results, group, refresh("observationTargetChanged"));
                 continue;
             }
@@ -2309,9 +2175,23 @@ export async function admitAutomationEventV1(
                 assignGroupResult(results, group, skipped("outsideFreshness"));
                 continue;
             }
-            if (!automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts)
-                || !evaluateAutomationEventFilterV1(triggerDefinition.data.filter, input.payload)) {
+            if (!automationSubjectMatchesV1(triggerDefinition.data.subject, subjectContexts)) {
+                evaluated.delete(group.indexes[0]!);
+                entries.push({
+                    triggerId: trigger.id,
+                    automationId: trigger.automationId,
+                    disposition: "no_matching_event",
+                    reasonCode: "filtered",
+                });
                 assignGroupResult(results, group, skipped("filtered"));
+                continue;
+            }
+            const filterResult = evaluateAutomationEventFilterResultV1(triggerDefinition.data.filter, input.payload);
+            if (!filterResult.matched) {
+                evaluated.delete(group.indexes[0]!);
+                const result = skipped("filtered");
+                assignGroupResult(results, group, result);
+                collectTriggerDisposition(entries, trigger, result, { filterRuleIndex: filterResult.filterRuleIndex });
                 continue;
             }
             let preflightSkippedReason: "no_work" | undefined;
@@ -2467,12 +2347,17 @@ export async function admitAutomationEventV1(
                 );
                 continue;
             }
+            if (admitted.kind === "rejoined") evaluated.delete(group.indexes[0]!);
             assignGroupResult(results, group, occurrenceResult(admitted.kind, admitted.run));
         }
 
-        return assertAllResultsWithReadyContinuation({
+        const response = assertAllResultsWithReadyContinuation({
             accountCurrentness: hostEvidence.accountCurrentness,
             results,
         });
+        await appendEvaluatedGroupDispositionsInTx({
+            tx, accountId: params.accountId, observedAt: now, evaluated, results: response.results, entries,
+        });
+        return response;
     }, { transactionClass: "automation-event-admit" }));
 }

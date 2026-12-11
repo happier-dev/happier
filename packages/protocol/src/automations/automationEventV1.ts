@@ -28,6 +28,7 @@ import {
   AutomationEventAdmitHttpInputV1Schema,
   AutomationEventAdmitInputV1Schema,
   AutomationEventFilterV1Schema,
+  type AutomationEventFilterClauseV1,
   AutomationEventSourceCatalogScopeKeyV1Schema,
   AutomationEventSourceCatalogStatusStateV1Schema,
   AutomationEventSourceObservationTransportV1Schema,
@@ -752,15 +753,15 @@ function compareAutomationEventDecimals(left: string, right: string): number {
 }
 
 /** A total, coercion-free runtime evaluator; authoring validates schema leaf types separately. */
-export function evaluateAutomationEventFilterV1(
+export function evaluateAutomationEventFilterResultV1(
   filter: AutomationEventFilterV1 | null,
   payload: unknown,
-): boolean {
-  if (filter === null) return true;
+): Readonly<{ matched: true }> | Readonly<{ matched: false; filterRuleIndex?: number }> {
+  if (filter === null) return { matched: true };
   const parsedFilter = AutomationEventFilterV1Schema.safeParse(filter);
   const parsedPayload = PluginJsonValueV2Schema.safeParse(payload);
-  if (!parsedFilter.success || !parsedPayload.success) return false;
-  return parsedFilter.data.all.every((clause) => {
+  if (!parsedFilter.success || !parsedPayload.success) return { matched: false };
+  const matches = (clause: AutomationEventFilterClauseV1): boolean => {
     const candidate = resolveJsonPointer(parsedPayload.data, clause.field);
     if (clause.op === 'eq') return sameAutomationJsonScalar(candidate, clause.value);
     if (clause.op === 'in') return clause.values.some((value) => sameAutomationJsonScalar(candidate, value));
@@ -779,7 +780,16 @@ export function evaluateAutomationEventFilterV1(
       case 'lt': return comparison < 0;
       case 'lte': return comparison <= 0;
     }
-  });
+  };
+  const filterRuleIndex = parsedFilter.data.all.findIndex((clause) => !matches(clause));
+  return filterRuleIndex === -1 ? { matched: true } : { matched: false, filterRuleIndex };
+}
+
+export function evaluateAutomationEventFilterV1(
+  filter: AutomationEventFilterV1 | null,
+  payload: unknown,
+): boolean {
+  return evaluateAutomationEventFilterResultV1(filter, payload).matched;
 }
 
 /**

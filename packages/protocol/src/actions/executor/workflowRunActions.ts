@@ -3603,6 +3603,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (target?.kind === 'machine' && target.project) throw workflowError('target_unavailable');
       }
       try {
+        if (args.input.includeTriggerDispositions && target !== undefined) throw workflowError('target_unavailable');
         const underSessionIds = args.input.underSessionId === undefined ? null
           : deps.sessionList ? await readActionCallerLedSubtreeSessionIds({ sessionList: deps.sessionList }, args.context, args.input.underSessionId) : null;
         if (args.input.underSessionId !== undefined && underSessionIds === null) throw workflowError('target_unavailable');
@@ -3781,6 +3782,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
             callerAccessByRunId: Object.fromEntries(runs.flatMap(run =>
               callerAccessByRunId[run.id] === undefined ? [] : [[run.id, callerAccessByRunId[run.id]]])),
             ...(args.input.includeActiveWaits ? { activeWaits: activeWaits.filter(wait => visibleRunIds.has(wait.index.runId)) } : {}),
+            ...(args.input.includeTriggerDispositions && storagePage.triggerDispositions !== undefined
+              ? { triggerDispositions: storagePage.triggerDispositions } : {}),
             ...(args.input.invocationProvenance ? { invocationProvenance: invocationProvenance.filter(fact => visibleRunIds.has(fact.index.runId)) } : {}),
             ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
           });

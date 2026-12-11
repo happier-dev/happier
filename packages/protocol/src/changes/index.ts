@@ -35,6 +35,7 @@ const workflowRunChangeHintV1Schema = lazyZodSchema(() => z.object({
   summary: z.nullable(z.object({
     sourceArtifactId: z.nullable(z.string().check(z.minLength(1))),
     automationId: z.nullable(z.string().check(z.minLength(1))),
+    triggerId: z.optional(z.string().check(z.minLength(1))),
   })),
   attentionChanged: z.boolean(),
   previousCursor: z.nullable(z.int().check(z.minimum(0))),
@@ -116,11 +117,22 @@ export function buildAutomationRunSummaryChangeEntityIdV1(automationId: string, 
   return runId === undefined ? legacyKey : `${legacyKey}:${runId}`;
 }
 
-/** Run summaries occupy a separate coalescing key so they cannot overwrite a pending definition edit. */
+const AUTOMATION_TRIGGER_DISPOSITION_CHANGE_PREFIX_V1 = 'automation-trigger:';
+
+export function buildAutomationTriggerDispositionChangeEntityIdV1(triggerId: string): string {
+  return AUTOMATION_TRIGGER_DISPOSITION_CHANGE_PREFIX_V1 + triggerId;
+}
+
+export function isAutomationTriggerDispositionChangeEntityIdV1(entityId: string): boolean {
+  return entityId.startsWith(AUTOMATION_TRIGGER_DISPOSITION_CHANGE_PREFIX_V1);
+}
+
+/** History wakes occupy coalescing keys separate from definition edits. */
 export function isAutomationDefinitionChangeV1(change: Readonly<{ kind: string; entityId: string }>): boolean {
   return change.kind === 'automation'
     && change.entityId !== AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID
-    && !change.entityId.startsWith(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1);
+    && !change.entityId.startsWith(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1)
+    && !isAutomationTriggerDispositionChangeEntityIdV1(change.entityId);
 }
 
 type AccountChangeHintRow = Readonly<{ kind: string; entityId: string; hint?: unknown }>;

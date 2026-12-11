@@ -1,0 +1,137 @@
+import type { Prisma } from '@prisma/client';
+import {
+    DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
+    type AutomationTriggerDispositionCodeV1,
+    type AutomationTriggerDispositionEntryV1,
+} from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+
+import { markAccountProjectionChanges } from '@/app/changes/markAccountChanged';
+import { workflowRunSqlEnumList, workflowRunSqlIdentifier as id } from '@/app/workflows/workflowRunAttention';
+import type { Tx } from '@/storage/inTx';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { prismaRuntime } from '@/storage/prisma';
+
+import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunTerminalState } from './automationTypes';
+
+type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_ran' | 'failed'>;
+
+export type AutomationTriggerDispositionWrite = Readonly<{
+    automationId: string;
+    triggerId: string;
+}> & (Readonly<{ disposition: NonRunDisposition; reasonCode?: string; filterRuleIndex?: number }> | Readonly<{ runId: string }>);
+
+/** Record each validated evaluation under the admission transaction's existing exclusive Account fence. */
+export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Readonly<{
+    accountId: string;
+    observedAt: Date;
+    entries: readonly AutomationTriggerDispositionWrite[];
+}>): Promise<void> {
+    if (params.entries.length === 0) return;
+    for (const entries of portableQueryChunks({ values: params.entries, bindingsPerValue: 8 })) {
+        await tx.automationTriggerDisposition.createMany({ data: entries.map(entry => ({
+            automationId: entry.automationId,
+            triggerId: entry.triggerId,
+            observedAt: params.observedAt,
+            disposition: 'disposition' in entry ? entry.disposition : null,
+            reasonCode: 'reasonCode' in entry ? entry.reasonCode : null,
+            filterRuleIndex: 'filterRuleIndex' in entry ? entry.filterRuleIndex : null,
+            runId: 'runId' in entry ? entry.runId : null,
+        })) });
+    }
+
+    const table = id('AutomationTriggerDisposition');
+    const triggerIds = [...new Set(params.entries.map(entry => entry.triggerId))];
+    for (const ids of portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+        await tx.$executeRaw(prismaRuntime.sql`
+            DELETE FROM ${table}
+            WHERE ${id('id')} IN (
+                SELECT ranked.${id('id')} FROM (
+                    SELECT ${id('id')}, ROW_NUMBER() OVER (PARTITION BY ${id('triggerId')}
+                        ORDER BY ${id('observedAt')} DESC, ${id('id')} DESC) AS ${id('dispositionRank')}
+                    FROM ${table}
+                    WHERE ${id('triggerId')} IN (${prismaRuntime.join([...ids])})
+                ) AS ranked
+                WHERE ranked.${id('dispositionRank')} > ${DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1}
+            )
+        `);
+    }
+
+    // Linked evaluations wake through their Run. Non-run outcomes otherwise have no publisher.
+    const changes = new Map<string, readonly string[]>();
+    for (const entry of params.entries) {
+        if ('disposition' in entry) {
+            changes.set(buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId), [params.accountId]);
+        }
+    }
+    await markAccountProjectionChanges(tx, 'automation', changes);
+}
+
+type TriggerDispositionSelection = Readonly<{
+    accountId: string;
+    /** The Workflow Run reader's authorized scope, with `r` as the AutomationRun alias. */
+    visibleRunScope?: Prisma.Sql;
+    limit?: number;
+}> & (Readonly<{ triggerId: string; automationId?: string }> | Readonly<{ triggerId?: undefined; automationId: string }>);
+
+type TriggerDispositionRow = Readonly<{
+    id: string;
+    automationId: string;
+    triggerId: string;
+    observedAt: Date | bigint | number;
+    disposition: NonRunDisposition | null;
+    reasonCode: string | null;
+    filterRuleIndex: number | null;
+    runId: string | null;
+    runState: AutomationRunTerminalState | null;
+    runErrorCode: string | null;
+    encryptionMode: string;
+}>;
+
+/** Read the bounded window and project current settlement in one content-free database query. */
+export async function listAutomationTriggerDispositionsInSnapshot(
+    tx: Pick<Tx, '$queryRaw'>,
+    params: TriggerDispositionSelection,
+): Promise<AutomationTriggerDispositionEntryV1[]> {
+    const { sql, empty } = prismaRuntime;
+    const ownerScope = sql`a.${id('accountId')} = ${params.accountId}`;
+    const runScope = params.visibleRunScope ?? sql`r.${id('accountId')} = ${params.accountId}`;
+    const triggerFilter = params.triggerId === undefined ? empty : sql`AND d.${id('triggerId')} = ${params.triggerId}`;
+    const automationFilter = params.automationId === undefined ? empty : sql`AND d.${id('automationId')} = ${params.automationId}`;
+    const terminal = workflowRunSqlEnumList('AutomationRunState', AUTOMATION_RUN_TERMINAL_STATES);
+    const limit = Math.max(1, Math.min(params.limit ?? DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
+        DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1));
+    const rows = await tx.$queryRaw<TriggerDispositionRow[]>(sql`
+        SELECT d.${id('id')}, d.${id('automationId')}, d.${id('triggerId')}, d.${id('observedAt')},
+            d.${id('disposition')}, d.${id('reasonCode')}, d.${id('filterRuleIndex')}, d.${id('runId')},
+            r.${id('state')} AS ${id('runState')}, r.${id('errorCode')} AS ${id('runErrorCode')},
+            o.${id('encryptionMode')}
+        FROM ${id('AutomationTriggerDisposition')} d
+        JOIN ${id('Automation')} a ON a.${id('id')} = d.${id('automationId')}
+        JOIN ${id('Account')} o ON o.${id('id')} = a.${id('accountId')}
+        LEFT JOIN ${id('AutomationRun')} r ON r.${id('id')} = d.${id('runId')}
+        WHERE ((d.${id('disposition')} IS NOT NULL AND ${ownerScope})
+            OR (r.${id('state')} IN (${terminal}) AND ${runScope}))
+            ${triggerFilter} ${automationFilter}
+        ORDER BY d.${id('observedAt')} DESC, d.${id('id')} DESC
+        LIMIT ${limit}
+    `);
+    return rows.map(row => {
+        const disposition = row.disposition ?? (row.runState === 'succeeded' ? 'admitted_ran'
+            : row.runState === 'skipped' || row.runState === 'missed' ? 'no_matching_event' : 'failed');
+        const reasonCode = row.disposition !== null ? row.reasonCode
+            : row.runState === 'succeeded' ? null : row.runErrorCode ?? row.runState;
+        return {
+            v: 1,
+            id: row.id,
+            automationId: row.automationId,
+            triggerId: row.triggerId,
+            observedAt: row.observedAt instanceof Date ? row.observedAt.getTime() : Number(row.observedAt),
+            disposition,
+            ...(row.runId === null ? {} : { runId: row.runId }),
+            ...(reasonCode ? { reasonCode } : {}),
+            ...(row.filterRuleIndex === null ? {} : { filterRuleIndex: row.filterRuleIndex }),
+            contentLocked: row.encryptionMode !== 'plain',
+        };
+    });
+}

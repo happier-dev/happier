@@ -2,7 +2,9 @@ import * as React from 'react';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { t } from '@/text';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
+import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -48,12 +50,21 @@ const { createWorkflowRunRoute } =
 const { WorkflowTriggerRunHistory } =
   await import('./WorkflowTriggerRunHistory');
 
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const route = '/v3/automations/runs/workflow-storage';
 const triggerId = AutomationTriggerIdSchema.parse('hourly-trigger');
 let serverId: string;
 let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
 let available = isAppliedActiveServerRuntimeAvailable();
+
+function answerDispositions(triggerDispositions: readonly AutomationTriggerDispositionEntryV1[]) {
+  home.answer(serverId, route, { select: input => {
+    const request = (input as { request?: Record<string, unknown> })?.request;
+    return { body: { runs: [], acceptedEnvelopesByRunId: {}, keyCensusByRunId: {},
+      ...(request?.triggerId === triggerId && request.includeTriggerDispositions === true ? { triggerDispositions } : {}) } };
+  } });
+}
 
 beforeEach(async () => {
   previous = storage.getState();
@@ -280,86 +291,76 @@ it('states consumption without claiming a start while the occurrence is unread',
 
 it('renders compact trigger disposition rows when present and omits them when empty', async () => {
   const emptyScreen = await renderScreen(
-    <WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} dispositions={[]} />,
+    <WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />,
   );
   await waitForHomeGovernance(() =>
     expect(emptyScreen.getTextContent()).toContain(t('workflows.empty.runsTitle')),
   );
   expect(emptyScreen.findByTestId(`session-work-trigger-history:hourly-disposition:d1`)).toBeNull();
 
-  const screen = await renderScreen(
-    <WorkflowTriggerRunHistory
-      automationId="hourly"
-      triggerId={triggerId}
-      dispositions={[
-        {
-          v: 1,
-          id: 'd1',
-          triggerId,
-          automationId: 'hourly',
-          disposition: 'admitted_ran',
-          observedAt: 10_000,
-          runId: 'run-1',
-          reasonCode: 'admitted',
-          contentLocked: false,
-        },
-        {
-          v: 1,
-          id: 'd2',
-          triggerId,
-          automationId: 'hourly',
-          disposition: 'filter_rejected',
-          observedAt: 9_000,
-          reasonCode: 'filtered',
-          contentLocked: true,
-        },
-        {
-          v: 1,
-          id: 'd3',
-          triggerId,
-          automationId: 'hourly',
-          disposition: 'no_matching_event',
-          observedAt: 8_500,
-          reasonCode: 'observed',
-          contentLocked: false,
-        },
-        {
-          v: 1,
-          id: 'd4',
-          triggerId,
-          automationId: 'hourly',
-          disposition: 'failed',
-          observedAt: 8_200,
-          contentLocked: false,
-        },
-        {
-          v: 1,
-          id: 'd5',
-          triggerId,
-          automationId: 'hourly',
-          disposition: 'source_unavailable',
-          observedAt: 8_100,
-          contentLocked: false,
-        },
-        {
-          v: 1,
-          id: 'd-other',
-          triggerId: AutomationTriggerIdSchema.parse('other-trigger'),
-          automationId: 'hourly',
-          disposition: 'failed',
-          observedAt: 8_000,
-          contentLocked: false,
-        },
-      ]}
-    />,
-  );
+  answerDispositions([
+    {
+      v: 1,
+      id: 'd1',
+      triggerId,
+      automationId: 'hourly',
+      disposition: 'admitted_ran',
+      observedAt: 10_000,
+      runId: 'run-1',
+      reasonCode: 'admitted',
+      contentLocked: false,
+    },
+    {
+      v: 1,
+      id: 'd2',
+      triggerId,
+      automationId: 'hourly',
+      disposition: 'filter_rejected',
+      observedAt: 9_000,
+      reasonCode: 'filtered',
+      contentLocked: true,
+    },
+    {
+      v: 1,
+      id: 'd3',
+      triggerId,
+      automationId: 'hourly',
+      disposition: 'no_matching_event',
+      observedAt: 8_500,
+      reasonCode: 'observed',
+      contentLocked: false,
+    },
+    {
+      v: 1,
+      id: 'd4',
+      triggerId,
+      automationId: 'hourly',
+      disposition: 'failed',
+      observedAt: 8_200,
+      contentLocked: false,
+    },
+    {
+      v: 1,
+      id: 'd5',
+      triggerId,
+      automationId: 'hourly',
+      disposition: 'source_unavailable',
+      observedAt: 8_100,
+      contentLocked: false,
+    },
+  ]);
+  const readsBeforeWake = home.requestsFor(route).length;
+  await act(async () => publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1('sibling-trigger')], { changeKinds: ['automation'] }));
+  await flushHookEffects({ cycles: 4 });
+  expect(home.requestsFor(route)).toHaveLength(readsBeforeWake);
+  await act(async () => publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }));
+  const screen = emptyScreen;
   await waitForHomeGovernance(() =>
     expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d1')).not.toBeNull(),
   );
+  expect(home.requestsFor(route)).toHaveLength(readsBeforeWake + 1);
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d2')).not.toBeNull();
   expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d3')).not.toBeNull();
-  // Dispositions for other triggers on the same automation are filtered out
-  expect(screen.findByTestId('session-work-trigger-history:hourly-disposition:d-other')).toBeNull();
   // Empty-state card does not appear when disposition rows are present
   expect(screen.getTextContent()).not.toContain(t('workflows.empty.runsTitle'));
   expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.admittedRan'));
@@ -398,13 +399,8 @@ it('opens a disposition row into its Source → Match → Decision → Effect ch
     v: 1 as const, id, triggerId, automationId: 'hourly', disposition, observedAt, contentLocked: false,
     ...(disposition === 'filter_rejected' ? { filterRuleIndex: 0 } : {}),
   });
-  const screen = await renderScreen(
-    <WorkflowTriggerRunHistory
-      automationId="hourly"
-      triggerId={triggerId}
-      dispositions={[entry('ok', 'admitted_ran', 10_000), entry('filtered', 'filter_rejected', 9_000), entry('broke', 'failed', 8_000)]}
-    />,
-  );
+  answerDispositions([entry('ok', 'admitted_ran', 10_000), entry('filtered', 'filter_rejected', 9_000), entry('broke', 'failed', 8_000)]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const rowId = (id: string) => `session-work-trigger-history:hourly-disposition:${id}`;
   await waitForHomeGovernance(() => expect(screen.findByTestId(rowId('broke'))).not.toBeNull());
 

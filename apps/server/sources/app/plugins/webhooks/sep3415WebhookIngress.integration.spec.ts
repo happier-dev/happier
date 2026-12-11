@@ -256,6 +256,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             where: { automationId: fixture.automation.id },
         });
         expect(runsAfterReplays).toHaveLength(1);
+        await expect(db.automationTriggerDisposition.findMany({
+            where: { automationId: fixture.automation.id },
+            select: { triggerId: true, runId: true, disposition: true },
+        })).resolves.toEqual([{ triggerId: fixture.triggerId, runId: first.runId, disposition: null }]);
     });
 
     it("rejects invalid signatures and stale timestamps with typed refusals and 0 DB writes", async () => {

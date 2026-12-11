@@ -3736,6 +3736,7 @@ model Automation {
     assignments      AutomationAssignment[]
     triggers         AutomationTrigger[]
     runs             AutomationRun[]
+    triggerDispositions AutomationTriggerDisposition[]
 
     @@index([accountId, enabled, updatedAt])
     @@index([accountId, workflowDefinitionId(length: 191)], map: "Automation_account_workflow_idx")
@@ -3828,6 +3829,24 @@ model AutomationAssignment {
     @@unique([automationId, machineId])
     @@index([machineId, enabled])
     @@index([automationId, enabled])
+}
+
+/// Bounded, content-free Event trigger evaluation history. A linked Run supplies its settlement.
+model AutomationTriggerDisposition {
+    id             String @id @default(cuid())
+    automationId   String
+    automation     Automation @relation(fields: [automationId], references: [id], onDelete: Cascade)
+    triggerId      String
+    observedAt     DateTime
+    disposition    String?
+    reasonCode     String?
+    filterRuleIndex Int?
+    runId          String?
+    run            AutomationRun? @relation(fields: [runId], references: [id], onDelete: SetNull)
+
+    @@index([triggerId, observedAt, id], map: "AutomationTriggerDisposition_trigger_window_idx")
+    @@index([automationId, observedAt, id], map: "AutomationTriggerDisposition_automation_window_idx")
+    @@index([runId], map: "AutomationTriggerDisposition_run_idx")
 }
 
 model AutomationRun {
@@ -3945,6 +3964,7 @@ model AutomationRun {
     updatedAt          DateTime           @updatedAt
     events             AutomationRunEvent[]
     assignments        AutomationRunAssignment[]
+    triggerDispositions AutomationTriggerDisposition[]
     workflowInvocations        WorkflowRunInvocation[]
     workflowDataKeyEnvelopes    WorkflowRunDataKeyEnvelope[]
     accountFollows AccountSessionFollow[] @relation("AccountFollowWorkflowRunSource")

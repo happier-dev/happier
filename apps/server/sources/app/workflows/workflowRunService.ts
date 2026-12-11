@@ -1,3 +1,4 @@
+import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
 import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     readArmedWorkflowStartForRunInTx,
@@ -440,6 +441,8 @@ const workflowRunMutationRowSelect = {
     workflowCustodyState: true,
     managedCreationId: true,
     visibleTeamId: true,
+    triggerId: true,
+    causeTriggerKind: true,
 } satisfies Prisma.AutomationRunSelect;
 type WorkflowRunMutationRow = Prisma.AutomationRunGetPayload<{ select: typeof workflowRunMutationRowSelect }>;
 
@@ -476,7 +479,10 @@ async function markWorkflowRunChangedTx(
             ?? await resolveWorkflowRunAdmissionRecipientAccountIdsInTx(tx, run))
         : [];
     const cursors = await publishWorkflowRunChangeTx(tx, [accountId, ...recipients], runId, run === null ? undefined : {
-        summary: invocationChange?.summaryChanged === false ? null : workflowRunSummaryTarget(run),
+        summary: invocationChange?.summaryChanged === false ? null : {
+            ...workflowRunSummaryTarget(run),
+            ...(run.causeTriggerKind === 'pluginEvent' && run.triggerId ? { triggerId: run.triggerId } : {}),
+        },
         attentionChanged: invocationChange?.attentionChanged ?? true,
     });
     const ownerCursor = cursors.find(cursor => cursor.accountId === accountId);
@@ -1891,6 +1897,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     runIds?: readonly string[];
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
+    includeTriggerDispositions?: WorkflowRunListRequestV1['includeTriggerDispositions'];
     originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
     sourceArtifactIds?: readonly string[];
     projection?: "membership" | "activity";
@@ -1961,12 +1968,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ] }] : []),
         ],
     } satisfies Prisma.AutomationRunWhereInput);
-    const readVisibility = async (tx: Tx): Promise<Prisma.AutomationRunWhereInput> => {
-        if (ownerOnly || selectedSourceIds?.length === 0) return { accountId };
-        const visibility = selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
-            ? await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds }))
-            : await readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)]);
-        return workflowRunVisibilityWhere(accountId, visibility);
+    const readVisibility = (tx: Tx) => {
+        if (ownerOnly || selectedSourceIds?.length === 0) return [];
+        return selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
+            ? withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds }))
+            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)]);
     };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
@@ -2013,18 +2019,28 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         capture: async tx => {
             // Public membership consumes the captured access scope, not private key readiness.
             const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(accountId, ownerOnly ? "caller" : "audience");
-            const callerScope = await readVisibility(tx);
-            return { callerScope, readPageKeys,
-                batch: await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted) };
+            const visibility = await readVisibility(tx);
+            const callerScope = visibility.length === 0 ? { accountId } : workflowRunVisibilityWhere(accountId, visibility);
+            const [batch, triggerDispositions] = await Promise.all([
+                captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted),
+                params.includeTriggerDispositions && params.triggerId && !publicSelection
+                    ? listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: params.triggerId,
+                        automationId: params.automationId, visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
+                    : undefined,
+            ]);
+            return { callerScope, readPageKeys, batch, triggerDispositions };
         },
-        materialize: async ({ callerScope, readPageKeys, batch: firstBatch }) => {
+        materialize: async ({ callerScope, readPageKeys, batch: firstBatch, triggerDispositions }) => {
             let pageAfterDate = afterDate;
             let pageAfterId = afterId;
             let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; keyCensus: WorkflowRunRecipientCensusResponseV1 | null;
                 invocationProgress: Array<{ index: ReturnType<typeof projectInvocation>; contentEnvelope: string }>;
                 heldProgress: ReturnType<typeof projectWorkflowHeldProgress>;
                 rootProgress: ReturnType<typeof projectWorkflowInvocationProgress> }> = [];
-            let collectedBytes = 2;
+            // Account once for the bounded sidecar as a sibling JSON member of this page.
+            const dispositionBytes = triggerDispositions === undefined ? 0
+                : Buffer.byteLength(JSON.stringify({ triggerDispositions }), 'utf8') - 1;
+            let collectedBytes = 2 + dispositionBytes;
             let captured = firstBatch;
             for (;;) {
                 const { candidateRows, rootsByRunId, heldByRunId, approvalHoldsByRunId, selectedInvocations, attentionIds, continuation, pageKeys, batchHasMore } = captured;
@@ -2090,12 +2106,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                     });
                     return { candidates, bounded };
                 }, 'workflow-list-runs');
-                if (bounded.shortened) return { ...bounded, hasMore: true };
+                if (bounded.shortened) return { ...bounded, hasMore: true, triggerDispositions };
                 collected = bounded.rows;
                 collectedBytes = bounded.bytes;
-                if (collected.length >= wanted || !batchHasMore) return { rows: collected, hasMore: batchHasMore };
+                if (collected.length >= wanted || !batchHasMore) return { rows: collected, hasMore: batchHasMore, triggerDispositions };
                 const last = candidates.at(-1);
-                if (!last) return { rows: collected, hasMore: true };
+                if (!last) return { rows: collected, hasMore: true, triggerDispositions };
                 pageAfterDate = last.createdAt.toISOString();
                 pageAfterId = last.id;
                 captured = await inReadSnapshot(tx => captureBatch(tx, callerScope, readPageKeys, pageAfterDate, pageAfterId, wanted - collected.length),
@@ -2108,6 +2124,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     return {
         ...(publicSelection ? { projection: params.projection } : {}),
         runs: page.rows.map(row => projectRun(row as WorkflowRunRow, params.accountId)),
+        ...(page.triggerDispositions === undefined ? {} : { triggerDispositions: page.triggerDispositions }),
         acceptedEnvelopesByRunId: Object.fromEntries(page.rows.flatMap((row) => row.keyCensus && shipsAcceptedEnvelope(row) ? [[row.id, row.workflowAcceptedSnapshotEnvelope] as const] : [])),
         ...(displayEnvelopes.length > 0 ? { displayEnvelopesByRunId: Object.fromEntries(displayEnvelopes) } : {}),
         keyCensusByRunId: Object.fromEntries(page.rows.flatMap(row => row.keyCensus ? [[row.id, row.keyCensus] as const] : [])),

@@ -20,6 +20,7 @@ import { OPAQUE_CURSOR_SCHEMA } from '../automations/automationActionSpecsV1.js'
 import { AutomationV3RunMutationResponseSchema, isTerminalAutomationRunStateV3 } from '../automations/automationApiV3.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
 import { AutomationTriggerIdSchema } from '../automations/automationTriggerIdentity.js';
+import { AutomationTriggerDispositionEntryV1Schema, DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 } from '../automations/automationTriggerDispositionV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import {
   WORKFLOW_ACTION_IDS_V1,
@@ -304,6 +305,8 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
   underSessionId: zMini.optional(preservedBoundedNfcString(191, 'Session ids')),
   automationId: zMini.optional(asProtocolZod(AutomationIdV1Schema)),
   triggerId: zMini.optional(AutomationTriggerIdSchema),
+  /** Opt in to the bounded disposition trail on the first private page of an exact trigger. */
+  includeTriggerDispositions: z.optional(z.literal(true)),
   machineId: zMini.optional(WorkflowMachineIdV1Schema),
 }).check(z.superRefine((value, context) => {
   if (value.projection === 'machine_control') {
@@ -311,6 +314,10 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
       context.addIssue({ code: 'custom', message: 'Machine control requires an exact Machine and accepts only paging options' });
     }
     return;
+  }
+  if (value.includeTriggerDispositions && (!value.triggerId || Object.keys(value).some(key =>
+    key !== 'triggerId' && key !== 'automationId' && key !== 'limit' && key !== 'includeTriggerDispositions'))) {
+    context.addIssue({ code: 'custom', path: ['includeTriggerDispositions'], message: 'Dispositions require the first private page of an exact trigger' });
   }
   if (value.includeActiveWaits && !value.originSessionId && !value.subject) {
     context.addIssue({ code: 'custom', path: ['includeActiveWaits'], message: 'Active waits require an exact Session origin or Triage subject' });
@@ -358,6 +365,7 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
     callerAccessByRunId: z.ZodMiniOptional<z.ZodMiniRecord<z.ZodMiniString<string>, typeof WorkflowRunCallerAccessV1Schema>>;
     metadataByRunId: z.ZodMiniRecord<z.ZodMiniString<string>, typeof WorkflowRunPrivateMetadataV1Schema>;
     activeWaits: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowInvocationDetailV1Schema>>;
+    triggerDispositions: z.ZodMiniOptional<z.ZodMiniArray<typeof AutomationTriggerDispositionEntryV1Schema>>;
     invocationProvenance: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
         index: typeof WorkflowRunInvocationIndexV1Schema;
         stepOrdinal: zMini.ZodMiniOptional<typeof WorkflowDecimalV1Schema>;
@@ -376,6 +384,7 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
   metadataByRunId: z.record(z.string(), WorkflowRunPrivateMetadataV1Schema),
   /** Parked human waits whose content opened on this private page. */
   activeWaits: z.optional(z.array(WorkflowInvocationDetailV1Schema)),
+  triggerDispositions: z.optional(z.array(AutomationTriggerDispositionEntryV1Schema).check(z.maxLength(DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1))),
   /** Only requested private display facts; no invocation history, output or recovery content. */
   invocationProvenance: z.optional(z.array(z.strictObject({ index: WorkflowRunInvocationIndexV1Schema,
     stepOrdinal: zMini.optional(WorkflowDecimalV1Schema),
@@ -407,6 +416,9 @@ export const WorkflowRunListResultV1Schema: z.ZodMiniObject<{
     if (!pageRunIds.has(wait.index.runId) || wait.index.lifecycle !== 'waiting_for_review' || wait.progress.blockKind !== 'wait') {
       context.addIssue({ code: 'custom', path: ['activeWaits', index], message: 'A parked wait must belong to a Run in the same page' });
     }
+  }
+  if (value.triggerDispositions !== undefined && value.projection !== undefined) {
+    context.addIssue({ code: 'custom', path: ['triggerDispositions'], message: 'Dispositions require a private Run page' });
   }
   if (value.activeWaits !== undefined && value.projection !== undefined) {
     context.addIssue({ code: 'custom', path: ['activeWaits'], message: 'Active waits require a private Run page' });

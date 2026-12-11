@@ -5771,6 +5771,15 @@ narrows the existing Run audience and is bound into the paging cursor. Opening
 History acquires that trigger's occurrences, including frozen save attribution;
 closed trigger rows do not acquire Run history. Matching development server and
 client code is required for this closed request and summary extension.
+The first private, exact-trigger Run page can request `includeTriggerDispositions`.
+Home includes the bounded outcomes in that response only, keeping existing
+continuation cursors valid. Non-Run dispositions are visible to the owning
+Account. A linked Run follows its established audience. The durable table is
+additive on PostgreSQL, MySQL and SQLite and records outcomes from deployment
+forward. There is no backfill of earlier observations. Existing Runs and their
+history cursors retain their formats. Reload matching development Home and
+clients for the strict request extension. The 0.2 predecessor has no Workflow
+Run list contract.
 The development `workflow.activity.list` Action is additive and delegates to the
 existing public Run-membership reader. `workflow.run.list` membership no longer
 requires an attention filter; its private Session/provenance selectors remain
