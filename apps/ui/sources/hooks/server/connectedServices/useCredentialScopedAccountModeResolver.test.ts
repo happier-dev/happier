@@ -73,6 +73,33 @@ describe('useCredentialScopedAccountModeResolver', () => {
         await hook.unmount();
     });
 
+    it('asks the owner once more only when an invalidation retired the read in flight', async () => {
+        let held: (() => void) | null = null;
+        let reads = 0;
+        await upsertAndActivateServer({ serverUrl: 'https://mode-resolver.test' });
+        setRuntimeFetch(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return Response.json({});
+            if (path !== '/v1/account/encryption') throw new Error(`Unexpected mode boundary: ${path}`);
+            reads += 1;
+            if (reads === 1 && held === null) await new Promise<void>(resolve => { held = resolve; });
+            return Response.json({ mode: 'plain', updatedAt: reads });
+        });
+        const { useCredentialScopedAccountModeResolver } = await import('./useCredentialScopedAccountModeResolver');
+        const hook = await renderHook(() => useCredentialScopedAccountModeResolver({ credentials: { token: 'account-mode-token' }, credentialScope: 'scope-a' }));
+        try {
+            const retired = hook.getCurrent()();
+            await vi.waitFor(() => expect(held).not.toBeNull());
+            invalidateAccountEncryptionModeCache();
+            held!();
+            await expect(retired).resolves.toBe('plain');
+            expect(reads).toBe(2);
+            invalidateAccountEncryptionModeCache();
+            await expect(hook.getCurrent()()).resolves.toBe('plain');
+            expect(reads).toBe(3);
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['socket disconnect', 'Account replacement'] as const)('withdraws the mounted mode on %s when a fresh read refuses', async retirement => {
         const { installDisconnectedServerSocketBoundary, configureConnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         let liveSocket: import('socket.io-client').Socket | undefined;
