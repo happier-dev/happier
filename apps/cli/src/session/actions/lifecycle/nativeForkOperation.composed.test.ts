@@ -136,7 +136,7 @@ describe('admitted native fork', () => {
       }), actionIds: ['session.fork'],
     });
     const actionInput = { sessionId: parentSessionId, serverId: 'home', strategy: 'native',
-      forkPoint: { type: 'seq', upToSeqInclusive: 1 } };
+      forkPoint: { type: 'latest' } };
     const target = { kind: 'session' as const, sessionId: parentSessionId };
     const admission = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted', binding: {
       accountId: 'fixture-account', custodianAccountId: 'fixture-account', authentication: { kind: 'account', tokenEpoch: 0 },

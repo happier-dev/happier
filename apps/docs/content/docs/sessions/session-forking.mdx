@@ -93,6 +93,7 @@ sent. Raising your Account setting does not override the machine's limit.
 ## Branch-and-edit semantics
 
 - Forking on a **user message** forks **before** that message (exclusive cutoff) and restores that exact text into the child composer as an editable draft.
+- In 0.3 development, forking on the **first prompt** opens a new session with an empty transcript. The prompt stays unsent in the new composer, and the original session and its files stay intact.
 - Forking on assistant/tool messages forks **after** that message (inclusive cutoff) and does not prefill a draft.
 
 In unreleased 0.3 development, Codex App Server 0.143.0 or newer, OpenCode Server, Pi, and a Kiro peer that advertises selected-message fork support can fork through a saved, completed turn. Open the last assistant reply's message menu and choose **Fork**, then **Native fork**. The child retains native history through the end of that turn. Choose **Replay fork** for a point inside a turn or when the native checkpoint is unavailable.

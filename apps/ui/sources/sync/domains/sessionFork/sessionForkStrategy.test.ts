@@ -224,6 +224,21 @@ describe('findForkChildForRequest', () => {
         })).toEqual({ type: 'none' });
     });
 
+    it('reconciles an admitted first-prompt child for the original Native request', () => {
+        expect(findForkChildForRequest({
+            ...base,
+            forkPoint: { type: 'seq', upToSeqInclusive: 1 },
+            route: 'native',
+            requestId: 'first-prompt-request',
+            candidates: [
+                candidate('first-prompt-child', {
+                    v: 1, parentSessionId: 'parent_1', parentCutoffSeqInclusive: 0,
+                    strategy: 'first_prompt', requestId: 'first-prompt-request',
+                }),
+            ],
+        })).toEqual({ type: 'found', childSessionId: 'first-prompt-child' });
+    });
+
     it('refuses to guess when several new children match', () => {
         expect(findForkChildForRequest({
             ...base,

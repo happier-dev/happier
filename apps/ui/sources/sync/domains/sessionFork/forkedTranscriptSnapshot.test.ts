@@ -70,6 +70,28 @@ function sessionMessagesRow(params: Readonly<{
 }
 
 describe('getForkedTranscriptSnapshotCached', () => {
+  it('starts a first-prompt fork transcript without cached parent or ancestor messages', () => {
+    const state = createState({ sessions: {
+      'first-prompt-child': sessionRow('first-prompt-child', { path: '', host: '', forkV1: {
+        v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 0, createdAtMs: 2, strategy: 'first_prompt',
+      } }),
+      parent: sessionRow('parent', { path: '', host: '', forkV1: {
+        v: 1, parentSessionId: 'grandparent', parentCutoffSeqInclusive: 1, createdAtMs: 1, strategy: 'replay',
+      } }),
+      grandparent: sessionRow('grandparent', { path: '', host: '' }),
+    }, sessionMessages: {
+      parent: sessionMessagesRow({ idsOldestFirst: ['parent-message'], messagesById: {
+        'parent-message': userMessage('parent-message', 1, 'Selected prompt'),
+      }, messagesVersion: 1, isLoaded: true }),
+      grandparent: sessionMessagesRow({ idsOldestFirst: ['ancestor-message'], messagesById: {
+        'ancestor-message': userMessage('ancestor-message', 1, 'Older history'),
+      }, messagesVersion: 1, isLoaded: true }),
+    } });
+    const snapshot = getForkedTranscriptSnapshotCached(state, 'first-prompt-child');
+    expect(snapshot?.segments.map(segment => segment.sessionId)).toEqual(['first-prompt-child']);
+    expect(snapshot?.combinedMessageIdsOldestFirst).toEqual([]);
+  });
+
   it('reads retained child visual copies and origins without granting parent transcript access', () => {
     const origin = { v: 1 as const, serverId: 'home', sessionId: 'parent', sourceMessageId: 'original', sourceSeq: 3 };
     const copies = [{ originServerId: 'home', originSessionId: 'parent', originItemId: 'chart',

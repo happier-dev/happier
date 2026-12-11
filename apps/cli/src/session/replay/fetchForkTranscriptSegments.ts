@@ -1,3 +1,5 @@
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -54,7 +56,10 @@ export async function fetchForkTranscriptSegments(params: Readonly<{
         const parentSessionId = typeof value.parentSessionId === 'string' ? value.parentSessionId.trim() : '';
         const cutoff = typeof value.parentCutoffSeqInclusive === 'number' && Number.isFinite(value.parentCutoffSeqInclusive)
             ? Math.max(0, Math.floor(value.parentCutoffSeqInclusive)) : null;
-        if (value.v !== 1 || !parentSessionId || cutoff === null) { chainTerminatedNaturally = true; break; }
+        if (value.v !== 1 || value.strategy === FIRST_PROMPT_FORK_STRATEGY || !parentSessionId || cutoff === null) {
+            chainTerminatedNaturally = true;
+            break;
+        }
         currentSessionId = parentSessionId;
         currentCutoff = cutoff;
     }

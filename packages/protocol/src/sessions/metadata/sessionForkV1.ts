@@ -7,6 +7,9 @@ import { SessionForkVisualCopyV1Schema } from '../board/forkVisualCopies.js';
 const IdentifierSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(256)));
 const OptionalRequestIdSchema = lazyZodSchema(() => z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(2_000))));
 
+/** Creation lineage is retained, but this fork starts a new transcript with an unsent prompt. */
+export const FIRST_PROMPT_FORK_STRATEGY = 'first_prompt';
+
 /** One lineage shape for owner storage, stored reads and display projections. */
 export const SessionForkV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

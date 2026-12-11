@@ -1,5 +1,6 @@
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
+import { readMessageDisplayText } from '@happier-dev/session-core/messages';
 
 import { createAuthenticationHttpStatusError, isAuthenticationStatus } from '@/api/client/httpStatusError';
 import type { StoredCredentials } from '@/persistence';
@@ -14,11 +15,14 @@ import { decryptTranscriptRows } from '@/session/replay/decryptTranscriptRows';
 import { throwIfSessionTranscriptStoredContentUnavailableResponse } from '@/api/session/sessionTranscriptStoredContentUnavailable';
 
 type RawTranscriptRow = Readonly<{
+  id?: unknown;
   seq?: unknown;
   localId?: unknown;
   createdAt?: unknown;
   content?: unknown;
 }>;
+
+export type FirstForkPrompt = Readonly<{ text: string; sourceMessageId?: string }>;
 
 function normalizePositiveInt(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -31,7 +35,7 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   parentSessionId: string;
   parentRawSession: Readonly<{ encryptionMode?: unknown; dataEncryptionKey?: unknown }>;
   targetSeqInclusive: number;
-}>): Promise<Readonly<{ cutoffSeqInclusive: number; targetRole: 'user' | 'agent' | null }>> {
+}>): Promise<Readonly<{ cutoffSeqInclusive: number; targetRole: 'user' | 'agent' | null; firstPrompt?: FirstForkPrompt }>> {
   const targetSeqInclusive = Math.max(0, Math.trunc(params.targetSeqInclusive));
   if (targetSeqInclusive <= 0) return { cutoffSeqInclusive: targetSeqInclusive, targetRole: null };
 
@@ -79,11 +83,18 @@ export async function resolveForkCutoffSeqInclusive(params: Readonly<{
   if (!decrypted) return { cutoffSeqInclusive: targetSeqInclusive, targetRole: null };
 
   if (decrypted.role === 'user') {
-    // Generic "branch and edit" semantics apply only when the clicked user message has at least one
-    // prior committed message. If the user message is the first message in the session, keep the
-    // inclusive cutoff so forks still retain the prompt context instead of producing an empty transcript.
-    const cutoff = targetSeqInclusive >= 2 ? Math.max(0, targetSeqInclusive - 1) : targetSeqInclusive;
-    return { cutoffSeqInclusive: cutoff, targetRole: 'user' };
+    if (targetSeqInclusive === 1 && decrypted.seq === 1) {
+      const body = decrypted.content;
+      const meta = decrypted.meta;
+      const text = readMessageDisplayText({
+        text: body && typeof body === 'object' && 'text' in body ? body.text : undefined,
+        displayText: meta && typeof meta === 'object' && 'displayText' in meta ? meta.displayText : undefined,
+      });
+      return { cutoffSeqInclusive: 0, targetRole: 'user', firstPrompt: {
+        text, ...(typeof row.id === 'string' ? { sourceMessageId: row.id } : {}),
+      } };
+    }
+    return { cutoffSeqInclusive: targetSeqInclusive >= 2 ? targetSeqInclusive - 1 : targetSeqInclusive, targetRole: 'user' };
   }
   return { cutoffSeqInclusive: targetSeqInclusive, targetRole: 'agent' };
 }

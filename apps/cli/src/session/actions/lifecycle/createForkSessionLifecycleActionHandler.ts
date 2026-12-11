@@ -171,14 +171,6 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             action: { requestedStrategy, inPlaceWorkspace: inPlaceFork },
         });
         const nativeRefusal = nativeFork.strategy === 'replay' ? nativeFork.reason : null;
-        const workspaceRequiresReplay = nativeRefusal === 'workspace';
-        if (workspaceRequiresReplay && requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
-            return {
-                ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.',
-            };
-        }
         const inheritedForkOverrides = resolveForkInheritedOverridesFromMetadata(
             parentMetadata,
             forkBackendResolution.backendTargetV2,
@@ -188,28 +180,11 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 primaryTeamId: parentSession.primaryTeamId,
             },
         );
-        const providerBoundFork = nativeRefusal === 'provider_bound';
-        if (
-            providerBoundFork
-            && requestedStrategy !== 'auto'
-            && requestedStrategy !== 'replay'
-        ) {
-            return {
-                ok: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-                errorMessage: 'Provider-bound sessions require replay fork so authorization completes before any vendor fork side effect',
-            };
-        }
-
         const targetSeqInclusive = forkPoint.type === 'seq'
             ? forkPoint.upToSeqInclusive
             : (typeof (parentSession as { seq?: unknown })?.seq === 'number' && Number.isFinite((parentSession as { seq?: number }).seq)
                 ? Math.max(0, Math.floor((parentSession as { seq: number }).seq))
                 : 0);
-
-        const cutoffSeqInclusive = forkPoint.type === 'seq'
-            ? (() => targetSeqInclusive)()
-            : targetSeqInclusive;
 
         const resolvedCutoff = forkPoint.type === 'seq'
             ? await resolveForkCutoffSeqInclusive({
@@ -223,10 +198,18 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
             })
             : null;
 
-        const effectiveCutoffSeqInclusive =
-            forkPoint.type === 'seq' && resolvedCutoff
-                ? resolvedCutoff.cutoffSeqInclusive
-                : cutoffSeqInclusive;
+        const effectiveCutoffSeqInclusive = resolvedCutoff?.cutoffSeqInclusive ?? targetSeqInclusive;
+        const firstPrompt = resolvedCutoff?.firstPrompt;
+        if (!firstPrompt && requestedStrategy !== 'auto' && requestedStrategy !== 'replay') {
+            if (nativeRefusal === 'workspace') {
+                return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                    errorMessage: 'This agent can only fork natively in the source workspace. Use Replay to fork into a new managed workspace.' };
+            }
+            if (nativeRefusal === 'provider_bound') {
+                return { ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
+                    errorMessage: 'Provider-bound sessions require replay fork so authorization completes before any vendor fork side effect' };
+            }
+        }
 
         // `requestId` is the caller's identity for ONE fork attempt (section 3.5,
         // ported from the predecessor). When it is present it — not the request
@@ -260,6 +243,14 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
         const forkPromise = (async (): Promise<ForkLifecycleResult> => {
             if (!await isCurrent()) return requesterUnavailable();
             const spawnNonce = createStableSpawnNonce('session.fork', forkAttemptIdentity);
+            if (firstPrompt) {
+                return await createReplayForkSession({
+                    credentials, parentSessionId, parentMetadata, directory, effectiveCutoffSeqInclusive,
+                    requestId: forkRequestId, spawnNonce: `${spawnNonce}:first-prompt`, forkPointType: 'seq',
+                    replaySummaryRunner: null, replayMaxSeedChars: undefined, maxTextChars: undefined,
+                    forkBackendResolution, inheritedForkOverrides, forkSurface: null, spawnSession, firstPrompt,
+                });
+            }
             let surfaceRoute = nativeFork.strategy === 'native' && nativeFork.route !== 'open' ? nativeFork.route : null;
             if (nativeFork.strategy === 'native' && nativeFork.route === 'open') {
                 const nativeForkOpen = await attemptNativeForkOpen({
@@ -359,7 +350,7 @@ export function createForkSessionLifecycleActionHandler(params: Readonly<{
                 deps: params.deps,
             });
         })().then(async result => {
-            if (result.ok) await seedForkVisualsBestEffort({ credentials, sourceSessionId: parentSessionId,
+            if (result.ok && !firstPrompt) await seedForkVisualsBestEffort({ credentials, sourceSessionId: parentSessionId,
                 cutoffSeqInclusive: forkVisualCutoffSeqInclusive, childSessionId: result.childSessionId,
                 sourceRawSession: parentSession, sourceMetadata: parentMetadata });
             return result;

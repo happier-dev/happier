@@ -44,16 +44,18 @@ describe('fork workspace path through the lifecycle RPC', () => {
     ['plain', 'admitted', '', 'fork', undefined], ['plain', 'replacement', '', 'fork', undefined],
     ['plain', 'unknown', '', 'fork', undefined], ['plain', 'unknown', '/agent/project', 'fork', undefined],
     ['plain', 'bound', '', 'fork', 'profile:caller'], ['plain', 'bound', '', 'fork', null],
+    ['plain', 'bound', '', 'firstPrompt', undefined, 'claude'],
+    ['e2ee', 'bound', '', 'firstPrompt', undefined, 'muse'],
     ['plain', 'bound', '', 'continue', undefined], ['e2ee', 'bound', '', 'continue', undefined],
     ['plain', 'bound', '', 'continue', 'profile:caller'], ['plain', 'bound', '', 'continue', null],
-  ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId) => {
+  ] as const)('preserves child metadata for a %s Account (%s receiver, root %s, %s, profile %s)', async (mode, receiver, candidatePath, family, approvalProfileId, agentId = 'claude') => {
     const secret = new Uint8Array(32).fill(9);
     const credentials: persistence.StoredCredentials = { token: 'fixture-token',
       encryption: mode === 'plain' ? null : { type: 'legacy', secret } };
     const parentSessionId = 'c1234567890123456789012345';
     const machineId = 'machine-1';
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: mode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: mode,
-      metadata: { path: candidatePath, host: 'fixture-host', machineId, flavor: 'claude', approvalProfileId: 'profile:source',
+      metadata: { path: candidatePath, host: 'fixture-host', machineId, flavor: agentId, approvalProfileId: 'profile:source',
         sessionWorkspaceLocationV1: buildSessionWorkspaceLocationV1({ machineId,
           agentPath: '/agent/project', machinePath: '/host/project' }) }, agentState: null,
       ...(mode === 'plain' ? { storedContentMode: 'plain' as const }
@@ -64,10 +66,12 @@ describe('fork workspace path through the lifecycle RPC', () => {
       metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
       ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
     });
-    const messages = createReplayMessagesPage({ hasMore: false, messages: [{ seq: 1, createdAt: 1,
+    const firstPrompt = '  Continue the workspace task\n';
+    const messages = createReplayMessagesPage({ hasMore: false, messages: [{ id: 'first-message', seq: 1, createdAt: 1,
       content: sealSessionStoredContent({ ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null }
         : { mode: 'e2ee' as const, ctx: { encryptionKey: secret, encryptionVariant: 'legacy' as const } }),
-        payload: { role: 'user', content: { type: 'text', text: 'Continue the workspace task' } } }),
+        payload: { role: 'user', content: { type: 'text', text: 'Continue the workspace task' },
+          ...(family === 'firstPrompt' ? { meta: { displayText: firstPrompt } } : {}) } }),
     }] });
     let createdOwnerMetadata: unknown;
     const unexpectedRequests: string[] = [];
@@ -123,9 +127,11 @@ describe('fork workspace path through the lifecycle RPC', () => {
         ...(receiver === 'bound' || receiver === 'replacement' ? { deps: { currentMachineId: machineId } } : {}),
       }), actionIds: ['session.fork', 'session.continue_with_replay'],
     });
-    const method = family === 'fork' ? RPC_METHODS.SESSION_FORK : RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY;
+    const method = family === 'continue' ? RPC_METHODS.SESSION_CONTINUE_WITH_REPLAY : RPC_METHODS.SESSION_FORK;
     const profileSelection = approvalProfileId === undefined ? {} : { approvalProfileId };
-    const input = family === 'fork'
+    const input = family === 'firstPrompt'
+      ? { v: 1, parentSessionId, forkPoint: { type: 'seq', upToSeqInclusive: 1 }, strategy: 'auto' }
+      : family === 'fork'
       ? { v: 1, parentSessionId, forkPoint: { type: 'latest' }, strategy: 'replay', ...profileSelection }
       : { directory: '/host/project', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
         replay: { previousSessionId: parentSessionId }, ...profileSelection };
@@ -144,14 +150,18 @@ describe('fork workspace path through the lifecycle RPC', () => {
       expect(unexpectedRequests).toEqual([]);
       return;
     }
-    expect(result).toMatchObject({ ...(family === 'fork' ? { ok: false } : { type: 'error' }), errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
+    expect(result).toMatchObject({ ...(family === 'continue' ? { type: 'error' } : { ok: false }), errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED,
       errorMessage: 'Unexpected status from /v1/sessions: 503' });
     const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode,
       envelope: createdOwnerMetadata, ...(mode === 'e2ee' ? { material: { type: 'legacy', secret } as const } : {}) });
     expect(opened).toMatchObject({ ok: true, ownerMetadata: { workspace: { path: receiver === 'unknown' ? candidatePath : '/host/project' },
       runtime: { approvalProfileId: approvalProfileId === undefined ? 'profile:source' : approvalProfileId },
-      history: { replaySeedV1: { sourceSessionId: parentSessionId, seedText: expect.stringContaining('Continue the workspace task') } },
+      history: family === 'firstPrompt' ? {
+        forkV1: { parentSessionId, parentCutoffSeqInclusive: 0 },
+        forkInitialPromptV1: { v: 1, text: firstPrompt, sourceMessageId: 'first-message' },
+      } : { replaySeedV1: { sourceSessionId: parentSessionId, seedText: expect.stringContaining('Continue the workspace task') } },
     } });
+    if (family === 'firstPrompt' && opened.ok) expect(opened.ownerMetadata.history).not.toHaveProperty('replaySeedV1');
     expect(unexpectedRequests).toEqual([]);
   });
 });

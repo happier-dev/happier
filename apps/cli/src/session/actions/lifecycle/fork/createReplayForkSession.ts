@@ -13,6 +13,8 @@ import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessi
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { buildForkSessionMetadata } from '@/session/fork/providerNativeForkDispatch';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import type { FirstForkPrompt } from '@/session/fork/resolveForkCutoffSeqInclusive';
 
 import type {
     ForkBackendResolution,
@@ -45,6 +47,7 @@ export async function createReplayForkSession(params: Readonly<{
     forkSurface: ForkBridgeSurface;
     spawnSession: ForkSpawnSession;
     deps?: SessionLifecycleMachineDeps;
+    firstPrompt?: FirstForkPrompt;
 }>): Promise<ForkLifecycleResult> {
     const managedForkDirectory = prepareForkSessionBirth(params);
     const inPlaceForkDirectory = managedForkDirectory?.sessionCreationCorrespondence?.recipe.inPlaceWorkspace ? managedForkDirectory : null;
@@ -70,7 +73,24 @@ export async function createReplayForkSession(params: Readonly<{
         inherited: params.inheritedForkOverrides,
     });
     const inheritedForkOverrides = connectedServiceForkLaunchContext.inherited;
-    const recipeResult = await buildReplaySeededSpawnRecipe({
+    const extraMetadata = {
+        ...inheritedForkOverrides.metadata,
+        ...params.forkBackendResolution.metadataOverlay,
+        ...replayLaunchMetadata,
+        ...(managedForkDirectory ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+    };
+    const createdAtMs = Date.now();
+    const recipeResult = params.firstPrompt ? { ok: true as const, recipe: { metadata: {
+        ...extraMetadata,
+        forkV1: {
+            v: 1, parentSessionId: params.parentSessionId, parentCutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
+            strategy: FIRST_PROMPT_FORK_STRATEGY, createdAtMs,
+            ...(params.requestId ? { requestId: params.requestId } : {}),
+            agentHint: { agentId: params.forkBackendResolution.agentHintAgentId },
+            visualCopies: [],
+        },
+        forkInitialPromptV1: { v: 1, createdAtMs, ...params.firstPrompt },
+    } } } : await buildReplaySeededSpawnRecipe({
         credentials: params.credentials,
         cwd: inPlaceForkDirectory?.directory ?? params.directory,
         source: {
@@ -87,12 +107,7 @@ export async function createReplayForkSession(params: Readonly<{
         // lineage must keep naming it rather than a retrieval-resolved one.
         lineageCutoffSeqInclusive: params.effectiveCutoffSeqInclusive,
         requestId: params.requestId,
-        extraMetadata: {
-            ...inheritedForkOverrides.metadata,
-            ...params.forkBackendResolution.metadataOverlay,
-            ...replayLaunchMetadata,
-            ...(managedForkDirectory ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
-        },
+        extraMetadata,
         // No count bound: the fork seed is bounded by CHARACTERS. Passing the
         // page-size knob here as a message count is what capped the window at
         // 500 turns in front of a 120k-character budget.

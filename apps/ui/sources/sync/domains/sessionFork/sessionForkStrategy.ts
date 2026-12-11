@@ -2,6 +2,7 @@ import type { SessionForkPoint, SessionForkRpcResult } from '@happier-dev/protoc
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { FIRST_PROMPT_FORK_STRATEGY } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 /**
  * The three routes the fork strategy modal offers. `native` and `replay` are
@@ -153,11 +154,12 @@ export function isForkChildOfRequest(
     const lineage = readForkLineage(candidate.metadata);
     if (!lineage) return false;
     if (lineage.parentSessionId !== match.parentSessionId) return false;
+    const requestId = normalizeNonEmptyString(match.requestId);
+    if (lineage.strategy === FIRST_PROMPT_FORK_STRATEGY) return requestId !== null && lineage.requestId === requestId;
     const acceptedStrategies = match.route === 'native'
         ? NATIVE_RESOLVED_STRATEGIES
         : REPLAY_RESOLVED_STRATEGIES;
     if (!acceptedStrategies.has(lineage.strategy)) return false;
-    const requestId = normalizeNonEmptyString(match.requestId);
     // The daemon's fork cutoff is an effective content boundary, not necessarily
     // the sequence clicked in the UI (a clicked user row yields N−1). When the
     // request identity survived into durable lineage it is the exact proof of
