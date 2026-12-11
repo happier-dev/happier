@@ -315,7 +315,7 @@ it('keeps standalone All Capacity independent of accounting across unrelated Acc
     // Begin the held refresh only after the canonical read itself is idle.
     await expect.poll(() => seen.at(-1)?.pending).toBe(false);
     holdCurrentRead = true;
-    let refreshing: Promise<void> | undefined;
+    let refreshing: ReturnType<UsageWidgetBodyModel['refresh']> | undefined;
     await act(async () => { refreshing = seen.at(-1)!.refresh(); await flushHookEffects({ cycles: 5 }); });
     try {
       await expect.poll(() => seen.at(-1)!.refreshing).toBe(true);
@@ -1186,7 +1186,7 @@ it.each([1440, 390])('keeps one Next line through an admitted selector change at
       <WidgetPresentationProvider value={{ size: 'large', footprint: { columns: 1, columnSpan: 1, rowSpan: 1, width: 'full', height: 'regular' },
         geometry: { width, height: 640 } }}>
         <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
-          <UsageCapacityWidget id="usage_capacity" model={{ ...model, slice }} slice={slice} query={query} serverId="home" testID="capacity" />
+          <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
         </UsagePageCaptionHost>
       </WidgetPresentationProvider>
     </InjectedAuthProvider>;

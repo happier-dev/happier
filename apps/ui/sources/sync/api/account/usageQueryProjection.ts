@@ -34,7 +34,7 @@ export type HowYouWorkEvidenceSnapshot = Readonly<{
     updateRequired?: UsageHowYouWorkSourceSnapshot['updateRequired'];
 }> & Pick<UsageHowYouWorkSourceSnapshot, 'sessionCoverage' | 'coachSessionCoverage'>;
 export type HowYouWorkReadSnapshot = HowYouWorkEvidenceSnapshot
-    | Readonly<{ query: UsageQuery; errorCode: string; detail?: undefined; sessions?: undefined }>;
+    | Readonly<{ query: UsageQuery; errorCode: string | undefined; detail?: undefined; sessions?: undefined }>;
 
 export type OpenedQuotaRead = UsageQuotaSourceSnapshot & Readonly<{
     quotaByQuery?: ReadonlyMap<string, UsageQuotaSourceSnapshot>;
