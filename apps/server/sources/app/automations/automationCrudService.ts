@@ -1059,7 +1059,7 @@ function automationTriggerInputMatches(params: Readonly<{
             overlapPolicy: requested.trigger.overlapPolicy,
         });
         return hasSameAutomationScheduleFields(existing, schedule)
-            && (existing.definitionEnvelope ?? null) === requestedPolicyEnvelope;
+            && (existing.schedulePolicyEnvelope ?? null) === requestedPolicyEnvelope;
     }
     if (requested.trigger.kind === "sessionLifecycle") {
         const { enabled: _enabled, ...definition } = requested.trigger;
@@ -4557,6 +4557,7 @@ const AUTOMATION_TRIGGER_PRIVATE_FIELDS_CLEARED = {
     watcherPluginId: null,
     watcherMaterializationId: null,
     definitionEnvelope: null,
+    schedulePolicyEnvelope: null,
     sessionLifecycleEventsJson: null,
     sessionLifecycleFilterJson: null,
     sessionLifecyclePolicyKind: null,
@@ -4731,14 +4732,14 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         });
         const unchangedSchedule = params.existing?.kind === "schedule"
             && hasSameAutomationScheduleFields(params.existing, schedule)
-            && (params.existing.definitionEnvelope ?? null) === policyEnvelope;
+            && (params.existing.schedulePolicyEnvelope ?? null) === policyEnvelope;
         return {
             isEvent: false,
             data: {
                 ...common,
                 kind: "schedule",
                 ...schedule,
-                definitionEnvelope: policyEnvelope,
+                schedulePolicyEnvelope: policyEnvelope,
                 remainingOccurrences: schedule.scheduleKind === "once"
                     ? unchangedSchedule ? params.existing?.remainingOccurrences ?? 1 : 1
                     : null,

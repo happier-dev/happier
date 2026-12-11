@@ -24,7 +24,7 @@ export const automationTriggerSelect = {
     eventPluginId: true, eventLocalId: true, sourceSelectorId: true, sourceContractVersion: true,
     observationTransport: true, webhookEndpointId: true, observationStartsAt: true,
     watcherMachineId: true, watcherMachineInstallationId: true, watcherPluginId: true,
-    watcherMaterializationId: true, definitionEnvelope: true,
+    watcherMaterializationId: true, definitionEnvelope: true, schedulePolicyEnvelope: true,
     sessionLifecycleEventsJson: true, sessionLifecycleFilterJson: true, sessionLifecyclePolicyKind: true,
     sessionLifecycleMatchCount: true, remainingOccurrences: true,
     sourceSessionId: true, sourceTurnId: true,

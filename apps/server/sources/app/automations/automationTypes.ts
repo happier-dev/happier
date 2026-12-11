@@ -289,6 +289,7 @@ export type AutomationTriggerItem = Readonly<AutomationActionTriggerColumns & {
      * reads; the list-specific read intentionally never loads it.
      */
     definitionEnvelope?: string | null;
+    schedulePolicyEnvelope?: string | null;
     sessionLifecycleEventsJson: string | null;
     sessionLifecycleFilterJson: string | null;
     sessionLifecyclePolicyKind: 'currentTurn' | 'firstMatch' | 'nextMatches' | 'everyMatch' | null;

@@ -147,7 +147,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
     });
 
-    it("D1-C04-C05: records terminal skipped history and advances nextRunAt for schedule preflight rejection and overlapPolicy coalescing", async () => {
+    it("D1-C04-C05: records both preflight rejection and default scheduled-check coalescing through the worker", async () => {
         const preflightTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const overlapTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const dueAt = new Date("2026-12-09T13:00:00.000Z");
@@ -167,6 +167,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                             kind: "schedule",
                             enabled: true,
                             schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
+                            preflightFilter: { v: 1, all: [{ field: "/triggerId", op: "eq", value: "never-matches" }] },
                         },
                     },
                     {
@@ -175,6 +176,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                             kind: "schedule",
                             enabled: true,
                             schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
+                            preflightFilter: { v: 1, all: [{ field: "/triggerId", op: "eq", value: overlapTriggerId }] },
                         },
                     },
                 ],
@@ -189,33 +191,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             where: { id: overlapTriggerId },
             data: { nextRunAt: dueAt },
         });
-        const preflightTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: preflightTriggerId } });
-        const overlapTrigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: overlapTriggerId } });
-
-        // Tick 1: preflight trigger settles skipped/no_work and advances nextRunAt;
-        // overlap trigger admits queued Run and advances nextRunAt.
-        await inTx((tx) => admitDueAutomationScheduleTriggersTx({
-            tx,
-            accountId,
-            now: dueAt,
-            candidates: [
-                {
-                    triggerId: preflightTriggerId,
-                    expectedRevision: preflightTrigger.revision,
-                    expectedNextRunAt: dueAt,
-                    preflightFilter: {
-                        v: 1,
-                        all: [{ path: ["triggerId"], op: "eq", value: "never-matches" }],
-                    },
-                },
-                {
-                    triggerId: overlapTriggerId,
-                    expectedRevision: overlapTrigger.revision,
-                    expectedNextRunAt: dueAt,
-                    overlapPolicy: "keep_latest",
-                },
-            ],
-        }));
+        await runAutomationScheduleWorkerPass({ now: dueAt });
 
         const tick1PreflightRuns = await db.automationRun.findMany({
             where: { automationId: created.id, triggerId: preflightTriggerId },
@@ -240,19 +216,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         // Tick 2 while overlap trigger's Run is still queued: must record terminal
         // skipped/overlap_coalesced Run AND advance nextRunAt past tick 2.
         const secondDue = new Date(dueAt.getTime() + 60_000);
-        await inTx((tx) => admitDueAutomationScheduleTriggersTx({
-            tx,
-            accountId,
-            now: secondDue,
-            candidates: [
-                {
-                    triggerId: overlapTriggerId,
-                    expectedRevision: overlapTrigger.revision,
-                    expectedNextRunAt: secondDue,
-                    overlapPolicy: "keep_latest",
-                },
-            ],
-        }));
+        await runAutomationScheduleWorkerPass({ now: secondDue });
 
         const tick2OverlapRuns = await db.automationRun.findMany({
             where: { automationId: created.id, triggerId: overlapTriggerId },
@@ -289,6 +253,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     trigger: {
                         kind: "schedule",
                         enabled: true,
+                        ...(overlapPolicy ? { overlapPolicy } : {}),
                         schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
                     },
                 }],
@@ -314,7 +279,6 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                     triggerId,
                     expectedRevision: trigger.revision,
                     expectedNextRunAt: due,
-                    ...(overlapPolicy ? { overlapPolicy } : {}),
                 }],
             }));
         }

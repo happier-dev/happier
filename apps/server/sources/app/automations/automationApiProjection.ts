@@ -1,3 +1,4 @@
+import { decodeScheduleTriggerPolicyEnvelopeV1 } from '@/app/workflows/workflowPreflightAndDedupe';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionListItemSchema, AutomationV3RunDetailSchema, AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { parseAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { parseAutomationStoredDefinitionExecutionRecipeV1, validateAutomationStoredDefinitionExecutionRecipeOuterV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -97,7 +98,10 @@ function triggerProjection(
             },
             nextRunAt: trigger.nextRunAt?.getTime() ?? null,
             ...(trigger.scheduleKind === "once" ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
-            ...(includeDefinition ? { triggerDefinitionEnvelope: null } : {}),
+            ...(includeDefinition ? {
+                ...decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope),
+                triggerDefinitionEnvelope: null,
+            } : {}),
         };
     }
     if (trigger.kind === "sessionLifecycle") {

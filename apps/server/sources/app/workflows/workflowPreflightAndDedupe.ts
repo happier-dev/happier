@@ -152,7 +152,8 @@ export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
 }>): string | null {
     const preflightFilter = policy.preflightFilter ?? undefined;
-    const overlapPolicy = policy.overlapPolicy ?? undefined;
+    const overlapPolicy = policy.overlapPolicy
+        ?? (preflightFilter === undefined ? undefined : resolveDefaultAutomationOverlapPolicyV1('schedule'));
     if (preflightFilter === undefined && overlapPolicy === undefined) {
         return null;
     }
@@ -165,7 +166,7 @@ export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
 
 /**
  * Decodes persisted schedule `preflightFilter` and `overlapPolicy` from
- * `AutomationTrigger.definitionEnvelope`. Invalid or absent envelopes return `{}`.
+ * `AutomationTrigger.schedulePolicyEnvelope`. Invalid or absent envelopes return `{}`.
  */
 export function decodeScheduleTriggerPolicyEnvelopeV1(
     raw: string | null | undefined,

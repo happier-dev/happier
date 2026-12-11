@@ -63,7 +63,7 @@ async function findScheduleTriggerCandidates(
         },
         orderBy: [{ nextRunAt: "asc" }, { id: "asc" }],
         take,
-        select: { id: true, revision: true, nextRunAt: true, definitionEnvelope: true, automation: { select: { id: true, accountId: true } } },
+        select: { id: true, revision: true, nextRunAt: true, schedulePolicyEnvelope: true, automation: { select: { id: true, accountId: true } } },
     });
 }
 
@@ -117,8 +117,8 @@ async function findEligibleScheduleTriggerPage(params: Readonly<{
     return {
         eligible: candidates.filter((candidate) => {
             if (!openTriggerIds.has(candidate.id)) return true;
-            const policy = decodeScheduleTriggerPolicyEnvelopeV1(candidate.definitionEnvelope);
-            // Triggers with an explicit overlapPolicy must reach canonical admission so
+            const policy = decodeScheduleTriggerPolicyEnvelopeV1(candidate.schedulePolicyEnvelope);
+            // Authored check policies must reach canonical admission so
             // overlapping due ticks record terminal skipped history and advance nextRunAt.
             return policy.overlapPolicy !== undefined;
         }),
@@ -154,21 +154,16 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
         automationId: string;
         revision: number;
         nextRunAt: Date;
-        preflightFilter?: ReturnType<typeof decodeScheduleTriggerPolicyEnvelopeV1>["preflightFilter"];
-        overlapPolicy?: ReturnType<typeof decodeScheduleTriggerPolicyEnvelopeV1>["overlapPolicy"];
     }>;
     const candidatesByAccount = new Map<string, DueScheduleCandidate[]>();
     for (const candidate of page.eligible) {
         if (!candidate.nextRunAt) continue;
         const accountId = candidate.automation.accountId;
-        const policy = decodeScheduleTriggerPolicyEnvelopeV1(candidate.definitionEnvelope);
         const entry: DueScheduleCandidate = {
             id: candidate.id,
             automationId: candidate.automation.id,
             revision: candidate.revision,
             nextRunAt: candidate.nextRunAt,
-            ...(policy.preflightFilter !== undefined ? { preflightFilter: policy.preflightFilter } : {}),
-            ...(policy.overlapPolicy !== undefined ? { overlapPolicy: policy.overlapPolicy } : {}),
         };
         const group = candidatesByAccount.get(accountId);
         if (group) group.push(entry);
@@ -201,8 +196,6 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
                     triggerId: candidate.id,
                     expectedRevision: candidate.revision,
                     expectedNextRunAt: candidate.nextRunAt,
-                    ...(candidate.preflightFilter !== undefined ? { preflightFilter: candidate.preflightFilter } : {}),
-                    ...(candidate.overlapPolicy !== undefined ? { overlapPolicy: candidate.overlapPolicy } : {}),
                 })),
                 now: params.now,
                 ...(presetPoolSelections ? { presetPoolSelections } : {}),

@@ -611,8 +611,8 @@ function annotateMySqlEventAutomationFields(schemaBody: string): string {
     return schemaBody
         .replace(
             /^model\s+AutomationTrigger\s+\{[\s\S]*?^\}\s*$/gm,
-            // Qualified plugin Action ids are not bounded by MySQL's default VARCHAR(191).
-            (model) => model.replace(/^(\s*actionId\s+String\?)(?![^\n]*@db\.)/m, "$1 @db.LongText"),
+            // Qualified Action ids and saved filters can exceed VARCHAR(191).
+            (model) => model.replace(/^(\s*(?:actionId|schedulePolicyEnvelope)\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText"),
         )
         .replace(
             /^model\s+Automation\s+\{[\s\S]*?^\}\s*$/gm,

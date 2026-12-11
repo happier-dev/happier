@@ -106,76 +106,7 @@ describe('PLAN-D1 Server Trigger Preflight, Atomic Observation Fingerprint & Ove
         expect(decodeScheduleTriggerPolicyEnvelopeV1(encoded)).toEqual({ overlapPolicy: 'skip_duplicate' });
     });
 
-    it('applies configured preflightFilter and overlapPolicy on live schedule trigger admission', async () => {
-        const now = new Date('2026-12-09T09:00:00.000Z');
-        const nextRunAt = new Date('2026-12-09T08:59:00.000Z');
-        const triggerId = 'trig_schedpreflight11111111';
-        const automationId = 'auto-sched-preflight-1';
-
-        const mockTx = {
-            automationTrigger: {
-                findMany: vi.fn(async () => [{
-                    id: triggerId,
-                    automationId,
-                    revision: 1,
-                    scheduleKind: 'interval',
-                    scheduleExpr: null,
-                    everyMs: 60_000,
-                    timezone: null,
-                    nextRunAt,
-                    automation: { accountId: 'acct-1', scopeSessionId: null },
-                }]),
-            },
-            automationRun: {
-                findMany: vi.fn(async () => [{
-                    id: 'run-open-1',
-                    triggerId,
-                    automationId,
-                    occurrenceKey: 'other-occ',
-                    subjectKey: null,
-                }]),
-            },
-        } as unknown as Tx;
-
-        const emptyRunsTx = {
-            ...mockTx,
-            automationRun: {
-                findMany: vi.fn(async () => []),
-            },
-        } as unknown as Tx;
-
-        // 1. preflightFilter rejects non-matching schedule facts even with 0 open runs (and never queries open runs)
-        const preflightRejected = await admitDueAutomationScheduleTriggersTx({
-            tx: emptyRunsTx,
-            accountId: 'acct-1',
-            now,
-            candidates: [{
-                triggerId,
-                expectedRevision: 1,
-                expectedNextRunAt: nextRunAt,
-                preflightFilter: { v: 1, all: [{ op: 'eq', field: '/status', value: 'failing' }] },
-                eventFacts: { status: 'healthy' },
-            }],
-        });
-        expect(preflightRejected).toEqual([]);
-        expect(emptyRunsTx.automationRun.findMany).not.toHaveBeenCalled();
-
-        // 2. overlapPolicy: 'skip_duplicate' skips when an active run exists
-        const overlapSkipped = await admitDueAutomationScheduleTriggersTx({
-            tx: mockTx,
-            accountId: 'acct-1',
-            now,
-            candidates: [{
-                triggerId,
-                expectedRevision: 1,
-                expectedNextRunAt: nextRunAt,
-                overlapPolicy: 'skip_duplicate',
-            }],
-        });
-        expect(overlapSkipped).toEqual([]);
-    });
-
-    it('D1-R5: reads persisted schedule preflightFilter from trigger definitionEnvelope without manual candidate injection', async () => {
+    it('D1-R5: reads persisted schedule preflightFilter from trigger schedulePolicyEnvelope without manual candidate injection', async () => {
         const now = new Date('2026-12-09T09:00:00.000Z');
         const nextRunAt = new Date('2026-12-09T08:59:00.000Z');
         const triggerId = 'trig_schedpersisted1111111';
@@ -198,7 +129,7 @@ describe('PLAN-D1 Server Trigger Preflight, Atomic Observation Fingerprint & Ove
                     everyMs: 60_000,
                     timezone: null,
                     nextRunAt,
-                    definitionEnvelope: persistedFilterEnvelope,
+                    schedulePolicyEnvelope: persistedFilterEnvelope,
                     automation: { accountId: 'acct-1', scopeSessionId: null },
                 }]),
             },
@@ -207,7 +138,7 @@ describe('PLAN-D1 Server Trigger Preflight, Atomic Observation Fingerprint & Ove
             },
         } as unknown as Tx;
 
-        // Candidate does NOT pass preflightFilter/overlapPolicy manually — must read persisted definitionEnvelope!
+        // Candidate does NOT pass preflightFilter/overlapPolicy manually — must read persisted schedulePolicyEnvelope!
         const rejected = await admitDueAutomationScheduleTriggersTx({
             tx,
             accountId: 'acct-1',

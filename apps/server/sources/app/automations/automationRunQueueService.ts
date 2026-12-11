@@ -1,8 +1,6 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
-import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
-import type { AutomationOverlapPolicyV1 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { Prisma } from '@prisma/client';
 
 import {
@@ -180,9 +178,6 @@ export type DueAutomationScheduleTriggerCandidate = Readonly<{
     triggerId: string;
     expectedRevision: number;
     expectedNextRunAt: Date;
-    overlapPolicy?: AutomationOverlapPolicyV1 | null;
-    preflightFilter?: AutomationEventFilterV1 | null;
-    eventFacts?: Readonly<Record<string, unknown>> | null;
 }>;
 
 /**
@@ -243,7 +238,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
         select: {
             id: true, automationId: true, revision: true, scheduleKind: true,
             scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true,
-            definitionEnvelope: true,
+            schedulePolicyEnvelope: true,
             automation: { select: { accountId: true, scopeSessionId: true, cloudJobKind: true } },
         },
     })))).flat();
@@ -288,14 +283,12 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             evidence: { v: 1, kind: "schedule", scheduledFor },
         });
         const oneOpen = hasOneOpenScheduleOccurrence(trigger.automation.scopeSessionId);
-        const persistedPolicy = decodeScheduleTriggerPolicyEnvelopeV1(trigger.definitionEnvelope);
-        const effectivePreflightFilter = candidate.preflightFilter ?? persistedPolicy.preflightFilter;
-        const effectiveOverlapPolicy = candidate.overlapPolicy ?? persistedPolicy.overlapPolicy;
+        const { preflightFilter, overlapPolicy } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
         let terminalSkippedReason: "no_work" | "overlap_coalesced" | "source_unavailable" | undefined;
-        if (effectivePreflightFilter) {
+        if (preflightFilter) {
             const preflight = evaluateWorkflowTriggerPreflightV1({
-                preflightFilter: effectivePreflightFilter,
-                eventFacts: candidate.eventFacts ?? {
+                preflightFilter,
+                eventFacts: {
                     triggerId,
                     automationId: trigger.automationId,
                     scheduledFor,
@@ -313,7 +306,7 @@ export async function admitDueAutomationScheduleTriggersTx(params: Readonly<{
             scheduledFor,
             occurrenceKey,
             oneOpen,
-            overlapPolicy: effectiveOverlapPolicy,
+            overlapPolicy,
             terminalSkippedReason,
         }];
     });

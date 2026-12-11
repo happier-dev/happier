@@ -3774,6 +3774,7 @@ model AutomationTrigger {
     watcherPluginId              String?
     watcherMaterializationId     String?
     definitionEnvelope           String?
+    schedulePolicyEnvelope       String? @db.LongText
     sessionLifecycleEventsJson  String?
     sessionLifecycleFilterJson  String?
     sessionLifecyclePolicyKind  AutomationSessionLifecyclePolicyKind?

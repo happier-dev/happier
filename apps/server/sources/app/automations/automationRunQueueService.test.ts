@@ -11,6 +11,7 @@ beforeEach(() => vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite"));
 afterEach(() => vi.unstubAllEnvs());
 // Only Prisma is faked; Run admission, Account changes and after-commit behavior stay real.
 vi.mock("@/storage/db", () => ({ db: { $transaction: transaction } }));
+import { encodeScheduleTriggerPolicyEnvelopeV1 } from "../workflows/workflowPreflightAndDedupe";
 import { inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 
 import {
@@ -69,11 +70,12 @@ function txFixture(params: Readonly<{
     triggers?: readonly Readonly<{
         id: string;
         revision: number;
-        scheduleKind: "interval" | "cron";
+        scheduleKind: "interval" | "cron" | "once";
         scheduleExpr: string | null;
         everyMs: number | null;
         timezone: string | null;
         nextRunAt: Date | null;
+        schedulePolicyEnvelope?: string | null;
     }>[];
 }> = {}) {
     let recipe = params.recipe ?? strictRecipe({ templateVersion: 1, prompt: "current recipe" });
@@ -537,6 +539,9 @@ describe("Automation Run queue admission", () => {
                 everyMs: 60_000,
                 timezone: null,
                 nextRunAt: dueAt,
+                schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
+                    preflightFilter: { v: 1, all: [{ op: "eq", field: "/triggerId", value: "nonmatching-trigger" }] },
+                }),
             }],
         });
 
@@ -547,19 +552,12 @@ describe("Automation Run queue admission", () => {
                 triggerId: "schedule-preflight-recurring",
                 expectedRevision: 2,
                 expectedNextRunAt: dueAt,
-                preflightFilter: {
-                    v: 1,
-                    op: "eq",
-                    path: "ready",
-                    value: true,
-                },
-                eventFacts: { ready: false },
             }],
             now: dueAt,
         });
 
-        expect(admitted).toEqual([]);
-        expect(fixture.created).toHaveLength(0);
+        expect(admitted).toMatchObject([{ run: { state: "skipped", errorCode: "no_work" } }]);
+        expect(fixture.created).toHaveLength(1);
         expect(fixture.triggerUpdates).toHaveLength(1);
         expect(fixture.triggerUpdates[0]?.data).toEqual({
             nextRunAt: new Date("2026-08-27T12:01:00.000Z"),
@@ -577,6 +575,9 @@ describe("Automation Run queue admission", () => {
                 everyMs: null,
                 timezone: null,
                 nextRunAt: dueAt,
+                schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
+                    preflightFilter: { v: 1, all: [{ op: "eq", field: "/triggerId", value: "nonmatching-trigger" }] },
+                }),
             }],
         });
 
@@ -587,19 +588,12 @@ describe("Automation Run queue admission", () => {
                 triggerId: "schedule-preflight-once",
                 expectedRevision: 3,
                 expectedNextRunAt: dueAt,
-                preflightFilter: {
-                    v: 1,
-                    op: "eq",
-                    path: "ready",
-                    value: true,
-                },
-                eventFacts: { ready: false },
             }],
             now: dueAt,
         });
 
-        expect(admitted).toEqual([]);
-        expect(fixture.created).toHaveLength(0);
+        expect(admitted).toMatchObject([{ run: { state: "skipped", errorCode: "no_work" } }]);
+        expect(fixture.created).toHaveLength(1);
         expect(fixture.triggerUpdates).toHaveLength(1);
         expect(fixture.triggerUpdates[0]?.data).toEqual({
             nextRunAt: null,

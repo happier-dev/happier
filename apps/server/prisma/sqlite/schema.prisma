@@ -3773,6 +3773,7 @@ model AutomationTrigger {
     watcherPluginId              String?
     watcherMaterializationId     String?
     definitionEnvelope           String?
+    schedulePolicyEnvelope       String?
     sessionLifecycleEventsJson  String?
     sessionLifecycleFilterJson  String?
     sessionLifecyclePolicyKind  AutomationSessionLifecyclePolicyKind?
