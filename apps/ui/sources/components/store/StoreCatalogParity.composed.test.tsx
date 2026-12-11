@@ -276,7 +276,7 @@ it('browses, installs, updates and reports the same Community Workflow through i
     const check = await checkStoreCopyUpdate({ kind: 'workflow', lineage,
         currentContentHash: hashRegistryCopyContentV1(saved.definition), scope: recipient.scope });
     expect(check).toMatchObject({ state: 'update_available', latestVersion: '2' });
-    await applyStoreCopyWorkflowUpdate({ definitionId: copy.id, expectedRevision: saved.revision, lineage,
+    await applyStoreCopyWorkflowUpdate({ definitionId: copy.id, expectedRevision: saved.revision, metadata: saved.metadata, lineage,
         latestVersion: '2', mode: 'replace', recipient });
     const updated = await getWorkflowDefinition({ definitionId: copy.id, accountLifetime: recipient });
     expect(updated.metadata.storeCopy?.lineage.source.version).toBe('2');

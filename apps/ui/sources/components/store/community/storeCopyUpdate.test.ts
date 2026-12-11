@@ -20,7 +20,7 @@ vi.mock('@/sync/domains/workflows/workflowDefinitionActions', () => ({
 }));
 
 const { checkStoreCopyUpdate, applyStoreCopyWorkflowUpdate } = await import('./storeCopyUpdate');
-const { publishCommunityListingVersion } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+const { publishCommunityListingVersionToDestination } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
 
 describe('storeCopyUpdate (Plan B FB3)', () => {
   const scope = { serverId: 'home-1', accountId: 'acct-1' };
@@ -142,6 +142,7 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
     await applyStoreCopyWorkflowUpdate({
       definitionId: 'wf-copy-1',
       expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      metadata: { title: 'My weekly review', description: 'Keep my local purpose' },
       lineage,
       latestVersion: '2',
       mode: 'replace',
@@ -161,6 +162,7 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
     const separate = await applyStoreCopyWorkflowUpdate({
       definitionId: 'wf-copy-1',
       expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      metadata: { title: 'My weekly review', description: 'Keep my local purpose' },
       lineage,
       latestVersion: '2',
       mode: 'copy_separate',
@@ -171,14 +173,19 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
     expect((mockCreateWorkflow.mock.calls[0]![0] as { intendedTriggers: unknown[] }).intendedTriggers).toEqual([]);
   });
 
-  it('routes same-source next version publication through store.listing.publish_version (B-C4)', async () => {
+  it('routes same-source next version publication through the selected destination (B-C4)', async () => {
     const v2Payload = freezeRegistryWorkflowV1({ version: '2', definition: v2Definition })!;
     mockConfirmed.mockResolvedValueOnce({
       ok: true,
       result: { slug: 'weekly-review', version: '2' },
     });
 
-    const published = await publishCommunityListingVersion(scope, 'weekly-review', {
+    const published = await publishCommunityListingVersionToDestination({
+      kind: 'home',
+      id: 'home:home-1',
+      label: 'Home',
+      scope,
+    }, 'weekly-review', {
       version: '2',
       payload: v2Payload,
     });
