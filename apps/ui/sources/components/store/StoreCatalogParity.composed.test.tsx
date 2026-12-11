@@ -169,6 +169,80 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
 });
 
+it('browses, installs, updates and reports the same Community Workflow through its source Home', async () => {
+    const { answer, fixture, serve, sourceId } = await setup('workflow-journey', 'workflow');
+    const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate } = await import('./community/storeCopyUpdate');
+    const { reportCommunityListing } = await import('@/sync/api/communityIndex/apiCommunityIndexPublisher');
+    const itemId = 'weekly-review';
+    const listingPath = `/v1/community-index/listings/${itemId}`;
+    const publication = (version: string, text: string) => ({
+        summary: { sourceId, kind: 'workflow' as const, itemId, version, title: 'Weekly review' },
+        payload: freezeRegistryWorkflowV1({ version, definition: { version: 1, inputs: [], defaults: {},
+            blocks: [{ kind: 'wait', id: 'review', document: { text, references: [], attachments: [] } }] } }),
+        fetchedAt: 1,
+    });
+    const original = publication('1', 'Original review');
+    const update = publication('2', 'Updated review');
+    expect(original.payload).not.toBeNull();
+    expect(update.payload).not.toBeNull();
+    answer('/v1/community-index/catalog.json', { body: { v: 1, kind: 'happier-catalog', items: [{ summary: original.summary }] } });
+    answer(`${listingPath}/versions/1`, { body: original });
+    let listed: string[] = [];
+    function Browse() {
+        const catalog = useRegistryItems({ kind: 'workflow', sourceIds: [sourceId] }, true);
+        listed = catalog.items.map(item => item.itemId);
+        return null;
+    }
+    const browse = await renderScreen(<Browse />);
+    await waitForHomeGovernance(() => expect(listed).toContain(itemId));
+    await browse.unmount();
+
+    const reference = { type: 'registryItem' as const, ...original.summary };
+    let state: ListingState = { kind: 'unavailable' };
+    const detail = await renderScreen(<StoreListingController reference={reference} onClose={() => {}}>
+        {value => { state = value; return null; }}
+    </StoreListingController>);
+    await waitForHomeGovernance(() => expect(state).toMatchObject({ kind: 'workflow', item: expect.anything() }));
+    const selected = state as ListingState;
+    if (selected.kind !== 'workflow' || !selected.item || !selected.config.detailFooter) throw new Error('Expected the Workflow Use action');
+    const install = selected.config.detailFooter(selected.item).primary.onPress;
+    await act(async () => { await install(); });
+    await detail.unmount();
+    const [copy] = fixture.boundary.list();
+    if (!copy) throw new Error('Expected the installed Workflow');
+    const recipient = captureActiveServerAccountScopeLifetime();
+    if (!recipient) throw new Error('Expected the recipient Account');
+    const saved = await getWorkflowDefinition({ definitionId: copy.id, accountLifetime: recipient });
+    const lineage = saved.metadata.storeCopy?.lineage;
+    expect(lineage?.source).toEqual({ sourceId, itemId, version: '1' });
+    if (!lineage) throw new Error('Expected the installed Workflow to keep its source');
+
+    answer(`${listingPath}/versions`, { body: update });
+    answer(`${listingPath}/versions/2`, { body: update });
+    const check = await checkStoreCopyUpdate({ kind: 'workflow', lineage,
+        currentContentHash: hashRegistryCopyContentV1(saved.definition), scope: recipient.scope });
+    expect(check).toMatchObject({ state: 'update_available', latestVersion: '2' });
+    await applyStoreCopyWorkflowUpdate({ definitionId: copy.id, expectedRevision: saved.revision, lineage,
+        latestVersion: '2', mode: 'replace', recipient });
+    const updated = await getWorkflowDefinition({ definitionId: copy.id, accountLifetime: recipient });
+    expect(updated.metadata.storeCopy?.lineage.source.version).toBe('2');
+    expect(updated.definition.blocks).toMatchObject([{ document: { text: 'Updated review' } }]);
+    expect(fixture.boundary.list().map(artifact => artifact.id)).toEqual([copy.id]);
+
+    const report = { kind: 'abuse' as const, details: 'Unexpected advertising.' };
+    const receivedReports: unknown[] = [];
+    serve(async (path, init) => {
+        if (path !== `${listingPath}/reports` || init?.method !== 'POST') return null;
+        receivedReports.push(JSON.parse(String(init.body)));
+        return Response.json({ id: 'report-weekly-review' }, { status: 201 });
+    });
+    expect(await reportCommunityListing(recipient.scope, itemId, report)).toEqual({ ok: true, value: { id: 'report-weekly-review' } });
+    expect(receivedReports).toEqual([report]);
+});
+
 it('shows only the selected asset pack version and navigates its gallery on the shared listing', async () => {
     const reads: string[] = [];
     const { answer, serve, sourceId } = await setup('asset-gallery', 'asset');
