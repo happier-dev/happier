@@ -54,7 +54,7 @@ export function buildCheckFirstSugarBlocks(
             when: {
                 kind: 'compare',
                 operator: 'eq',
-                left: { kind: 'result', producer: { blockId: checkId }, path: ['outcome'] },
+                left: { kind: 'result', producer: { blockId: checkId, scope: { kind: 'current' } }, path: ['outcome'] },
                 right: { kind: 'literal', value: 'no_work' },
             },
             then: [

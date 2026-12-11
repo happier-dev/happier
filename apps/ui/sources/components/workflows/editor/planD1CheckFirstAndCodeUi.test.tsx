@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { buildCheckFirstSugarBlocks } from './checkFirstSugar';
+import { projectWorkflowFlow } from '../flow/workflowFlowProjection';
 import {
     extractUiCodeStepToolReferences,
     formatCodeStepPlacementDisclosure,
@@ -9,15 +11,18 @@ import { formatQuietSkippedRunRowSubtitle } from '../run/workflowRunDetailPresen
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 
 describe('PLAN-D1 U3 UI (Check first sugar, Code step overlay helpers, Quiet run history)', () => {
-    it('compiles Check first sugar into ordinary Code -> If -> Finish(no_work) / Agent blocks that validate cleanly', () => {
+    it('renders the Check first condition on the draft canvas before Save', () => {
         const blocks = buildCheckFirstSugarBlocks(new Set());
         expect(blocks.map((b) => b.kind)).toEqual(['code', 'if']);
-        const validation = validateWorkflowDefinition({
+        const definition: WorkflowDefinitionV1 = {
             version: 1,
             defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
             inputs: [],
             blocks,
-        });
+        };
+        const canvas = projectWorkflowFlow(definition);
+        expect(canvas.nodesById.get('if-work-1')?.labelDetail).toMatch(/Check for work.*no work/);
+        const validation = validateWorkflowDefinition(definition);
         expect(validation.valid).toBe(true);
         expect(validation.issues).toEqual([]);
     });
