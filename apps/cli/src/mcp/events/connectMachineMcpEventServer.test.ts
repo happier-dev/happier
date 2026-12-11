@@ -65,6 +65,14 @@ describe('Machine MCP event source custody', () => {
                                 webhookEndpointSetup: { kind: 'accountEndpointV1', credential: 'serverGenerated' } });
                     }
                     if (shouldServe) {
+                        const pollSource = events.find(entry =>
+                            entry.event.identity.localId === buildMcpEventContributionLocalId('release-server', 'release.ready'));
+                        const recovery = pollSource?.event.automation.source.historyGapResetActionRef;
+                        expect(recovery).toMatchObject({ pluginId: SEP3415_MCP_EVENTS_PLUGIN_ID_V1 });
+                        expect(registry.declarationContributes.activationTargets.find(target => target.pluginId === recovery?.pluginId)
+                            ?.manifest.contributes.actions.find(action => action.id === recovery?.localId))
+                            .toMatchObject({ surfaces: ['plugin'], dangerLevel: 'writesLocal' });
+                        expect(events.filter(entry => entry.event.automation.source.historyGapResetActionRef)).toHaveLength(1);
                         await registry.activateContributionsOnDemand(events.map(({ setupAction }) => ({
                             pluginId: setupAction.identity.pluginId, family: 'actions', localId: setupAction.identity.localId,
                         })));

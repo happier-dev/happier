@@ -14,6 +14,7 @@ import type { ActionExecutorDeps, AutomationEventActionHttpCallerV1, AutomationE
 import { fetchChangesAccountId } from '@/api/changes';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
+import { canUseLocalRuntimeAccount, carriesNonLocalRequesterAuthority, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
 import {
   createPluginActionCallerCurrentnessCheck,
@@ -25,6 +26,7 @@ import {
   type AutomationEventAdoptedDefinitionSetV1,
 } from '@/plugins/runtime/automations/automationEventAdoptedDefinitionSet';
 import type { StoredCredentials } from '@/persistence';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 
 import {
@@ -211,6 +213,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
   /** Physical installation bearer carries the existing requester admission. */
   publisherCredentials?: Pick<StoredCredentials, 'token'>;
   requesterOperation?: AutomationEventActionHttpCallerV1['requesterOperation'];
+  requesterSession?: RpcActionExecutorContext['requesterSessionBootstrap'];
   transport?: AutomationEventActionTransport;
   revalidateCallerMaterialization?: RevalidatePluginActionCallerMaterialization;
   /** Rechecks the exact host-stamped admitted bytes; it never substitutes one. */
@@ -293,6 +296,30 @@ export function createAutomationEventActionExecutor(params: Readonly<{
     const signal = args.signal && webhookInvocationSignal
       ? AbortSignal.any([args.signal, webhookInvocationSignal])
       : args.signal ?? webhookInvocationSignal ?? new AbortController().signal;
+    const context: RpcActionExecutorContext | undefined = args.context;
+    const admittedAccountId = readAdmittedActionRequesterAccountId(context);
+    const requester = params.requesterSession;
+    const selectedRequester = requester && requester === context?.requesterSessionBootstrap ? requester : undefined;
+    let accountRead: Promise<string> | undefined;
+    const readAccountId = () => accountRead ??= selectedRequester
+      ? selectedRequester.isCurrent(signal).then(current => {
+        if (!current) throw new Error('requester_account_context_unavailable');
+        return selectedRequester.attribution.accountId;
+      })
+      : resolveAccountId(signal);
+    if (context && !params.requesterOperation && (admittedAccountId !== undefined || carriesNonLocalRequesterAuthority(context))) {
+      try {
+        const accountId = await readAccountId();
+        const authorized = selectedRequester
+          ? admittedAccountId === accountId
+          : await canUseLocalRuntimeAccount({ ...context, signal }, accountId);
+        signal.throwIfAborted();
+        if (!authorized) return admissionFailure('automation_event_requester_unavailable');
+      } catch {
+        signal.throwIfAborted();
+        return admissionFailure('automation_event_requester_unavailable');
+      }
+    }
     const parsedStatusInput = args.actionId === 'automation.event.source.status.report'
       ? AutomationEventSourceStatusReportV1Schema.safeParse(args.input)
       : null;
@@ -361,7 +388,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       }
       let accountId: string;
       try {
-        accountId = await resolveAccountId(signal);
+        accountId = await readAccountId();
       } catch {
         return failure('automation_event_adopted_definitions_unavailable');
       }
@@ -468,7 +495,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
       }
       let accountId: string;
       try {
-        accountId = await resolveAccountId(signal);
+        accountId = await readAccountId();
       } catch {
         return admissionFailure('automation_event_host_evidence_unavailable');
       }

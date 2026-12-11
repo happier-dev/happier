@@ -6369,7 +6369,7 @@ const ca = {
         storedContentUnavailableTitle: 'El contingut de flux de treball emmagatzemat no està disponible',
         storedContentUnavailableBody: 'Aquest flux de treball d\'esdeveniments no es pot desar perquè el seu contingut emmagatzemat no està disponible.',
         historyGapRecoveryTitle: 'La bretxa històrica necessita atenció',
-        historyGapRecoverySubtitle: 'Restableix la línia de base d\'origen per reprendre l\'observació d\'esdeveniments nous.',
+        historyGapRecoverySubtitle: 'Posa\'t al dia amb l’historial que encara conserva la font.',
         historyGapRecoveryAction: 'Posa al dia',
         historyGapRecoveryUnavailable: 'L\'acció de recuperació de la font no està disponible al seu observador actual.',
         historyGapRecoveryFailureTitle: 'La recuperació de la font necessita un altre intent',

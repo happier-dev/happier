@@ -6363,7 +6363,7 @@ const pt = {
         storedContentUnavailableTitle: 'Conteúdo de fluxo de trabalho armazenado indisponível',
         storedContentUnavailableBody: 'Este fluxo de trabalho de evento não pode ser salvo porque seu conteúdo armazenado não está disponível.',
         historyGapRecoveryTitle: 'A lacuna histórica precisa de atenção',
-        historyGapRecoverySubtitle: 'Redefina a linha de base de origem para retomar a observação de novos eventos.',
+        historyGapRecoverySubtitle: 'Recupere os eventos com o histórico que a fonte ainda mantém.',
         historyGapRecoveryAction: 'Colocar em dia',
         historyGapRecoveryUnavailable: 'A ação de recuperação de origem não está disponível no inspetor atual.',
         historyGapRecoveryFailureTitle: 'A recuperação da fonte precisa de outra tentativa',

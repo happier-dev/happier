@@ -6325,7 +6325,7 @@ const ja = {
         storedContentUnavailableTitle: '保存されたワークフロー コンテンツが利用できない',
         storedContentUnavailableBody: 'このイベント ワークフローは、保存されているコンテンツが利用できないため保存できません。',
         historyGapRecoveryTitle: '歴史のギャップに注意が必要',
-        historyGapRecoverySubtitle: '新しいイベントの監視を再開するには、ソース ベースラインをリセットします。',
+        historyGapRecoverySubtitle: 'ソースに残っている履歴から追いつきます。',
         historyGapRecoveryAction: '追いつく',
         historyGapRecoveryUnavailable: 'ソース回復アクションは、現在のウォッチャーでは使用できません。',
         historyGapRecoveryFailureTitle: 'ソースの回復にはもう一度試す必要があります',

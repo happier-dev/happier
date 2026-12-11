@@ -6265,7 +6265,7 @@ const zhHans = {
         storedContentUnavailableTitle: '存储的工作流内容不可用',
         storedContentUnavailableBody: '无法保存此事件工作流，因为其存储的内容不可用。',
         historyGapRecoveryTitle: '历史差距需引起重视',
-        historyGapRecoverySubtitle: '重置源基线以继续观察新事件。',
+        historyGapRecoverySubtitle: '从来源仍保留的历史记录中追赶进度。',
         historyGapRecoveryAction: '补齐',
         historyGapRecoveryUnavailable: '源恢复操作在当前观察程序上不可用。',
         historyGapRecoveryFailureTitle: '源恢复需要再次尝试',

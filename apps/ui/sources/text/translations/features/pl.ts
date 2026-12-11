@@ -6392,7 +6392,7 @@ const pl = {
         storedContentUnavailableTitle: 'Przechowywane treści przepływu pracy są niedostępne',
         storedContentUnavailableBody: 'Nie można zapisać tego przepływu pracy wydarzenia, ponieważ przechowywana w nim zawartość jest niedostępna.',
         historyGapRecoveryTitle: 'Luka w historii wymaga uwagi',
-        historyGapRecoverySubtitle: 'Zresetuj linię bazową źródła, aby wznowić obserwację nowych zdarzeń.',
+        historyGapRecoverySubtitle: 'Nadrób zaległości na podstawie historii, którą źródło nadal przechowuje.',
         historyGapRecoveryAction: 'Nadrób zaległości',
         historyGapRecoveryUnavailable: 'Akcja odzyskiwania źródła nie jest dostępna w bieżącym obserwatorze.',
         historyGapRecoveryFailureTitle: 'Odzyskiwanie źródła wymaga kolejnej próby',

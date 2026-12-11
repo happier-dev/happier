@@ -802,7 +802,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const mcpEventMachineId = params?.connectMcpEventServer && !params.accountExecution ? params.resolveCurrentMachineId?.() : null;
     const mcpEventSources = mcpEventMachineId ? readDeclaringMachineMcpEventSources(getActiveAccountSettingsSnapshot(), mcpEventMachineId) : [];
     const cliRoot = mcpEventSources.length > 0 ? packagedRuntimeRoot?.root ?? dirname(resolveCliRuntimeAssetPath('package.json')) : null;
-    const machineMcpEvents = cliRoot ? declareMachineMcpEvents({ sources: mcpEventSources, cliRoot, version: configuration.currentCliVersion }) : null;
+    const machineMcpEvents = cliRoot ? declareMachineMcpEvents({
+        sources: mcpEventSources, cliRoot, version: configuration.currentCliVersion,
+        acknowledgeHistoryGap: (...args) => automationAssembly.acknowledgeMcpHistoryGap(...args),
+    }) : null;
     if (machineMcpEvents) contributes = createMergedContributionRegistry(machineMcpEvents.contributes, contributes);
 
     const resolveBundledActivationSource = createRuntimeBundledActivationSourceResolver({

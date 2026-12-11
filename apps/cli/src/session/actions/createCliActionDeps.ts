@@ -669,15 +669,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
     : { sessionList: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }), sessionRead: undefined,
       sessionFollowPreview: async () => ({ ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' }) };
   const automationSession = params.requesterSessionBootstrap;
+  const admittedAutomationSession = automationSession && automationSession.credentials.token === params.credentials?.token
+    && automationSession.attribution.serverId === (params.serverId ?? configuration.activeServerId)
+    && normalizeServerHttpBaseUrl(automationSession.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(todoHomeBaseUrl)
+    ? automationSession : undefined;
   const resolveAutomationAccountId = params.resolveAuthenticatedAccountId ?? (
-    automationSession && automationSession.credentials.token === params.credentials?.token
-      && automationSession.attribution.serverId === (params.serverId ?? configuration.activeServerId)
-      && normalizeServerHttpBaseUrl(automationSession.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(todoHomeBaseUrl)
-      ? async (signal?: AbortSignal) => {
-        if (!await automationSession.isCurrent(signal)) throw new Error('requester_account_context_unavailable');
-        return automationSession.attribution.accountId;
-      }
-      : undefined
+    admittedAutomationSession ? async (signal?: AbortSignal) => {
+      if (!await admittedAutomationSession.isCurrent(signal)) throw new Error('requester_account_context_unavailable');
+      return admittedAutomationSession.attribution.accountId;
+    } : undefined
   );
   const automationConversationAction = params.credentials
     ? createAutomationConversationActionExecutor({
@@ -694,6 +694,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const automationEventAction = params.credentials && params.resolveAutomationEventAdoptedDefinitionSet
     ? createAutomationEventActionExecutor({
       credentials: params.credentials,
+      ...(admittedAutomationSession ? { requesterSession: admittedAutomationSession } : {}),
       ...(params.automationEventPublisher ? {
         publisherCredentials: params.automationEventPublisher.credentials,
         requesterOperation: params.automationEventPublisher.requesterOperation,

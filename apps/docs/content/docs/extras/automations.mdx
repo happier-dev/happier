@@ -607,6 +607,23 @@ operationally:
   when the provider permits it; if that session cannot be resumed, the trigger
   reports a history gap instead of pretending the missed interval was observed.
 
+#### MCP events in 0.3 development source
+
+Configure the MCP server on the Machine that can reach it. If the server
+advertises Events, choose its Event in **Set up event**. The Machine that
+owns the MCP configuration watches for the saved trigger. Its credential
+stays on that Machine.
+
+For checkpointed pull, open the trigger's **History** and choose **Catch up**
+when a history gap appears. The observer keeps its last safe checkpoint and
+can still handle the events the source retains. Events outside the source's
+retained history cannot be recovered.
+
+If the Event offers **Deliver through Home webhook**, a Home with public
+HTTPS can receive signed deliveries while the Machine is offline. When
+History shows a subscription expiry warning, bring the declaring Machine
+online so it can renew with its local credential.
+
 #### Database sampling events in 0.3 development source
 
 When Workflows offers **When this database is sampled** for the selected

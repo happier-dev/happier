@@ -1,5 +1,13 @@
-import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
-import { createPluginEventAutomationSetupResultV1JsonSchema } from '@happier-dev/plugin-sdk/events';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import {
+    createPluginEventAutomationSetupResultV1JsonSchema,
+    PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
+    PluginEventAutomationHistoryGapResetActionInputV1Schema,
+    PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
+    type PluginEventAutomationHistoryGapResetActionResultV1,
+} from '@happier-dev/plugin-sdk/events';
+import type { AutomationEventSourceDefinitionV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
 import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
     SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
@@ -12,7 +20,11 @@ import type { LoadedPlugin } from '@/plugins/discovery/load/installed';
 import { ingestCanonicalPluginManifest } from '@/plugins/manifest/ingest';
 import { projectLoadedPluginRegistry } from '@/plugins/projection/registry/loadedProjection';
 import { projectPluginContributionRegistry } from '@/plugins/projection/registry/normalize/registry';
-import { buildMcpEventContributionLocalId, projectMcpEventsToAutomationCatalog } from './projectMcpEventsToAutomationCatalog';
+import {
+    buildMcpEventContributionLocalId,
+    DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID,
+    projectMcpEventsToAutomationCatalog,
+} from './projectMcpEventsToAutomationCatalog';
 
 const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
 const webhookHandlerLocalId = 'receive-sep3415-webhook';
@@ -34,15 +46,21 @@ export function declareMachineMcpEvents(input: Readonly<{
     sources: ReturnType<typeof readDeclaringMachineMcpEventSources>;
     cliRoot: string;
     version: string;
+    acknowledgeHistoryGap(
+        definition: AutomationEventSourceDefinitionV1,
+        signal: AbortSignal,
+        reportBaseline: (signal: AbortSignal) => Promise<void>,
+    ): Promise<PluginEventAutomationHistoryGapResetActionResultV1>;
 }>) {
     const declarations = input.sources.flatMap(server => server.descriptors.flatMap(descriptor => {
         const localId = buildMcpEventContributionLocalId(server.id, descriptor.name);
         const setupId = `${localId}/setup`;
         const entries = projectMcpEventsToAutomationCatalog({ serverId: server.id, serverTitle: server.title,
-            events: [descriptor], setupActionLocalId: setupId, webhookContributionLocalId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 });
+            events: [descriptor], setupActionLocalId: setupId,
+            webhookContributionLocalId: SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1 });
         const entry = entries[0];
         if (!entry) return [];
-        const { historyGapResetActionRef: _legacyReset, ...source } = entry.event.automation.source;
+        const source = entry.event.automation.source;
         const webhook = source.supportedObservationTransports.includes('durablePush');
         const hasWatcherAlternative = webhook && source.supportedObservationTransports.length > 1;
         const delivery: PluginJsonSchemaV2 = { type: 'string', enum: ['webhook'], title: 'Deliver through Home webhook' };
@@ -54,11 +72,14 @@ export function declareMachineMcpEvents(input: Readonly<{
             input: sourceConfigSchema.properties?.input ?? { type: 'object' },
             ...(hasWatcherAlternative ? { delivery } : {}),
         } };
-        return [{ entry, setupId, serverId: server.id, name: descriptor.name, source, sourceConfigSchema, inputSchema, webhook }];
+        return [{ entry, setupId, serverId: server.id, name: descriptor.name,
+            source,
+            sourceConfigSchema, inputSchema, webhook }];
     }));
     const events = new Map(declarations.map(declaration => [declaration.entry.event.identity.localId, declaration]));
     if (events.size === 0) return null;
     const hasWebhook = [...events.values()].some(entry => entry.webhook);
+    const hasCheckpointedPull = [...events.values()].some(entry => entry.source.historyGapResetActionRef);
     const plugin = definePlugin({
         id: pluginId, version: input.version, displayName: 'MCP Events', entrypoints: { daemon: './daemon.mjs' },
         activation: { events: [], configuration: { automationEventSources: true } },
@@ -80,6 +101,31 @@ export function declareMachineMcpEvents(input: Readonly<{
                     });
                 },
             }])),
+            ...(hasCheckpointedPull ? { [DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID]: {
+                title: 'Acknowledge an MCP event history gap',
+                execution: { target: 'daemon' } as const, surfaces: ['plugin'] as const, dangerLevel: 'writesLocal' as const,
+                inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
+                resultSchema: PluginEventAutomationHistoryGapResetActionResultV1JsonSchema,
+                async run(raw: unknown, { services, signal }: PluginInvocationContext): Promise<PluginEventAutomationHistoryGapResetActionResultV1> {
+                    const selector = PluginEventAutomationHistoryGapResetActionInputV1Schema.parse(raw);
+                    const current = await services.actions.execute('automation.event.sources.list', {
+                        transport: { kind: 'checkpointedPull' }, definition: selector,
+                    }, { signal });
+                    if (isPluginActionApprovalRequestCreated(current) || current.kind !== 'page'
+                        || current.nextCursor !== null || current.definitions.length !== 1) return { kind: 'stale' };
+                    const definition = current.definitions[0]!;
+                    return await input.acknowledgeHistoryGap(definition, signal, async recoverySignal => {
+                        const status = await services.actions.execute('automation.event.source.status.report', {
+                            kind: 'source', ...selector, eventRef: definition.eventRef,
+                            state: 'baselined', code: 'none', lastDispositionAt: Date.now(),
+                            nextRetryAt: null, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
+                        }, { signal: recoverySignal });
+                        if (isPluginActionApprovalRequestCreated(status)) {
+                            throw new PluginError({ code: 'approval_required', message: 'Approval is required to settle this event history gap.' });
+                        }
+                    });
+                },
+            } } : {}),
             ...(hasWebhook ? { [webhookHandlerLocalId]: {
                 title: 'Receive an MCP webhook', execution: { target: 'daemon' }, surfaces: ['plugin'], dangerLevel: 'safe',
                 async run() { throw new PluginError({ code: 'target_unavailable', message: 'The Home admits signed MCP deliveries.' }); },

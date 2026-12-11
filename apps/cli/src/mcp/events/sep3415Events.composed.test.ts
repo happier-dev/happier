@@ -1,11 +1,26 @@
+import axios, { AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import {
+  AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
+  AutomationEventActionHttpPathsV1,
+  AutomationEventAdmitHttpRequestV1Schema,
+  AutomationEventAdmitHttpResultV1Schema,
+  AutomationEventSourceStatusReportV1Schema,
+  AutomationEventStoredDefinitionsReadHttpRequestV1Schema,
+  AutomationEventStoredDefinitionsReadResultV1Schema,
+} from '@happier-dev/protocol/automations/event';
+import { McpServersSettingsV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { AutomationEventPayloadV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { AutomationEligibleEventsCatalogV1Schema } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import {
+  buildSep3415EventSourceInstanceIdV1,
   MCP_EVENTS_EXTENSION_ID,
+  SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
   McpEventsListRequestSchema,
   McpEventsPollRequestSchema,
   McpEventsStreamRequestSchema,
@@ -23,6 +38,8 @@ import {
   wrapMcpUntrustedExternalEvent,
 } from './sep3415EventSourceIdentity';
 import {
+  buildMcpEventContributionLocalId,
+  DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID,
   discoverMcpAutomationEligibleEvents,
   projectMcpEventsToAutomationCatalog,
 } from './projectMcpEventsToAutomationCatalog';
@@ -35,9 +52,16 @@ import {
   type Sep3415ObserverStatusEvent,
   type Sep3415SubscriptionSpec,
 } from './sep3415EventObserver';
+import { configuration } from '@/configuration';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { clearActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assembleAutomationRuntime } from '@/plugins/runtime/composition/automationAssembly';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
 function createInMemoryCheckpointStore(): Sep3415CheckpointStore & {
   cursors: Map<string, string | null>;
@@ -60,7 +84,8 @@ function createInMemoryCheckpointStore(): Sep3415CheckpointStore & {
 
 async function createStubSep3415McpPair(handlers: Readonly<{
   listEvents: () => McpEventDefinitionV1[];
-  pollEvents?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null; maxEvents?: number }) => McpEventsPollResult;
+  pollEvents?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null; maxEvents?: number }) =>
+    McpEventsPollResult | Promise<McpEventsPollResult>;
   onStreamRequest?: (params: { name: string; arguments?: Record<string, unknown>; cursor?: string | null }, requestId: string | number) => void;
 }>) {
   const server = new Server(
@@ -183,7 +208,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       });
       expect(issueEntry.setupAction.identity.pluginId).toBe(issueEntry.event.identity.pluginId);
       expect(issueEntry.setupAction.occurrenceId).toBe(issueEntry.event.occurrenceId);
-      expect(issueEntry.historyGapResetAction).toBeDefined();
+      expect(issueEntry.historyGapResetAction).toMatchObject({
+        identity: { localId: DEFAULT_MCP_EVENTS_HISTORY_GAP_RESET_ACTION_LOCAL_ID },
+        inputSchema: { required: expect.arrayContaining(['automationId', 'triggerId', 'triggerRevision', 'sourceSelectorId']) },
+      });
 
       const deployEntry = parsed[1]!;
       expect(deployEntry.event.automation.source.supportedObservationTransports).toEqual([
@@ -194,6 +222,10 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
         pluginId: 'happier.mcp.events',
         localId: 'mcp-events-webhook',
       });
+      expect(projectMcpEventsToAutomationCatalog({
+        serverId: 'github-mcp', events: [{ name: 'deploy.ready', delivery: ['webhook'] }],
+        webhookContributionLocalId: 'mcp-events-webhook',
+      })[0]?.historyGapResetAction).toBeUndefined();
     } finally {
       await pair.close();
     }
@@ -418,6 +450,9 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
     const admitted: Sep3415AdmittedOccurrenceInput[] = [];
     const statusEvents: Sep3415ObserverStatusEvent[] = [];
+    let holdGapReport = false;
+    const gapReportStarted = Promise.withResolvers<void>();
+    const releaseGapReport = Promise.withResolvers<void>();
     const checkpointStore = createInMemoryCheckpointStore();
     const transport = createMcpClientSep3415Transport(pair.client);
 
@@ -429,6 +464,11 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       },
       onStatus: (status) => {
         statusEvents.push(status);
+        if (holdGapReport && status.code === 'historyGap') {
+          holdGapReport = false;
+          gapReportStarted.resolve();
+          return releaseGapReport.promise;
+        }
       },
     });
 
@@ -454,14 +494,37 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
       expect(pollCursorsSeen[1]).toBe('cur-job-1');
       expect(pollCursorsSeen[2]).toBe('cur-job-99');
 
-      // truncated: true surfaced visibly as historyGap attention status.
-      expect(statusEvents.some(s => s.state === 'attention' && s.code === 'historyGap')).toBe(true);
+      // The next successful poll must leave the reported gap available to the operator.
+      expect(statusEvents.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+      const recoverySignal = new AbortController().signal;
+      const reportBaseline = vi.fn(async () => {});
+      await expect(manager.acknowledgeHistoryGap('wrong-subscription', recoverySignal, reportBaseline))
+        .resolves.toEqual({ kind: 'stale' });
+      expect(reportBaseline).not.toHaveBeenCalled();
+      holdGapReport = true;
+      await gapReportStarted.promise;
+      const cancellation = new AbortController();
+      const waiting = manager.acknowledgeHistoryGap('trig-poll-1', cancellation.signal, reportBaseline);
+      cancellation.abort();
+      await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+      releaseGapReport.resolve();
+      expect(reportBaseline).not.toHaveBeenCalled();
+      const refusal = new Error('The Home refused the status update');
+      const reportRefusal = async () => { throw refusal; };
+      await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportRefusal)).rejects.toBe(refusal);
+      await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportBaseline))
+        .resolves.toEqual({ kind: 'baselined' });
+      expect(checkpointStore.cursors.get('trig-poll-1')).toBe('cur-job-99');
+      await expect(manager.acknowledgeHistoryGap('trig-poll-1', recoverySignal, reportBaseline))
+        .resolves.toEqual({ kind: 'noHistoryGap' });
+      expect(reportBaseline).toHaveBeenCalledOnce();
 
       // Deleting the trigger (empty reconcile) closes the poller cleanly.
       await manager.reconcileSubscriptions([]);
       expect(manager.getActiveSubscriptionCount()).toBe(0);
       expect(manager.getOpenConnectionCount()).toBe(0);
     } finally {
+      releaseGapReport.resolve();
       await manager.dispose();
       await pair.close();
     }
@@ -603,8 +666,8 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
 
     const catalog = projectMcpEventsToAutomationCatalog(descriptors);
     expect(catalog.map(({ event }) => [event.identity.localId, event.automation.source.supportedObservationTransports])).toEqual([
-      ['mcp/incident-mcp/incident-resolved', ['socket', 'checkpointedPull']],
-      ['mcp/incident-mcp/legacy-event', ['socket', 'checkpointedPull']],
+      [buildMcpEventContributionLocalId('incident-mcp', 'incident.resolved'), ['socket', 'checkpointedPull']],
+      [buildMcpEventContributionLocalId('incident-mcp', 'legacy.event'), ['socket', 'checkpointedPull']],
     ]);
   });
 
@@ -1719,104 +1782,189 @@ describe('SEP-3415 MCP Events daemon adapter (U2)', () => {
     }
   });
 
-  it('W4D-R7: wires demand-driven mcpEvents into production resolveExecutablePluginRuntimeRegistry with 0 idle work and clean dispose', async () => {
-    const server = new Server(
-      { name: 'sep3415-prod-registry-stub', version: '1.0.0' },
-      { capabilities: { experimental: { 'io.modelcontextprotocol/events': {} } } },
-    );
-    server.setRequestHandler(McpEventsListRequestSchema, async () => ({
-      events: [
-        {
-          name: 'release.published',
-          description: 'Published release',
-          delivery: ['poll'],
-        },
-      ],
-    }));
-    let pollCalls = 0;
-    server.setRequestHandler(McpEventsPollRequestSchema, async () => {
-      pollCalls += 1;
-      if (pollCalls === 1) {
-        return {
-          events: [
-            {
-              eventId: 'rel-1',
-              name: 'release.published',
-              timestamp: '2026-12-09T13:00:00.000Z',
-              data: { tag: 'v1.0.0' },
-              cursor: 'cur-rel-1',
-            },
-          ],
-          cursor: 'cur-rel-1',
-          hasMore: false,
-          nextPollMs: 60_000,
-        };
-      }
-      return { events: [], cursor: 'cur-rel-1', hasMore: false, nextPollMs: 60_000 };
-    });
-
-    const client = new Client({ name: 'happier-prod-registry-test', version: '1.0.0' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-
-    const admitted: Sep3415AdmittedOccurrenceInput[] = [];
-    const checkpointStore = createInMemoryCheckpointStore();
-    const registry = await resolveExecutablePluginRuntimeRegistry({
-      contributes: createResolvedContributionRegistry({}),
-      pluginIds: [],
-      mcpEvents: {
-        resolveTransport: () => null,
-        checkpointStore,
-        admitOccurrence: async (occurrence) => {
-          admitted.push(occurrence);
-          return { kind: 'checkpointSafe' };
-        },
+  it('adopts a Machine MCP source and settles each retained gap through its installed Action', async () =>
+    withConfiguredDaemonTestHome({ prefix: 'mcp-history-gap-' }, async () => {
+    const machineId = 'mcp-event-machine';
+    await updateMachineRegistration(() => ({ machineId }));
+    const accountId = 'mcp-event-account';
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null };
+    const sourceConfig = { serverId: 'release-server', eventName: 'release.published' };
+    const descriptor = { name: sourceConfig.eventName, delivery: ['poll'] } satisfies McpEventDefinitionV1;
+    const event = projectMcpEventsToAutomationCatalog({
+      serverId: sourceConfig.serverId, events: [descriptor],
+    })[0]!.event;
+    const pluginId = SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+    const selector = {
+      automationId: 'automation-release', triggerId: 'trigger-release', triggerRevision: 1,
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+    } as const;
+    const settings = McpServersSettingsV1Schema.parse({ v: 1, strictMode: true, bindings: [], servers: [{
+      id: sourceConfig.serverId, name: 'releases', transport: 'http',
+      origin: { kind: 'machine', machineId, agentId: 'codex' },
+      remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,
+      toolsSnapshot: { checkedAt: 2, machineId, tools: [], events: { v: 1, configUpdatedAt: 2, descriptors: [descriptor] } },
+    }] });
+    setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}),
+      mcpServerCatalog: { status: 'ready', authority: 'active', revision: 1, diagnostics: [],
+        catalog: { v: 1, bindings: settings.bindings, servers: settings.servers },
       },
     });
-
+    let present = false;
+    let revision = 1;
+    let opens = 0;
+    const pollCursors: Array<string | null | undefined> = [];
+    const secondGap = Promise.withResolvers<McpEventsPollResult>();
+    const pair = await createStubSep3415McpPair({
+      listEvents: () => [descriptor],
+      pollEvents({ name, cursor }) {
+        pollCursors.push(cursor);
+        if (pollCursors.length === 2) return { events: [], cursor, hasMore: true };
+        if (pollCursors.length === 3) return secondGap.promise;
+        if (pollCursors.length > 3) return { events: [], cursor, hasMore: false, nextPollMs: 60_000 };
+        return {
+          events: [{ eventId: 'release-1', name, timestamp: '2026-12-09T13:00:00.000Z',
+            data: { tag: 'v1.0.0' }, cursor: 'cur-release' }],
+          truncated: true, cursor: 'cur-release', hasMore: true,
+        };
+      },
+    });
+    const admitted: Array<ReturnType<typeof AutomationEventAdmitHttpRequestV1Schema.parse>['input']> = [];
+    const statuses: Array<ReturnType<typeof AutomationEventSourceStatusReportV1Schema.parse>> = [];
+    const response = <T>(data: T) => ({ data, status: 200, statusText: 'OK', headers: new AxiosHeaders(),
+      config: { headers: new AxiosHeaders() } });
+    // The real Machine adoption and Action owners call this Home HTTP boundary.
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname } = new URL(url);
+      if (pathname === '/v1/account/profile') return response({ id: accountId });
+      if (pathname === '/v2/changes') return response({ changes: [], nextCursor: 0, full: false });
+      if (pathname === '/v2/account/settings') return response({ version: 1, content: { t: 'plain', v: {} } });
+      if (pathname === '/v1/account/encryption/currentness') return response({
+        mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+        updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+      });
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url).endsWith(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1)) {
+        const { caller } = AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse(body);
+        expect(caller.materialization.machineId).toBe(machineId);
+        return response(AutomationEventStoredDefinitionsReadResultV1Schema.parse({
+          kind: 'page', revision: String(revision), nextCursor: null,
+          eventDeclarationRelease: { release: { pluginId, version: configuration.currentCliVersion }, archiveDigestSha256: `sha256:${'a'.repeat(64)}` },
+          definitions: present ? [{
+            ...selector, eventRef: event.identity, sourceContractVersion: 1, payloadSchema: event.payloadSchema,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: caller.materialization },
+            storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
+              mode: 'plain', binding: { v: 1, ...selector, triggerKind: 'pluginEvent', eventRef: event.identity },
+              definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(sourceConfig), sourceConfig,
+                displayLabel: 'Releases', filter: null, maximumObservationAgeMs: null },
+            }),
+          }] : [],
+        }));
+      }
+      if (String(url).endsWith(AutomationEventActionHttpPathsV1['automation.event.admit'])) {
+        const request = AutomationEventAdmitHttpRequestV1Schema.parse(body);
+        admitted.push(request.input);
+        return response(AutomationEventAdmitHttpResultV1Schema.parse({
+          results: [{ kind: 'admitted', runId: 'release-run', checkpointSafe: true }],
+          continuation: { kind: 'ready', accountCurrentness: request.hostEvidence.accountCurrentness },
+        }));
+      }
+      if (String(url).endsWith(AutomationEventActionHttpPathsV1['automation.event.source.status.report'])) {
+        statuses.push(AutomationEventSourceStatusReportV1Schema.parse(body.input));
+        return response({});
+      }
+      throw new Error(`Unexpected POST ${url}`);
+    });
+    const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fixture-home' } },
+    }), { status: 200 }));
+    const checkpointStore = createInMemoryCheckpointStore();
+    const broker = createStablePluginEventsBroker();
+    const channel = await createRequesterCurrentnessSocketHarness();
+    let registry: Awaited<ReturnType<typeof resolveExecutablePluginRuntimeRegistry>> | undefined;
     try {
-      // Demand-driven: 0 open connections, 0 catalog entries, 0 polls before registration/reconcile.
-      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(0);
-      expect(registry.readMcpEventCatalog?.()).toEqual([]);
-      expect(pollCalls).toBe(0);
-
-      // Register live MCP transport on the production runtime registry and discover catalog.
-      const transport = createMcpClientSep3415Transport(client);
-      const unregister = registry.registerMcpEventTransport?.('github-mcp', transport);
-      expect(typeof unregister).toBe('function');
-
-      const entries = await registry.discoverMcpEventCatalog?.({
-        serverId: 'github-mcp',
-        serverTitle: 'GitHub MCP',
-      });
-      expect(entries).toHaveLength(1);
-      expect(registry.readMcpEventCatalog?.()).toHaveLength(1);
-      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(0);
-
-      // Reconcile an active subscription -> observes, admits occurrence, and persists cursor.
-      await registry.reconcileMcpEventSubscriptions?.([
-        {
-          subscriptionId: 'trig-prod-reg-1',
-          serverId: 'github-mcp',
-          eventName: 'release.published',
-          mode: 'poll',
-          enabled: true,
+      registry = await resolveExecutablePluginRuntimeRegistry({
+        contributes: createResolvedContributionRegistry({}), pluginIds: [pluginId],
+        resolveCurrentMachineId: () => machineId, resolveAuthenticatedAccountId: async () => accountId, stableEventsBroker: broker,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'fixture-home' }),
+        scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider({
+          getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false,
+        }) },
+        async connectMcpEventServer(serverId) {
+          expect(serverId).toBe(sourceConfig.serverId);
+          opens += 1;
+          return { client: pair.client, close: pair.close };
         },
-      ]);
-      await vi.waitFor(() => {
-        expect(admitted).toHaveLength(1);
+        mcpEvents: { resolveTransport: () => null, checkpointStore },
       });
-      expect(admitted[0]!.eventId).toBe('rel-1');
-      expect(checkpointStore.cursors.get('trig-prod-reg-1')).toBe('cur-rel-1');
-      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(1);
+      registry.publishDeclaredEventSubscriptions();
+      await registry.startConfiguredActivation();
+      await vi.waitFor(() => expect(post.mock.calls.some(([url]) => url.endsWith(AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1))).toBe(true));
+      expect(opens).toBe(0);
+      const invalidate = () => broker.publishHostEventEnvelope({
+        eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' }, payload: {},
+      });
+      present = true;
+      revision += 1;
+      invalidate();
+      await vi.waitFor(() => {
+        expect({
+          opens, pollCursors: pollCursors.slice(0, 3), admissions: admitted.length,
+          homeGets: get.mock.calls.map(([url]) => url), homePosts: post.mock.calls.map(([url]) => url),
+        }).toMatchObject({ opens: 1, pollCursors: [null, 'cur-release', 'cur-release'], admissions: 1 });
+        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+      });
+      const firstGapReportedAt = statuses.at(-1)?.lastObservedAt;
+      expect(admitted[0]).toMatchObject({ definitions: [selector], payload: { eventId: 'release-1' } });
 
-      unregister?.();
+      const recovery = registry.contributes.automationEligibleEvents?.find(entry =>
+        entry.event.identity.localId === event.identity.localId)?.event.automation.source.historyGapResetActionRef;
+      expect(recovery).toBeDefined();
+      const invoke = (input: unknown, approvalContext?: Parameters<NonNullable<typeof registry>['targetActionInvocations']['invoke']>[0]['approvalContext']) =>
+        registry!.targetActionInvocations.invoke({ ...recovery!, input, approvalContext, surface: 'plugin' });
+      await expect(invoke({ ...selector, triggerRevision: 2 })).resolves.toMatchObject({ status: 'executed', value: { kind: 'stale' } });
+      const admittedRequester = (actorAccountId: string, isCurrent: boolean) => ({
+        runtimeAccountId: actorAccountId, machineAdmission: { actorAccountId,
+          custodianAccountId: accountId, machineId, installationId: 'fixture-installation',
+          role: 'manage' as const, encryptionMode: 'plain' as const },
+        verifyMachineAdmissionCurrent: async () => isCurrent,
+      });
+      await expect(invoke(selector, admittedRequester('other-account', true)))
+        .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
+      await expect(invoke(selector, admittedRequester(accountId, false)))
+        .resolves.toMatchObject({ code: 'automation_event_requester_unavailable' });
+      expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+      await expect(invoke(selector, admittedRequester(accountId, true)))
+        .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+      expect(statuses.at(-1)).toMatchObject({ ...selector, state: 'baselined', code: 'none' });
+      expect([...checkpointStore.cursors.values()]).toEqual(['cur-release']);
+      await expect(invoke(selector)).resolves.toMatchObject({ status: 'executed', value: { kind: 'noHistoryGap' } });
+      secondGap.resolve({ events: [], cursor: 'cur-after-second-gap', truncated: true, hasMore: false });
+      await vi.waitFor(() => {
+        expect(statuses.at(-1)).toMatchObject({ state: 'attention', code: 'historyGap' });
+        expect(statuses.at(-1)?.lastObservedAt).toBeGreaterThan(firstGapReportedAt ?? 0);
+        expect([...checkpointStore.cursors.values()]).toEqual(['cur-after-second-gap']);
+      });
+      await expect(invoke(selector, admittedRequester(accountId, true)))
+        .resolves.toMatchObject({ status: 'executed', value: { kind: 'baselined' } });
+      expect(statuses.filter(status => status.state === 'baselined')).toHaveLength(2);
+
+      present = false;
+      revision += 1;
+      invalidate();
+      await vi.waitFor(() => expect(registry!.getMcpEventOpenConnectionCount()).toBe(0));
     } finally {
-      await registry.dispose();
-      expect(registry.getMcpEventOpenConnectionCount?.()).toBe(0);
-      await Promise.allSettled([client.close(), server.close()]);
+      secondGap.resolve({ events: [], hasMore: false });
+      await registry?.dispose();
+      await pair.close();
+      await channel.close();
+      get.mockRestore();
+      post.mockRestore();
+      features.mockRestore();
+      clearActiveAccountSettingsSnapshot();
     }
-  });
+  }));
 
   it('W5C-R7-OBSERVER: orders heartbeat watermark writes strictly after in-flight event admissions settle', async () => {
     const checkpointStore = createInMemoryCheckpointStore();

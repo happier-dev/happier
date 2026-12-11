@@ -6400,7 +6400,7 @@ const ru = {
         storedContentUnavailableTitle: 'Сохраненный контент рабочего процесса недоступен.',
         storedContentUnavailableBody: 'Этот рабочий процесс событий невозможно сохранить, поскольку его сохраненное содержимое недоступно.',
         historyGapRecoveryTitle: 'Исторический пробел требует внимания',
-        historyGapRecoverySubtitle: 'Сбросьте исходную базовую линию, чтобы возобновить наблюдение за новыми событиями.',
+        historyGapRecoverySubtitle: 'Наверстайте пропущенное по истории, которую ещё хранит источник.',
         historyGapRecoveryAction: 'Наверстать',
         historyGapRecoveryUnavailable: 'Действие по восстановлению источника недоступно в текущем наблюдателе.',
         historyGapRecoveryFailureTitle: 'Для восстановления исходного кода требуется еще одна попытка',

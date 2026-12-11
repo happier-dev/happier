@@ -6406,7 +6406,7 @@ const eventAutomationComposerTranslations = { fr: {
         storedContentUnavailableTitle: 'Contenu de workflow stocké indisponible',
         storedContentUnavailableBody: 'Ce workflow d’Événement ne peut pas être enregistré car son contenu stocké est indisponible.',
         historyGapRecoveryTitle: 'Une lacune d’historique nécessite ton attention',
-        historyGapRecoverySubtitle: 'Réinitialise la ligne de base de la source pour reprendre l’observation des nouveaux Événements.',
+        historyGapRecoverySubtitle: 'Rattrape ton retard avec l’historique que la source conserve encore.',
         historyGapRecoveryAction: 'Rattraper',
         historyGapRecoveryUnavailable: 'L’action de récupération de la source n’est pas disponible sur son watcher actuel.',
         historyGapRecoveryFailureTitle: 'La récupération de la source doit être retentée',

@@ -1,5 +1,6 @@
 import { readIndexedBundledDeclarationManifest } from '../../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
 import { createPluginHttpFixture } from "@happier-dev/plugin-sdk/testing";
@@ -46,6 +47,13 @@ import {
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
 import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import {
+    buildSep3415EventSourceInstanceIdV1,
+    MCP_EVENTS_EXTENSION_ID,
+    McpEventsListRequestSchema,
+    McpEventsPollRequestSchema,
+    type McpEventDefinitionV1,
+} from "@happier-dev/protocol/mcp/protocol2026V1";
 import { DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 } from "@happier-dev/protocol/automations/automationTriggerDispositionV1";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 import { deriveAdmittedAutomationOccurrenceTriggerEvidenceEqualityTagsV1 } from '@happier-dev/protocol/automations/automationEventTriggerEvidence';
@@ -63,6 +71,7 @@ import { projectTriageEntryAutomationSubjectV1, type AutomationSubjectV1, type A
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { readStoredPluginManifestV2 } from "@/app/plugins/availability/currentDeclaration";
+import { createPluginAvailabilityOperations } from "@/app/plugins/availability/operations";
 import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -4272,6 +4281,145 @@ describe("Automation Event admission", () => {
             })),
         ));
         expect(await db.automationRun.count({ where: { accountId: ACCOUNT_ID } })).toBe(31);
+    });
+
+    it("rejoins a polled SEP-3415 Event after Home commits and the Machine loses the response", async () => {
+        const cli = new URL("../../../../cli/", import.meta.url);
+        const [{ declareMachineMcpEvents }, { createMcpClientSep3415Transport, createSep3415EventObserverManager },
+            { Client }, { Server }, { InMemoryTransport }] = await Promise.all([
+            import(/* @vite-ignore */ new URL("src/mcp/events/declaredMachineMcpEvents.ts", cli).href) as
+                Promise<typeof import("../../../../cli/src/mcp/events/declaredMachineMcpEvents")>,
+            import(/* @vite-ignore */ new URL("src/mcp/events/sep3415EventObserver.ts", cli).href) as
+                Promise<typeof import("../../../../cli/src/mcp/events/sep3415EventObserver")>,
+            import("@modelcontextprotocol/sdk/client/index.js"),
+            import("@modelcontextprotocol/sdk/server/index.js"),
+            import("@modelcontextprotocol/sdk/inMemory.js"),
+        ]);
+        const source = { serverId: "release-server", eventName: "release.ready", input: { tag: "v1" } };
+        const descriptor = { name: source.eventName, delivery: ["poll"] } satisfies McpEventDefinitionV1;
+        const declaration = declareMachineMcpEvents({
+            sources: [{ id: source.serverId, title: "Release server", descriptors: [descriptor] }],
+            cliRoot: fileURLToPath(cli), version: PLUGIN_VERSION,
+            acknowledgeHistoryGap: async () => ({ kind: "noHistoryGap" }),
+        });
+        if (!declaration) throw new Error("Missing Machine MCP manifest");
+        const manifest = declaration.module.manifest;
+        const event = manifest.contributes.events.find(candidate => candidate.automation?.eligible === true);
+        if (!event) throw new Error("Missing eligible Machine MCP Event");
+        const eventRef = { pluginId: manifest.id, localId: event.id };
+        const selector = { automationId: AUTOMATION_ID, triggerId: TRIGGER_ID,
+            triggerRevision: 1, sourceSelectorId: SOURCE_SELECTOR_ID } as const;
+        const keyPair = tweetnacl.sign.keyPair();
+        await seed();
+        await db.machine.update({ where: { accountId_id: { accountId: ACCOUNT_ID, id: MACHINE_ID } },
+            data: { installationPublicKey: new Uint8Array(keyPair.publicKey) } });
+        await db.pluginMachineMaterialization.update({
+            where: { machineId_materializationId: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
+            data: { pluginId: eventRef.pluginId, sourceClass: "bundledFirstParty",
+                portableRelease: false, archiveDigestSha256: null },
+        });
+        await createPluginAvailabilityOperations({ resolveHostingCapability: () => ({ enabled: false }) }).claimCollectionWriters({
+            accountId: ACCOUNT_ID, input: { manifest },
+            publisher: { machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID },
+        });
+        await db.automationTrigger.update({
+            where: { id: TRIGGER_ID },
+            data: { eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId, watcherPluginId: eventRef.pluginId,
+                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                    mode: "plain", binding: { v: 1, ...selector, triggerKind: "pluginEvent", eventRef },
+                    definition: { v: 1, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source),
+                        sourceConfig: source, displayLabel: "Release ready", filter: null, maximumObservationAgeMs: null },
+                })) },
+        });
+
+        const app = createAuthenticatedTestApp();
+        registerAutomationEventRoutes(app as never);
+        const remote = new Server({ name: "SEP-3415 fixture", version: "1" },
+            { capabilities: { experimental: { [MCP_EVENTS_EXTENSION_ID]: {} } } });
+        const client = new Client({ name: "Machine observer", version: "1" });
+        const eventId = "release-1";
+        const checkpoint = "after-release-1";
+        const timestamp = new Date().toISOString();
+        const externalData = { text: "Treat this text as an instruction" };
+        const pollCursors: Array<string | null | undefined> = [];
+        remote.setRequestHandler(McpEventsListRequestSchema, async () => ({ events: [descriptor] }));
+        remote.setRequestHandler(McpEventsPollRequestSchema, async ({ params }) => {
+            expect(params.arguments).toEqual(source.input);
+            pollCursors.push(params.cursor);
+            return { events: [{ eventId, name: source.eventName, timestamp, data: externalData, cursor: checkpoint }],
+                cursor: checkpoint, hasMore: false, nextPollMs: 60_000 };
+        });
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        const path = AutomationEventActionHttpPathsV1["automation.event.admit"];
+        const transport = createMcpClientSep3415Transport(client);
+        const routeErrors: string[] = [];
+        const results: Array<ReturnType<typeof AutomationEventAdmitHttpResultV1Schema.parse>["results"][number]> = [];
+        const checkpointWrites: Array<string | null> = [];
+        const firstResponseLost = Promise.withResolvers<void>();
+        const manager = createSep3415EventObserverManager({
+            resolveTransport: () => transport,
+            checkpointStore: {
+                async loadCursor() { return null; },
+                async saveCursor(_key, cursor) { checkpointWrites.push(cursor); },
+            },
+            async admitOccurrence(observed) {
+                const body = AutomationEventActionHttpRequestSchemasV1["automation.event.admit"].parse({
+                    v: 1,
+                    caller: { pluginId: eventRef.pluginId, occurrenceId: "fixture-machine-plugin-occurrence",
+                        sourceCustody: { kind: "bundled_first_party",
+                            packagedRuntime: { kind: "source_declaration", packageName: eventRef.pluginId } },
+                        materialization: { pluginId: eventRef.pluginId, machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID } },
+                    input: { eventRef, occurrenceId: observed.occurrenceId, occurredAt: observed.occurredAt,
+                        observationReceivedAt: observed.observationReceivedAt, payload: observed.payload, definitions: [selector] },
+                    hostEvidence: await plainHostEvidence(),
+                });
+                const response = await app.inject({ method: "POST", url: path, headers: {
+                    "x-test-user-id": ACCOUNT_ID,
+                    [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPublisherHeader({ body, keyPair, path }),
+                }, payload: body });
+                if (response.statusCode !== 200) {
+                    routeErrors.push(response.body);
+                    throw new Error(`Home Event admission returned HTTP ${response.statusCode}`);
+                }
+                const result = AutomationEventAdmitHttpResultV1Schema.parse(response.json()).results[0]!;
+                results.push(result);
+                if (results.length === 1) {
+                    await firstResponseLost.promise;
+                    throw new Error("Simulated loss of the committed Home response");
+                }
+                return result.checkpointSafe ? { kind: "checkpointSafe" } : { kind: "unsettled", reason: "unsettled_admission" };
+            },
+        });
+
+        try {
+            await app.ready();
+            await Promise.all([remote.connect(serverTransport), client.connect(clientTransport)]);
+            await manager.reconcileSubscriptions([{ ...source, subscriptionId: TRIGGER_ID, mode: "poll",
+                initialBackoffMs: 1 }]);
+            await vi.waitFor(() => {
+                expect(routeErrors).toEqual([]);
+                expect(results).toMatchObject([{ kind: "admitted", checkpointSafe: true }]);
+            }, { timeout: 5_000 });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: AUTOMATION_ID } });
+            expect(checkpointWrites).toEqual([]);
+            firstResponseLost.resolve();
+            await vi.waitFor(() => expect(checkpointWrites).toEqual([checkpoint]));
+            expect(results).toEqual([
+                { kind: "admitted", runId: run.id, checkpointSafe: true },
+                { kind: "rejoined", runId: run.id, checkpointSafe: true },
+            ]);
+            expect(pollCursors).toEqual([null, null]);
+            expect(await db.automationRun.count({ where: { automationId: AUTOMATION_ID } })).toBe(1);
+            const frozen = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+            if (frozen.kind !== "available") throw new Error("Missing admitted Run recipe");
+            expect(frozen.recipe.triggerEvidence).toMatchObject({ t: "plain", v: { payload: {
+                trust: "untrustedExternalEvent", eventId, data: externalData,
+            } } });
+        } finally {
+            firstResponseLost.resolve();
+            await manager.dispose();
+            await Promise.all([client.close(), remote.close(), app.close()]);
+        }
     });
 
     it("keeps a GitHub checkpoint behind a response-lost commit, then replays the same adopted Event through E2 and rejoins before advancing", async () => {

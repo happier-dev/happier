@@ -5830,6 +5830,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionId: automationEventActionId,
           input: (parsed.data as z.infer<(typeof AutomationEventActionInputSchemasV1)[typeof automationEventActionId]>),
           caller: ctx.actionCaller,
+          context: ctx,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         });
         const failure = readActionFailureEnvelope(result);

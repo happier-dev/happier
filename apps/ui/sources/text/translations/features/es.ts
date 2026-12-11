@@ -6264,7 +6264,7 @@ const es = {
         storedContentUnavailableTitle: 'El contenido de flujo de trabajo almacenado no está disponible',
         storedContentUnavailableBody: 'Este flujo de trabajo de eventos no se puede guardar porque su contenido almacenado no está disponible.',
         historyGapRecoveryTitle: 'La brecha histórica necesita atención',
-        historyGapRecoverySubtitle: 'Restablezca la línea base de origen para continuar observando nuevos eventos.',
+        historyGapRecoverySubtitle: 'Ponte al día con el historial que aún conserva la fuente.',
         historyGapRecoveryAction: 'Ponerse al día',
         historyGapRecoveryUnavailable: 'La acción de recuperación de origen no está disponible en su observador actual.',
         historyGapRecoveryFailureTitle: 'La recuperación de la fuente necesita otro intento',

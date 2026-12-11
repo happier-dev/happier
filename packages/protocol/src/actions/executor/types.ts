@@ -603,6 +603,8 @@ export type AutomationEventActionArgs = Readonly<{
     | AutomationEventAdmitInputV1
     | AutomationEventSourceStatusReportV1;
   caller: ActionPluginCaller;
+  /** Original admitted requester when entered through the Action executor. */
+  context?: ActionExecutorContext;
   signal?: AbortSignal;
 }>;
 

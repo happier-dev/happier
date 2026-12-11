@@ -6286,7 +6286,7 @@ const zhHant = {
         storedContentUnavailableTitle: '儲存的工作流程內容不可用',
         storedContentUnavailableBody: '無法保存此事件工作流程，因為其儲存的內容不可用。',
         historyGapRecoveryTitle: '歷史差距需重視',
-        historyGapRecoverySubtitle: '重置來源基線以繼續觀察新事件。',
+        historyGapRecoverySubtitle: '從來源仍保留的歷史記錄中追趕進度。',
         historyGapRecoveryUnavailable: '來源恢復操作在目前觀察程序上不可用。',
         historyGapRecoveryFailureTitle: '來源恢復需要再次嘗試',
         historyGapRecoveryFailureBody: '康復情況尚未得到證實。消息來源仍需關注。',

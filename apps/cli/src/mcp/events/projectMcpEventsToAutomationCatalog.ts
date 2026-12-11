@@ -5,6 +5,7 @@ import {
   type AutomationEligibleEventCatalogEntryV1,
 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
 import type { AutomationObservationTransportKindV1 } from '@happier-dev/protocol/automations/automationEventDeclarationV1';
+import { PluginEventAutomationHistoryGapResetActionInputV1JsonSchema } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
 import {
   McpEventDefinitionV1Schema,
   McpUntrustedExternalEventEnvelopeV1Schema,
@@ -148,8 +149,7 @@ export function projectMcpEventsToAutomationCatalog(
     // The eligible catalog requires a transport we can actually configure.
     if (transports.length === 0) continue;
     const supportsDurablePush = transports.includes('durablePush');
-    const supportsHistoryGapReset =
-      transports.includes('checkpointedPull') || supportsDurablePush;
+    const supportsHistoryGapReset = transports.includes('checkpointedPull');
     const inputSchema = parseOptionalJsonSchema(event.inputSchema);
     const payloadSchema = buildUntrustedEventSchema(parseOptionalJsonSchema(event.payloadSchema));
     const sourceConfigSchema = buildSourceConfigSchema(params.serverId, event.name, inputSchema);
@@ -197,17 +197,9 @@ export function projectMcpEventsToAutomationCatalog(
               id: `${pluginId}/${historyGapResetActionLocalId}`,
               identity: historyGapResetActionRef,
               occurrenceId,
-              title: `Reset MCP event checkpoint (${event.name})`,
-              description: `Reset replay cursor after a history gap on ${serverLabel}: ${event.name}`,
-              inputSchema: {
-                type: 'object',
-                properties: {
-                  serverId: { type: 'string', const: params.serverId },
-                  eventName: { type: 'string', const: event.name },
-                },
-                required: ['serverId', 'eventName'],
-                additionalProperties: false,
-              },
+              title: 'Acknowledge an MCP event history gap',
+              description: null,
+              inputSchema: PluginEventAutomationHistoryGapResetActionInputV1JsonSchema,
               inputHints: null,
             },
           }

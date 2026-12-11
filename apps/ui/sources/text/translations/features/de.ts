@@ -6382,7 +6382,7 @@ const eventAutomationComposerTranslations = { de: {
         storedContentUnavailableTitle: 'Gespeicherter Workflow-Inhalt nicht verfügbar',
         storedContentUnavailableBody: 'Dieser Ereignis-Workflow lässt sich nicht speichern, weil sein gespeicherter Inhalt nicht verfügbar ist.',
         historyGapRecoveryTitle: 'Eine Lücke im Verlauf braucht Aufmerksamkeit',
-        historyGapRecoverySubtitle: 'Setz die Quell-Baseline zurück, um wieder neue Ereignisse zu beobachten.',
+        historyGapRecoverySubtitle: 'Hol mit dem Verlauf auf, den die Quelle noch hat.',
         historyGapRecoveryAction: 'Aufholen',
         historyGapRecoveryUnavailable: 'Die Wiederherstellungsaktion für die Quelle gibt es bei ihrem aktuellen Watcher nicht.',
         historyGapRecoveryFailureTitle: 'Die Quell-Wiederherstellung braucht einen weiteren Versuch',

@@ -1,5 +1,7 @@
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { AutomationEligibleEventCatalogEntryV1 } from '@happier-dev/protocol/daemon/automationEligibleEvents';
+import type { PluginEventAutomationHistoryGapResetActionResultV1 } from '@happier-dev/protocol/automations/automationEventHistoryGapResetActionV1';
 import {
   MCP_EVENTS_EXTENSION_ID,
   MCP_SUBSCRIPTION_ID_META_KEY,
@@ -552,6 +554,7 @@ export type Sep3415ObserverStatusEvent = Readonly<{
   sourceIdentity: string;
   state: 'observing' | 'backingOff' | 'attention';
   code?: 'historyGap' | 'mcp_event_payload_too_large' | 'admissionUnavailable' | 'recoverableEventError';
+  observedAt?: number;
   cursor?: string | null;
   message?: string;
   details?: unknown;
@@ -585,7 +588,7 @@ export type Sep3415EventObserverManagerOptions = Readonly<{
   dedupeStore?: Sep3415DedupeStore;
   maxPayloadBytes?: number;
   now?: () => number;
-  onStatus?: (status: Sep3415ObserverStatusEvent) => void;
+  onStatus?: (status: Sep3415ObserverStatusEvent, signal?: AbortSignal) => void | Promise<void>;
   onCatalogRefreshed?: (
     serverId: string,
     catalog: AutomationEligibleEventCatalogEntryV1[],
@@ -649,12 +652,21 @@ type ActiveSubscription = {
   sourceIdentity: string;
   fingerprint: string;
   abortController: AbortController;
+  acknowledgeHistoryGap(
+    signal: AbortSignal,
+    reportBaseline: (signal: AbortSignal) => Promise<void>,
+  ): Promise<PluginEventAutomationHistoryGapResetActionResultV1>;
   stop: () => Promise<void>;
 };
 
 export type Sep3415EventObserverManager = Readonly<{
   reconcileSubscriptions(specs: readonly Sep3415SubscriptionSpec[]): Promise<void>;
   stopSubscription(subscriptionId: string): Promise<void>;
+  acknowledgeHistoryGap(
+    subscriptionId: string,
+    signal: AbortSignal,
+    reportBaseline: (signal: AbortSignal) => Promise<void>,
+  ): Promise<PluginEventAutomationHistoryGapResetActionResultV1>;
   getActiveSubscriptionCount(): number;
   getOpenConnectionCount(): number;
   dispose(): Promise<void>;
@@ -792,6 +804,21 @@ export function createSep3415EventObserverManager(
     const { signal } = abortController;
 
     let lastCursor: string | null = await options.checkpointStore.loadCursor(spec.subscriptionId);
+    let historyGapAt: number | null = null;
+    let pendingGapStatus: Promise<void> | undefined;
+    let acknowledgement: Promise<void> | undefined;
+    function reportPollStatus(status: Pick<Sep3415ObserverStatusEvent, 'state' | 'code' | 'cursor'>) {
+      if (acknowledgement) return;
+      const source = { subscriptionId: spec.subscriptionId, sourceIdentity };
+      if (historyGapAt === null) {
+        void options.onStatus?.({ ...source, ...status });
+        return;
+      }
+      pendingGapStatus = Promise.resolve(options.onStatus?.({
+        ...source, state: 'attention', code: 'historyGap', observedAt: historyGapAt, cursor: lastCursor,
+      }, signal));
+      return pendingGapStatus;
+    }
     retainServerCatalogWatcher(spec, transport);
     const initialBackoffMs = spec.initialBackoffMs ?? DEFAULT_INITIAL_BACKOFF_MS;
     const maxBackoffMs = spec.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
@@ -819,14 +846,16 @@ export function createSep3415EventObserverManager(
           });
         } catch (error) {
           if (error instanceof McpEventPayloadTooLargeError) {
-            options.onStatus?.({
-              subscriptionId: spec.subscriptionId,
-              sourceIdentity,
-              state: 'attention',
-              code: 'mcp_event_payload_too_large',
-              cursor: lastCursor,
-              message: error.message,
-            });
+            if (historyGapAt === null) {
+              void options.onStatus?.({
+                subscriptionId: spec.subscriptionId,
+                sourceIdentity,
+                state: 'attention',
+                code: 'mcp_event_payload_too_large',
+                cursor: lastCursor,
+                message: error.message,
+              });
+            }
             return { kind: 'unsettled', reason: 'mcp_event_payload_too_large' };
           }
           throw error;
@@ -1104,22 +1133,11 @@ export function createSep3415EventObserverManager(
               if (signal.aborted) break;
 
               backoffMs = initialBackoffMs;
-              if (result.truncated) {
-                options.onStatus?.({
-                  subscriptionId: spec.subscriptionId,
-                  sourceIdentity,
-                  state: 'attention',
-                  code: 'historyGap',
-                  cursor: result.cursor ?? lastCursor,
-                });
-              } else {
-                options.onStatus?.({
-                  subscriptionId: spec.subscriptionId,
-                  sourceIdentity,
-                  state: 'observing',
-                  cursor: result.cursor ?? lastCursor,
-                });
-              }
+              // The provider may resume delivering retained events while the person
+              // still needs to acknowledge the missing history.
+              if (result.truncated && historyGapAt === null) historyGapAt = now();
+              const gapReport = reportPollStatus({ state: 'observing', cursor: result.cursor ?? lastCursor });
+              if (gapReport) await gapReport;
 
               const persistedCursor = lastCursor;
               let batchCheckpointSafe = true;
@@ -1159,13 +1177,8 @@ export function createSep3415EventObserverManager(
               await abortableDelay(nextDelayMs, signal);
             } catch {
               if (signal.aborted) break;
-              options.onStatus?.({
-                subscriptionId: spec.subscriptionId,
-                sourceIdentity,
-                state: 'backingOff',
-                code: 'admissionUnavailable',
-                cursor: lastCursor,
-              });
+              const gapReport = reportPollStatus({ state: 'backingOff', code: 'admissionUnavailable', cursor: lastCursor });
+              if (gapReport) await gapReport;
               await abortableDelay(backoffMs, signal);
               backoffMs = Math.min(maxBackoffMs, backoffMs * 2);
             }
@@ -1182,6 +1195,31 @@ export function createSep3415EventObserverManager(
       sourceIdentity,
       fingerprint,
       abortController,
+      async acknowledgeHistoryGap(invocationSignal, reportBaseline) {
+        const recoverySignal = AbortSignal.any([signal, invocationSignal]);
+        recoverySignal.throwIfAborted();
+        if (spec.mode !== 'poll') return { kind: 'stale' };
+        while (acknowledgement) {
+          await raceWithAbort(acknowledgement.catch(() => undefined), recoverySignal);
+          recoverySignal.throwIfAborted();
+        }
+        if (historyGapAt === null) return { kind: 'noHistoryGap' };
+        // Polling already owns the safe replay cursor. The operator settles
+        // the diagnostic without moving the cursor past an unsettled event.
+        acknowledgement = (async () => {
+          if (pendingGapStatus) await raceWithAbort(pendingGapStatus, recoverySignal);
+          recoverySignal.throwIfAborted();
+          await reportBaseline(recoverySignal);
+          recoverySignal.throwIfAborted();
+          historyGapAt = null;
+        })();
+        try {
+          await acknowledgement;
+          return { kind: 'baselined' };
+        } finally {
+          acknowledgement = undefined;
+        }
+      },
       async stop() {
         clearHeartbeatTimer();
         abortController.abort();
@@ -1258,6 +1296,11 @@ export function createSep3415EventObserverManager(
       if (firstStartError !== null) {
         throw firstStartError.value;
       }
+    },
+
+    async acknowledgeHistoryGap(subscriptionId, signal, reportBaseline) {
+      signal.throwIfAborted();
+      return await active.get(subscriptionId)?.acknowledgeHistoryGap(signal, reportBaseline) ?? { kind: 'stale' };
     },
 
     async stopSubscription(subscriptionId) {
