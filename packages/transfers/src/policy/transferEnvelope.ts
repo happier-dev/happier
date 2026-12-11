@@ -21,7 +21,7 @@ export function bindTransferEnvelope(
     if (!admission?.homeId || !admission.accountId || !admission.grantId) {
         return unavailableTransferEnvelope;
     }
-    return { format, admission };
+    return { format: 'finite_manifest_v1', admission };
 }
 
 /** The prepare response's existing key encoding identifies the receiver's choice. */
