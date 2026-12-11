@@ -207,7 +207,10 @@ describe('PhoneDestinationsMenu', () => {
                 'compact-app-destination:bots',
                 'compact-app-destination:friends',
                 'compact-app-destination:artifacts',
+                'compact-app-destination:deployments',
+                'compact-app-destination:monitoring',
                 'compact-app-destination:boards',
+                'compact-app-destination:reviews',
                 'external-sessions-browse-button',
                 'compact-app-destination:plugin:acme.log:log',
                 'compact-app-destination:plugins',
@@ -236,8 +239,7 @@ describe('PhoneDestinationsMenu', () => {
         await act(async () => { tabMenu()?.props.onOpenChange(false); });
         await act(async () => { screen.findHostByTestId('tabbar-tab-sessions')?.props.onLongPress(); });
         // A main tab moves between the bar and More; it is never hidden.
-        expect(tabMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual(['pinned', 'overflow', 'hidden', 'customize']);
-        expect(tabMenu()?.props.items.find((item: { id: string }) => item.id === 'hidden')?.disabled).toBe(true);
+        expect(tabMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual(['pinned', 'overflow', 'customize']);
     });
 
     it("honours the launcher's own placements, never the desktop rail's", async () => {

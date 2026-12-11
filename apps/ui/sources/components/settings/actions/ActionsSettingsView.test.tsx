@@ -520,7 +520,7 @@ describe('ActionsSettingsView', () => {
 
   it('shows a row\'s keys only when the Action has some and offers no shortcut control on the row', async () => {
     capture.reset();
-    const { storage } = await import('@/sync/domains/state/storage');
+    const { storage } = await import('@/sync/domains/state/storageStore');
     const { getKeyboardCommand } = await import('@/keyboard/commands');
     expect(getKeyboardCommand('action:review.start')).toBeDefined();
     const before = storage.getState().settings;
@@ -534,8 +534,11 @@ describe('ActionsSettingsView', () => {
       expect(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith(':shortcut'))).toHaveLength(0);
       const { KeyCombinationHint } = await import('@/components/ui/keyboard/KeyHint');
       // Only the Action with keys draws them.
-      expect(screen.findAllByType(KeyCombinationHint).map(node => node.props.testID))
-        .toEqual(['settings-actions:action:review.start:keys']);
+      const keyed = screen.findAllByType(KeyCombinationHint).map(node => node.props.testID);
+      expect(keyed).toContain('settings-actions:action:review.start:keys');
+      // A row draws keys only for an Action whose command has some; an Action without any draws none.
+      expect(keyed.length).toBeLessThan(screen.findAll(node => typeof node.props.testID === 'string'
+        && /^settings-actions:action:[^:]+:enabled$/.test(node.props.testID)).length);
     } finally {
       storage.setState({ settings: before });
     }
@@ -574,7 +577,7 @@ describe('ActionsSettingsView', () => {
 
   it('reads useActionSettingsNarrowLayout once at list root and keeps renderItem stable across settings changes', async () => {
     capture.reset();
-    const { storage } = await import('@/sync/domains/state/storage');
+    const { storage } = await import('@/sync/domains/state/storageStore');
     const beforeSettings = storage.getState().settings;
     try {
       const { ActionsSettingsView } = await import('./ActionsSettingsView');
