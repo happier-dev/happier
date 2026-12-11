@@ -447,13 +447,14 @@ export function PluginPageContent(props: Readonly<{
     const pageHeaderOptions = React.useMemo(() => !largeTitle ? headerOptions
         : mainScreenHead ? { ...headerOptions, headerTitle: '', headerShown: false } : { ...headerOptions, headerTitle: '' },
     [headerOptions, largeTitle, mainScreenHead]);
+    // A settled App Shell catalog can still lack the exact declaration for this route.
     const renderPage = (body: React.ReactNode) => <PluginPagePresentation pluginId={props.pluginId} localId={props.localId}
         accountScope={accountLifetime?.scope ?? null} visible={isVisible}
         contextualTarget={props.contextualExecutionTarget ?? undefined}
-        demandProjection={props.subPath !== null && (page ? !page.disabledReason && isPluginSurfaceMachineBound({
+        demandProjection={props.subPath !== null && (!page || (!page.disabledReason && isPluginSurfaceMachineBound({
             pluginId: props.pluginId, surface: page.placement, projection: projection.pluginUiProjection,
             contextualTarget: props.contextualExecutionTarget,
-        }) : isAppShellPluginCatalogPending(projection))}
+        })))}
         actions={routeActions}>{body}</PluginPagePresentation>;
 
     const renderHostedContent = (body: React.ReactElement) => (

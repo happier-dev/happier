@@ -1452,6 +1452,49 @@ describe('plugin app page host route (EU-5b)', () => {
         })).toBeNull();
     });
 
+    it('acquires an installed page missing from the settled App Shell projection', async () => {
+        const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
+        const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
+        const { mountedPluginUiSections } = await import('@/sync/domains/plugins/ui/projectionSections');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { flushHookEffects } = await import('@/dev/testkit');
+        const lifetime = pluginSurfaceAccountLifetime.value!;
+        const machine = { ...storage.getState().machines['machine-1']!, activeAt: Date.now() };
+        await publishMachineInventoryForTest(lifetime.scope, [machine]);
+        replacePluginAccountAvailabilityProjection({
+            scope: lifetime.scope,
+            snapshot: {
+                availabilityCursor: 2,
+                intentReads: [],
+                snapshots: [],
+                materializations: [{
+                    serverIdentityId: 'srv_account_one', machineId: machine.id,
+                    materializationId: 'notes-install', pluginId: NOTES_PLUGIN_ID, version: '1.0.0',
+                    sourceClass: 'localPath', portableRelease: false, uiArtifacts: [],
+                    enabled: true, trustState: 'trusted', observedAt: 1,
+                }],
+            },
+        });
+        const unrelatedModel = composeAppProjection(daemonProjection({
+            primaryPage: { pluginId: JOURNAL_PLUGIN_ID, localId: 'journal', label: 'Journal' },
+        }));
+        await renderScreen(
+            <AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: unrelatedModel, pluginBrowserProjection: null,
+                phase: 'current', hasEstablishingMembers: false, interactionEnabled: true,
+                machineId: machine.id, serverId: lifetime.scope.serverId, platform: 'web',
+                accountLifetime: lifetime, clientExecutableActivation: { status: 'ready' },
+                reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {},
+            }}>
+                <PluginAppPageScreen pluginId={NOTES_PLUGIN_ID} localId="notes" subPath="" />
+            </AppShellPluginUiProjectionValueProvider>,
+        );
+        await flushHookEffects();
+        expect(contributionProjectionDescribeMock).toHaveBeenCalledWith(
+            machine.id, expect.objectContaining({ sectionDemand: [...mountedPluginUiSections(NOTES_PLUGIN_ID)] }),
+        );
+    });
+
     it('keeps a restored deep link pending until the app projection has described its exact page', async () => {
         const { PluginAppPageScreen } = await import('./PluginAppPageScreen');
         const { AppShellPluginUiProjectionValueProvider } = await import('./AppShellPluginUiProjection');
