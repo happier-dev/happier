@@ -240,10 +240,10 @@ export async function readAutomationEventPreviewEnrollmentForHost(input: Readonl
   transport: AutomationEventStoredDefinitionsHttpTransportV1;
   signal: AbortSignal;
 }>) {
-  const transport = { kind: 'checkpointedPull' } as const;
+  // The finite template qualifier makes Home select the enrolled transport.
   const page = AutomationEventStoredDefinitionsReadResultV1Schema.parse(await input.transport.read({
     caller: input.caller, previewEnvironmentId: input.templateRef.environmentId, signal: input.signal,
-    input: { transport, pageSize: 1, ...(input.enrollment ? { definition: input.enrollment } : {}) },
+    input: { transport: { kind: 'checkpointedPull' }, pageSize: 1, ...(input.enrollment ? { definition: input.enrollment } : {}) },
   }));
   if (page.kind !== 'page' || page.nextCursor || page.definitions.length !== 1) return null;
   const storedDefinition = page.definitions[0]!;
@@ -254,7 +254,7 @@ export async function readAutomationEventPreviewEnrollmentForHost(input: Readonl
   });
   if (accountEncryption.kind !== 'available') return null;
   const projected = await projectStoredDefinition({ storedDefinition, eventDeclarationRelease: page.eventDeclarationRelease,
-    transport, accountEncryption, signal: input.signal });
+    transport: { kind: storedDefinition.observationTransport.kind }, accountEncryption, signal: input.signal });
   return projected?.definition ?? null;
 }
 

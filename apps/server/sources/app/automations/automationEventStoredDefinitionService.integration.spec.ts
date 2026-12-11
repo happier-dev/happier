@@ -11,6 +11,7 @@ import {
     type AutomationTriggerId,
 } from "@happier-dev/protocol";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
+import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -36,6 +37,7 @@ import * as privacyKit from 'privacy-kit';
 
 import {
     AutomationEventStoredDefinitionsReadError,
+    isActiveAutomationEventWatcherDefinitionTx,
     readAutomationEventStoredDefinitionsV1,
 } from "./automationEventStoredDefinitionService";
 
@@ -76,6 +78,7 @@ function sourceSelector(index: number) {
 
 function releaseFacts(params: Readonly<{
     supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush" | "socket")[];
+    eventLocalId?: string;
 }> = {}) {
     const supportedObservationTransports = params.supportedObservationTransports ?? ["checkpointedPull"];
     const supportsDurablePush = supportedObservationTransports.includes("durablePush");
@@ -109,7 +112,7 @@ function releaseFacts(params: Readonly<{
                     execution: { target: "daemon" },
                 }] : [])],
                 events: [{
-                    id: EVENT_LOCAL_ID,
+                    id: params.eventLocalId ?? EVENT_LOCAL_ID,
                     kind: "event",
                     title: "Repository event",
                     payloadSchema: { type: "object", additionalProperties: false },
@@ -177,7 +180,7 @@ function automationDefinition(index: number) {
     };
 }
 
-function automationTrigger(index: number) {
+function automationTrigger(index: number, eventLocalId = EVENT_LOCAL_ID) {
     const automationId = `automation-${String(index).padStart(4, "0")}`;
     const id = triggerId(index);
     return {
@@ -187,7 +190,7 @@ function automationTrigger(index: number) {
         enabled: true,
         revision: index,
         eventPluginId: PLUGIN_ID,
-        eventLocalId: EVENT_LOCAL_ID,
+        eventLocalId,
         sourceSelectorId: sourceSelector(index),
         sourceContractVersion: 1,
         observationTransport: "checkpointedPull" as const,
@@ -204,7 +207,7 @@ function automationTrigger(index: number) {
                     triggerId: id,
                     triggerRevision: index,
                     triggerKind: "pluginEvent",
-                    eventRef: { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID },
+                    eventRef: { pluginId: PLUGIN_ID, localId: eventLocalId },
                     sourceSelectorId: sourceSelector(index),
                 },
                 definition: {
@@ -633,6 +636,77 @@ describe("Automation Event stored-definition projection", () => {
         });
         expect(await read(trigger.revision)).toMatchObject({ kind: 'page', definitions: [definition] });
         expect(await read(trigger.revision + 1)).toMatchObject({ kind: 'page', definitions: [] });
+    });
+
+    it('opens the exact managed webhook enrollment for a finite preview Source read', async () => {
+        await seed(1);
+        await db.machine.update({ where: { id: MACHINE_ID }, data: {
+            metadata: encodePlainMachineStoredContent({ host: 'Controller', platform: 'linux',
+                happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+        } });
+        const eventLocalId = GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1;
+        const release = releaseFacts({ supportedObservationTransports: ['checkpointedPull', 'durablePush'], eventLocalId });
+        await db.accountPluginRelease.update({
+            where: { accountId_pluginId_version: { accountId: ACCOUNT_ID, pluginId: PLUGIN_ID, version: PLUGIN_VERSION } },
+            data: { normalizedManifest: release.normalizedManifest },
+        });
+        const source = await inTx(tx => createProjectSourceInTx(tx, ACCOUNT_ID, {
+            serverId: SERVER_IDENTITY_ID, requestKey: crypto.randomUUID(), name: 'Preview repository', audience: [],
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const content = createDeploymentEnvironmentV1().content;
+        if (content.t !== 'plain') throw new Error('Expected plain Environment fixture');
+        const artifact = await createArtifact({ actorUserId: ACCOUNT_ID, artifactId: crypto.randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'deployment-environment.v1', title: 'Preview template' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content.v) })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+        if (!artifact.ok) throw new Error(artifact.error);
+        const template = await inTx(tx => createDeploymentEnvironmentInTx(tx, ACCOUNT_ID, {
+            contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1,
+            serverId: SERVER_IDENTITY_ID, projectSourceId: source.source.id, requestKey: crypto.randomUUID(),
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: MACHINE_ID,
+        }));
+        if (!template.ok) throw new Error(template.error);
+        await seedCurrentDurablePushEndpoint();
+        await db.pluginWebhookEndpoint.update({ where: { id: DURABLE_PUSH_ENDPOINT_ID }, data: { providerRepositoryHookId: '123' } });
+        const trigger = automationTrigger(1, eventLocalId);
+        await db.automation.update({ where: { id: trigger.automationId }, data: {
+            deploymentEnvironmentId: template.environmentId, deploymentPreviewRole: 'preview_admission',
+        } });
+        await db.automationTrigger.update({ where: { id: trigger.id }, data: {
+            eventLocalId, definitionEnvelope: trigger.definitionEnvelope,
+            observationTransport: 'durablePush', webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID, observationStartsAt: new Date(),
+            watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
+        } });
+        const definition = { automationId: trigger.automationId, triggerId: trigger.id,
+            triggerRevision: trigger.revision, sourceSelectorId: trigger.sourceSelectorId };
+        const read = (previewEnvironmentId = template.environmentId, selector = definition) => readAutomationEventStoredDefinitionsV1({
+            accountId: ACCOUNT_ID, caller, previewEnvironmentId,
+            input: { transport: { kind: 'checkpointedPull' }, definition: selector, pageSize: 1 },
+        });
+        const active = () => inTx(tx => isActiveAutomationEventWatcherDefinitionTx({ tx, accountId: ACCOUNT_ID,
+            caller, callerVersion: PLUGIN_VERSION, previewEnvironmentId: template.environmentId, selector: definition }));
+        expect(await read()).toMatchObject({ kind: 'page', nextCursor: null, definitions: [{ ...definition,
+            deploymentPreview: { serverId: SERVER_IDENTITY_ID, environmentId: template.environmentId },
+            observationTransport: { kind: 'durablePush', webhookEndpointId: DURABLE_PUSH_ENDPOINT_ID }, managedRepositoryHook: true,
+        }] });
+        expect(await active()).toBe(true);
+        expect(await read('other-environment')).toMatchObject({ kind: 'page', definitions: [] });
+        expect(await read(template.environmentId, { ...definition, triggerRevision: definition.triggerRevision + 1 }))
+            .toMatchObject({ kind: 'page', definitions: [] });
+        await db.pluginWebhookEndpoint.update({ where: { id: DURABLE_PUSH_ENDPOINT_ID }, data: { targetMaterializationId: 'moved-materialization' } });
+        expect(await read()).toMatchObject({ kind: 'page', definitions: [] });
+        expect(await active()).toBe(false);
+        await db.automationTrigger.update({ where: { id: trigger.id }, data: {
+            observationTransport: 'checkpointedPull', webhookEndpointId: null, observationStartsAt: null,
+            watcherMachineId: MACHINE_ID, watcherMachineInstallationId: MACHINE_INSTALLATION_ID,
+            watcherPluginId: PLUGIN_ID, watcherMaterializationId: MATERIALIZATION_ID,
+        } });
+        expect(await read()).toMatchObject({ kind: 'page', nextCursor: null, definitions: [{ ...definition,
+            observationTransport: { kind: 'checkpointedPull' },
+        }] });
+        expect(await active()).toBe(true);
     });
 
     it("uses revision-bound keyset pages to disclose only the exact materialization's opaque stored envelopes", async () => {

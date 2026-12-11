@@ -3288,6 +3288,12 @@ admitted Happier Session ID, capture uses the daemon’s existing Session resolv
 
 ## Deployment Domain, binding and preview facts (unreleased 0.3)
 
+Finite GitHub preview Source reads use the enrolled trigger's stored observation
+transport. Home returns an assigned pull watcher or a managed repository webhook
+targeted to the current plugin installation. The existing private read and stored
+definition envelope carry both shapes. Earlier 0.3 hosts still resolve pull
+enrollments. Managed webhook previews require the current Home and daemon.
+
 An own-server Deploy that uses the local collector returns the existing
 `daemon_database_quota_exceeded` Action error when the collector cannot
 bootstrap Capture at the Machine's disk reserve. The Telemetry role publishes

@@ -736,9 +736,13 @@ export async function listCurrentPluginWebhookEndpointTargetsTxV1(params: Readon
     accountId: string;
     target: PluginWebhookEndpointTargetCurrentnessV1;
     purpose?: "delivery" | "observation";
+    webhookEndpointIds?: string[];
 }>): Promise<readonly CurrentPluginWebhookEndpointTargetV1[]> {
     const endpoints = await params.tx.pluginWebhookEndpoint.findMany({
-        where: currentPluginWebhookEndpointTargetWhere(params),
+        where: {
+            ...currentPluginWebhookEndpointTargetWhere(params),
+            ...(params.webhookEndpointIds === undefined ? {} : { id: { in: params.webhookEndpointIds } }),
+        },
         orderBy: { id: "asc" },
         select: {
             id: true,

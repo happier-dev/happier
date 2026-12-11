@@ -10,7 +10,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
-import { listCurrentPluginWebhookEndpointTargetsTxV1 } from "@/app/plugins/webhooks/endpointStore";
+import { listCurrentPluginWebhookEndpointTargetsTxV1, type CurrentPluginWebhookEndpointTargetV1 } from "@/app/plugins/webhooks/endpointStore";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
 import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
@@ -62,11 +62,11 @@ type StoredDefinitionCursor = Readonly<{
     lastTriggerId: string;
 }>;
 
-type CurrentDurablePushEndpoint = Readonly<{
-    webhookEndpointId: string;
-    revision: number;
-    webhookContribution: Readonly<{ pluginId: string; localId: string }>;
-}>;
+const durableObservationWhere = {
+    observationTransport: "durablePush" as const,
+    webhookEndpointId: { not: null },
+    observationStartsAt: { not: null },
+};
 
 function isCanonicalUnsignedRevision(value: unknown): value is string {
     return typeof value === "string" && /^(?:0|[1-9][0-9]*)$/u.test(value);
@@ -77,7 +77,7 @@ function scopeFingerprint(params: Readonly<{
     caller: AutomationEventStoredDefinitionsReadCallerV1;
     eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
     input: Pick<AutomationEventSourcesListInputV1, "transport">;
-    durablePushEndpoints?: readonly CurrentDurablePushEndpoint[];
+    durablePushEndpoints?: readonly CurrentPluginWebhookEndpointTargetV1[];
 }>): string {
     return createHash("sha256")
         .update(createCanonicalJsonSigningInput({
@@ -179,6 +179,16 @@ function eventDefinitionWhere(params: Readonly<{
             ? { watcherPluginId: params.caller.pluginId, watcherMachineId: { not: null },
                 watcherMachineInstallationId: { not: null }, watcherMaterializationId: { not: null } }
             : assignedEventWatcherWhere(params.caller);
+        if (params.previewEnvironmentId !== undefined && params.input.transport.kind === "checkpointedPull") {
+            return {
+                ...base,
+                eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1,
+                OR: [
+                    { observationTransport: "checkpointedPull" as const, ...watcher },
+                    durableObservationWhere,
+                ],
+            };
+        }
         return {
             ...base,
             observationTransport: params.input.transport.kind,
@@ -204,32 +214,27 @@ export async function isActiveAutomationEventWatcherDefinitionTx(params: Readonl
     previewEnvironmentId?: string;
     admittedPreviewCreate?: boolean;
 }>): Promise<boolean> {
-    if (params.previewEnvironmentId !== undefined) {
-        return await params.tx.automationTrigger.findFirst({
-            where: { ...eventDefinitionWhere({ ...params,
-                input: { transport: { kind: 'checkpointedPull' }, definition: params.selector } }),
-                eventLocalId: GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 },
-            select: { id: true },
-        }) !== null;
-    }
     const trigger = await params.tx.automationTrigger.findFirst({
-        where: {
+        where: params.previewEnvironmentId === undefined ? {
             ...activeEventDefinitionWhere(params),
             ...exactEventDefinitionWhere(params.selector),
             OR: [
                 { observationTransport: "checkpointedPull", ...assignedEventWatcherWhere(params.caller) },
-                { observationTransport: "durablePush", webhookEndpointId: { not: null }, observationStartsAt: { not: null } },
+                durableObservationWhere,
             ],
-        },
+        } : eventDefinitionWhere({ ...params,
+            input: { transport: { kind: "checkpointedPull" }, definition: params.selector },
+        }),
         select: { observationTransport: true, webhookEndpointId: true },
     });
     if (trigger?.observationTransport === "checkpointedPull") return true;
     if (!trigger?.webhookEndpointId) return false;
-    return await readCurrentAutomationEventDurablePushEndpointTargetTxV1({
+    const endpoint = await readCurrentAutomationEventDurablePushEndpointTargetTxV1({
         ...params,
         webhookEndpointId: trigger.webhookEndpointId,
         purpose: "observation",
-    }) !== null;
+    });
+    return endpoint !== null && (params.previewEnvironmentId === undefined || endpoint.managedRepositoryHook === true);
 }
 
 /**
@@ -336,9 +341,9 @@ function webhookInvocationTargetsCaller(
 }
 
 function exactCurrentDurableEndpointMatchesInvocation(
-    endpoint: CurrentDurablePushEndpoint | null,
+    endpoint: CurrentPluginWebhookEndpointTargetV1 | null,
     reference: PluginWebhookInvocationReferenceV1,
-): endpoint is CurrentDurablePushEndpoint {
+): endpoint is CurrentPluginWebhookEndpointTargetV1 {
     return endpoint !== null
         && endpoint.webhookEndpointId === reference.endpoint.webhookEndpointId
         && endpoint.revision === reference.endpoint.revision
@@ -394,7 +399,20 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             throw error;
         }
 
-        let durablePushEndpoints: readonly CurrentDurablePushEndpoint[] = [];
+        const listCallerEndpoints = (webhookEndpointIds?: string[]) => listCurrentPluginWebhookEndpointTargetsTxV1({
+            tx,
+            accountId: params.accountId,
+            purpose: "observation",
+            target: {
+                pluginId: params.caller.pluginId,
+                machineId: params.caller.machineId,
+                machineInstallationId: params.caller.machineInstallationId,
+                materializationId: params.caller.materializationId,
+                version: callerVersion,
+            },
+            webhookEndpointIds,
+        });
+        let durablePushEndpoints: readonly CurrentPluginWebhookEndpointTargetV1[] = [];
         if (input.transport.kind === "durablePush") {
             if (webhookInvocationReference !== undefined) {
                 const invocation = await validateCurrentPluginWebhookInvocationReferenceTxV1({
@@ -419,23 +437,9 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                 }
                 durablePushEndpoints = [endpoint];
             } else {
-                durablePushEndpoints = await listCurrentPluginWebhookEndpointTargetsTxV1({
-                    tx,
-                    accountId: params.accountId,
-                    purpose: "observation",
-                    target: {
-                        pluginId: params.caller.pluginId,
-                        machineId: params.caller.machineId,
-                        machineInstallationId: params.caller.machineInstallationId,
-                        materializationId: params.caller.materializationId,
-                        version: callerVersion,
-                    },
-                });
+                durablePushEndpoints = await listCallerEndpoints();
             }
         }
-        const durablePushEndpointsById = new Map(
-            durablePushEndpoints.map((endpoint) => [endpoint.webhookEndpointId, endpoint]),
-        );
 
         // Read the Account mode, catalog revision and envelopes from the same committed snapshot.
         const account = await readAutomationEventCatalogAccountTx(tx, params.accountId);
@@ -542,6 +546,20 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             },
         });
         const pageRows = rows.slice(0, input.pageSize);
+        const finitePreviewRead = params.previewEnvironmentId !== undefined && input.transport.kind === "checkpointedPull";
+        if (finitePreviewRead) {
+            const endpointIds = [...new Set(pageRows.flatMap((row) => row.observationTransport === "durablePush" && row.webhookEndpointId !== null
+                ? [row.webhookEndpointId]
+                : []))];
+            if (endpointIds.length > 0) {
+                durablePushEndpoints = (await listCallerEndpoints(endpointIds)).filter((endpoint) => endpoint.managedRepositoryHook);
+            }
+        }
+        const durablePushEndpointsById = new Map(
+            durablePushEndpoints.map((endpoint) => [endpoint.webhookEndpointId, endpoint]),
+        );
+        const readableRows = finitePreviewRead ? pageRows.filter((row) => row.observationTransport !== "durablePush"
+            || (row.webhookEndpointId !== null && durablePushEndpointsById.has(row.webhookEndpointId))) : pageRows;
         const contributions = await resolveCurrentAutomationEventContributionsTx({
             tx,
             accountId: params.caller.materializationAccountId ?? params.accountId,
@@ -552,7 +570,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             ...(callerDeclarationIntent
                 ? { prefetchedIntents: new Map([[params.caller.pluginId, callerDeclarationIntent]]) }
                 : {}),
-            definitions: pageRows.map((row) => {
+            definitions: readableRows.map((row) => {
                 if (row.eventLocalId === null || row.sourceContractVersion === null) {
                     fail("event_contribution_not_current");
                 }
@@ -563,7 +581,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             }),
         });
 
-        const definitions = pageRows.map((row) => {
+        const definitions = readableRows.map((row) => {
             if (
                 row.eventPluginId !== params.caller.pluginId
                 || row.eventLocalId === null
@@ -573,7 +591,8 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             ) fail("event_contribution_not_current");
             const contribution = contributions.get(row.eventLocalId);
             if (!contribution || !contribution.payloadSchema) fail("event_contribution_not_current");
-            const observationTransport = input.transport.kind === "checkpointedPull"
+            const selectedTransport = finitePreviewRead ? row.observationTransport : input.transport.kind;
+            const observationTransport = selectedTransport === "checkpointedPull"
                 ? (() => {
                     if (
                         row.observationTransport !== "checkpointedPull"
@@ -589,7 +608,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
                         },
                     };
                 })()
-                : input.transport.kind === "socket"
+                : selectedTransport === "socket"
                     ? (() => {
                         if (
                             row.observationTransport !== "socket"

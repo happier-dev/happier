@@ -47,6 +47,7 @@ import {
   AutomationEventStoredDefinitionsConflictError,
   createAutomationEventAdoptedDefinitionSetHostV1,
   createAutomationEventStoredDefinitionsHttpTransportV1,
+  readAutomationEventPreviewEnrollmentForHost,
 } from './automationEventAdoptedDefinitionSetHost';
 import { createAutomationEventActionExecutor } from './automationEventActionExecutor';
 import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
@@ -709,6 +710,25 @@ describe('Automation Event adopted-definition host factory', () => {
     ))).toEqual([
       { mode: 'plain', version: 7, contentKeyFingerprint: null },
     ]);
+  });
+
+  it('opens the managed webhook Source selected by Home for a finite preview', async () => {
+    const templateRef = { serverId: 'server-1', environmentId: 'preview-template' };
+    const stored = durablePushStoredDefinition();
+    const enrollment = { automationId: stored.automationId, triggerId: stored.triggerId,
+      triggerRevision: stored.triggerRevision, sourceSelectorId: stored.sourceSelectorId };
+    transportMocks.get.mockReset().mockResolvedValue({ status: 200, data: await plainCurrentness() });
+    await runWithServerHttpBaseUrl('https://finite-preview-source.test', async () => {
+      await expect(readAutomationEventPreviewEnrollmentForHost({
+        caller: actionCaller, credentials: { token: credentials.token, encryption: null }, templateRef, enrollment,
+        signal: new AbortController().signal,
+        transport: { read: async () => ({ kind: 'page', revision: '9', eventDeclarationRelease,
+          scope: durableScopeCurrent, nextCursor: null,
+          definitions: [{ ...stored, deploymentPreview: templateRef, managedRepositoryHook: true }],
+        }) },
+      })).resolves.toMatchObject({ ...enrollment, deploymentPreview: templateRef,
+        observationTransport: { kind: 'durablePush' }, webhookRoutingSourceInstanceId: 'endpoint-routing-source' });
+    });
   });
 
   it('adopts a durable-push definition at its selected transport without exposing endpoint routing identity', async () => {
