@@ -64,7 +64,21 @@ function describeActionSlashToken(token: string, spec: Readonly<{ id: string; ti
     return resolveActionTitle(spec.id, spec);
 }
 
-function buildActionSlashCommands(state: any): CommandItem[] {
+const parsedPromptInvocationsCache = new WeakMap<object, readonly PromptInvocationsV1['entries'][number][] | null>();
+
+function readValidatedPromptInvocationEntries(
+    invocations: PromptInvocationsV1 | null | undefined,
+): readonly PromptInvocationsV1['entries'][number][] | null {
+    if (!invocations || typeof invocations !== 'object') return null;
+    const cached = parsedPromptInvocationsCache.get(invocations);
+    if (cached !== undefined) return cached;
+    const parsed = PromptInvocationsV1Schema.def.innerType.safeParse(invocations);
+    const entries = parsed.success ? parsed.data.entries : null;
+    parsedPromptInvocationsCache.set(invocations, entries);
+    return entries;
+}
+
+function buildActionSlashCommands(state: any, seen: Set<string>): CommandItem[] {
     const out: CommandItem[] = [];
     for (const spec of listActionSpecs()) {
         if (spec.surfaces.ui !== true) continue;
@@ -75,7 +89,8 @@ function buildActionSlashCommands(state: any): CommandItem[] {
             if (!token.startsWith('/')) continue;
             const command = token.slice(1);
             if (command.trim().length === 0) continue;
-            if (out.find((c) => c.command === command)) continue;
+            if (seen.has(command)) continue;
+            seen.add(command);
             out.push({
                 command,
                 description: describeActionSlashToken(token, spec),
@@ -87,9 +102,9 @@ function buildActionSlashCommands(state: any): CommandItem[] {
 
 function buildPromptInvocationSlashCommands(invocations: PromptInvocationsV1 | null | undefined, sessionId: string | null): CommandItem[] {
     const out: CommandItem[] = [];
-    const parsed = PromptInvocationsV1Schema.def.innerType.safeParse(invocations);
-    if (!parsed.success) return out;
-    for (const entry of parsed.data.entries) {
+    const entries = readValidatedPromptInvocationEntries(invocations);
+    if (!entries) return out;
+    for (const entry of entries) {
         if (!isPromptInvocationAvailable(entry, { sessionId })) continue;
         out.push({
             command: entry.token.slice(1),
@@ -234,22 +249,26 @@ function getCommandsFromSession(
         agentId: resolveAgentIdFromSessionMetadata(metadata) ?? '', metadata,
         ...(compaction !== undefined ? { declaredCapability: compaction } : {}),
     });
+    const seen = new Set<string>();
     const commands: CommandItem[] = [
-        ...buildActionSlashCommands(state),
+        ...buildActionSlashCommands(state, seen),
         ...buildBuiltInPromptSlashCommands(),
         ...buildDefaultCommands(effectiveCompaction, sessionId !== null),
     ];
+    for (let i = 0; i < commands.length; i += 1) {
+        seen.add(commands[i]!.command);
+    }
 
     // Add prompt template tokens (never overriding action/default commands).
     for (const invocation of buildPromptInvocationSlashCommands(invocations, session ? sessionId : null)) {
-        if (commands.find((c) => c.command === invocation.command)) continue;
+        if (seen.has(invocation.command)) continue;
+        seen.add(invocation.command);
         commands.push(invocation);
     }
     const details = metadata?.slashCommandDetails;
     const sessionCommands = Array.isArray(details) && details.length > 0
         ? details
         : (metadata?.slashCommands ?? []).map((command) => ({ command }));
-    const seen = new Set(commands.map((item) => item.command));
     for (const entry of [...sessionCommands, ...nativeCommands]) {
         const command = normalizeSlashCommandName(entry.command);
         if (!command || seen.has(command)) continue;

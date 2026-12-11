@@ -14,7 +14,6 @@ import { DRAG_PREVIEW_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { reanimatedMotionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { installEntityDragCancellation } from '../entityDragCancellation';
-import { useEntityDragDropSnapshot } from '../entityDragDropHooks';
 import type { EntityDragDropRuntime } from '../entityDragDropTypes';
 import { useEntityDropSettledNotices } from './EntityDropSettledFeedback';
 import { useEntityDragFeel } from './entityDragFeel';
@@ -44,7 +43,8 @@ const TOUCH_CARD_LIFT_PX = 76;
 const TOUCH_CARD_INSET_PX = 14;
 
 function CarriedCardContent(props: EntityDragCarriedPreviewProps & Readonly<{ side: 'right' | 'left' }>): React.ReactElement | null {
-    const snapshot = useEntityDragDropSnapshot(props.runtime);
+    const subscribeSnapshot = props.runtime.subscribeSnapshot ?? props.runtime.subscribe;
+    const snapshot = React.useSyncExternalStore(subscribeSnapshot, props.runtime.getSnapshot, props.runtime.getSnapshot);
     const description = snapshot.sourceId ? props.runtime.describeSource(snapshot.sourceId) : null;
     const outcome = useEntityDropOutcome(snapshot, description?.title ?? null);
     const returning = snapshot.phase === 'settled' && snapshot.outcome?.status === 'refused';

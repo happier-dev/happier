@@ -306,11 +306,16 @@ async function resolveFileSuggestions(
     return files.map(buildFileSuggestion);
 }
 
+function matchesNormalizedNeedle(value: string, needle: string): boolean {
+    return needle.length === 0 || value.toLowerCase().includes(needle);
+}
+
 async function resolveVendorPluginSuggestions(
     context: ComposerSuggestionResolveContext,
 ): Promise<readonly AutocompleteSuggestion[]> {
     const seen = new Set<string>();
     const out: AutocompleteSuggestion[] = [];
+    const needle = context.scopedQuery.trim().toLowerCase();
     const catalogs = context.loadCatalogs ? await context.loadCatalogs() : context.catalogs;
     for (const plugin of catalogs.vendorPlugins ?? []) {
         if (out.length >= context.limit) break;
@@ -321,8 +326,9 @@ async function resolveVendorPluginSuggestions(
         if (seen.has(plugin.vendorPluginRef)) continue;
         const label = plugin.displayName ?? plugin.name;
         if (
-            !matchesComposerSuggestionQuery(plugin.name, context.scopedQuery)
-            && !matchesComposerSuggestionQuery(label, context.scopedQuery)
+            needle.length > 0
+            && !matchesNormalizedNeedle(plugin.name, needle)
+            && !matchesNormalizedNeedle(label, needle)
         ) continue;
         seen.add(plugin.vendorPluginRef);
         const selection = buildComposerVendorPluginReferenceSelection({ kind: 'vendorPlugin',
@@ -356,29 +362,41 @@ async function resolveSessionSuggestions(
     context: ComposerSuggestionResolveContext,
 ): Promise<readonly AutocompleteSuggestion[]> {
     const out: AutocompleteSuggestion[] = [];
-    const sessions = context.catalogs.sessions ?? readComposerSessionSuggestionItems({
-        serverId: context.serverId,
-        currentSessionId: context.sessionId,
-    }, readSessionRecordingVisibility());
-    for (const item of sessions) {
+    const needle = context.scopedQuery.trim().toLowerCase();
+    const matchesSessionItem = (item: Readonly<{ id: string; title: string; workspaceLabel?: string | null }>): boolean => {
+        if (needle.length === 0) return true;
+        if (matchesNormalizedNeedle(item.title, needle)) return true;
+        if (item.workspaceLabel && matchesNormalizedNeedle(item.workspaceLabel, needle)) return true;
+        return matchesNormalizedNeedle(buildComposerSessionTokenSlug(item), needle);
+    };
+    const sessions = context.catalogs.sessions ?? readComposerSessionSuggestionItems(
+        {
+            serverId: context.serverId,
+            currentSessionId: context.sessionId,
+        },
+        readSessionRecordingVisibility(),
+        {
+            limit: context.limit,
+            matches: matchesSessionItem,
+        },
+    );
+    const now = Date.now();
+    for (let i = 0; i < sessions.length; i += 1) {
         if (out.length >= context.limit) break;
-        const slug = buildComposerSessionTokenSlug(item);
-        const selection = buildComposerSessionReferenceSelection(item);
-        if (
-            !matchesComposerSuggestionQuery(item.title, context.scopedQuery)
-            && !matchesComposerSuggestionQuery(slug, context.scopedQuery)
-            && !matchesComposerSuggestionQuery(item.workspaceLabel ?? '', context.scopedQuery)
-        ) {
+        const item = sessions[i]!;
+        if (context.catalogs.sessions !== undefined && !matchesSessionItem(item)) {
             continue;
         }
+        const selection = buildComposerSessionReferenceSelection(item);
+        const ageText = item.lastActivityAt == null ? null : formatRelativeTimeShort(item.lastActivityAt, now);
+        const contextText = item.workspaceLabel ?? item.agentLabel ?? t('composerReferences.kindSession');
         out.push({
             kind: 'session',
             key: `session-${item.id}`,
             text: selection.token,
             label: item.title,
             // Age distinguishes Sessions sharing a workspace; context stays secondary to their title.
-            description: [item.lastActivityAt == null ? null : formatRelativeTimeShort(item.lastActivityAt, Date.now()),
-                item.workspaceLabel ?? item.agentLabel ?? t('composerReferences.kindSession')].filter(Boolean).join(' · '),
+            description: ageText ? `${ageText} · ${contextText}` : contextText,
             // Which agent is running in a session is what a user scans this list for, so the
             // row carries that session's machine-qualified catalog mark rather than the kind's
             // shared glyph. The projection carries the exact declared identity (external plugin
@@ -748,11 +766,24 @@ async function resolveSkillSuggestions(
     // Each completion can carry the same facts (catalog reads normalize into fresh
     // objects). Keep this query's projection until those facts actually change,
     // including the apply timing read by library rows.
-    const inputsKey = () => stableJsonStringify([catalogs.skills ?? [], facts, source?.applyTiming() ?? null]);
-    let projectedInputs = inputsKey();
+    let lastSkillsRef = catalogs.skills;
+    let lastFactsRef = facts;
+    let lastTimingRef = source?.applyTiming() ?? null;
+    const inputsKey = () => stableJsonStringify([catalogs.skills ?? [], facts, lastTimingRef]);
+    let projectedInputs: string | null = null;
     let currentRows = first;
     const publish = () => {
         if (context.signal?.aborted) return;
+        const nextTiming = source?.applyTiming() ?? null;
+        if (catalogs.skills === lastSkillsRef && facts === lastFactsRef && nextTiming === lastTimingRef) {
+            return;
+        }
+        if (projectedInputs === null) {
+            projectedInputs = stableJsonStringify([lastSkillsRef ?? [], lastFactsRef, lastTimingRef]);
+        }
+        lastSkillsRef = catalogs.skills;
+        lastFactsRef = facts;
+        lastTimingRef = nextTiming;
         const inputs = inputsKey();
         if (inputs === projectedInputs) return;
         projectedInputs = inputs;

@@ -56,6 +56,7 @@ export function createSideChatPresentation(
     const listeners = new Set<() => void>();
     const layoutListeners = new Set<() => void>();
     const recordListeners = new Set<() => void>();
+    const switcherListeners = new Set<() => void>();
     const windowListeners = new Map<string, Set<() => void>>();
 
     function notifySet(set: Set<() => void>) {
@@ -115,11 +116,25 @@ export function createSideChatPresentation(
         if (windowListeners.size === 0) return;
         const prevFrontId = prev.length > 0 ? prev[prev.length - 1]!.address.sessionId : null;
         const nextFrontId = next.length > 0 ? next[next.length - 1]!.address.sessionId : null;
+        const prevById = new Map<string, { entry: SideChat; dockedIndex: number }>();
+        let prevDocked = 0;
+        for (let i = 0; i < prev.length; i += 1) {
+            const entry = prev[i]!;
+            const isDocked = entry.placement === 'docked';
+            prevById.set(entry.address.sessionId, { entry, dockedIndex: isDocked ? prevDocked++ : -1 });
+        }
+        const nextById = new Map<string, { entry: SideChat; dockedIndex: number }>();
+        let nextDocked = 0;
+        for (let i = 0; i < next.length; i += 1) {
+            const entry = next[i]!;
+            const isDocked = entry.placement === 'docked';
+            nextById.set(entry.address.sessionId, { entry, dockedIndex: isDocked ? nextDocked++ : -1 });
+        }
         for (const id of windowListeners.keys()) {
-            const before = findEntry(prev, id);
-            const after = findEntry(next, id);
+            const before = prevById.get(id);
+            const after = nextById.get(id);
             const focusChanged = (prevFrontId === id) !== (nextFrontId === id);
-            if (before !== after || focusChanged || dockedStackIndex(prev, id) !== dockedStackIndex(next, id)) {
+            if (before?.entry !== after?.entry || focusChanged || (before?.dockedIndex ?? -1) !== (after?.dockedIndex ?? -1)) {
                 notifyWindow(id);
             }
         }
@@ -135,10 +150,11 @@ export function createSideChatPresentation(
         const previous = chats;
         chats = next;
         if (scope === 'layout' || scope === 'collapse') notifySet(layoutListeners);
-        if ((scope === 'layout' || scope === 'focus')
-            && recordListeners.size > 0
-            && !samePinnedRecordOrder(previous, next)) {
-            notifySet(recordListeners);
+        if (scope === 'layout' || scope === 'focus') {
+            notifySet(switcherListeners);
+            if (recordListeners.size > 0 && !samePinnedRecordOrder(previous, next)) {
+                notifySet(recordListeners);
+            }
         }
         if (directWindowId !== undefined) {
             notifyWindow(directWindowId);
@@ -195,6 +211,11 @@ export function createSideChatPresentation(
             recordListeners.add(listener);
             return () => { recordListeners.delete(listener); };
         },
+        /** Wakes only when switcher-visible membership, focus order, or recents change (never on geometry/dockWidth/collapse). */
+        subscribeSwitcher: (listener: () => void) => {
+            switcherListeners.add(listener);
+            return () => { switcherListeners.delete(listener); };
+        },
         setDesktop(next: boolean) {
             if (desktop === next) return;
             desktop = next;
@@ -206,7 +227,12 @@ export function createSideChatPresentation(
             const address = existing?.address ?? target;
             const pin = recordRef ?? existing?.recordRef;
             const repinned = recordRef && (existing?.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id);
-            if (!existing || existing !== chats.at(-1) || existing.collapsed || repinned) {
+            const recentsChanged = device.recents[0]?.sessionId !== address.sessionId;
+            if (recentsChanged) {
+                remember({ ...device, recents: [address, ...device.recents.filter(recent => recent.sessionId !== address.sessionId)] });
+            }
+            const willShow = !existing || existing !== chats.at(-1) || existing.collapsed || repinned;
+            if (willShow) {
                 const alreadyFront = existing !== undefined && existing === chats.at(-1);
                 show(existing
                     ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), ...(pin ? { recordRef: pin } : {}) }
@@ -215,9 +241,8 @@ export function createSideChatPresentation(
                         stagger: nextStagger++,
                         zOrder: nextZOrder++,
                         ...(pin ? { recordRef: pin } : {}) });
-            }
-            if (device.recents[0]?.sessionId !== address.sessionId) {
-                remember({ ...device, recents: [address, ...device.recents.filter(recent => recent.sessionId !== address.sessionId)] });
+            } else if (recentsChanged) {
+                notifySet(switcherListeners);
             }
             return true;
         },

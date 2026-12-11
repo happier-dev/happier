@@ -178,30 +178,105 @@ function useSideChatHeaderFacts(address: SessionAddress, includeTitle: boolean):
     serverId: string;
     includeTitle: boolean;
     direct: StorageState['sessions'][string] | undefined;
+    directServerId: unknown;
+    directMetadata: unknown;
+    directOwnerMetadataView: unknown;
+    directArchivedAt: unknown;
+    directLockedTitle: unknown;
+    directAccess: unknown;
+    directAccessLevel: unknown;
+    directEncryptionMode: unknown;
+    directEncryptedContentAvailability: unknown;
+    directMetadataLayoutVersion: unknown;
     listed: unknown;
+    listedMetadata: unknown;
+    listedOwnerMetadataView: unknown;
+    listedArchivedAt: unknown;
+    listedLockedTitle: unknown;
+    listedAccess: unknown;
+    listedAccessLevel: unknown;
+    listedEncryptionMode: unknown;
+    listedEncryptedContentAvailability: unknown;
+    listedMetadataLayoutVersion: unknown;
     facts: SideChatHeaderFacts;
   } | null>(null);
   const select = React.useCallback(
     (state: StorageState) => {
       if (!sessionId) return EMPTY_HEADER_FACTS;
       const direct = state.sessions[sessionId];
-      const listed = findSessionListLookupSession(
-        state,
-        serverId ? { serverId, sessionId } : sessionId,
-      )?.session;
+      const listed = (serverId ? state.sessionListRowsByServerId?.[serverId]?.[sessionId] : undefined)
+        ?? findSessionListLookupSession(
+          state,
+          serverId ? { serverId, sessionId } : sessionId,
+        )?.session;
       const prev = memoRef.current;
+      const directSame = prev !== null && (
+        prev.direct === direct || (
+          prev.direct !== undefined && direct !== undefined
+          && prev.directServerId === direct.serverId
+          && prev.directMetadata === direct.metadata
+          && prev.directOwnerMetadataView === direct.ownerMetadataView
+          && prev.directArchivedAt === direct.archivedAt
+          && prev.directLockedTitle === direct.lockedDisplayTitle
+          && prev.directAccess === direct.access
+          && prev.directAccessLevel === direct.accessLevel
+          && prev.directEncryptionMode === direct.encryptionMode
+          && prev.directEncryptedContentAvailability === direct.encryptedContentAvailability
+          && prev.directMetadataLayoutVersion === direct.metadataLayoutVersion
+        )
+      );
+      const listedSame = prev !== null && (
+        prev.listed === listed || (
+          prev.listed !== undefined && listed !== undefined
+          && prev.listedMetadata === listed.metadata
+          && prev.listedOwnerMetadataView === ('ownerMetadataView' in listed ? listed.ownerMetadataView : undefined)
+          && prev.listedArchivedAt === listed.archivedAt
+          && prev.listedLockedTitle === listed.lockedDisplayTitle
+          && prev.listedAccess === listed.access
+          && prev.listedAccessLevel === listed.accessLevel
+          && prev.listedEncryptionMode === listed.encryptionMode
+          && prev.listedEncryptedContentAvailability === listed.encryptedContentAvailability
+          && prev.listedMetadataLayoutVersion === listed.metadataLayoutVersion
+        )
+      );
       if (
         prev &&
         prev.sessionId === sessionId &&
         prev.serverId === serverId &&
         prev.includeTitle === includeTitle &&
-        prev.direct === direct &&
-        prev.listed === listed
+        directSame &&
+        listedSame
       ) {
         return prev.facts;
       }
       const facts = selectSideChatHeaderFacts(state, sessionId, serverId, includeTitle);
-      memoRef.current = { sessionId, serverId, includeTitle, direct, listed, facts };
+      memoRef.current = {
+        sessionId,
+        serverId,
+        includeTitle,
+        direct,
+        directServerId: direct?.serverId,
+        directMetadata: direct?.metadata,
+        directOwnerMetadataView: direct?.ownerMetadataView,
+        directArchivedAt: direct?.archivedAt,
+        directLockedTitle: direct?.lockedDisplayTitle,
+        directAccess: direct?.access,
+        directAccessLevel: direct?.accessLevel,
+        directEncryptionMode: direct?.encryptionMode,
+        directEncryptedContentAvailability: direct?.encryptedContentAvailability,
+        directMetadataLayoutVersion: direct?.metadataLayoutVersion,
+        listed,
+        listedMetadata: listed?.metadata,
+        listedOwnerMetadataView: listed && 'ownerMetadataView' in listed ? listed.ownerMetadataView : undefined,
+        listedArchivedAt: listed?.archivedAt,
+        listedLockedTitle: listed?.lockedDisplayTitle,
+        listedAccess: listed?.access,
+        listedAccessLevel: listed?.accessLevel,
+        listedEncryptionMode: listed?.encryptionMode,
+        listedEncryptedContentAvailability: listed?.encryptedContentAvailability,
+        listedMetadataLayoutVersion: listed?.metadataLayoutVersion,
+        facts,
+      };
       return facts;
     },
     [includeTitle, serverId, sessionId],

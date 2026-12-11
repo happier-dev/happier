@@ -116,7 +116,7 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
             } });
         const target = binding.target ? runtime.registerTarget({ id: targetId, scope, getBounds: aimBounds, isCurrent: current,
             get parentId() { return latest.current?.target?.parentId; },
-            get acceptedKinds() { return latest.current?.target?.acceptedKinds ?? []; },
+            acceptedKinds: binding.target.acceptedKinds,
             listDestinations: item => latest.current?.target?.listDestinations?.(item) ?? [],
             resolve: context => {
                 const rectangle = bounds();
@@ -134,7 +134,7 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
             containsPointer: (pointer, bounds) => latest.current?.target?.containsPointer?.(pointer, bounds) !== false,
         }) : null;
         return () => { source(); target?.(); };
-    }, [runtime, sourceId, targetId, binding?.scope.serverId, binding?.scope.accountId, binding !== null, binding?.target !== undefined, aimBounds]);
+    }, [runtime, sourceId, targetId, binding?.scope.serverId, binding?.scope.accountId, binding !== null, binding?.target !== undefined, binding?.target?.acceptedKinds, aimBounds]);
     const adapter = React.useRef<ReturnType<typeof createEntityDragGestureAdapter> | null>(null);
     const gesture = React.useMemo(() => Gesture.Pan().minDistance(6).runOnJS(true).enabled(!domCarry)
         .onStart(event => {

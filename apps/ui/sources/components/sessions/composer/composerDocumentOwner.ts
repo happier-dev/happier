@@ -124,14 +124,16 @@ export function readComposerDraftDocumentChanges(
 ): ComposerDraftDocumentFieldChanges {
     return {
         text: previous.text !== next.text,
-        structuredInputMentions: !pluginJsonValuesEqual(
-            previous.structuredInputMentions,
-            next.structuredInputMentions,
-        ),
-        composerAttachments: !pluginJsonValuesEqual(
-            previous.composerAttachments,
-            next.composerAttachments,
-        ),
+        structuredInputMentions: previous.structuredInputMentions !== next.structuredInputMentions
+            && !pluginJsonValuesEqual(
+                previous.structuredInputMentions,
+                next.structuredInputMentions,
+            ),
+        composerAttachments: previous.composerAttachments !== next.composerAttachments
+            && !pluginJsonValuesEqual(
+                previous.composerAttachments,
+                next.composerAttachments,
+            ),
     };
 }
 
@@ -148,8 +150,12 @@ export const sameComposerDocumentRef = composerRefsV1Equal;
 function freezeDocument(document: ComposerDraftDocument): ComposerDraftDocument {
     return Object.freeze({
         text: document.text,
-        structuredInputMentions: Object.freeze([...document.structuredInputMentions]),
-        composerAttachments: Object.freeze([...document.composerAttachments]),
+        structuredInputMentions: Object.isFrozen(document.structuredInputMentions)
+            ? document.structuredInputMentions
+            : Object.freeze([...document.structuredInputMentions]),
+        composerAttachments: Object.isFrozen(document.composerAttachments)
+            ? document.composerAttachments
+            : Object.freeze([...document.composerAttachments]),
     });
 }
 
@@ -166,7 +172,10 @@ export function reconcileComposerDraftDocumentTextReplacement(
 ): ComposerDraftDocument {
     if (
         previous.text === next.text
-        || !pluginJsonValuesEqual(previous.structuredInputMentions, next.structuredInputMentions)
+        || (
+            previous.structuredInputMentions !== next.structuredInputMentions
+            && !pluginJsonValuesEqual(previous.structuredInputMentions, next.structuredInputMentions)
+        )
     ) {
         return next;
     }

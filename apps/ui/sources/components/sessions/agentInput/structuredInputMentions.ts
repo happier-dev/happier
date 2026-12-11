@@ -278,38 +278,62 @@ function resolveSelectionChangedSpan(args: Readonly<{
     };
 }
 
+function retainSurvivingMentions<T extends MentionRange>(text: string, mentions: readonly T[]): T[] {
+    let allSurvive = true;
+    for (let i = 0; i < mentions.length; i += 1) {
+        if (!structuredInputMentionSurvivesText(text, mentions[i]!)) {
+            allSurvive = false;
+            break;
+        }
+    }
+    if (allSurvive) return mentions as T[];
+    return mentions.filter((mention) => structuredInputMentionSurvivesText(text, mention));
+}
+
 function reconcileStructuredInputMentionsWithChangedSpan<T extends MentionRange>(args: Readonly<{
     previousText: string;
     nextText: string;
     mentions: readonly T[];
     change: ReturnType<typeof findChangedSpan>;
 }>): T[] {
-    const nextMentions: T[] = [];
-    for (const mention of args.mentions) {
-        if (!structuredInputMentionSurvivesText(args.previousText, mention)) continue;
+    let nextMentions: T[] | null = null;
+    const { mentions, previousText, nextText, change } = args;
+    for (let i = 0; i < mentions.length; i += 1) {
+        const mention = mentions[i]!;
+        if (!structuredInputMentionSurvivesText(previousText, mention)) {
+            if (nextMentions === null) nextMentions = mentions.slice(0, i);
+            continue;
+        }
         // A suffix diff can begin inside a surviving token when the removed
         // prefix ends with the same characters as that token (for example,
         // deleting the first of two file references). The reference still has
         // one safe exact destination: its old range shifted by the whole text
         // delta. Admit that range when it matches; never search for another
         // occurrence.
-        const changeBeforeMention = args.change.previousEnd <= mention.start
-            || (args.change.inferred && args.change.previousStart <= mention.start && args.change.previousEnd < mention.end);
-        const changeAfterMention = args.change.previousStart >= mention.end;
+        const changeBeforeMention = change.previousEnd <= mention.start
+            || (change.inferred && change.previousStart <= mention.start && change.previousEnd < mention.end);
+        const changeAfterMention = change.previousStart >= mention.end;
         if (changeBeforeMention) {
+            if (change.delta === 0 && structuredInputMentionSurvivesText(nextText, mention)) {
+                if (nextMentions !== null) nextMentions.push(mention);
+                continue;
+            }
+            if (nextMentions === null) nextMentions = mentions.slice(0, i);
             const shifted = {
                 ...mention,
-                start: mention.start + args.change.delta,
-                end: mention.end + args.change.delta,
+                start: mention.start + change.delta,
+                end: mention.end + change.delta,
             };
-            if (structuredInputMentionSurvivesText(args.nextText, shifted)) nextMentions.push(shifted);
+            if (structuredInputMentionSurvivesText(nextText, shifted)) nextMentions.push(shifted);
             continue;
         }
-        if (changeAfterMention && structuredInputMentionSurvivesText(args.nextText, mention)) {
-            nextMentions.push(mention);
+        if (changeAfterMention && structuredInputMentionSurvivesText(nextText, mention)) {
+            if (nextMentions !== null) nextMentions.push(mention);
+            continue;
         }
+        if (nextMentions === null) nextMentions = mentions.slice(0, i);
     }
-    return nextMentions;
+    return nextMentions ?? (mentions as T[]);
 }
 
 export function reconcileStructuredInputMentionsWithText<T extends MentionRange>(args: Readonly<{
@@ -317,9 +341,9 @@ export function reconcileStructuredInputMentionsWithText<T extends MentionRange>
     nextText: string;
     mentions: readonly T[];
 }>): T[] {
-    if (args.mentions.length === 0) return [];
+    if (args.mentions.length === 0) return args.mentions as T[];
     if (args.previousText === args.nextText) {
-        return args.mentions.filter((mention) => structuredInputMentionSurvivesText(args.nextText, mention));
+        return retainSurvivingMentions(args.nextText, args.mentions);
     }
     return reconcileStructuredInputMentionsWithChangedSpan({
         previousText: args.previousText,
@@ -335,9 +359,9 @@ export function reconcileStructuredInputMentionsWithTextChange<T extends Mention
     previousSelection: Readonly<{ start: number; end: number }>;
     mentions: readonly T[];
 }>): T[] {
-    if (args.mentions.length === 0) return [];
+    if (args.mentions.length === 0) return args.mentions as T[];
     if (args.previousText === args.nextText) {
-        return args.mentions.filter((mention) => structuredInputMentionSurvivesText(args.nextText, mention));
+        return retainSurvivingMentions(args.nextText, args.mentions);
     }
     return reconcileStructuredInputMentionsWithChangedSpan({
         previousText: args.previousText,

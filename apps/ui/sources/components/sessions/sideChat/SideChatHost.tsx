@@ -35,8 +35,11 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTarget, useEntityDropTargetState,
+import { TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTargetState,
     type WindowBounds } from '@/components/ui/treeDragDrop';
+import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
+import { hrefForDestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { resolveWorkspaceDestinationEntityItem } from '@/components/appShell/workspace/workspaceEntitySource';
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
 import type { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { SideChatContext, type SideChatTarget } from './SideChatProvider';
@@ -64,6 +67,7 @@ const EMPTY_HOST_LAYOUT = Object.freeze({
     expandedDockSessionId: null as string | null,
     overlaySessionIds: EMPTY_SESSION_IDS,
 });
+const selectSideChatWorkspaceCatalog = (value: WorkspaceNavigationContextValue | null) => value?.catalog ?? null;
 const noChanges = () => () => {};
 const noRecord = () => null;
 
@@ -80,6 +84,10 @@ function useSideChatHostLayout(presentation: SideChatPresentation | null, deskto
     const getSnapshot = React.useCallback(() => {
         if (!presentation) return EMPTY_HOST_LAYOUT;
         const chats = presentation.read();
+        if (chats.length === 0) {
+            cache.current = EMPTY_HOST_LAYOUT;
+            return EMPTY_HOST_LAYOUT;
+        }
         const expandedDockSessionId = desktop
             ? (chats.find(chat => chat.placement === 'docked' && !chat.collapsed)?.address.sessionId ?? null)
             : null;
@@ -469,6 +477,21 @@ const SideChatLauncherDropTarget = React.memo(function SideChatLauncherDropTarge
     measure: () => Promise<void>;
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
+    const routerFacts = useWorkspaceRouterFacts();
+    const optionalCatalog = useOptionalWorkspaceNavigation(selectSideChatWorkspaceCatalog);
+    const catalog = routerFacts?.catalog ?? optionalCatalog;
+    const resolveWorkspaceTab = React.useMemo(() => {
+        if (!routerFacts || !catalog) return undefined;
+        return (tabId: string) => {
+            const workspaceNav = routerFacts.read();
+            const tab = workspaceNav.state.tabs[tabId];
+            if (!tab) return null;
+            const href = hrefForDestinationRef(catalog, tab.target);
+            return resolveWorkspaceDestinationEntityItem({
+                href, scope: props.scope, catalog, resolvedRef: tab.target,
+            });
+        };
+    }, [catalog, props.scope, routerFacts]);
     const executeAction = React.useCallback<(...args: Parameters<FrontDoorActionExecute>) => ReturnType<FrontDoorActionExecute>>(
         async (...args) => {
             const execute = await loadFrontDoorActionExecute();
@@ -478,9 +501,9 @@ const SideChatLauncherDropTarget = React.memo(function SideChatLauncherDropTarge
     );
     const target = React.useMemo(() => createSideChatLauncherDropTarget({
         id: props.targetId, scope: props.scope, getBounds: props.bounds, measureBounds: props.measure,
-        isCurrent: props.isScopeCurrent, executeAction,
-    }), [executeAction, props.bounds, props.isScopeCurrent, props.measure, props.scope, props.targetId]);
-    useEntityDropTarget(runtime, target);
+        isCurrent: props.isScopeCurrent, executeAction, resolveWorkspaceTab,
+    }), [executeAction, props.bounds, props.isScopeCurrent, props.measure, props.scope, props.targetId, resolveWorkspaceTab]);
+    React.useEffect(() => runtime.registerTarget(target), [runtime, target]);
     const snapshot = useEntityDropTargetState(runtime, props.targetId);
     const visual = React.useMemo(() => ({ kind: 'outline' as const, targetId: props.targetId }), [props.targetId]);
     return snapshot?.admission?.status === 'allowed' && snapshot.phase === 'carrying'
@@ -609,7 +632,7 @@ function OpenSideChatSwitcher(props: Readonly<{
         return next;
     }, [presentation]);
     const switcherState = React.useSyncExternalStore(
-        presentation.subscribe,
+        presentation.subscribeSwitcher ?? presentation.subscribe,
         readSwitcherSnapshot,
         readEmptySwitcherSnapshot,
     );

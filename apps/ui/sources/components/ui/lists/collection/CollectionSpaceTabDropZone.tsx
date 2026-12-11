@@ -8,7 +8,6 @@ import type {
 } from '@happier-dev/protocol/plugins/ui';
 import {
   useEntityDragDropRuntime,
-  useEntityDropTarget,
   useEntityDropTargetState,
   TreeDropOutline,
   useEntityDropDomBinding,
@@ -51,24 +50,26 @@ function CollectionSpaceTabTarget(
   }>,
 ): React.ReactElement | null {
   const runtime = useEntityDragDropRuntime();
-  useEntityDropTarget(runtime, {
+  const latest = React.useRef(props);
+  latest.current = props;
+  React.useEffect(() => runtime.registerTarget({
     id: props.targetId,
     scopeMode: 'source',
     acceptedKinds: props.acceptedKinds,
     captureKinds: props.acceptedKinds,
-    getBounds: props.bounds,
-    measureBounds: props.measure,
+    getBounds: () => latest.current.bounds(),
+    measureBounds: () => latest.current.measure(),
     resolve: (context) =>
-      props.spaceDrop()?.resolve(context, props.spaceId) ?? {
+      latest.current.spaceDrop()?.resolve(context, latest.current.spaceId) ?? {
         status: 'refused',
         reason: { code: 'unavailable', message: 'unavailable' },
       },
     execute: async (effect, context) =>
-      props.spaceDrop()?.execute(effect, context) ?? {
+      latest.current.spaceDrop()?.execute(effect, context) ?? {
         status: 'refused',
         reason: { code: 'unavailable', message: 'unavailable' },
       },
-  });
+  }), [props.acceptedKinds, props.targetId, runtime]);
   const snapshot = useEntityDropTargetState(runtime, props.targetId);
   // Outcome and refusal copy is the realm's preview; the tab only draws the standard admitted outline.
   return snapshot?.admission?.status === 'allowed' &&

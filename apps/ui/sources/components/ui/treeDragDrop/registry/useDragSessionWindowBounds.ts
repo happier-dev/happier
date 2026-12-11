@@ -98,6 +98,8 @@ export function useDragSessionWindowBounds(
 ): DragSessionWindowBounds {
     const nativeBounds = React.useRef<WindowBounds | null>(null);
     const cached = React.useRef<{ epoch: number; node: unknown; bounds: WindowBounds | null } | null>(null);
+    const clockRef = React.useRef<DragSessionBoundsClock | null>(null);
+    clockRef.current = getOrCreateClock(runtime);
 
     React.useEffect(() => retainClock(runtime), [runtime]);
 
@@ -109,7 +111,7 @@ export function useDragSessionWindowBounds(
         const node = hostRef.current;
         if (!node) return null;
         if (isActivePhase(runtime.getSnapshot().phase)) {
-            const clock = getOrCreateClock(runtime);
+            const clock = clockRef.current ?? (clockRef.current = getOrCreateClock(runtime));
             const current = cached.current;
             if (current && current.epoch === clock.epoch && current.node === node) {
                 return current.bounds ?? nativeBounds.current;
@@ -156,9 +158,11 @@ export function useDragSessionWindowBounds(
  * Returns the active drag-session epoch while carrying/pending, or null while idle.
  */
 export function useDragSessionBoundsEpoch(runtime: EntityDragDropRuntime): () => number | null {
+    const clockRef = React.useRef<DragSessionBoundsClock | null>(null);
+    clockRef.current = getOrCreateClock(runtime);
     React.useEffect(() => retainClock(runtime), [runtime]);
     return React.useCallback((): number | null => (
-        isActivePhase(runtime.getSnapshot().phase) ? getOrCreateClock(runtime).epoch : null
+        isActivePhase(runtime.getSnapshot().phase) ? (clockRef.current ?? getOrCreateClock(runtime)).epoch : null
     ), [runtime]);
 }
 
@@ -169,6 +173,8 @@ export function useDragSessionCachedRead<T>(
     const readRef = React.useRef(read);
     readRef.current = read;
     const cached = React.useRef<{ epoch: number; value: T } | null>(null);
+    const clockRef = React.useRef<DragSessionBoundsClock | null>(null);
+    clockRef.current = getOrCreateClock(runtime);
 
     React.useEffect(() => retainClock(runtime), [runtime]);
 
@@ -178,7 +184,7 @@ export function useDragSessionCachedRead<T>(
 
     const readCached = React.useCallback((): T => {
         if (isActivePhase(runtime.getSnapshot().phase)) {
-            const clock = getOrCreateClock(runtime);
+            const clock = clockRef.current ?? (clockRef.current = getOrCreateClock(runtime));
             const current = cached.current;
             if (current && current.epoch === clock.epoch) return current.value;
             const value = readRef.current();

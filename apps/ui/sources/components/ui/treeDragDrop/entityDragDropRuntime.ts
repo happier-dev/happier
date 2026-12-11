@@ -181,10 +181,14 @@ export function createEntityDragDropRuntime(options: Readonly<{
     };
     const publish = (next: EntityDragDropSnapshot) => {
         // Only semantic feedback changes wake rows/targets. Geometry/pointer frames have a separate channel.
+        const sameAdmission = snapshot.admission === next.admission
+            || (snapshot.admission !== null && next.admission !== null
+                && snapshot.admission.status === next.admission.status
+                && sameStrictJsonValue(snapshot.admission, next.admission));
         if (snapshot.phase === next.phase && snapshot.sourceId === next.sourceId
             && snapshot.targetId === next.targetId && snapshot.item === next.item
             && snapshot.destinationKey === next.destinationKey
-            && sameStrictJsonValue(snapshot.admission, next.admission)
+            && sameAdmission
             && snapshot.outcome === next.outcome) return false;
         const previous = snapshot;
         snapshot = next;
@@ -313,15 +317,10 @@ export function createEntityDragDropRuntime(options: Readonly<{
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
-        forEachCandidateTarget(active, target => {
-            let item: EntityDragItemV1 | null = null;
+        const testCandidate = (target: EntityDropTarget, item: EntityDragItemV1, itemKind: EntityDragKindV1) => {
             try {
-                // Check accepted kind before calling target.isCurrent() so unrelated targets stay O(1).
-                item = itemFor(active, target);
-                if (item && target.isCurrent?.() === false) item = null;
-            } catch { item = null; }
-            if (!item) return;
-            const itemKind = item === active.item ? active.itemKind : active.enclosing!.kind;
+                if (target.isCurrent?.() === false) return;
+            } catch { return; }
             // A target whose geometry cannot be read is not under the pointer; it cannot wedge the carry.
             let inside = false;
             let bounds: WindowBounds | null = null;
@@ -346,7 +345,28 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 selectedArea = area;
                 selectedCapturesKind = capturesKind;
             }
-        });
+        };
+        const primary = staticTargetsByKind.get(active.itemKind);
+        if (primary) {
+            for (const target of primary) testCandidate(target, active.item, active.itemKind);
+        }
+        if (active.enclosing) {
+            const enclosingBucket = staticTargetsByKind.get(active.enclosing.kind);
+            if (enclosingBucket) {
+                for (const target of enclosingBucket) {
+                    if (primary?.has(target)) continue;
+                    testCandidate(target, active.enclosing.item, active.enclosing.kind);
+                }
+            }
+        }
+        if (dynamicTargets.size > 0) {
+            for (const target of dynamicTargets) {
+                let item: EntityDragItemV1 | null = null;
+                try { item = itemFor(active, target); } catch { item = null; }
+                if (!item) continue;
+                testCandidate(target, item, item === active.item ? active.itemKind : active.enclosing!.kind);
+            }
+        }
         return selected as { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null;
     };
     const refresh = (notifyDestinations = false) => {
@@ -389,11 +409,28 @@ export function createEntityDragDropRuntime(options: Readonly<{
     const matchingMeasurementTargets = (active: Carry) => {
         if (active.input !== 'pointer') return [];
         const matched: EntityDropTarget[] = [];
-        forEachCandidateTarget(active, target => {
-            if (!targetCurrent(target) || !target.measureBounds) return;
-            const item = itemFor(active, target);
-            if (item !== null && matchesScope(target, item)) matched.push(target);
-        });
+        const primary = staticTargetsByKind.get(active.itemKind);
+        if (primary) {
+            for (const target of primary) {
+                if (target.measureBounds && targetCurrent(target) && matchesScope(target, active.item)) matched.push(target);
+            }
+        }
+        if (active.enclosing) {
+            const enclosingBucket = staticTargetsByKind.get(active.enclosing.kind);
+            if (enclosingBucket) {
+                for (const target of enclosingBucket) {
+                    if (primary?.has(target)) continue;
+                    if (target.measureBounds && targetCurrent(target) && matchesScope(target, active.enclosing.item)) matched.push(target);
+                }
+            }
+        }
+        if (dynamicTargets.size > 0) {
+            for (const target of dynamicTargets) {
+                if (!target.measureBounds || !targetCurrent(target)) continue;
+                const item = itemFor(active, target);
+                if (item !== null && matchesScope(target, item)) matched.push(target);
+            }
+        }
         return matched;
     };
     const refreshMeasurements = async () => {

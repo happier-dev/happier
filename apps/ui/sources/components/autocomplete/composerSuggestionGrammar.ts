@@ -163,13 +163,49 @@ export function resolveComposerSuggestionTriggersForKind(
     return COMPOSER_SUGGESTION_KIND_TRIGGERS[kind];
 }
 
+const triggerListCacheByKinds = new WeakMap<readonly ComposerSuggestionKindId[], readonly ComposerSuggestionTrigger[]>();
+const triggerMaskCacheByKinds = new WeakMap<readonly ComposerSuggestionKindId[], number>();
+
+function triggerBit(trigger: ComposerSuggestionTrigger): number {
+    if (trigger === '@') return 1;
+    if (trigger === '$') return 2;
+    if (trigger === '/') return 4;
+    return 8;
+}
+
+/** Bitmask of trigger characters for `kinds` (bit 0: @, bit 1: $, bit 2: /, bit 3: :). */
+export function resolveComposerSuggestionTriggerMask(
+    kinds: readonly ComposerSuggestionKindId[],
+): number {
+    const cached = triggerMaskCacheByKinds.get(kinds);
+    if (cached !== undefined) return cached;
+    let mask = 0;
+    for (let i = 0; i < kinds.length; i += 1) {
+        const triggers = COMPOSER_SUGGESTION_KIND_TRIGGERS[kinds[i]!];
+        if (!triggers) continue;
+        for (let j = 0; j < triggers.length; j += 1) {
+            mask |= triggerBit(triggers[j]!);
+        }
+    }
+    triggerMaskCacheByKinds.set(kinds, mask);
+    return mask;
+}
+
 /** The trigger characters a host offering `kinds` detects, in declaration order. */
 export function resolveComposerSuggestionTriggers(
     kinds: readonly ComposerSuggestionKindId[],
 ): readonly ComposerSuggestionTrigger[] {
-    return COMPOSER_SUGGESTION_TRIGGERS.filter(
-        (trigger) => kinds.some((kind) => resolveComposerSuggestionTriggersForKind(kind).includes(trigger)),
-    );
+    const cached = triggerListCacheByKinds.get(kinds);
+    if (cached !== undefined) return cached;
+    const mask = resolveComposerSuggestionTriggerMask(kinds);
+    const out: ComposerSuggestionTrigger[] = [];
+    if ((mask & 1) !== 0) out.push('@');
+    if ((mask & 2) !== 0) out.push('$');
+    if ((mask & 4) !== 0) out.push('/');
+    if ((mask & 8) !== 0) out.push(':');
+    const frozen = Object.freeze(out);
+    triggerListCacheByKinds.set(kinds, frozen);
+    return frozen;
 }
 
 /** The eligible kind ids a host offers for one trigger, in declaration order. */

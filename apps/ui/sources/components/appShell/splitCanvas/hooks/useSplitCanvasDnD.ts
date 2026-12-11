@@ -126,7 +126,7 @@ export function useSplitCanvasDnD(input: Readonly<{
             const target = { leafId, placement };
             return runtime.registerTarget({
                 id: splitCanvasEntityTargetId(id, leafId, placement), scope,
-                get acceptedKinds() { return latest.current.entityDrop?.acceptedKinds ?? []; },
+                acceptedKinds: owner.acceptedKinds,
                 isCurrent,
                 getBounds: () => readPassBounds(leafId, placement),
                 containsPointer: (pointer, bounds) => readPassPlacement(leafId, pointer, bounds).placement === placement,
@@ -157,7 +157,7 @@ export function useSplitCanvasDnD(input: Readonly<{
             retirements.current.clear();
             passCache.current.clear();
         };
-    }, [binding?.runtime, binding?.id, binding?.scope.serverId, binding?.scope.accountId, register]);
+    }, [binding?.runtime, binding?.id, binding?.scope.serverId, binding?.scope.accountId, binding?.acceptedKinds, register]);
 
     const measureNative = React.useCallback((leafId: string) => {
         const host = hosts.current.get(leafId);

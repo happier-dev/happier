@@ -1,7 +1,7 @@
 import {
     isComposerTokenBoundaryChar,
     parseComposerTokenEnd,
-    resolveComposerSuggestionTriggers,
+    resolveComposerSuggestionTriggerMask,
     type ComposerSuggestionKindId,
 } from './composerSuggestionGrammar';
 
@@ -51,26 +51,29 @@ export function findActiveWord(
     if (selection.start !== selection.end) return undefined;
     if (selection.start === 0) return undefined;
 
-    const triggers = resolveComposerSuggestionTriggers(kinds);
-    if (triggers.length === 0) return undefined;
+    const triggerMask = resolveComposerSuggestionTriggerMask(kinds);
+    if (triggerMask === 0) return undefined;
 
     const cursor = selection.start;
     let minIndex = Math.max(0, cursor - ACTIVE_WORD_SCAN_LIMIT);
     // A reference is an opaque boundary. Find the nearest one once, rather than
     // visiting every chip for each character in the backwards scan.
-    for (const reference of references) {
-        const { start, end } = reference;
+    for (let i = 0; i < references.length; i += 1) {
+        const reference = references[i]!;
+        const start = reference.start;
+        const end = reference.end;
         if (cursor > start && cursor <= end) return undefined;
-        if (end <= cursor) minIndex = Math.max(minIndex, end);
+        if (end <= cursor && end > minIndex) minIndex = end;
     }
     const maxEnd = Math.min(content.length, cursor + ACTIVE_WORD_SCAN_LIMIT);
 
     let candidates = 0;
     for (let index = cursor - 1; index >= minIndex; index -= 1) {
-        const char = content.charAt(index);
+        const code = content.charCodeAt(index);
         // A token never crosses a line, so neither does the search for one.
-        if (char === '\n' || char === '\r') break;
-        if (!(triggers as readonly string[]).includes(char)) continue;
+        if (code === 10 || code === 13) break;
+        const bit = code === 64 ? 1 : code === 36 ? 2 : code === 47 ? 4 : code === 58 ? 8 : 0;
+        if ((triggerMask & bit) === 0) continue;
         // A trigger only opens a token at a boundary: start of text, whitespace,
         // or a delimiter. This is what keeps `email@domain.com` inert.
         if (index > 0 && !isComposerTokenBoundaryChar(content.charAt(index - 1))) continue;

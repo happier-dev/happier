@@ -14,7 +14,7 @@ import { t } from '@/text';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { createEntityDragGestureAdapter, ENTITY_DRAG_ACTIVATION_DISTANCE_PX } from '../entityDragGestureAdapter';
 import { ENTITY_DROP_UNCHANGED_CODES } from '../entityDropNoChange';
-import { useEntityDragDestinations, useEntityDragDropRuntime, useEntityDragSource, useEntityDragSourceState, useEntityDropTarget } from '../entityDragDropHooks';
+import { useEntityDragDestinations, useEntityDragDropRuntime, useEntityDragSource, useEntityDragSourceState } from '../entityDragDropHooks';
 import type { EntityDragDropRuntime, EntityDragCarry } from '../entityDragDropTypes';
 import { useTreeDropRegistry } from '../registry/useTreeDropRegistry';
 import { measureWindowBounds, readWindowBounds } from '../registry/measureWindowBounds';
@@ -394,7 +394,7 @@ export function EntityFlatReorderList(props: Readonly<{
     // That projection can arrive before or after the drag runtime settles.
     const orderKey = props.binding.items.map(item => item.id).join('\u0000');
     const [landed, setLanded] = React.useState<LandedMove | null>(null);
-    React.useEffect(() => (runtime.subscribeSnapshot ?? runtime.subscribe)(() => {
+    React.useEffect(() => (runtime.subscribePhase ?? runtime.subscribe)(() => {
         const snapshot = runtime.getSnapshot();
         if (snapshot.phase === 'pending' && snapshot.admission?.status === 'allowed') {
             const effect = snapshot.admission.effect;
@@ -448,12 +448,13 @@ export function EntityFlatReorderList(props: Readonly<{
     const organizeControl = canOrganize ? <RoundButton testID={`${props.testID}.organize`} size="small" display="secondary"
             title={t(organizing ? 'entityDragDrop.organize.done' : 'entityDragDrop.organize.enter')}
             onPress={() => { if (props.binding.items.some(item => rowSourceId(context, item.id) === runtime.getSnapshot().sourceId)) runtime.cancel('organize-exit'); setOrganizing(value => !value); }} /> : null;
+    const handleListLayout = React.useCallback(() => { void measure(); }, [measure]);
     const children = hasInternalViewport
         ? props.children({ order: landed?.order ?? props.binding.items.map(item => item.id), retainedItemKeys: carriedItemId ? [carriedItemId] : [], organizeControl })
         : projectFlatChildren(props.children, props.binding.items.map(item => item.id), landed);
     return <FlatContext.Provider value={context}>
         {props.binding.scope ? props.binding.items.map(item => <FlatSemanticItem key={item.id} id={item.id} context={context} scope={props.binding.scope!} />) : null}
-        <View ref={node} testID={props.testID} style={axis === 'horizontal' ? HORIZONTAL_LIST_STYLE : props.fill ? FILL_LIST_STYLE : undefined} onLayout={() => { void measure(); }}>
+        <View ref={node} testID={props.testID} style={axis === 'horizontal' ? HORIZONTAL_LIST_STYLE : props.fill ? FILL_LIST_STYLE : undefined} onLayout={handleListLayout}>
             {children}
             <FlatFeedback context={context} testID={props.testID} />
         </View>
@@ -554,44 +555,85 @@ function FlatSemanticItem(props: Readonly<{ id: string; context: FlatContext; sc
         return computed;
     };
     // The foreground list owns its row kind even where a smaller page target lies behind it.
-    useEntityDropTarget(runtime, { id: targetId, scope, acceptedKinds: context.acceptedKinds, captureKinds: context.acceptedKinds, isCurrent: current, getBounds,
-        measureBounds: async () => { latest.current.invalidateRowBounds(id); },
-        containsPointer: pointer => {
-            const viewport = latest.current.readViewportBounds?.();
-            return !viewport || (pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width
-                && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height);
-        },
-        // Each place is listed once: a gap between two rows is "before" the lower one; only the end is "after" a row.
-        listDestinations: () => (latest.current.binding.items.at(-1)?.id === id ? ['before', 'after'] as const : ['before'] as const).map(placement => {
-            const position = { anchorId: id, placement };
-            const targetTitle = latest.current.itemsById.get(id)?.title;
-            return { destination: position, label: entityReorderPreviewForTitle(position, targetTitle, latest.current.axis).verb };
-        }),
-        resolve: ({ item, pointer, destination, hitBounds }) => {
-            const source = latest.current.binding.getSourceId(item);
-            if (!source || !entityDragScopesEqualV1(item.scope, scope)) return entityReorderRefused('reorder_scope_mismatch');
-            const bounds = hitBounds ?? getBounds();
-            let position: AnchoredListPositionV1 | null;
-            if (pointer && bounds) {
-                position = resolveEntityFlatRowPosition(id, bounds, pointer, latest.current.axis, I18nManager.isRTL);
-            } else {
-                const parsed = AnchoredListPositionV1Schema.safeParse(destination);
-                position = parsed.success ? parsed.data : null;
+    // Plain acceptedKinds keeps all rows in O(K) staticTargetsByKind rather than dynamicTargets.
+    const acceptedKinds = context.acceptedKinds;
+    const contextId = context.id;
+    const autoscroll = context.autoscroll;
+    React.useEffect(() => {
+        const stableScope = { serverId: scope.serverId, accountId: scope.accountId };
+        const isRowCurrent = () => {
+            const ownerScope = latest.current.binding.scope;
+            return ownerScope !== null && entityDragScopesEqualV1(ownerScope, stableScope) && latest.current.itemsById.has(id);
+        };
+        const readRowBounds = () => {
+            const cached = latest.current.readCachedRowBounds(id);
+            if (cached !== undefined) return cached;
+            const node = latest.current.rowNodes.get(id);
+            const live = readWindowBounds(node);
+            if (live) {
+                latest.current.writeCachedRowBounds(id, live);
+                return live;
             }
-            if (!position) return entityReorderRefused('reorder_target_gone');
-            const admission = latest.current.binding.resolve(source, position);
-            if (admission.status === 'allowed') {
-                const order = projectMove(latest.current.binding, source, position);
-                if (order) latest.current.admittedMoves.set(admission.effect, { itemId: source, position, order, index: order.indexOf(source) });
+            const row = registry.getRow ? registry.getRow(id) : registry.getContentGeometry().rows.find(row => row.id === id);
+            if (!row) {
+                latest.current.writeCachedRowBounds(id, null);
+                return null;
             }
-            return admission;
-        },
-        getDestinationKey: (_context, admission) => {
-            const move = latest.current.admittedMoves.get(admission.effect);
-            // Two neighboring row edges can describe the same resulting gap.
-            return move ? `${context.id}\0${move.index}` : null;
-        },
-        execute: effect => latest.current.binding.execute(effect), autoscroll: context.autoscroll });
+            const list = latest.current.getBounds();
+            const computed = list ? {
+                x: list.x + row.bounds.x,
+                y: list.y + row.bounds.y - (latest.current.readInternalScrollOffset?.() ?? 0),
+                width: row.bounds.width,
+                height: row.bounds.height,
+            } : null;
+            latest.current.writeCachedRowBounds(id, computed);
+            return computed;
+        };
+        return runtime.registerTarget({
+            id: targetId,
+            scope: stableScope,
+            acceptedKinds,
+            captureKinds: acceptedKinds,
+            isCurrent: isRowCurrent,
+            getBounds: readRowBounds,
+            measureBounds: async () => { latest.current.invalidateRowBounds(id); },
+            containsPointer: pointer => {
+                const viewport = latest.current.readViewportBounds?.();
+                return !viewport || (pointer.x >= viewport.x && pointer.x <= viewport.x + viewport.width
+                    && pointer.y >= viewport.y && pointer.y <= viewport.y + viewport.height);
+            },
+            listDestinations: () => (latest.current.binding.items.at(-1)?.id === id ? ['before', 'after'] as const : ['before'] as const).map(placement => {
+                const position = { anchorId: id, placement };
+                const targetTitle = latest.current.itemsById.get(id)?.title;
+                return { destination: position, label: entityReorderPreviewForTitle(position, targetTitle, latest.current.axis).verb };
+            }),
+            resolve: ({ item, pointer, destination, hitBounds }) => {
+                const source = latest.current.binding.getSourceId(item);
+                if (!source || !entityDragScopesEqualV1(item.scope, stableScope)) return entityReorderRefused('reorder_scope_mismatch');
+                const bounds = hitBounds ?? readRowBounds();
+                let position: AnchoredListPositionV1 | null;
+                if (pointer && bounds) {
+                    position = resolveEntityFlatRowPosition(id, bounds, pointer, latest.current.axis, I18nManager.isRTL);
+                } else {
+                    const parsed = AnchoredListPositionV1Schema.safeParse(destination);
+                    position = parsed.success ? parsed.data : null;
+                }
+                if (!position) return entityReorderRefused('reorder_target_gone');
+                const admission = latest.current.binding.resolve(source, position);
+                if (admission.status === 'allowed') {
+                    const order = projectMove(latest.current.binding, source, position);
+                    if (order) latest.current.admittedMoves.set(admission.effect, { itemId: source, position, order, index: order.indexOf(source) });
+                }
+                return admission;
+            },
+            getDestinationKey: (_context, admission) => {
+                const move = latest.current.admittedMoves.get(admission.effect);
+                return move ? `${contextId}\0${move.index}` : null;
+            },
+            execute: effect => latest.current.binding.execute(effect),
+            autoscroll,
+        });
+    }, [acceptedKinds, autoscroll, contextId, id, registry, runtime, scope.accountId, scope.serverId, targetId]);
     return null;
 }
 

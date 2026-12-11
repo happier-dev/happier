@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { useEntityDragDropRuntime, useEntityDropTarget, useEntityDropTargetState,
+import { useEntityDragDropRuntime, useEntityDropTargetState,
     TreeDropOutline, useEntityDropDomBinding,
     type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useDragSessionWindowBounds } from '@/components/ui/treeDragDrop/registry/useDragSessionWindowBounds';
@@ -21,13 +21,26 @@ function WorkflowStepSessionTarget(props: Readonly<{
     measure: () => Promise<void>;
 }>): React.ReactElement | null {
     const runtime = useEntityDragDropRuntime();
-    useEntityDropTarget(runtime, {
-        id: props.targetId, scope: props.sessionDrop.scope, acceptedKinds: SESSION_KINDS, captureKinds: SESSION_KINDS, getBounds: props.bounds,
-        measureBounds: props.measure,
-        resolve: ({ item }) => props.sessionDrop.resolve(props.stepId, item),
-        execute: props.sessionDrop.execute,
-        listDestinations: () => [{ destination: null, label: props.label }],
-    });
+    const latest = React.useRef(props);
+    latest.current = props;
+    const scopeServerId = props.sessionDrop.scope.serverId;
+    const scopeAccountId = props.sessionDrop.scope.accountId;
+    React.useEffect(() => {
+        const stableScope = { serverId: scopeServerId, accountId: scopeAccountId };
+        return runtime.registerTarget({
+            id: props.targetId,
+            scope: stableScope,
+            acceptedKinds: SESSION_KINDS,
+            captureKinds: SESSION_KINDS,
+            isCurrent: () => latest.current.sessionDrop.scope.serverId === scopeServerId
+                && latest.current.sessionDrop.scope.accountId === scopeAccountId,
+            getBounds: () => latest.current.bounds(),
+            measureBounds: () => latest.current.measure(),
+            resolve: ({ item }) => latest.current.sessionDrop.resolve(latest.current.stepId, item),
+            execute: (effect) => latest.current.sessionDrop.execute(effect),
+            listDestinations: () => [{ destination: null, label: latest.current.label }],
+        });
+    }, [props.targetId, runtime, scopeAccountId, scopeServerId]);
     const snapshot = useEntityDropTargetState(runtime, props.targetId);
     // Outcome/reason copy is the realm's E1 preview, never a second wrapper-local hint.
     return snapshot?.admission?.status === 'allowed' && snapshot.phase === 'carrying'

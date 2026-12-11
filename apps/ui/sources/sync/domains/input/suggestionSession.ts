@@ -150,10 +150,51 @@ function projectSession(
  * because a message cannot usefully reference itself. Archived and hidden system
  * sessions are not user-facing candidates; inactive sessions remain referenceable.
  */
+type SortedEligibleSessionRow = Readonly<{
+    id: string;
+    updatedAt: number;
+    session: SessionListRenderableSession;
+}>;
+
+// Pure sort cache keyed on the immutable per-server rows record from storage.
+// Holds only raw row eligibility & ordering (id, updatedAt, archivedAt, userFacing);
+// display names, machine paths, and recording privacy stay live per query.
+const sortedEligibleRowsByServerRecord = new WeakMap<object, readonly SortedEligibleSessionRow[]>();
+
+function readSortedEligibleSessionRows(
+    rows: Readonly<Record<string, SessionListRenderableSession>>,
+): readonly SortedEligibleSessionRow[] {
+    const cached = sortedEligibleRowsByServerRecord.get(rows);
+    if (cached !== undefined) return cached;
+    const seen = new Set<string>();
+    const eligible: SortedEligibleSessionRow[] = [];
+    for (const key in rows) {
+        if (!Object.hasOwn(rows, key)) continue;
+        const session = rows[key];
+        if (!session) continue;
+        const id = normalizeTrimmed(session.id);
+        if (!id || seen.has(id)) continue;
+        if (session.archivedAt != null || !isUserFacingSession(session)) continue;
+        seen.add(id);
+        eligible.push({
+            id,
+            updatedAt: typeof session.updatedAt === 'number' ? session.updatedAt : 0,
+            session,
+        });
+    }
+    eligible.sort((left, right) => (right.updatedAt - left.updatedAt) || left.id.localeCompare(right.id));
+    sortedEligibleRowsByServerRecord.set(rows, eligible);
+    return eligible;
+}
+
 export function projectComposerSessionSuggestionItems(
     state: ComposerSessionSuggestionState,
     scope: ComposerSessionSuggestionScope,
     isSessionVisible: SessionRecordingVisibility = ALL_SESSIONS_RECORDING_VISIBLE,
+    options?: Readonly<{
+        limit?: number;
+        matches?: (item: ComposerSessionSuggestionItem) => boolean;
+    }>,
 ): readonly ComposerSessionSuggestionItem[] {
     const currentSessionId = normalizeTrimmed(scope.currentSessionId);
 
@@ -166,27 +207,42 @@ export function projectComposerSessionSuggestionItems(
     const rows = state.sessionListRowsByServerId?.[serverId];
     if (!rows || typeof rows !== 'object') return [];
 
-    const seen = new Set<string>();
-    const projected: ComposerSessionSuggestionItem[] = [];
+    const limit = options?.limit;
+    const matches = options?.matches;
     const candidateSessionId = normalizeTrimmed(scope.candidateSessionId);
-    const candidates = candidateSessionId ? [rows[candidateSessionId]] : Object.values(rows);
-    for (const session of candidates) {
-        if (!session) continue;
-        const id = normalizeTrimmed(session?.id);
-        if (!id || id === currentSessionId || seen.has(id)) continue;
-        if (candidateSessionId && id !== candidateSessionId) continue;
-        if (session.archivedAt != null || !isUserFacingSession(session)) continue;
-        if (!isSessionVisible({ sessionId: id, serverId })) continue;
-        seen.add(id);
-        projected.push(projectSession(session, serverId));
+    if (candidateSessionId) {
+        const session = rows[candidateSessionId];
+        if (!session) return [];
+        const id = normalizeTrimmed(session.id);
+        if (!id || id === currentSessionId || id !== candidateSessionId) return [];
+        if (session.archivedAt != null || !isUserFacingSession(session)) return [];
+        if (!isSessionVisible({ sessionId: id, serverId })) return [];
+        const projected = projectSession(session, serverId);
+        return matches && !matches(projected) ? [] : [projected];
     }
 
-    return projected.sort((left, right) => (right.updatedAt - left.updatedAt) || left.id.localeCompare(right.id));
+    const sortedRows = readSortedEligibleSessionRows(rows);
+    const projected: ComposerSessionSuggestionItem[] = [];
+    for (let i = 0; i < sortedRows.length; i += 1) {
+        if (limit !== undefined && projected.length >= limit) break;
+        const entry = sortedRows[i]!;
+        if (entry.id === currentSessionId) continue;
+        if (!isSessionVisible({ sessionId: entry.id, serverId })) continue;
+        const item = projectSession(entry.session, serverId);
+        if (matches && !matches(item)) continue;
+        projected.push(item);
+    }
+
+    return projected;
 }
 
 export function readComposerSessionSuggestionItems(
     scope: ComposerSessionSuggestionScope,
     isSessionVisible: SessionRecordingVisibility,
+    options?: Readonly<{
+        limit?: number;
+        matches?: (item: ComposerSessionSuggestionItem) => boolean;
+    }>,
 ): readonly ComposerSessionSuggestionItem[] {
     const state = storage.getState();
     return projectComposerSessionSuggestionItems(
@@ -197,6 +253,7 @@ export function readComposerSessionSuggestionItems(
         },
         scope,
         isSessionVisible,
+        options,
     );
 }
 
