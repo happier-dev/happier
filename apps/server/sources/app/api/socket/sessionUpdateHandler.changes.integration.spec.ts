@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createDbMocks, installDbModuleMock, installPrismaModuleMock } from "../testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, installDbModuleMock } from "../testkit/dbMocks";
 import { createFakeSocket, getSocketHandler } from "../testkit/socketHarness";
 
 vi.mock("@/app/share/accessControl", () => ({
@@ -64,10 +64,6 @@ vi.mock("@/app/activity/refreshAccountActivityBadgePushes", () => ({
     refreshSessionParticipantBadgePushes: vi.fn(async () => {}),
 }));
 
-installPrismaModuleMock(() => ({
-    isPrismaErrorCode: () => false,
-}));
-
 const { db, reset: resetDbMocks } = createDbMocks({
     sessionMessage: ["findFirst"],
 } as const);
@@ -75,9 +71,10 @@ const txDbMocks = createDbMocks({
     session: ["findUnique", "update", "updateMany"],
     sessionMessage: ["findUnique", "findFirst", "create", "update"],
 } as const);
+const tx = createDbTransactionMock(() => ({ ...txDbMocks.db }));
 
 installDbModuleMock(() => ({
-    db,
+    db: tx.wrapDb(db),
 }));
 
 type TestSessionMessageContent =
@@ -93,28 +90,6 @@ type TestSessionMessageRow = Readonly<{
     createdAt: Date;
     updatedAt: Date;
 }>;
-
-vi.mock("@/storage/inTx", () => {
-    const afterTx = (tx: any, callback: () => void) => {
-        tx.__afterTxCallbacks.push(callback);
-    };
-
-    const inTx = async <T>(fn: (tx: any) => Promise<T>): Promise<T> => {
-        const tx: any = {
-            __afterTxCallbacks: [] as Array<() => void | Promise<void>>,
-            session: txDbMocks.db.session,
-            sessionMessage: txDbMocks.db.sessionMessage,
-        };
-
-        const result = await fn(tx);
-        for (const cb of tx.__afterTxCallbacks) {
-            await cb();
-        }
-        return result;
-    };
-
-    return { afterTx, inTx };
-});
 
 describe("sessionUpdateHandler (AccountChange integration)", () => {
     beforeEach(() => {
