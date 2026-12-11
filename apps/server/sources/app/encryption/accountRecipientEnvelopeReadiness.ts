@@ -165,7 +165,7 @@ export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): P
 }
 
 /** Legacy envelopes may only be written to Accounts whose classical binding is current. */
-export function classicalRecipientEnvelopeWriteFilter() {
+function classicalRecipientEnvelopeWriteFilter() {
     return { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } };
 }
 

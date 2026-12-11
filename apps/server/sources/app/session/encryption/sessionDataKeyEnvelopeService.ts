@@ -6,7 +6,7 @@ import { readCurrentAccountResourceRecipientsInTx, type CurrentAccountResourceRe
 import { projectStoredSessionRecipientEnvelope, STORED_SESSION_RECIPIENT_ENVELOPE_SELECT,
     writeSessionDataKeyEnvelopePageInTx, type StoredSessionRecipientEnvelope } from "./sessionDataKeyEnvelopePersistence";
 import { readSessionFanoutRecipientRejectionInTx } from "./sessionDataKeyEnvelopeAdmission";
-import { classicalRecipientEnvelopeWriteFilter, deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     projectRecipientContentKey,
     projectSessionCurrentRecipient,
