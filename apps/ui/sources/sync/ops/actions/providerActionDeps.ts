@@ -87,7 +87,9 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
         },
         writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
         writeInitialCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
-        readDefinitions: async () => readAccountProviderDeclarations(providerDeclarationContext(machineId, await readDeclarationProjection())),
+        // An optional Machine supplies installed declarations to this Account Action.
+        // The Account's bundled declarations remain available for the write.
+        readDefinitions: async () => readAccountProviderDeclarations({ kind: 'account', projection: await readDeclarationProjection() }),
         readAgentProviderRequirements: async agentTargetKey => readAccountAgentProviderRequirements(agentTargetKey, providerDeclarationContext(machineId, await readDeclarationProjection())),
         now: Date.now,
       });

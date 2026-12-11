@@ -67,6 +67,46 @@ async function executeSourceVisibility(serverId: string, accountId: string, show
 }
 
 describe('Provider Account source visibility Action', () => {
+    it.each(['account only', 'optional Machine'] as const)('creates the reviewed bundled OpenRouter connection with %s', async target => {
+        const machine = createMachineFixture({ id: 'openrouter-probe-machine', activeAt: Date.now() });
+        const { serverId, accountId } = await account.restore({ catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            machines: [machine], waivedActions: ['providers.connections.create_contribution'] });
+        const savedSecretId = formatSharedSavedSecretRefV1('openrouter-fixture');
+        account.home.answer(serverId, 'GET /v1/account/saved-secrets/resources', { body: { resources: [{
+            ref: savedSecretId, source: 'shared_resource', relationship: 'owner', name: 'OpenRouter fixture', kind: 'apiKey',
+            revision: 1, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+        }] } });
+        providerHarness.setResponse(RPC_METHODS.DAEMON_PROVIDERS_PROBE, { status: 'not_supported' });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            actionCaller: { kind: 'host' as const }, serverId, expectedAccountId: accountId };
+        const contributionKey = 'happier.provider.openrouter/openrouter';
+        const connectionId = 'pc_openrouter';
+        const previewed = await executor.execute('providers.connections.describe', { authoringPreview: {
+            contributionKey, connectionId, displayName: null, selectedCandidateId: null, endpointOverrides: [],
+        } }, context);
+        expect(previewed).toMatchObject({ ok: true, result: { status: 'success', authoringPreview: { status: 'resolved', scope: 'account' } } });
+        const { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1 } = await import('@happier-dev/protocol/providers/providerActionsV1');
+        const description = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe'].parse(previewed.ok ? previewed.result : null);
+        if (description.status !== 'success' || description.authoringPreview?.status !== 'resolved') throw new Error('Expected the Account authoring preview');
+        const { candidateId, fingerprint, revision } = description.authoringPreview;
+
+        const created = await executor.execute('providers.connections.create_contribution', {
+            action: 'createContribution', contributionKey, connectionId, displayName: null, savedSecretId, enable: true,
+            ...(target === 'optional Machine' ? { machineId: machine.id } : {}),
+            authoringReview: { candidateId, fingerprint, revision, endpointOverrides: [] },
+        }, context);
+        expect(created.ok ? undefined : created.errorCode).toBeUndefined();
+        expect(created).toMatchObject({ ok: true, result: { status: 'success', connection: { connectionId, contributionKey } } });
+        expect(account.catalogMutations).toHaveLength(1);
+        expect(account.readCatalogRow()?.content).toMatchObject({ t: 'plain', v: {
+            connections: [{ id: connectionId }], secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: savedSecretId } } },
+        } });
+        expect(account.home.requestsFor('/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
+    });
+
     it('reads the Account catalog once across consecutive reads without a mounted observer', async () => {
         const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
