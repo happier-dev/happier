@@ -3,12 +3,15 @@
 // database, runs one task and prints one marked JSON line. Never run it directly.
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 import { ensureEnvFileUpdated } from '../env/env_file.mjs';
+import { readEnvObjectFromFile } from '../env/read.mjs';
+import { getEnvValue } from '../env/values.mjs';
 
 const RESULT_KEY = 'happierServerDatabaseTask';
 const serverDir = process.cwd();
@@ -134,7 +137,54 @@ async function installTargetMasterSecret({ secret, path }) {
   }
 }
 
-async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecretMatches, access, recovery }) {
+async function readKeyringForMigration({ raw, path, key }) {
+  if (!raw) {
+    if (!path) return undefined;
+    try {
+      raw = await readFile(path, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined;
+      throw error;
+    }
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error(`[migrate] ${key} contains invalid JSON`);
+  }
+}
+
+async function publishRecovery({ envPath, keyrings, masterSecret }) {
+  const targetEnv = await readEnvObjectFromFile(envPath);
+  const updates = [];
+  for (const { key, sourceValue, sourcePath, targetPath } of keyrings) {
+    const source = await readKeyringForMigration({ raw: sourceValue, path: sourcePath, key });
+    if (source === undefined) continue;
+    const raw = getEnvValue(targetEnv, key);
+    const target = await readKeyringForMigration({ raw, path: targetPath, key });
+    if (target !== undefined && !isDeepStrictEqual(source, target)) {
+      throw new Error(`[migrate] target ${key} differs from the source keyring`);
+    }
+    if (!raw) updates.push({ key, value: JSON.stringify(source) });
+  }
+  const mode = updates.length ? 0o600 : undefined;
+  if (masterSecret) {
+    await installTargetMasterSecret(masterSecret);
+    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: masterSecret.path });
+  }
+  await ensureEnvFileUpdated({ envPath, updates, mode });
+}
+
+async function copyLightToServer(sourceDb, targetDb, { force, access, recovery }) {
+  // Keep the destination admission exclusive through recovery publication and commit.
+  const [{ acquired }] = await targetDb.$queryRaw`
+    SELECT pg_try_advisory_xact_lock(hashtextextended('happier-stack:light-to-server', 0)) AS acquired
+  `;
+  if (!acquired) {
+    throw Object.assign(new Error('[migrate] another migration is copying into this target'), {
+      code: 'EMIGRATIONTARGETBUSY',
+    });
+  }
   const existingAccounts = await targetDb.account.count();
   const existingSessions = await targetDb.session.count();
   const existingMessages = await targetDb.sessionMessage.count();
@@ -145,15 +195,18 @@ async function copyLightToServer(sourceDb, targetDb, { force, targetMasterSecret
           + 'Pass --force to attempt a merge with a matching master secret, or migrate into a fresh stack.',
       );
     }
+    // The CLI checks configured secrets. Re-read a managed key that an earlier copy may have replaced.
+    let targetMasterSecretMatches = Boolean(recovery);
+    if (recovery?.masterSecret) {
+      const { readManagedServerMasterSecretFile } = await import('./infra/happy_server_infra.mjs');
+      const { path, secret } = recovery.masterSecret;
+      targetMasterSecretMatches = await readManagedServerMasterSecretFile(path) === secret;
+    }
     if (!targetMasterSecretMatches) {
       throw new Error('[migrate] cannot merge into an occupied target unless its effective master secret matches the source');
     }
   }
-  // An admitted target needs its recovery material before the first copied row can commit.
-  if (recovery) {
-    if (recovery.masterSecret) await installTargetMasterSecret(recovery.masterSecret);
-    await ensureEnvFileUpdated(recovery.env);
-  }
+  if (recovery) await publishRecovery(recovery);
   const copyAll = async (model, projectRows) => {
     const rows = await sourceDb[model].findMany();
     if (rows.length) await targetDb[model].createMany({ data: projectRows ? projectRows(rows) : rows, skipDuplicates: true });
@@ -211,9 +264,8 @@ const TASKS = {
       return await targetDb.$transaction(tx => copyLightToServer(sourceDb, tx, {
         access: request.access,
         force: request.force === true,
-        targetMasterSecretMatches: request.targetMasterSecretMatches === true,
         recovery: request.recovery,
-      }), { timeout: 2_147_483_647 });
+      }), { timeout: 2_147_483_647, isolationLevel: 'ReadCommitted' });
     }),
 };
 

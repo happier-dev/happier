@@ -1,6 +1,7 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -66,8 +67,8 @@ test('Light database copy to PostgreSQL derives generated values and commits all
       HAPPIER_SERVER_LIGHT_DATA_DIR: temp, HAPPIER_SERVER_LIGHT_DB_DIR: pgliteDbDir },
   });
   const { PGlite } = createRequire(join(serverDir, 'package.json'))('@electric-sql/pglite');
-  const writeSource = async sql => {
-    const source = await PGlite.create(pgliteDbDir);
+  const writeSource = async (sql, directory = pgliteDbDir) => {
+    const source = await PGlite.create(directory);
     try { await source.exec(sql); }
     finally { await source.close(); }
   };
@@ -80,10 +81,11 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "content", "updatedAt")
       VALUES ('message-id', 'session-id', 1, '{"t":"encrypted","c":"YWJj"}', now());
   `);
-  const copy = () => runServerDatabaseTask({
+  const copy = ({ directory = pgliteDbDir, recovery } = {}) => runServerDatabaseTask({
     serverDir, provider: 'postgres', task: 'copy-light-to-server',
-    source: { provider: 'pglite', pgliteDbDir },
+    source: { provider: 'pglite', pgliteDbDir: directory },
     target: { provider: 'postgres', databaseUrl: target.url },
+    recovery,
   });
   const counts = () => target.sql(`SELECT
     (SELECT count(*) FROM "Account"),
@@ -91,6 +93,60 @@ test('Light database copy to PostgreSQL derives generated values and commits all
     (SELECT count(*) FROM "SessionMessage"),
     (SELECT count(*) FROM "Machine"),
     (SELECT count(*) FROM "AccessKey")`);
+
+  await t.test('rejects a concurrent copy before it can replace the admitted source recovery key', async () => {
+    const otherDir = join(temp, 'other-pglite');
+    await cp(pgliteDbDir, otherDir, { recursive: true });
+    await writeSource(`
+      TRUNCATE "Account" CASCADE;
+      INSERT INTO "Account" ("id", "publicKey", "updatedAt") VALUES ('other-account', 'other-key', now());
+    `, otherDir);
+    const keyPath = join(temp, 'master-secret');
+    const recovery = secret => ({
+      masterSecret: { secret, path: keyPath },
+      envPath: join(temp, 'target-env'),
+      keyrings: [],
+    });
+    const readKey = async () => await readFile(keyPath, 'utf8').catch(error => {
+      if (error.code === 'ENOENT') return '';
+      throw error;
+    });
+    const waitFor = async predicate => {
+      const deadline = Date.now() + 30_000;
+      while (!await predicate()) {
+        assert.ok(Date.now() < deadline, 'copy did not reach the expected database boundary');
+        await delay(50);
+      }
+    };
+    const { Client } = createRequire(join(serverDir, 'package.json'))('pg');
+    const blocker = new Client({ connectionString: target.url });
+    await blocker.connect();
+    let first;
+    let second;
+    try {
+      // Allow the admission reads, then hold the first copy at its first insert.
+      await blocker.query('BEGIN; LOCK TABLE "Account" IN SHARE MODE');
+      first = copy({ recovery: recovery('first-source-secret') }).catch(error => error);
+      await waitFor(async () => await readKey() === 'first-source-secret\n');
+
+      let contenderFinished = false;
+      second = copy({ directory: otherDir, recovery: recovery('other-source-secret') })
+        .catch(error => error).finally(() => { contenderFinished = true; });
+      await waitFor(async () => contenderFinished || await readKey() === 'other-source-secret\n');
+    } finally {
+      await blocker.end();
+      await Promise.all([first, second]);
+    }
+
+    try {
+      assert.equal((await first).accounts, 1);
+      assert.equal((await second).code, 'EMIGRATIONTARGETBUSY');
+      assert.equal(await readKey(), 'first-source-secret\n');
+      assert.equal(await target.sql('SELECT "id" FROM "Account" ORDER BY "id"'), 'account-id');
+    } finally {
+      await target.sql('TRUNCATE "Account" CASCADE');
+    }
+  });
 
   await t.test('copies the Account, Session, Message, and session key envelope and lets PostgreSQL derive attention', async () => {
     assert.deepEqual(await copy(), { accounts: 1, machines: 0, sessions: 1, accessKeys: 0, messages: 1 });

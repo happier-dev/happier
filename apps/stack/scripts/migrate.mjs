@@ -1,14 +1,13 @@
 import './utils/env/env.mjs';
-import { cp, mkdir, readFile } from 'node:fs/promises';
+import { cp, mkdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 
 import { parseArgs } from './utils/cli/args.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
 import { readEnvObjectFromFile } from './utils/env/read.mjs';
 import { getComponentDir, getRootDir, resolveStackEnvPath } from './utils/paths/paths.mjs';
 import { ensureDepsInstalled } from './utils/proc/pm.mjs';
-import { ensureHappyServerManagedInfra, applyHappyServerMigrations, readManagedServerMasterSecretFile } from './utils/server/infra/happy_server_infra.mjs';
+import { ensureHappyServerManagedInfra, applyHappyServerMigrations } from './utils/server/infra/happy_server_infra.mjs';
 import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { readExistingLightMasterSecret, resolveServerFilesBackend } from './utils/server/apply_runtime_server_database_env.mjs';
 import { resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
@@ -31,24 +30,6 @@ function usage() {
 }
 
 const readEnvObject = readEnvObjectFromFile;
-
-async function readKeyringForMigration({ env, key, path }) {
-  let raw = getEnvValue(env, key);
-  if (!raw) {
-    if (!path) return undefined;
-    try {
-      raw = await readFile(path, 'utf8');
-    } catch (error) {
-      if (error?.code === 'ENOENT') return undefined;
-      throw error;
-    }
-  }
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new Error(`[migrate] ${key} contains invalid JSON`);
-  }
-}
 
 async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles, force, json }) {
   const from = resolveStackEnvPath(fromStack);
@@ -143,21 +124,6 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   const targetLayout = resolvePersonalHomeRuntimeLayout({
     env: { ...toEnv, ...infra.env, DATABASE_URL: '' },
   });
-  const keyringUpdates = [];
-  for (const [key, file] of [
-    ['HAPPIER_SERVER_AUTH_KEYRING', 'authKeyringPath'],
-    ['HAPPIER_SERVER_STORAGE_KEYRING', 'storageKeyringPath'],
-  ]) {
-    const source = await readKeyringForMigration({ env: fromEnv, key, path: sourceLayout[file] });
-    if (source === undefined) continue;
-    const target = await readKeyringForMigration({
-      env: toEnv, key, path: infra.env.HAPPIER_FILES_BACKEND === 'local' ? targetLayout[file] : undefined,
-    });
-    if (target !== undefined && !isDeepStrictEqual(source, target)) {
-      throw new Error(`[migrate] target ${key} differs from the source keyring`);
-    }
-    if (!getEnvValue(toEnv, key)) keyringUpdates.push({ key, value: JSON.stringify(source) });
-  }
   await applyHappyServerMigrations({
     serverDir: fullDir,
     env: { ...process.env, ...toEnv, ...infra.env, DIRECT_URL: toEnv.DIRECT_URL ?? '' },
@@ -192,15 +158,9 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
   });
 
   // The target server's database owner reads the snapshot and writes the target.
-  const targetMasterSecretMatches = force && (configuredTargetSecret
-    || await readManagedServerMasterSecretFile(infra.secretFile)) === sourceSecret;
   const masterSecret = managedTarget && !configuredTargetSecret
     ? { secret: sourceSecret, path: infra.secretFile }
     : undefined;
-  const updates = [...keyringUpdates];
-  if (masterSecret) {
-    updates.push({ key: 'HAPPIER_STACK_HANDY_MASTER_SECRET_FILE', value: masterSecret.path });
-  }
   const migratedCounts = await runServerDatabaseTask({
     serverDir: fullDir,
     provider: toProvider.provider,
@@ -208,10 +168,18 @@ async function migrateLightToServer({ rootDir, fromStack, toStack, includeFiles,
     source: { provider: 'pglite', pgliteDbDir: snapshotDbDir },
     target: { provider: toProvider.provider, databaseUrl: infra.env.DATABASE_URL },
     force,
-    targetMasterSecretMatches,
     recovery: {
+      envPath: to.envPath,
       masterSecret,
-      env: { envPath: to.envPath, updates, ...(keyringUpdates.length ? { mode: 0o600 } : {}) },
+      keyrings: [
+        ['HAPPIER_SERVER_AUTH_KEYRING', 'authKeyringPath'],
+        ['HAPPIER_SERVER_STORAGE_KEYRING', 'storageKeyringPath'],
+      ].map(([key, file]) => ({
+        key,
+        sourceValue: getEnvValue(fromEnv, key),
+        sourcePath: sourceLayout[file],
+        targetPath: infra.env.HAPPIER_FILES_BACKEND === 'local' ? targetLayout[file] : undefined,
+      })),
     },
     ...(json ? {} : { streamLabel: 'migrate' }),
   });

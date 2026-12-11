@@ -129,6 +129,7 @@ async function createCopyFixture(t, targetSessionCount, targetAccountCount = 0, 
       const account = { ...empty, count: async () => ${targetAccountCount} };
       return { session, sessionMessage: empty, account, machine: empty,
         accessKey: empty, sessionDataKeyEnvelope: empty, sessionPendingMessage: empty,
+        async $queryRaw() { return [{ acquired: true }]; },
         async $transaction(run) { return await run(this); }, async $disconnect() {} };
     `,
   });
