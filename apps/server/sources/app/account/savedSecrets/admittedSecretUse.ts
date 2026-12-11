@@ -67,16 +67,16 @@ export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse 
         && (value as Record<PropertyKey, unknown>)[ADMITTED_SECRET_USE_BRAND] === true;
 }
 
-/** Authorize an immediate hosted target read and pin the credential open to this transaction. */
-export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Readonly<{
+type HostedTargetCheckScope = Readonly<{
     serverId: string;
     projectSourceId: string;
     environmentId?: string;
     requesterAccountId: string;
-    requestId: string;
-    hostedCredential: { resourceId: string; resourceRevision: number };
     authentication: import('@/app/deployments/deploymentAdmission').DeploymentAuthentication;
-}>) {
+}>;
+
+/** Resolve the Home-side association scope for an immediate hosted target read. */
+export async function readHostedTargetCheckScopeInTx(tx: Tx, input: HostedTargetCheckScope) {
     const { canAdmitHostedDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
     const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
     const environmentRead = input.environmentId
@@ -93,6 +93,16 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Read
     }
     const environment = environmentRead?.row;
     if (environment && environment.controllerMachineId !== null) return { ok: false as const, error: 'unsupported_action' as const };
+    return { ok: true as const, source: loaded.admission.source, owner: loaded.admission.owner, environment };
+}
+
+/** Pin a Home-escrow credential open to the transaction that admits the target read. */
+export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: HostedTargetCheckScope & Readonly<{
+    requestId: string;
+    hostedCredential: { resourceId: string; resourceRevision: number };
+}>) {
+    const scope = await readHostedTargetCheckScopeInTx(tx, input);
+    if (!scope.ok) return scope;
     const use: AdmittedDeploymentTargetCheckSecretUse = Object.freeze({
         [ADMITTED_SECRET_USE_BRAND]: true as const, transaction: tx,
         domainOwner: 'deployment_target_check', workerIdentity: 'deployment_worker',
@@ -100,7 +110,7 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Read
         requesterAccountId: input.requesterAccountId, resourceId: input.hostedCredential.resourceId,
         expectedRevision: input.hostedCredential.resourceRevision,
     });
-    return { ok: true as const, use, source: loaded.admission.source, owner: loaded.admission.owner, environment };
+    return { ...scope, use };
 }
 
 function createAdmittedSecretUse<

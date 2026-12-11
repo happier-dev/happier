@@ -1230,6 +1230,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "ja": {
+    brokerPilot: {
+      title: "Vercel のプライベート確認",
+      package: "登録パッケージ",
+      packageBody: "運用担当者から信頼できる経路で受け取ったパッケージを貼り付けてください。",
+      usePackage: "登録パッケージを使う",
+      check: "Vercel プロジェクトを確認",
+      enroll: "トークンを登録",
+      rotate: "トークンを更新",
+      withdraw: "トークンを取り消す",
+      withdrawBody: "このトークンによる新しい確認は受け付けられなくなります。",
+      invalidPackage: "この登録パッケージはプロジェクトとアカウントに一致しません。",
+      signerUnavailable: "この端末では署名できません。アカウント、プロジェクトのソース、パッケージを運用担当者に確認してください。",
+      alreadyLinked: "この Vercel プロジェクトはすでにリンクされています。",
+      uncertain: "結果を確認できませんでした。新しい確認を開始せずに同じ結果を照会できます。",
+      readResult: "同じ結果を照会",
+      enrolled: "トークンをプライベートサービスに保存しました",
+      withdrawn: "トークンを取り消しました",
+      storageFailed: "この端末に最新のパッケージを保存できませんでした。",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `${name} を Happier から切り離し、${platform} に残します。`,
     detachBody: ({ platform }) => `ワークロードはデータと継続的な費用を伴い、${platform} で稼働し続けます。停止または削除するには ${platform} で操作してください。`,
     removalTitle: ({ resource }) => `${resource} の連携解除または削除`,

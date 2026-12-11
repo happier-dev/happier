@@ -35,8 +35,10 @@ import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploy
 import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTargetLinkReadService';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
+import { readBrokerHostedDeploymentTarget, readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
+    DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
+    DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema, SignedPrivateBrokerOperationV1Schema,
     DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
     DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentInTx, transitionDeploymentInTx } from '@/app/deployments/deploymentService';
@@ -56,6 +58,7 @@ import { AccountRouteAuthenticationForbiddenResponseSchema } from '../../utils/e
 import { deploymentLinkValidationFailure } from './deploymentValidation';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { submitPrivateBrokerOperation } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { finishHostedAnalyticsEnvironmentErasure } from '@/app/deployments/hostedAnalyticsService';
 
 const environmentParams = z.strictObject({ environmentId: z.string().check(z.minLength(1)) });
@@ -89,7 +92,8 @@ export function registerDeploymentRoutes(app: Fastify): void {
     registerDeploymentDomainRoutes(app);
     app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true,
-        schema: { body: z.union([DeploymentTargetHostedCheckInputV1Schema, DeploymentTargetHostedOptionsInputV1Schema]),
+        schema: { body: z.union([DeploymentTargetHostedCheckInputV1Schema, DeploymentTargetHostedOptionsInputV1Schema,
+            DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema]),
             response: {
                 200: z.union([DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema]),
                 400: ActionExecuteFailureSchema,
@@ -98,18 +102,47 @@ export function registerDeploymentRoutes(app: Fastify): void {
             } },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
+        if ('brokerCredential' in request.body) return reply.code(400).send({
+            ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable',
+        });
         const controller = new AbortController();
         const abort = () => controller.abort();
         reply.raw.once('close', abort);
         try {
-            const result = await readHostedDeploymentTarget(request.body, request.userId, request.id,
-                readTeamOperationAuthenticationFromRequest(request), controller.signal);
+            const authentication = readTeamOperationAuthenticationFromRequest(request);
+            const result = 'brokerInspection' in request.body
+                ? await readBrokerHostedDeploymentTarget(request.body, request.userId, authentication, controller.signal)
+                : await readHostedDeploymentTarget(request.body, request.userId, request.id, authentication, controller.signal);
             if ('kind' in result || 'options' in result) return reply.code(200).send(result);
             const { errorCode: code, automationNotices, ...failure } = result;
             return reply.code(code === 'deployment_unavailable' || code === 'target_unavailable' ? 404
-                : code === 'resource_changed' || code === 'deployment_content_unavailable' ? 409
-                : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed' ? 403
+                : code === 'resource_changed' || code === 'deployment_content_unavailable' || code === 'broker_operation_outcome_uncertain' ? 409
+                : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed' || code === 'broker_signer_unavailable' ? 403
                 : 400).send({ ...failure, errorCode: code, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
+        } finally {
+            reply.raw.off('close', abort);
+        }
+    });
+    app.post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { body: SignedPrivateBrokerOperationV1Schema,
+            response: { 200: DeploymentBrokerCredentialResultV1Schema, 400: ActionExecuteFailureSchema,
+                403: z.union([ActionExecuteFailureSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                409: ActionExecuteFailureSchema } },
+    }, async (request, reply) => {
+        if (request.validationError || request.body.request.operation === 'vercel.inspect') {
+            return reply.code(400).send({ ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' });
+        }
+        if (request.userId !== request.body.request.accountId || request.authAuthority !== 'present_user') {
+            return reply.code(403).send({ ok: false, errorCode: 'broker_signer_unavailable', error: 'broker_signer_unavailable' });
+        }
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        reply.raw.once('close', abort);
+        try {
+            const result = await submitPrivateBrokerOperation(request.body, DeploymentBrokerCredentialResultV1Schema, controller.signal);
+            if (!result.ok) return reply.code(result.errorCode === 'broker_signer_unavailable' ? 403 : 409).send(result);
+            return reply.code(200).send(result);
         } finally {
             reply.raw.off('close', abort);
         }

@@ -115,6 +115,26 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   hostReviewShort: string;
   hostUnchecked: string;
   hostUncheckedBody: (params: { machine: string }) => string;
+  brokerPilot: Readonly<{
+    title: string;
+    package: string;
+    packageBody: string;
+    usePackage: string;
+    check: string;
+    enroll: string;
+    rotate: string;
+    withdraw: string;
+    withdrawBody: string;
+    invalidPackage: string;
+    signerUnavailable: string;
+    alreadyLinked: string;
+    uncertain: string;
+    readResult: string;
+    enrolled: string;
+    withdrawn: string;
+    storageFailed: string;
+    target: (params: { repository: string; project: string; account: string }) => string;
+  }>;
   homeToken: string;
   homeTokenChoose: string;
   homeTokenNew: string;
@@ -129,6 +149,26 @@ export type DeploymentPlatformLinkCopy = Readonly<{
 
 export const deploymentPlatformLinkTranslations = {
   en: {
+    brokerPilot: {
+      title: "Private Vercel inspection",
+      package: "Enrollment package",
+      packageBody: "Paste the package your operator gave you through the trusted channel.",
+      usePackage: "Use enrollment package",
+      check: "Check Vercel project",
+      enroll: "Enroll token",
+      rotate: "Rotate token",
+      withdraw: "Withdraw token",
+      withdrawBody: "The broker will stop accepting new checks with this token.",
+      invalidPackage: "This enrollment package does not match this project and account.",
+      signerUnavailable: "This device cannot sign for this enrollment. Check the account, project source, and package with your operator.",
+      alreadyLinked: "This Vercel project is already linked.",
+      uncertain: "We couldn’t confirm the result. You can ask for the same result without starting another check.",
+      readResult: "Read the same result",
+      enrolled: "Token saved in the private broker",
+      withdrawn: "Token withdrawn",
+      storageFailed: "This device couldn’t save the latest enrollment package.",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `Unlink ${name} from Happier and leave it on ${platform}.`,
     detachBody: ({ platform }) => `The workload keeps running on ${platform}, with its data and ongoing costs. To stop or delete it, do so in ${platform}.`,
     removalTitle: ({ resource }) => `Unlink or delete ${resource}`,

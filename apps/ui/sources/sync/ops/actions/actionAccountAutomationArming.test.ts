@@ -215,3 +215,34 @@ describe('scoped Account Automation arm preparation', () => {
         } finally { socket.dispose(); account.dispose(); }
     });
 });
+
+
+describe('reviewed private Vercel inspection signer', () => {
+    it('signs the enrolled Source and operator lifetime, and refuses a substituted Source', async () => {
+        const { authority, expected } = await fixture();
+        const { preparePrivateBrokerOperation } = await import('./actionAccountAutomationArming');
+        const { createBrokerOperationSigningInputV1 } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+        const { verifyAccountMlDsa65 } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { decodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+        const source = { projectSourceId: 'source', sourceRevision: 4,
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } } as const;
+        const enrollment = {
+            v: 1 as const, binding: { homeId, accountId, brokerId: 'broker', tenantId: 'tenant', projectId: 'project',
+                resourceId: 'broker:vercel', resourceRevision: 1 },
+            target: { ...source, providerAccountId: 'team_exact', providerProjectId: 'prj_exact',
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } } },
+            accountSigningPublicKey: expected.requesterBinding.binding.mlDsa65Pk,
+            wrappingKey: { keyId: 'test-wrap', publicKey: expected.requesterBinding.binding.xWingDraft11Pk },
+            proofLifetimeMs: 1_234,
+        };
+        expect(await preparePrivateBrokerOperation(authority, enrollment, { ...source, sourceRevision: 5 }, { operation: 'vercel.inspect' })).toBeNull();
+        expect(await preparePrivateBrokerOperation({ ...authority, isCurrent: () => false }, enrollment, source,
+            { operation: 'vercel.inspect' })).toBeNull();
+        const proof = await preparePrivateBrokerOperation(authority, enrollment, source, { operation: 'vercel.inspect' });
+        expect(proof?.request).toMatchObject({ operation: 'vercel.inspect', resourceId: 'broker:vercel', sourceRevision: 4 });
+        if (!proof) throw new Error('Expected the locally reviewed inspection to sign');
+        expect(proof.request.expiresAt - proof.request.issuedAt).toBe(enrollment.proofLifetimeMs);
+        expect(await verifyAccountMlDsa65(createBrokerOperationSigningInputV1(proof.request),
+            decodeBase64(proof.signature, 'base64url'), decodeBase64(enrollment.accountSigningPublicKey, 'base64url'))).toBe(true);
+    });
+});

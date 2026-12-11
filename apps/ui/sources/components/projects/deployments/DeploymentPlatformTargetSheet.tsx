@@ -12,7 +12,8 @@ import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-d
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { PLUGIN_MANIFEST as VERCEL_MANIFEST } from '@happier-dev/plugins-deploy-vercel/manifest';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -89,6 +90,7 @@ import { deploymentActionRefusalRemedy, readDeploymentConnectionPermissionRemedy
 import type { createDeploymentActions } from './deploymentActions';
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
+import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
@@ -1239,8 +1241,21 @@ export function DeploymentPlatformTargetEditor(
     resetFrom();
   });
   const accountChooser = connectionNeeded || !target ? null : hosted ? (
-    <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
-      value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
+    <>
+      <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
+        value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
+      {Platform.OS !== 'web' && target.pluginId === VERCEL_MANIFEST.id && !props.onPrepared && props.environment.id ? (
+        <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
+          disabled={busy !== null} title={t('projects.deployments.platformLink.brokerPilot.title')} onPress={() => {
+            if (!props.environment.id) return;
+            showDeploymentSheet({ component: DeploymentPrivateVercelSheet, testID: 'project-deployments.broker',
+              title: t('projects.deployments.platformLink.brokerPilot.title'),
+              props: { lifetime: props.lifetime, projectSourceId: props.environment.projectSourceId,
+                environmentId: props.environment.id, check: actions.checkPlatformTarget, platform: target.title,
+                target: { pluginId: target.pluginId, localId: target.targetId } } });
+          }} />
+      ) : null}
+    </>
   ) : (
     <ConnectedAccountPurposeTargetChooser
       key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}

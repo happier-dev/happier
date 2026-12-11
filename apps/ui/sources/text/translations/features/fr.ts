@@ -1260,6 +1260,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "fr": {
+    brokerPilot: {
+      title: "Inspection privée de Vercel",
+      package: "Dossier d’inscription",
+      packageBody: "Collez le dossier envoyé par votre opérateur via le canal de confiance.",
+      usePackage: "Utiliser le dossier",
+      check: "Vérifier le projet Vercel",
+      enroll: "Inscrire le jeton",
+      rotate: "Remplacer le jeton",
+      withdraw: "Retirer le jeton",
+      withdrawBody: "Le service refusera les nouvelles vérifications avec ce jeton.",
+      invalidPackage: "Le dossier ne correspond pas à ce projet et à ce compte.",
+      signerUnavailable: "Cet appareil ne peut pas signer pour cette inscription. Vérifiez le compte, la source et le dossier avec votre opérateur.",
+      alreadyLinked: "Ce projet Vercel est déjà associé.",
+      uncertain: "Le résultat n’a pas pu être confirmé. Vous pouvez le consulter sans relancer la vérification.",
+      readResult: "Consulter le même résultat",
+      enrolled: "Jeton enregistré dans le service privé",
+      withdrawn: "Jeton retiré",
+      storageFailed: "Cet appareil n’a pas pu enregistrer le dernier dossier.",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `Détachez ${name} de Happier et laissez-le sur ${platform}.`,
     detachBody: ({ platform }) => `L’application continue de fonctionner sur ${platform}, avec ses données et ses frais. Pour l’arrêter ou la supprimer, faites-le dans ${platform}.`,
     removalTitle: ({ resource }) => `Dissocier ou supprimer ${resource}`,

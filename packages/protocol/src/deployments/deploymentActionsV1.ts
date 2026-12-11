@@ -1,3 +1,4 @@
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES } from '../crypto/accountMlDsa65.js';
 import { InputOptionSchema } from '../inputs/inputFields.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentRailpackReviewV1Schema } from './deploymentReviewV1.js';
@@ -98,13 +99,14 @@ export * from './deploymentEnvironmentCopyV1.js';
 export { DeploymentDeployIntentInputV1Schema, type DeploymentDeployIntentInputV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentDeploySemanticInputV1Schema, type DeploymentDeploySemanticInputV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentEnvironmentRefV1Schema, type DeploymentEnvironmentRefV1 } from './deploymentEnvironmentRefV1.js';
-import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from './deploymentIdentifiersV1.js';
+import { DeploymentHostedCredentialPinV1Schema, DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema,
+    isPrivateBrokerCredentialResourceId } from './deploymentIdentifiersV1.js';
 import { DeploymentArtifactContentReferenceV1Schema, DeploymentEnvironmentContentCasV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentPreviewPullRequestIdV1Schema as deploymentPreviewPullRequestIdV1Schema,
   DeploymentPreviewReferenceV1Schema } from './deploymentPreviewReferenceV1.js';
 
 
-import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetLinkProviderContentV1Schema, DeploymentTargetCreateInputV1Schema, DeploymentTargetProductionBranchOutcomeV1Schema, DeploymentTargetProviderEnvironmentV1Schema, DeploymentTargetProviderIdentityV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
 import { DeploymentBindingSavedSecretRevisionsV1Schema, DeploymentEnvironmentSecretScopeV1Schema } from './deploymentBindingPatchV1.js';
 export { DeploymentBindingsPatchInputV1Schema, type DeploymentBindingsPatchInputV1,
   DeploymentEnvironmentSecretScopeV1Schema, type DeploymentEnvironmentSecretScopeV1 } from './deploymentBindingPatchV1.js';
@@ -568,6 +570,75 @@ export const DeploymentTargetLinkAlreadyLinkedResultV1Schema = lazyZodSchema(() 
 export type DeploymentTargetLinkAlreadyLinkedResultV1 = z.infer<typeof DeploymentTargetLinkAlreadyLinkedResultV1Schema>;
 
 
+const privateBrokerBase64url = z.regex(/^[A-Za-z0-9_-]+$/u);
+
+export const PrivateBrokerCredentialBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    brokerId: DeploymentIdentifierV1Schema, homeId: DeploymentIdentifierV1Schema, accountId: DeploymentIdentifierV1Schema,
+    tenantId: DeploymentIdentifierV1Schema, projectId: DeploymentIdentifierV1Schema,
+    resourceId: DeploymentIdentifierV1Schema.check(z.refine(isPrivateBrokerCredentialResourceId)), resourceRevision: DeploymentRevisionV1Schema,
+}));
+
+export const PrivateBrokerTargetPinV1Schema = lazyZodSchema(() => z.strictObject({
+    projectSourceId: DeploymentIdentifierV1Schema, sourceRevision: DeploymentRevisionV1Schema,
+    providerAccountId: DeploymentIdentifierV1Schema, providerProjectId: DeploymentIdentifierV1Schema,
+    repository: ScmHostingRepositoryIdentityV1Schema, providerEnvironment: DeploymentTargetProviderEnvironmentV1Schema,
+}));
+
+export const DeploymentBrokerEnrollmentPackageV1Schema = lazyZodSchema(() => z.strictObject({
+    v: z.literal(1), binding: PrivateBrokerCredentialBindingV1Schema, target: PrivateBrokerTargetPinV1Schema,
+    wrappingKey: z.strictObject({ keyId: DeploymentIdentifierV1Schema, publicKey: z.string().check(privateBrokerBase64url) }),
+    proofLifetimeMs: DeploymentRevisionV1Schema,
+    accountSigningPublicKey: z.string().check(z.length(Math.ceil(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES * 4 / 3)), privateBrokerBase64url),
+}));
+export type DeploymentBrokerEnrollmentPackageV1 = z.infer<typeof DeploymentBrokerEnrollmentPackageV1Schema>;
+
+export const PrivateBrokerCredentialEnvelopeV1Schema = lazyZodSchema(() => z.strictObject({
+    keyId: DeploymentIdentifierV1Schema, ciphertext: z.string().check(privateBrokerBase64url),
+}));
+
+export const PrivateBrokerOperationRequestV1Schema = lazyZodSchema(() => {
+    const scope = {
+        ...PrivateBrokerCredentialBindingV1Schema.shape, ...PrivateBrokerTargetPinV1Schema.shape,
+        issuedAt: DeploymentTimestampV1Schema, expiresAt: DeploymentTimestampV1Schema,
+    };
+    return z.discriminatedUnion('operation', [
+        z.strictObject({ ...scope, operation: z.literal('enroll'), envelope: PrivateBrokerCredentialEnvelopeV1Schema }),
+        z.strictObject({ ...scope, operation: z.literal('rotate'), envelope: PrivateBrokerCredentialEnvelopeV1Schema }),
+        z.strictObject({ ...scope, operation: z.literal('withdraw') }),
+        z.strictObject({ ...scope, operation: z.literal('vercel.inspect'), operationId: z.uuid() }),
+    ]);
+});
+
+export const SignedPrivateBrokerOperationV1Schema = lazyZodSchema(() => z.strictObject({
+    request: PrivateBrokerOperationRequestV1Schema,
+    signature: z.string().check(z.length(Math.ceil(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES * 4 / 3)), privateBrokerBase64url),
+}));
+
+export type SignedPrivateBrokerOperationV1 = z.infer<typeof SignedPrivateBrokerOperationV1Schema>;
+export type PrivateBrokerOperationRequestV1 = z.infer<typeof PrivateBrokerOperationRequestV1Schema>;
+export type PrivateBrokerInspectionRequestV1 = Extract<PrivateBrokerOperationRequestV1, { operation: 'vercel.inspect' }>;
+export type PrivateBrokerTargetPinV1 = z.infer<typeof PrivateBrokerTargetPinV1Schema>;
+
+export function createBrokerOperationSigningInputV1(request: PrivateBrokerOperationRequestV1): Uint8Array {
+    return new TextEncoder().encode(`happier:private-deployment-broker:operation:v1\0${createCanonicalJsonSigningInput(request)}`);
+}
+
+export const DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1 = '/v1/deployments/broker/credential';
+export const DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 = '/v1/private/deployments/inspect';
+export const DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 = '/v1/private/deployments/credential';
+export const DeploymentBrokerInspectionInputV1Schema = lazyZodSchema(() => z.strictObject({
+    brokerInspection: SignedPrivateBrokerOperationV1Schema,
+    environmentId: z.optional(DeploymentIdentifierV1Schema),
+}));
+export const DeploymentBrokerOptionsInputV1Schema = lazyZodSchema(() => z.strictObject({
+    brokerCredential: PrivateBrokerCredentialBindingV1Schema,
+    fieldPath: DeploymentIdentifierV1Schema,
+}));
+export const DeploymentBrokerCredentialResultV1Schema = lazyZodSchema(() => z.strictObject({
+    ok: z.literal(true), resourceRevision: DeploymentRevisionV1Schema,
+}));
+export type DeploymentBrokerInspectionInputV1 = z.infer<typeof DeploymentBrokerInspectionInputV1Schema>;
+
 export const DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1 = '/v1/deployments/targets/check';
 const deploymentTargetCheckFields = lazyZodSchema(() => z.strictObject({
   serverId: DeploymentIdentifierV1Schema,
@@ -597,6 +668,7 @@ export const DeploymentTargetHostedOptionsResultV1Schema = lazyZodSchema(() => z
 }));
 export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.union([
   machineDeploymentTargetCheck, DeploymentTargetHostedCheckInputV1Schema,
+  z.extend(deploymentTargetCheckFields, { brokerInspection: SignedPrivateBrokerOperationV1Schema, controllerMachineId: z.null() }),
 ]));
 export type DeploymentTargetCheckInputV1 = z.infer<typeof DeploymentTargetCheckInputV1Schema>;
 export const DeploymentTargetCheckResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [

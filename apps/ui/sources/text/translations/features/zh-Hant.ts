@@ -1241,6 +1241,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "zh-Hant": {
+    brokerPilot: {
+      title: "Vercel 私密檢查",
+      package: "註冊套件",
+      packageBody: "貼上維運人員透過可信管道提供的註冊套件。",
+      usePackage: "使用註冊套件",
+      check: "檢查 Vercel 專案",
+      enroll: "註冊權杖",
+      rotate: "更新權杖",
+      withdraw: "撤回權杖",
+      withdrawBody: "服務將停止接受使用此權杖發起的新檢查。",
+      invalidPackage: "此套件與專案及帳號不符。",
+      signerUnavailable: "此裝置無法為這項註冊簽章。請與維運人員核對帳號、專案來源和套件。",
+      alreadyLinked: "此 Vercel 專案已連結。",
+      uncertain: "無法確認結果。你可以查詢同一次檢查的結果，無需再次發起檢查。",
+      readResult: "查詢同一次結果",
+      enrolled: "權杖已儲存在私密服務中",
+      withdrawn: "權杖已撤回",
+      storageFailed: "此裝置無法儲存最新的註冊套件。",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `將 ${name} 與 Happier 分離，並保留在 ${platform} 上。`,
     detachBody: ({ platform }) => `工作負載會繼續在 ${platform} 上執行，保留資料並持續產生費用。若要停止或刪除它，請在 ${platform} 中操作。`,
     removalTitle: ({ resource }) => `取消連結或刪除 ${resource}`,

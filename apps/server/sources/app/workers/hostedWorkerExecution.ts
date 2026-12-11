@@ -18,7 +18,8 @@ import {
     type AdmittedDeploymentTargetCheckSecretUse,
 } from "@/app/account/savedSecrets/admittedSecretUse";
 import { isPluginError, PluginError } from "@happier-dev/cli-common/plugins/errors";
-import { createFetchPluginHttpRuntime, type HttpService } from "@happier-dev/cli-common/plugins/http";
+import { createFetchPluginHttpRuntime } from "@happier-dev/cli-common/plugins/http";
+import { createHostedDeploymentHttp, prepareHostedDeploymentTargetRead } from "./hostedDeploymentTargetRead";
 import type { TelegramHostedStatusNotice } from "@happier-dev/plugins-channel-telegram/hosted";
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { PluginWebhookTelegramStatusNoticeBindingV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
@@ -356,30 +357,5 @@ export async function prepareHostedApiDeploymentTargetRead(tx: Tx, use: Admitted
 ) {
     const grant = await readHostedWorkerSavedSecretInTx(tx, use);
     if (!grant.ok) return grant;
-    const target = hostedApiDeploymentTargets[key];
-    const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
-    return { ok: true as const, async read() {
-        signal.throwIfAborted();
-        const { run, readOptions } = await target.load();
-        const io = { http, signal, now: Date.now };
-        return operation.kind === 'options' ? readOptions(operation.input, io) : run('inspect', operation.input, io);
-    } };
-}
-
-function createHostedDeploymentHttp(target: typeof hostedApiDeploymentTargets[HostedApiDeploymentTargetKey],
-    secretValue: string, fetchProvider: typeof fetch,
-): Pick<HttpService, 'request'> {
-    const transport = createFetchPluginHttpRuntime(fetchProvider);
-    return {
-        async request({ credentialBinding, ...request }, options) {
-            if (credentialBinding?.kind !== 'connectedAccountPurpose' || credentialBinding.purpose !== target.purpose
-                || credentialBinding.origin !== target.origin || credentialBinding.method !== request.method
-                || credentialBinding.headerNames.length !== 1 || credentialBinding.headerNames[0] !== 'authorization'
-                || new URL(request.url).origin !== target.origin || request.redirect !== 'error') {
-                throw new PluginError({ code: 'deployment_access_denied', retryable: false });
-            }
-            const headers = { ...request.headers, authorization: `Bearer ${secretValue}` };
-            return await transport.request({ ...request, headers }, options);
-        },
-    };
+    return { ok: true as const, read: prepareHostedDeploymentTargetRead(key, grant.value.secretValue, operation, signal) };
 }

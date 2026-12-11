@@ -1599,6 +1599,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       readWorkspaceRows: readAdmittedProjectRows,
       readSource: (input, context) => (readEffectiveDeps?.() ?? actionDeps).projectSourcesRead!(input, context) }),
     deploymentTargetCheck: async (input, context, inspect) => {
+      if ('brokerInspection' in input) return executionRunActionFailure('broker_signer_unavailable');
       const denied = await admitAccountStorage(input.serverId, context);
       if (denied) return denied;
       const accountId = context.externalActionExecutionAuthorization?.binding.accountId ?? homeAccountId;

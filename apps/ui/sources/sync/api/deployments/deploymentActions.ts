@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentTargetLinksListResultV1Schema, readDeploymentActionOperationRequestIdV1, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1, resolveDeploymentPreviewExecutionMachineIdV1, isDeploymentCatalogCreateApplyV1, isDeploymentPreviewActionOperationBypassV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentCancelTransitionInputV1Schema, DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema, canRecordDeploymentStopWithoutControllerV1, DeploymentEnvironmentCreatePreviewV1Schema, DeploymentTargetLinkStorageInputV1Schema, type DeploymentActionInputV1, type DeploymentActionOutputV1, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, DEPLOYMENT_SUGGESTIONS_CATALOG_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, isDeploymentActionIdV1, isDeploymentReadActionIdV1, isDeploymentTargetLinkActionIdV1, type DeploymentTransportActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -35,8 +36,10 @@ import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { preparePrivateBrokerOperation, type PrivateBrokerOperationIntent, type ReviewedPrivateBrokerSource } from '@/sync/ops/actions/actionAccountAutomationArming';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
+import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
+    DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerEnrollmentPackageV1,
     type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 export type HostedDeploymentTargetOptionsInput = Omit<DeploymentTargetHostedOptionsInputV1, 'fields'> & {
@@ -64,6 +67,37 @@ export async function readHostedDeploymentTargetOptions(input: HostedDeploymentT
                 rawDetails: refusal.details, requestId: refusal.requestId });
         }
         return answer.value;
+    } finally {
+        account.dispose();
+    }
+}
+
+/** Called by the installed Vercel form after the person reviews an independently imported package. */
+export async function preparePrivateDeploymentBrokerRequest(params: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    enrollment: DeploymentBrokerEnrollmentPackageV1;
+    source: ReviewedPrivateBrokerSource;
+    intent: PrivateBrokerOperationIntent;
+    signal: AbortSignal;
+}>) {
+    const { lifetime, enrollment, source, intent, signal } = params;
+    const unavailable = () => { throw new WorkflowActionError({ rawCode: 'broker_signer_unavailable', message: 'broker_signer_unavailable' }); };
+    if (Platform.OS === 'web' || !lifetime.isCurrent() || signal.aborted) return unavailable();
+    const account = await captureLazyActionAccountContext(lifetime.scope.serverId, signal, undefined, lifetime.scope);
+    try {
+        const signed = await preparePrivateBrokerOperation({ homeId: account.serverIdentityId, accountId: account.accountId,
+            credentials: account.credentials, isCurrent: () => !signal.aborted && lifetime.isCurrent() }, enrollment, source, intent);
+        account.assertCurrent();
+        if (!signed) return unavailable();
+        if (signed.request.operation === 'vercel.inspect') return { kind: 'inspection' as const, signed };
+        const response = await requestHomeDomain({ scope: lifetime.scope, requestAuthority: account,
+            path: DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
+            schema: DeploymentBrokerCredentialResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: signed });
+        if (!response.ok) {
+            const refusal = homeDomainActionFailureFromDomainFailure(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, response.failure);
+            throw new WorkflowActionError({ rawCode: refusal.errorCode ?? null, message: refusal.error, actionFailure: refusal });
+        }
+        return { kind: 'credential' as const, resourceRevision: response.value.resourceRevision };
     } finally {
         account.dispose();
     }
@@ -272,6 +306,16 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext):
             context => account.assertResultCurrent('read', context.signal)),
         deploymentTargetCheck: async (input, context, inspect) => {
             if (!areServerProfileIdentifiersEquivalent(input.serverId, account.serverId)) return failure('action_account_scope_changed');
+            if ('brokerInspection' in input) {
+                if (Platform.OS === 'web' || context.surface !== 'ui' || context.authority === 'account_automation'
+                    || account.credentialAuthorityKind !== 'account' || input.brokerInspection.request.homeId !== account.serverIdentityId
+                    || input.brokerInspection.request.accountId !== account.accountId) return failure('broker_signer_unavailable');
+                const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
+                    method: 'POST', effect: 'read', requestAuthority: account, schema: DeploymentTargetCheckResultV1Schema,
+                    errorSchema: ActionExecuteFailureSchema.shape.errorCode, signal: context.signal,
+                    input: { brokerInspection: input.brokerInspection, ...(input.environmentId ? { environmentId: input.environmentId } : {}) } });
+                return answer.ok ? answer.value : homeDomainActionFailureFromDomainFailure(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, answer.failure);
+            }
             if ('hostedCredential' in input) {
                 const answer = await requestHomeDomain({ scope: account.accountLifetime.scope, path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
                     method: 'POST', effect: 'read', requestAuthority: account, schema: DeploymentTargetCheckResultV1Schema,

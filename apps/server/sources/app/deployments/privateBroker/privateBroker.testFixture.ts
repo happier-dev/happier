@@ -1,0 +1,49 @@
+import { PGlite } from '@electric-sql/pglite';
+import { randomBytes } from 'node:crypto';
+
+import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/crypto/ed25519';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createBrokerOperationSigningInputV1, type PrivateBrokerOperationRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+
+import { FramedPgliteSocketServer } from '@/storage/pgliteFramedSocketServer.mjs';
+
+export async function createBrokerTestDatabase() {
+    const database = new PGlite();
+    const listener = new FramedPgliteSocketServer({ db: database, host: '127.0.0.1', port: 0 });
+    try {
+        await database.waitReady;
+        await listener.start();
+    } catch (error) {
+        await database.close();
+        throw error;
+    }
+    return { database, url: `postgresql://postgres@${listener.getServerConn()}/postgres?sslmode=disable`, async close() {
+        try { await listener.stop(); } finally { await database.close(); }
+    } };
+}
+
+export async function createBrokerTestAccount(scope: Readonly<{ homeId: string; accountId: string }>) {
+    const recoverySecret = randomBytes(32);
+    const locator = deriveEd25519KeyPair(recoverySecret);
+    const accountRecipient = await createXWingDraft11Recipient(randomBytes(32));
+    const binding = { ...scope, v: 1 as const, ed25519Pk: encodeBase64(locator.publicKey, 'base64url'),
+        mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)), 'base64url'),
+        xWingDraft11Pk: encodeBase64(accountRecipient.publicKey, 'base64url'), predecessorInstallations: [] };
+    return {
+        enrollment: { binding,
+            incumbentSignature: encodeBase64(signEd25519Message(createAccountPqEnrollmentSigningInput(binding), locator.secretKey), 'base64url'),
+            possessionSignature: encodeBase64(await signInitialAccountMlDsa65Proof(
+                createAccountPqPossessionSigningInput(binding), recoverySecret, randomBytes,
+            ), 'base64url'),
+        },
+        async sign(request: PrivateBrokerOperationRequestV1) {
+            return { request, signature: encodeBase64(await signInitialAccountMlDsa65Proof(
+                createBrokerOperationSigningInputV1(request), recoverySecret, randomBytes,
+            ), 'base64url') };
+        },
+    };
+}

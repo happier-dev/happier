@@ -8549,6 +8549,71 @@ values or verify that a previous key is unused. Keep every previous storage key
 in the keyring and preserve the original `HANDY_MASTER_SECRET` for legacy sealed
 values and tokens. Removing a key makes values sealed with it unreadable.
 
+### Private deployment broker recovery (0.3 development)
+
+The Vercel inspection pilot uses a dedicated database and an isolated
+`SERVER_ROLE=worker` deployment. Only that worker holds the X-Wing private seed.
+The installed Account client seals the Vercel token to the public key before
+sending anything to Home. Home relays the envelope and signed requests using a
+submission token. The pilot supports Vercel inspection and credential enrollment,
+rotation, and withdrawal.
+
+#### Provision and enroll
+
+1. Provision the broker database on the isolation host. Give the worker its own
+   database login with access to the broker tables. Deny Home API and ordinary
+   worker identities network and database access to this store and its backups.
+   Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL` only on the broker worker.
+2. Start the server binary with `SERVER_ROLE=worker` and
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER=1`. Set
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ID`, `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_ID`,
+   and `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE`. The file contains a
+   canonical unpadded base64url encoding of a 32-byte random X-Wing seed. Mount
+   it read-only for the broker service identity. Set
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PORT` for the worker's loopback listener.
+   Terminate HTTPS on the isolation host and allow private network access to
+   that HTTPS origin only for the broker submission services.
+3. Set `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ACCEPT_TOKENS` on the worker to the
+   space-separated base64url submission tokens, each from 32 random bytes. Set
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN` and that service's
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on Home. Use the private
+   HTTPS origin without a path. Rotate service tokens separately from the
+   broker wrapping key and client Account signer.
+4. Verify the Account recovery public key, tenant and Project owner with the
+   operator channel. Run the same worker in one-shot mode by setting
+   `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,
+   `target` (including `providerEnvironment`), `accountRecoveryPublicKey`, the
+   signed Account PQ `enrollment`, and the operator-selected `proofLifetimeMs`.
+   The operator sends the package printed by this invocation to the installed
+   Account client through the trusted channel. Use the same package and broker
+   pin for the proof lifetime. The worker checks issuance and expiry against
+   its clock, so keep the worker and enrolled client clocks synchronized.
+5. Issue a new Vercel token with the scope needed for inspection. Revoke a pilot
+   token previously saved as a Home-readable credential at Vercel and remove
+   the old Saved Secret. Enter the replacement only through the installed
+   client's private Vercel enrollment. Keep old Home backups subject to the
+   handling required for their historical credential access.
+
+#### Recover from Strongbox
+
+1. Record each broker key ID and private seed in the operator-controlled offline
+   Strongbox vault. Store the database backups under separate access controls.
+   Keep the broker key material out of Home, its deployment configuration, and
+   its backups.
+2. Restore the broker database into an isolated recovery environment. Retrieve
+   the matching seed from Strongbox and mount it with read access limited to the
+   broker service identity. Verify the derived public key against the enrollment
+   record before accepting requests.
+3. Run a synthetic enrolled inspection and replay its signed operation. Confirm
+   that restoration preserves the binding and recorded settlement. Quarantine
+   any restored credential whose operation history could have been lost. The
+   operator must reconcile potentially consumed operations before resuming it.
+4. Distribute the replacement public key through the enrollment channel and
+   re-enroll protected credentials under the replacement key. Keep each retired
+   seed offline while a supported database backup can still contain ciphertext
+   sealed to it. Verify a restore with the replacement before retiring the old
+   key from the supported recovery set.
+
 ## Encoding conventions
 
 ```mermaid

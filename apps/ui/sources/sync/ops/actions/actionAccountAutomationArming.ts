@@ -6,6 +6,12 @@ import {
     type ArmedWorkflowRunMaterialScopeV1,
     type PrepareAutomationArmingGrantV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createBrokerOperationSigningInputV1, DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerOperationRequestV1Schema,
+    type PrivateBrokerTargetPinV1, type SignedPrivateBrokerOperationV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { verifyAccountPqCurrentBinding, type AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -34,6 +40,7 @@ import type { readAccountResourceSealRecipient } from '@/sync/api/account/readAc
 import { readCredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import { isLegacyAuthCredentials, readAccountE2eeCustody, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { randomUUID } from '@/platform/randomUUID';
 
 type AccountCustodyFacts = 'randomBytes' | 'signDelegation' | 'requesterBinding' | 'requesterXWingPublicKey';
 
@@ -50,18 +57,67 @@ type PreparedScopedAutomationArmingGrant = Readonly<{
     grant: AutomationArmingGrantV1;
 }>;
 
-type AccountArmingAuthority = Readonly<{
+type InstalledAccountSigningAuthority = Readonly<{
     homeId: string | undefined;
     accountId: string;
     credentials: AuthCredentials;
     isCurrent: () => boolean;
 }>;
 
-function readArmingAuthority(authority: AccountArmingAuthority) {
+function readInstalledAccountSigningAuthority(authority: InstalledAccountSigningAuthority) {
     const { credentials, homeId, accountId } = authority;
     if (!homeId || !authority.isCurrent() || readCredentialAuthorityKind(credentials.token) !== 'account'
         || !isLegacyAuthCredentials(credentials) || readAccountE2eeCustody(credentials) !== 'active') return null;
     return { credentials, homeId, accountId };
+}
+
+export type ReviewedPrivateBrokerSource = Pick<PrivateBrokerTargetPinV1, 'projectSourceId' | 'sourceRevision' | 'repository'>;
+export type PrivateBrokerOperationIntent = Readonly<
+    | { operation: 'vercel.inspect' | 'withdraw' }
+    | { operation: 'enroll' | 'rotate'; token: string }
+>;
+
+/** Signs the selected Source only against the package imported from the operator. */
+export async function preparePrivateBrokerOperation(
+    authority: InstalledAccountSigningAuthority,
+    trustedEnrollment: unknown,
+    source: ReviewedPrivateBrokerSource,
+    intent: PrivateBrokerOperationIntent,
+): Promise<SignedPrivateBrokerOperationV1 | null> {
+    const admitted = readInstalledAccountSigningAuthority(authority);
+    const parsed = DeploymentBrokerEnrollmentPackageV1Schema.safeParse(trustedEnrollment);
+    if (!admitted || !parsed.success) return null;
+    const { binding, target, wrappingKey, proofLifetimeMs, accountSigningPublicKey } = parsed.data;
+    const repository = normalizeScmHostingRepositoryIdentity(source.repository);
+    if (!repository || binding.homeId !== admitted.homeId || binding.accountId !== admitted.accountId
+        || target.projectSourceId !== source.projectSourceId || target.sourceRevision !== source.sourceRevision
+        || createCanonicalJsonSigningInput(target.repository) !== createCanonicalJsonSigningInput(repository)) return null;
+
+    const recoverySecret = decodeCanonicalBase64UrlFixedLength(admitted.credentials.secret, 32);
+    if (!recoverySecret) return null;
+    try {
+        const { operation } = intent;
+        const resourceRevision = operation === 'rotate' || operation === 'withdraw' ? binding.resourceRevision + 1 : binding.resourceRevision;
+        const scope = { ...binding, ...target, resourceRevision };
+        let envelope;
+        if ('token' in intent) {
+            const publicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
+            if (!publicKey || !intent.token.trim()) return null;
+            envelope = await sealPrivateBrokerCredentialV1({ keyId: wrappingKey.keyId, publicKey }, scope, intent.token.trim(), getRandomBytes);
+        }
+        if (!authority.isCurrent()) return null;
+        const issuedAt = Date.now();
+        const expiresAt = issuedAt + proofLifetimeMs;
+        const request = PrivateBrokerOperationRequestV1Schema.safeParse({ ...scope, operation, issuedAt, expiresAt,
+            ...(envelope ? { envelope } : {}), ...(operation === 'vercel.inspect' ? { operationId: randomUUID() } : {}) });
+        if (!request.success) return null;
+        const message = createBrokerOperationSigningInputV1(request.data);
+        const signature = await signPinnedInitialAccountMlDsa65Proof({ message, recoverySecret, randomBytes: getRandomBytes,
+            accountMlDsa65Pk: accountSigningPublicKey });
+        return signature && authority.isCurrent() && Date.now() < expiresAt ? { request: request.data, signature } : null;
+    } finally {
+        recoverySecret.fill(0);
+    }
 }
 
 type ExpectedArmingScope = Readonly<{
@@ -73,12 +129,12 @@ type ExpectedArmingScope = Readonly<{
 
 /** The captured Account client is the sole custodian of the recovery signing key. */
 export async function signScopedAutomationArmingDelegation(
-    authority: AccountArmingAuthority,
+    authority: InstalledAccountSigningAuthority,
     expected: ExpectedArmingScope,
     requested: RestrictedArmingDelegationScopeV1,
     proof?: TeamControllerArmingKeyProof,
 ): Promise<RestrictedArmingDelegationV1 | null> {
-    const admitted = readArmingAuthority(authority);
+    const admitted = readInstalledAccountSigningAuthority(authority);
     if (!admitted) return null;
     const { credentials, homeId, accountId } = admitted;
 
@@ -121,14 +177,14 @@ export async function signScopedAutomationArmingDelegation(
 }
 
 export async function prepareScopedAutomationArmingGrant(
-    authority: AccountArmingAuthority,
+    authority: InstalledAccountSigningAuthority,
     input: ScopedAutomationArmingGrantInput,
     custody: Readonly<{
         readOwnRecipient: () => ReturnType<typeof readAccountResourceSealRecipient>;
         transport: Omit<Parameters<typeof withAccountInstallationCapability>[0], 'credentials' | 'homeId' | 'machineId'>;
     }>,
 ): Promise<PreparedScopedAutomationArmingGrant | null> {
-    const admitted = readArmingAuthority(authority);
+    const admitted = readInstalledAccountSigningAuthority(authority);
     const material = ArmedWorkflowRunMaterialV1Schema.safeParse(input.material);
     if (!admitted || !material.success || material.data.scope.homeId !== admitted.homeId
         || material.data.scope.accountId !== admitted.accountId) return null;

@@ -1241,6 +1241,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "ru": {
+    brokerPilot: {
+      title: "Закрытая проверка Vercel",
+      package: "Пакет регистрации",
+      packageBody: "Вставьте пакет, полученный от оператора по доверенному каналу.",
+      usePackage: "Использовать пакет",
+      check: "Проверить проект Vercel",
+      enroll: "Зарегистрировать токен",
+      rotate: "Заменить токен",
+      withdraw: "Отозвать токен",
+      withdrawBody: "Сервис перестанет принимать новые проверки с этим токеном.",
+      invalidPackage: "Пакет не соответствует проекту и аккаунту.",
+      signerUnavailable: "Устройство не может подписать запрос. Уточните у оператора аккаунт, источник проекта и пакет.",
+      alreadyLinked: "Этот проект Vercel уже связан.",
+      uncertain: "Подтвердить результат не удалось. Его можно запросить без запуска новой проверки.",
+      readResult: "Запросить тот же результат",
+      enrolled: "Токен сохранён в закрытом сервисе",
+      withdrawn: "Токен отозван",
+      storageFailed: "Не удалось сохранить последний пакет на этом устройстве.",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `Отсоедините ${name} от Happier, оставив его в ${platform}.`,
     detachBody: ({ platform }) => `Сервис продолжает работать в ${platform}, сохраняя данные и расходы. Чтобы остановить или удалить его, сделайте это в ${platform}.`,
     removalTitle: ({ resource }) => `Отвязать или удалить ${resource}`,

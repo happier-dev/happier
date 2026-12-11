@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, DeploymentEnvironmentCreateResultV1Schema,
     DeploymentReceiptResultV1Schema, createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
@@ -6,7 +6,8 @@ import { DeploymentContentV1Schema } from '@happier-dev/protocol/deployments/dep
 import { projectDeploymentReceiptUrlFactsV1 } from '@happier-dev/deployments';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1,
+    DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
@@ -14,6 +15,8 @@ import {
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
 } from '@happier-dev/protocol/actions';
+import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
@@ -39,6 +42,7 @@ import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceSer
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBroker/privateBroker.testFixture';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const serverId = `srv_${'a'.repeat(32)}`;
@@ -511,6 +515,99 @@ describe('hosted deployment admission', () => {
             }, mode);
         },
     );
+
+    it('relays the signed broker inspection through Home and keeps broker options and escrow paths unavailable', async () => {
+        await withHostedDeploymentFixture(async ({ source, account, other, agent, post }) => {
+            const { createPrivateDeploymentBroker, registerPrivateBrokerCredential } = await import('./privateBroker/privateDeploymentBroker');
+            const privateOrigin = 'https://private-broker.invalid';
+            const submissionToken = randomBytes(32).toString('base64url');
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', privateOrigin);
+            vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', submissionToken);
+            const binding = { brokerId: 'private-broker', homeId: serverId, accountId: account.id,
+                tenantId: 'tenant', projectId: 'project', resourceId: 'broker:vercel', resourceRevision: 1 };
+            const target = { projectSourceId: source.source.id, sourceRevision: source.source.revision,
+                repository: { ...gitRepository, kind: 'github' }, providerAccountId: 'team_exact', providerProjectId: 'prj_exact',
+                providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+            } as const;
+            const proofLifetimeMs = 60_000;
+            const { enrollment, sign } = await createBrokerTestAccount({ homeId: serverId, accountId: account.id });
+            const { publicKey, secretKey: privateKey } = await createXWingDraft11Recipient(randomBytes(32));
+            const key = { keyId: 'isolated-broker-test-key', publicKey, privateKey };
+            const envelope = await sealPrivateBrokerCredentialV1(key, binding, 'isolated-provider-token', randomBytes);
+            let responseLost = false;
+            const provider = vi.fn<typeof fetch>(async (url, init) => {
+                expect(new Headers(init?.headers).get('authorization')).toBe('Bearer isolated-provider-token');
+                expect(init?.method).toBe('GET');
+                if (responseLost) throw new TypeError('provider response lost');
+                const targetUrl = new URL(String(url));
+                if (targetUrl.pathname === '/v9/projects/prj_exact') return Response.json({ id: 'prj_exact', accountId: 'team_exact', name: 'backend',
+                    link: { type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } });
+                expect(targetUrl.pathname).toBe('/v1/integrations/search-repo');
+                return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] });
+            });
+            const storage = await createBrokerTestDatabase();
+            try {
+                await registerPrivateBrokerCredential(storage.url, {
+                    binding, target, accountRecoveryPublicKey: enrollment.binding.ed25519Pk, enrollment, proofLifetimeMs,
+                });
+                const broker = await createPrivateDeploymentBroker({ databaseUrl: storage.url, brokerId: binding.brokerId,
+                    submissionTokens: [submissionToken], key, fetchProvider: provider });
+                try {
+                    let workerStatus: number | undefined;
+                    const transport = vi.fn<typeof fetch>(async (url, init) => {
+                        const destination = new URL(String(url));
+                        expect(destination.origin).toBe(privateOrigin);
+                        expect([DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1, DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1])
+                            .toContain(destination.pathname);
+                        const payload = String(init?.body);
+                        expect(payload).not.toContain('isolated-provider-token');
+                        const headers = new Headers(init?.headers);
+                        expect(headers.get('authorization')).toBe(`Bearer ${submissionToken}`);
+                        const response = await broker.app.inject({ method: 'POST', url: destination.pathname,
+                            headers: Object.fromEntries(headers), payload });
+                        workerStatus = response.statusCode;
+                        return new Response(response.body, { status: response.statusCode });
+                    });
+                    vi.stubGlobal('fetch', transport);
+                    const issuedAt = Date.now();
+                    const scope = { ...binding, ...target, issuedAt, expiresAt: issuedAt + proofLifetimeMs };
+                    const credential = await post(DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, await sign({ ...scope, operation: 'enroll', envelope }));
+                    expect(credential.statusCode, credential.body).toBe(200);
+                    const checkPath = DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1;
+                    const signed = await sign({ ...scope, operation: 'vercel.inspect', operationId: randomUUID() });
+                    expect((await post(checkPath, { brokerCredential: binding, fieldPath: 'projectId' })).json())
+                        .toMatchObject({ errorCode: 'broker_operation_unavailable' });
+                    const agentRefusal = await post(checkPath, { brokerInspection: signed }, agent, 'account_automation');
+                    const foreignRefusal = await post(checkPath, { brokerInspection: signed }, other);
+                    expect(agentRefusal.statusCode, `Agent refusal: ${agentRefusal.body}`).toBe(403);
+                    expect(agentRefusal.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    expect(foreignRefusal.statusCode, `Foreign Account refusal: ${foreignRefusal.body}`).toBe(403);
+                    expect(foreignRefusal.json()).toMatchObject({ errorCode: 'broker_signer_unavailable' });
+                    expect((await post(checkPath, { serverId, projectSourceId: source.source.id, controllerMachineId: null,
+                        hostedCredential: { resourceId: binding.resourceId, resourceRevision: binding.resourceRevision },
+                        target: { pluginId, localId: 'runtime' }, fields: {} })).json())
+                        .toMatchObject({ errorCode: 'broker_operation_unavailable' });
+                    expect(transport).toHaveBeenCalledTimes(1);
+                    expect((await post(checkPath, { brokerInspection: { ...signed, request: { ...signed.request, providerProjectId: 'other' } } })).json())
+                        .toMatchObject({ errorCode: 'broker_operation_unavailable' });
+                    expect(provider).not.toHaveBeenCalled();
+                    const ready = await post(checkPath, { brokerInspection: signed });
+                    expect(ready.statusCode, `Home: ${ready.body}; worker: ${workerStatus}; provider calls: ${provider.mock.calls.length}`).toBe(200);
+                    expect(DeploymentTargetCheckResultV1Schema.parse(ready.json()).kind).toBe('ready');
+                    expect((await post(checkPath, { brokerInspection: signed })).json()).toEqual(ready.json());
+                    expect(provider).toHaveBeenCalledTimes(2);
+                    responseLost = true;
+                    const ambiguous = { brokerInspection: await sign({ ...scope, operation: 'vercel.inspect', operationId: randomUUID() }) };
+                    const response = await post(checkPath, ambiguous);
+                    expect(response.statusCode, response.body).toBe(409);
+                    expect(response.json()).toMatchObject({ errorCode: 'broker_operation_outcome_uncertain' });
+                    expect((await post(checkPath, ambiguous)).json()).toEqual(response.json());
+                    expect(provider).toHaveBeenCalledTimes(3);
+                    expect(await db.savedSecretResource.findUnique({ where: { id: binding.resourceId } })).toBeNull();
+                } finally { await broker.close(); }
+            } finally { await storage.close(); }
+        }, 'e2ee');
+    });
 
     it('links and deploys a Home inspection directly, and finds the saved association on the next check', async () => {
         await withHostedDeploymentFixture(async ({ source, credential, provider, post, prepare }) => {

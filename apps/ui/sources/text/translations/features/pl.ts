@@ -1233,6 +1233,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "pl": {
+    brokerPilot: {
+      title: "Prywatna kontrola Vercel",
+      package: "Pakiet rejestracyjny",
+      packageBody: "Wklej pakiet otrzymany od operatora zaufanym kanałem.",
+      usePackage: "Użyj pakietu",
+      check: "Sprawdź projekt Vercel",
+      enroll: "Zarejestruj token",
+      rotate: "Wymień token",
+      withdraw: "Wycofaj token",
+      withdrawBody: "Usługa nie przyjmie nowych kontroli z tym tokenem.",
+      invalidPackage: "Pakiet nie pasuje do tego projektu i konta.",
+      signerUnavailable: "To urządzenie nie może podpisać tej rejestracji. Sprawdź konto, źródło i pakiet z operatorem.",
+      alreadyLinked: "Ten projekt Vercel jest już połączony.",
+      uncertain: "Nie udało się potwierdzić wyniku. Możesz go odczytać bez rozpoczynania nowej kontroli.",
+      readResult: "Odczytaj ten sam wynik",
+      enrolled: "Token zapisano w prywatnej usłudze",
+      withdrawn: "Token wycofano",
+      storageFailed: "Nie udało się zapisać najnowszego pakietu na tym urządzeniu.",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `Odłącz ${name} od Happier i pozostaw na ${platform}.`,
     detachBody: ({ platform }) => `Usługa nadal działa na ${platform}, zachowując dane i generując koszty. Zatrzymaj ją lub usuń bezpośrednio w ${platform}.`,
     removalTitle: ({ resource }) => `Odłącz lub usuń ${resource}`,

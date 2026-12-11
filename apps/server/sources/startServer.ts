@@ -142,6 +142,16 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
     process.env.HAPPY_SERVER_FLAVOR = flavor;
     process.env.HAPPIER_SERVER_FLAVOR = flavor;
     const role = getServerRoleFromEnv(process.env);
+    if (deploymentEnv.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_WORKER === '1') {
+        if (role !== 'worker' || options?.claimHomeOwner || options?.printHomeClaimCode) {
+            throw new Error('The private deployment broker requires the isolated worker role');
+        }
+        const { startPrivateDeploymentBroker } = await import('@/app/deployments/privateBroker/startPrivateDeploymentBroker');
+        return await startPrivateDeploymentBroker(deploymentEnv);
+    }
+    if (deploymentEnv.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_KEY_FILE || deploymentEnv.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_DB_URL) {
+        throw new Error('Broker custody settings require the isolated deployment broker preset');
+    }
     const workerRoles = getHostedWorkerRolesFromEnv(process.env);
     const dbProvider = getDbProviderFromEnv(process.env, resolveDefaultDbProvider(flavor));
     process.env.HAPPY_DB_PROVIDER = dbProvider;

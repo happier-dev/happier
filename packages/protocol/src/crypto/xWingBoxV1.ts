@@ -3,6 +3,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { sha512 } from '@noble/hashes/sha2.js';
 import tweetnacl from 'tweetnacl';
 
+import { decodeBase64, encodeBase64 } from './base64.js';
+
 import {
   ENCRYPTED_DATA_KEY_OTHER_TAG,
   XWING_DRAFT11_CIPHERTEXT_BYTES,
@@ -16,7 +18,7 @@ export type XWingBoxPurpose = EncryptedDataKeyPurpose
   | 'daemon-root' | 'requester-bootstrap' | 'machine-secret-grant' | 'workspace-sync'
   | 'runner-launch' | 'runner-reply' | 'runner-endpoint-facts' | 'team-credential' | 'quota-broker-material'
   | 'webhook-delivery' | 'connected-service-oauth' | 'connected-service-device-auth'
-  | 'home-directory-approval' | 'embed-options' | 'qr-token';
+  | 'home-directory-approval' | 'embed-options' | 'qr-token' | 'private-deployment-broker';
 
 export type XWingDraft11Recipient = Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
 
@@ -131,4 +133,73 @@ export function openXWingBoxV1(params: XWingBoxOpenInput & Readonly<{
   } catch {
     return null;
   }
+}
+
+export type PrivateBrokerCredentialBindingV1 = Readonly<{
+    brokerId: string;
+    homeId: string;
+    accountId: string;
+    tenantId: string;
+    projectId: string;
+    resourceId: string;
+    resourceRevision: number;
+}>;
+
+export type PrivateBrokerCredentialEnvelopeV1 = Readonly<{ keyId: string; ciphertext: string }>;
+export type PrivateBrokerPublicKeyV1 = Readonly<{ keyId: string; publicKey: Uint8Array }>;
+
+const decoder = new TextDecoder('utf-8', { fatal: true });
+const purpose = 'private-deployment-broker';
+
+function bindingContext(binding: PrivateBrokerCredentialBindingV1, keyId: string): Uint8Array {
+    return textEncoder.encode(JSON.stringify([
+        keyId, binding.brokerId, binding.homeId, binding.accountId, binding.tenantId,
+        binding.projectId, binding.resourceId, binding.resourceRevision,
+    ]));
+}
+
+export async function sealPrivateBrokerCredentialV1(
+    key: PrivateBrokerPublicKeyV1,
+    binding: PrivateBrokerCredentialBindingV1,
+    credential: string,
+    randomBytes: (length: number) => Uint8Array,
+): Promise<PrivateBrokerCredentialEnvelopeV1> {
+    const { loadXWingDraft11 } = await import('./xWingDraft11.js');
+    const kem = await loadXWingDraft11();
+    const plaintext = textEncoder.encode(credential);
+    try {
+        return {
+            keyId: key.keyId,
+            ciphertext: encodeBase64(sealXWingBoxV1({
+                plaintext, recipientPublicKey: key.publicKey, purpose,
+                context: bindingContext(binding, key.keyId), kem, randomBytes,
+            }), 'base64url'),
+        };
+    } finally {
+        plaintext.fill(0);
+    }
+}
+
+export async function openPrivateBrokerCredentialV1(
+    key: PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>,
+    binding: PrivateBrokerCredentialBindingV1,
+    envelope: PrivateBrokerCredentialEnvelopeV1,
+): Promise<string | null> {
+    if (key.keyId !== envelope.keyId) return null;
+    try {
+        const bytes = decodeBase64(envelope.ciphertext, 'base64url');
+        if (encodeBase64(bytes, 'base64url') !== envelope.ciphertext) return null;
+        const plaintext = await openXWingBoxV1WithPortableKem({
+            envelope: bytes, recipient: { publicKey: key.publicKey, secretKey: key.privateKey },
+            purpose, context: bindingContext(binding, key.keyId),
+        });
+        if (!plaintext) return null;
+        try {
+            return decoder.decode(plaintext);
+        } finally {
+            plaintext.fill(0);
+        }
+    } catch {
+        return null;
+    }
 }

@@ -2,17 +2,20 @@ import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } 
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { DeploymentTargetHostedOptionsResultV1Schema, type DeploymentTargetHostedCheckInputV1, type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, type DeploymentBrokerInspectionInputV1,
+    type DeploymentTargetCheckResultV1, type DeploymentTargetHostedCheckInputV1, type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
-import { mintDeploymentTargetCheckSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { mintDeploymentTargetCheckSecretUseInTx, readHostedTargetCheckScopeInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey } from '@/app/workers/hostedApiDeploymentTargets';
 import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
+import { submitPrivateBrokerOperation } from './privateBroker/submitPrivateBrokerOperation';
 
 function failure(errorCode: string): ActionExecuteFailure {
     return { ok: false, errorCode, error: errorCode };
@@ -21,6 +24,7 @@ function failure(errorCode: string): ActionExecuteFailure {
 export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCheckInputV1 | DeploymentTargetHostedOptionsInputV1,
     requesterAccountId: string, requestId: string, authentication: DeploymentAuthentication, signal: AbortSignal,
 ) {
+    if (isPrivateBrokerCredentialResourceId(input.hostedCredential.resourceId)) return failure('broker_operation_unavailable');
     const entry = Object.entries(hostedApiDeploymentTargets).find(([key, target]) =>
         key.startsWith(`${input.target.pluginId}/`) && target.contributionId === input.target.localId);
     if (!entry) return failure('target_unavailable');
@@ -66,17 +70,46 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
         return parsed.success ? parsed.data : failure('provider_response_invalid');
     }
     const inspection = readDeploymentTargetInspectionV1(output);
+    return projectHostedTargetAssociation(inspection, input, targetKind, prepared.owner, requesterAccountId, authentication);
+}
+
+/** Broker authority is independent of this Home-side association lookup. */
+export async function readBrokerHostedDeploymentTarget(input: DeploymentBrokerInspectionInputV1, requesterAccountId: string,
+    authentication: DeploymentAuthentication, signal: AbortSignal,
+) {
+    const signed = input.brokerInspection;
+    const request = signed.request;
+    if (request.operation !== 'vercel.inspect') return failure('broker_operation_unavailable');
+    if (request.accountId !== requesterAccountId || authentication.authenticationAuthority !== 'present_user') {
+        return failure('broker_signer_unavailable');
+    }
+    const scope = { serverId: request.homeId, projectSourceId: request.projectSourceId,
+        ...(input.environmentId === undefined ? {} : { environmentId: input.environmentId }) };
+    const metadata = await inReadSnapshot(tx => readHostedTargetCheckScopeInTx(tx, { ...scope, requesterAccountId, authentication }));
+    if (!metadata.ok) return failure(metadata.error);
+    if (metadata.source.revision !== request.sourceRevision) return failure('resource_changed');
+    const inspection = await submitPrivateBrokerOperation(signed, DeploymentTargetCheckResultV1Schema, signal);
+    return projectHostedTargetAssociation(inspection, { ...scope, target: {
+        pluginId: 'happier.deploy.vercel', localId: hostedApiDeploymentTargets['happier.deploy.vercel/vercel'].contributionId,
+    } }, 'vercel', metadata.owner, requesterAccountId, authentication);
+}
+
+async function projectHostedTargetAssociation(inspection: DeploymentTargetCheckResultV1 | ActionExecuteFailure,
+    input: Pick<DeploymentTargetHostedCheckInputV1, 'serverId' | 'environmentId' | 'target'>, targetKind: string,
+    owner: Extract<Awaited<ReturnType<typeof readHostedTargetCheckScopeInTx>>, { ok: true }>['owner'],
+    requesterAccountId: string, authentication: DeploymentAuthentication,
+): Promise<DeploymentTargetCheckResultV1 | ActionExecuteFailure> {
     if (!('kind' in inspection) || inspection.kind !== 'ready') return inspection;
     const association = await inReadSnapshot(tx => findExistingDeploymentTargetLinkV1({
         serverId: input.serverId, environmentId: input.environmentId, source: { kind: 'plugin', contribution: input.target },
         targetKind, provider: inspection.provider,
     }, {
         list: (selection, cursor) => listDeploymentTargetLinksInTx(tx, requesterAccountId, {
-            serverId: input.serverId, scope: prepared.owner, selection, cursor,
+            serverId: input.serverId, scope: owner, selection, cursor,
         }, authentication),
         async providerIdentities(links) {
             const reads = await readPlainDeploymentContentsInTx(tx, requesterAccountId, links.map(reference => ({
-                owner: prepared.owner, reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+                owner, reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
                 access: 'read' as const, open: readDeploymentTargetLinkArtifactV1,
             })));
             return reads.map(read => {

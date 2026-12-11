@@ -1220,6 +1220,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "zh-Hans": {
+    brokerPilot: {
+      title: "Vercel 私密检查",
+      package: "注册包",
+      packageBody: "粘贴运维人员通过可信渠道发给你的注册包。",
+      usePackage: "使用注册包",
+      check: "检查 Vercel 项目",
+      enroll: "注册令牌",
+      rotate: "更换令牌",
+      withdraw: "撤回令牌",
+      withdrawBody: "服务将停止接受使用此令牌发起的新检查。",
+      invalidPackage: "此注册包与项目和账号不匹配。",
+      signerUnavailable: "此设备无法为该注册签名。请与运维人员核对账号、项目来源和注册包。",
+      alreadyLinked: "此 Vercel 项目已关联。",
+      uncertain: "无法确认结果。你可以查询同一次检查的结果，无需再次发起检查。",
+      readResult: "查询同一次结果",
+      enrolled: "令牌已保存在私密服务中",
+      withdrawn: "令牌已撤回",
+      storageFailed: "此设备无法保存最新的注册包。",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `将 ${name} 与 Happier 分离，并保留在 ${platform} 上。`,
     detachBody: ({ platform }) => `工作负载会继续在 ${platform} 上运行，保留数据并持续产生费用。要停止或删除它，请在 ${platform} 中操作。`,
     removalTitle: ({ resource }) => `取消关联或删除 ${resource}`,

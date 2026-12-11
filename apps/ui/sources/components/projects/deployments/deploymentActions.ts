@@ -47,6 +47,8 @@ export type DeploymentUiHostedCreateInput = Omit<z.infer<typeof DeploymentHosted
     & Readonly<{ requestKey?: string }>;
 export type DeploymentUiCreateInput = Omit<DeploymentEnvironmentCreateIntentInputV1,
     'serverId' | 'requestKey' | 'mode'> & Readonly<{ requestKey?: string }>;
+type DeploymentUiTargetCheckInput = DeploymentTargetCheckInputV1 extends infer T
+    ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type PreparedLink = Omit<DeploymentTargetLinkInputV1, 'serverId'>;
 /** The parent Action authors native or provider content through its canonical preparation owner. */
 export type DeploymentUiLinkInput = (Omit<DeploymentTargetLinkIntentInputV1, 'serverId' | 'requestKey' | 'source'> & Readonly<{
@@ -218,7 +220,7 @@ export interface DeploymentActions {
         confirmation?: DeploymentStepConfirmation,
     ): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
     create(input: PreparedCreate, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
-    checkPlatformTarget(input: Omit<DeploymentTargetCheckInputV1, 'serverId'>): Promise<z.infer<typeof DeploymentTargetCheckResultV1Schema>>;
+    checkPlatformTarget(input: DeploymentUiTargetCheckInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTargetCheckResultV1Schema>>;
     inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<DeploymentUiInspectPlatformTargetResult>;
     link(input: PreparedLink | DeploymentUiLinkInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.link'>>;
     deploy(input: DeploymentUiDeployInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.deploy'>>;
@@ -665,10 +667,10 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             return DeploymentEnvironmentCreateResultV1Schema.parse(await invoke(
                 'deployments.environments.create', { ...input, serverId: lifetime.scope.serverId, projectSourceId }, operation));
         },
-        async checkPlatformTarget(input: Omit<DeploymentTargetCheckInputV1, 'serverId'>) {
+        async checkPlatformTarget(input: DeploymentUiTargetCheckInput, operation?: UiActionOperation) {
             assertCurrent();
             return DeploymentTargetCheckResultV1Schema.parse(await execute(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1,
-                { ...input, serverId: lifetime.scope.serverId }));
+                { ...input, serverId: lifetime.scope.serverId }, operation));
         },
         /**
          * A platform target's inspect Action (Connect / Check again), named by its plugin descriptor. It only reads the

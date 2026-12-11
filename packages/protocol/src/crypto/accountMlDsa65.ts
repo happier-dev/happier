@@ -1,3 +1,6 @@
+import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
+import { encodeBase64 } from './base64.js';
+
 // FIPS 204 pure ML-DSA-65. Importing the wire sizes must not load the primitive.
 export const ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
 export const ACCOUNT_ML_DSA_65_SIGNATURE_BYTES = 3309;
@@ -59,4 +62,17 @@ export async function verifyAccountMlDsa65(
   }
   const { ml_dsa65 } = await import('@noble/post-quantum/ml-dsa.js');
   return ml_dsa65.verify(signature, message, publicKey);
+}
+
+/** Signs an admitted statement only with the initial Account key already pinned by its authority. */
+export async function signPinnedInitialAccountMlDsa65Proof(input: Readonly<{
+  message: Uint8Array;
+  recoverySecret: Uint8Array;
+  randomBytes: (length: number) => Uint8Array;
+  accountMlDsa65Pk: string;
+}>): Promise<string | null> {
+  const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+  if (!accountKey || input.recoverySecret.length !== 32) return null;
+  const signature = await signInitialAccountMlDsa65Proof(input.message, input.recoverySecret, input.randomBytes);
+  return await verifyAccountMlDsa65(input.message, signature, accountKey) ? encodeBase64(signature, 'base64url') : null;
 }

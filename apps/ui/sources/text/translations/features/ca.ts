@@ -1241,6 +1241,26 @@ return { deploymentCreationReviewTranslations };
 const Domain_deploymentPlatformLinkTranslations = (() => {
 const deploymentPlatformLinkTranslations = {
   "ca": {
+    brokerPilot: {
+      title: "Inspecció privada de Vercel",
+      package: "Paquet d’inscripció",
+      packageBody: "Enganxa el paquet que l’operador t’ha enviat pel canal de confiança.",
+      usePackage: "Utilitza el paquet",
+      check: "Comprova el projecte de Vercel",
+      enroll: "Inscriu el testimoni",
+      rotate: "Renova el testimoni",
+      withdraw: "Retira el testimoni",
+      withdrawBody: "El servei deixarà d’acceptar comprovacions noves amb aquest testimoni.",
+      invalidPackage: "El paquet no correspon a aquest projecte i compte.",
+      signerUnavailable: "El dispositiu no pot signar la inscripció. Comprova el compte, l’origen i el paquet amb l’operador.",
+      alreadyLinked: "El projecte de Vercel ja està enllaçat.",
+      uncertain: "No hem pogut confirmar el resultat. Pots demanar el mateix resultat sense iniciar una altra comprovació.",
+      readResult: "Consulta el mateix resultat",
+      enrolled: "Testimoni desat al servei privat",
+      withdrawn: "Testimoni retirat",
+      storageFailed: "El dispositiu no ha pogut desar el paquet més recent.",
+      target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
+    },
     detachLead: ({ name, platform }) => `Desvincula ${name} de Happier i deixa’l a ${platform}.`,
     detachBody: ({ platform }) => `La càrrega continua executant-se a ${platform}, amb les seves dades i costos. Per aturar-la o eliminar-la, fes-ho a ${platform}.`,
     removalTitle: ({ resource }) => `Desvincula o elimina ${resource}`,

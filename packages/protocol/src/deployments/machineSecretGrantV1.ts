@@ -7,7 +7,7 @@ import {
     ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
     deriveAccountMlDsa65PublicKey,
     signAccountMlDsa65,
-    signInitialAccountMlDsa65Proof,
+    signPinnedInitialAccountMlDsa65Proof,
     verifyAccountMlDsa65,
 } from '../crypto/accountMlDsa65.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
@@ -406,13 +406,9 @@ export async function signRestrictedArmingDelegationV1(
     input: SignArmingDelegationInput,
 ): Promise<RestrictedArmingDelegationV1 | null> {
     const scope = RestrictedArmingDelegationScopeV1Schema.parse(input.scope);
-    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-    if (!accountKey || input.recoverySecret.length !== 32) return null;
     if (scope.delegate.kind === 'teamController' && !verifyControllerArmingKeyProofV1(scope, input.teamControllerProof)) return null;
-    const message = restrictedArmingDelegationSigningInput(scope);
-    const signature = await signInitialAccountMlDsa65Proof(message, input.recoverySecret, input.randomBytes);
-    if (!await verifyAccountMlDsa65(message, signature, accountKey)) return null;
-    return { ...scope, accountSignature: encodeCanonicalBase64Url(signature) };
+    const accountSignature = await signPinnedInitialAccountMlDsa65Proof({ ...input, message: restrictedArmingDelegationSigningInput(scope) });
+    return accountSignature ? { ...scope, accountSignature } : null;
 }
 
 /** Authenticate the Account statement at arming, before a Run or installation exists. */
@@ -543,12 +539,8 @@ export async function signHostedRestrictedRunGrantOriginV1(input: Readonly<{
 }>): Promise<HostedRestrictedRunGrantOriginV1 | null> {
     const scope = HostedRestrictedRunGrantOriginScopeV1Schema.parse(input.scope);
     const sealedBox = sealedContent.parse(input.sealedContent);
-    const accountKey = decodeCanonicalBase64UrlFixedLength(input.accountMlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
-    if (!accountKey || input.recoverySecret.length !== 32) return null;
-    const message = hostedRunGrantSigningInput(scope, sealedBox);
-    const signature = await signInitialAccountMlDsa65Proof(message, input.recoverySecret, input.randomBytes);
-    if (!await verifyAccountMlDsa65(message, signature, accountKey)) return null;
-    return { v: 1, accountSignature: encodeCanonicalBase64Url(signature) };
+    const accountSignature = await signPinnedInitialAccountMlDsa65Proof({ ...input, message: hostedRunGrantSigningInput(scope, sealedBox) });
+    return accountSignature ? { v: 1, accountSignature } : null;
 }
 
 export async function signHostedRestrictedRunGrantOriginV2(input: RestrictedArmingDelegateSigningInputV2 & Readonly<{
