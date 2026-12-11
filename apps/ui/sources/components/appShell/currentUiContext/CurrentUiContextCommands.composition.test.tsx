@@ -461,12 +461,12 @@ describe('mounted current-context descendant commands', () => {
             </CurrentUiContextProvider></ModalProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>);
         const scope = { serverId: server.id, accountId: 'account-a', machineId: null, rootPath: null };
-        expect(runtime.buildCommands('palette-a', { ...scope, sessionId: 'palette-a' }).map(command => command.id))
-            .toContain('session.action:ui.session.rename');
-        expect(runtime.buildCommands('palette-b', { ...scope, sessionId: 'palette-b' }).map(command => command.id))
-            .not.toContain('session.action:ui.session.rename');
-        expect(runtime.buildCommands('palette-a', { ...scope, accountId: 'account-b', sessionId: 'palette-a' }).map(command => command.id))
-            .not.toContain('session.action:ui.session.rename');
+        // Every Session also carries the canonical Session Action under the same id; the mounted menu's own title is what must not leak.
+        const mountedTitles = (id: string, requested: typeof scope) => runtime.buildCommands(id, { ...requested, sessionId: id })
+            .filter(command => command.id === 'session.action:ui.session.rename').map(command => command.title);
+        expect(mountedTitles('palette-a', scope)).toContain('Rename Session A');
+        expect(mountedTitles('palette-b', scope)).not.toContain('Rename Session A');
+        expect(mountedTitles('palette-a', { ...scope, accountId: 'account-b' })).not.toContain('Rename Session A');
     });
 
     it.each(['modal', 'route'] as const)('lends Session commands to the requesting %s palette, restores them on dismissal, and settles when their owner retires', async presentation => {

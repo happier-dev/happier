@@ -190,6 +190,9 @@ function homeServicesFixture(descriptor = readWidgetDescriptor(null, homeService
         presentation="content" recordRevision="home:1" testID="home-services" /></runtime.Wrapper>;
 }
 
+// The widget bodies are demand-loaded (retryableLazy); load their chunks first so each case is judged on its feeds, not on cold module transform time.
+await Promise.all([import('./BuiltinSessionWidgetBody'), import('./LocalServicesGlance')]);
+
 describe('Companion glance consumed owners', () => {
     it.each([
         { statuses: ['waiting'], runtimeCount: 0, fact: 'sessionWork.strip.needsYou(count=1)' },
