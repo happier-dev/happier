@@ -104,14 +104,12 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
         ...(pid !== undefined ? { pid } : {}),
         status,
         ...(port !== undefined ? { port } : {}),
-        ...(isHttp && row.addressLabel ? { previewUrl: row.addressLabel } : {}),
         ...(isHttp && openTarget ? { browserOpenTarget: openTarget } : {}),
     };
 }
 
 function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): SessionRunningProgramItem {
     const primaryPort = program.ports?.[0]?.port;
-    const previewUrl = program.previewUrl ?? program.ports?.find((p) => p.previewUrl)?.previewUrl;
     return {
         id: program.id,
         name: program.label,
@@ -122,7 +120,6 @@ function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): Sessi
         ...(typeof primaryPort === 'number' && Number.isInteger(primaryPort) && primaryPort > 0
             ? { port: primaryPort }
             : {}),
-        ...(previewUrl ? { previewUrl } : {}),
     };
 }
 
@@ -211,33 +208,35 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
         () => new Map(effectiveBackgroundPrograms.map((program) => [program.id, program])),
         [effectiveBackgroundPrograms],
     );
-    const programs = React.useMemo(() => {
-        const serviceItems = rows
-            .map(toProgramItem)
-            .filter((item): item is SessionRunningProgramItem => item !== null);
-        if (effectiveBackgroundPrograms.length === 0) {
-            return serviceItems;
-        }
+    const { programs, backgroundProgramsByRowId } = React.useMemo(() => {
+        const programs: SessionRunningProgramItem[] = [];
+        const backgroundProgramsByRowId = new Map<string, SessionHeaderBackgroundProgram>();
+        const rowsByInventoryId = new Map<string, ServiceRow>();
         const coveredPids = new Set<number>();
         const coveredIds = new Set<string>();
-        for (const item of serviceItems) {
-            coveredIds.add(item.id);
-            if (typeof item.pid === 'number') coveredPids.add(item.pid);
-        }
         for (const row of rows) {
+            const item = toProgramItem(row);
+            if (!item) continue;
+            programs.push(item);
+            coveredIds.add(item.id);
             coveredIds.add(row.target.id);
+            if (typeof item.pid === 'number') coveredPids.add(item.pid);
+            const source = row.target.sourceClass;
+            if (source?.kind === 'inventory_entry') rowsByInventoryId.set(source.inventoryEntryId, row);
         }
-        const merged = [...serviceItems];
         for (const bg of effectiveBackgroundPrograms) {
-            const alreadyCovered =
-                coveredPids.has(bg.pid)
-                || coveredIds.has(bg.id)
-                || Boolean(bg.ports?.some((p) => p.inventoryId && coveredIds.has(p.inventoryId)));
+            let alreadyCovered = coveredPids.has(bg.pid) || coveredIds.has(bg.id);
+            for (const port of bg.ports ?? []) {
+                if (!port.inventoryId) continue;
+                const row = rowsByInventoryId.get(port.inventoryId);
+                if (row) backgroundProgramsByRowId.set(row.id, bg);
+                if (row || coveredIds.has(port.inventoryId)) alreadyCovered = true;
+            }
             if (!alreadyCovered) {
-                merged.push(toBackgroundProgramItem(bg));
+                programs.push(toBackgroundProgramItem(bg));
             }
         }
-        return merged;
+        return { programs, backgroundProgramsByRowId };
     }, [effectiveBackgroundPrograms, rows]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({
@@ -266,14 +265,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
 
     const handleStop = React.useCallback((program: SessionRunningProgramItem) => {
         const row = rowsById.get(program.id);
-        if (row) {
-            if (row.target.source === 'managed_service') {
-                return entryActions.handlers.onStopManagedService?.(row.target);
-            }
-            return entryActions.handlers.onTerminateDetectedService?.(row.target);
+        if (row?.target.source === 'managed_service') {
+            return entryActions.handlers.onStopManagedService?.(row.target);
         }
-        const bg = backgroundProgramsById.get(program.id);
-        if (!bg) return;
+        const bg = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
+        if (!bg) return row && entryActions.handlers.onTerminateDetectedService?.(row.target);
         if (onStopBackgroundProgram) {
             return onStopBackgroundProgram(bg);
         }
@@ -282,7 +278,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             id: bg.id,
             sessionId: bg.sessionId,
         });
-    }, [backgroundProgramsById, entryActions.handlers, onStopBackgroundProgram, rowsById]);
+    }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, onStopBackgroundProgram, rowsById]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
         const row = rowsById.get(program.id);
@@ -297,12 +293,13 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     }, [entryActions.handlers, rowsById]);
 
     const handleStopAll = React.useCallback(async () => {
-        await Promise.all(
-            programs
-                .filter((program) => program.status === 'running' || program.status === 'stopping')
-                .map((program) => handleStop(program)),
-        );
-    }, [handleStop, programs]);
+        const targets = new Map<string, SessionRunningProgramItem>();
+        for (const program of programs) {
+            if (program.status !== 'running' && program.status !== 'stopping') continue;
+            targets.set(backgroundProgramsByRowId.get(program.id)?.id ?? program.id, program);
+        }
+        await Promise.all([...targets.values()].map(handleStop));
+    }, [backgroundProgramsByRowId, handleStop, programs]);
 
     if (programs.length === 0) {
         return entryActions.review;

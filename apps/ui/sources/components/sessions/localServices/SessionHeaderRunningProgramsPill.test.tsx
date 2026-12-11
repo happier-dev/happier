@@ -22,6 +22,7 @@ const onStopManagedServiceMock = vi.fn();
 const onTerminateDetectedServiceMock = vi.fn();
 const onRestartManagedServiceMock = vi.fn();
 const onStartLauncherTargetMock = vi.fn();
+const openInBrowserMock = vi.fn();
 let mockReviewElement: React.ReactElement | null = null;
 
 vi.mock('react-native', async () =>
@@ -64,7 +65,7 @@ vi.mock('./useLocalServiceEntryActions', () => ({
     }),
 }));
 vi.mock('./useServicesOpenInBrowser', () => ({
-    useServicesOpenInBrowser: () => vi.fn(),
+    useServicesOpenInBrowser: () => openInBrowserMock,
 }));
 vi.mock('@/sync/domains/local/services/inventory/store', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/sync/domains/local/services/inventory/store')>();
@@ -100,6 +101,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         onTerminateDetectedServiceMock.mockReset();
         onRestartManagedServiceMock.mockReset();
         onStartLauncherTargetMock.mockReset();
+        openInBrowserMock.mockReset();
         mockReviewElement = null;
     });
 
@@ -311,6 +313,28 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         resolveManaged();
         resolveDetected();
+    });
+
+    it('opens the listening program’s canonical preview and stops the exact Session program', async () => {
+        const inventoryId = 'listener-1';
+        const backgroundId = 'bg:sess-1:term-1:7711';
+        const target = { id: `inventory:${inventoryId}`, source: 'inventory_entry',
+            sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } };
+        buildRowsMock.mockReturnValue([{
+            id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: 'http',
+            portLabel: ':8080', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
+        }]);
+        const screen = await renderScreen(<SessionHeaderRunningProgramsPill
+            sessionId="sess-1" serverId="server-1" machineId="machine-1"
+            backgroundPrograms={[{ id: backgroundId, sessionId: 'sess-1', pid: 7711, command: 'node server.js',
+                label: 'HTTP worker', status: 'running', ports: [{ port: 8080, inventoryId, previewUrl: 'http://127.0.0.1:8080' }] }]}
+        />);
+
+        await screen.pressByTestIdAsync('session-running-programs-pill');
+        await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}`);
+        expect(openInBrowserMock).toHaveBeenCalledWith(target);
+        await screen.pressByTestIdAsync(`session-program-stop-${target.id}`);
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledWith({ kind: 'background_program', id: backgroundId, sessionId: 'sess-1' });
     });
 
     it('renders non-listening Session-owned background child processes alongside listening services and stops them cleanly', async () => {
