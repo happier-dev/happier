@@ -1,5 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
+    ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
+    AccountEncryptionCurrentnessResponseSchema,
+} from '@happier-dev/protocol/account/encryptionMode';
+import {
     AccountPqEnrollmentMutationResponseV1Schema,
     enrollAccountFromRecoverySecretV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
@@ -8,6 +12,66 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { hasStoredSessionCredentialProvenance, readAccountE2eeCustody, readStoredCredentialsForServerId } from '@/persistence';
+
+/**
+ * Enroll an ordinary E2EE Account's PQ verification and X-Wing recipient keys
+ * using the incumbent recovery secret before it is discarded or rotated.
+ */
+export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
+    accountId: string;
+    homeId: string;
+    serverBaseUrl: string;
+    token: string;
+    recoverySecret: Uint8Array;
+    signal?: AbortSignal;
+    credentialIsCurrent: () => Promise<boolean>;
+    skipIfEnrolledOrNonE2ee?: boolean;
+}>): Promise<void> {
+    const headers = {
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+        Authorization: `Bearer ${input.token}`,
+    };
+    if (input.skipIfEnrolledOrNonE2ee) {
+        if (!await input.credentialIsCurrent()) return;
+        const currentnessResponse = await axios.get<unknown>(
+            `${input.serverBaseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`,
+            {
+                headers,
+                signal: input.signal,
+                timeout: configuration.sessionControlHttpTimeoutMs,
+                validateStatus: () => true,
+            },
+        );
+        if (currentnessResponse.status !== 200) return;
+        const currentness = AccountEncryptionCurrentnessResponseSchema.safeParse(currentnessResponse.data);
+        if (!currentness.success || currentness.data.mode !== 'e2ee' || currentness.data.pqEnrollmentAvailable) return;
+    }
+    const recoverySecret = new Uint8Array(input.recoverySecret);
+    try {
+        await enrollAccountFromRecoverySecretV1({
+            homeId: input.homeId,
+            accountId: input.accountId,
+            recoverySecret,
+            randomBytes,
+            credentialIsCurrent: input.credentialIsCurrent,
+            mutate: async body => {
+                const response = await axios.patch<unknown>(`${input.serverBaseUrl}/v1/account/encryption`, body, {
+                    headers,
+                    signal: input.signal,
+                    timeout: configuration.sessionControlHttpTimeoutMs,
+                    validateStatus: () => true,
+                });
+                if (response.status === 409 && body.operation === 'enroll_pq' && response.data !== null
+                    && typeof response.data === 'object' && 'error' in response.data
+                    && response.data.error === 'account_pq_enrollment_conflict') return null;
+                if (response.status !== 200) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);
+                return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
+            },
+        });
+    } finally {
+        recoverySecret.fill(0);
+    }
+}
 
 export async function enrollAccountPqFromStoredCredentials(input: Readonly<{
     accountId: string;
@@ -28,29 +92,21 @@ export async function enrollAccountPqFromStoredCredentials(input: Readonly<{
     };
     const incumbentSecret = await readIncumbentSecret();
     if (!incumbentSecret) return;
-    const recoverySecret = new Uint8Array(incumbentSecret);
+    const expectedSecret = new Uint8Array(incumbentSecret);
     try {
-        await enrollAccountFromRecoverySecretV1({
-            homeId: input.homeId, accountId: input.accountId, recoverySecret, randomBytes,
+        await enrollAccountPqWithRecoverySecret({
+            accountId: input.accountId,
+            homeId: input.homeId,
+            serverBaseUrl: input.serverBaseUrl,
+            token: input.token,
+            recoverySecret: expectedSecret,
+            signal: input.signal,
             credentialIsCurrent: async () => {
                 const current = await readIncumbentSecret();
-                return current !== null && current.byteLength === recoverySecret.byteLength && timingSafeEqual(current, recoverySecret);
-            },
-            mutate: async body => {
-                const response = await axios.patch<unknown>(`${input.serverBaseUrl}/v1/account/encryption`, body, {
-                    headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${input.token}` },
-                    signal: input.signal,
-                    timeout: configuration.sessionControlHttpTimeoutMs,
-                    validateStatus: () => true,
-                });
-                if (response.status === 409 && body.operation === 'enroll_pq' && response.data !== null
-                    && typeof response.data === 'object' && 'error' in response.data
-                    && response.data.error === 'account_pq_enrollment_conflict') return null;
-                if (response.status !== 200) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);
-                return AccountPqEnrollmentMutationResponseV1Schema.parse(response.data);
+                return current !== null && current.byteLength === expectedSecret.byteLength && timingSafeEqual(current, expectedSecret);
             },
         });
     } finally {
-        recoverySecret.fill(0);
+        expectedSecret.fill(0);
     }
 }

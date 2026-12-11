@@ -1053,6 +1053,24 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           legacyContentKey = await recoverNativeOriginalContentKey({
             captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
           });
+        } else if (accountId) {
+          // Recovery-key login persists dataKey credentials and zeroes the raw recovery secret.
+          // Enroll the Account's PQ recipient key while the incumbent secret is still in hand.
+          const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
+          await enrollAccountPqWithRecoverySecret({
+            accountId,
+            homeId: serverIdentityId,
+            serverBaseUrl: serverApiUrl,
+            token,
+            recoverySecret: parsed.bytes,
+            ...(signal ? { signal } : {}),
+            credentialIsCurrent: async () => {
+              if (signal?.aborted) return false;
+              assertStillCaptured(captured);
+              return true;
+            },
+            skipIfEnrolledOrNonE2ee: true,
+          });
         }
         assertStillCaptured(captured);
         const credentials = { token, encryption: { type: 'legacy' as const, secret: parsed.bytes,
