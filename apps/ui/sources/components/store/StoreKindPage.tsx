@@ -1200,20 +1200,17 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
     ? [{ sourceId: null, status: props.list.status ?? null, onRetry: props.list.refresh }] : [];
   const failures = [...sourceFailures, ...readFailures].filter((failure, index, all) =>
     all.findIndex((other) => other.sourceId === failure.sourceId) === index);
-  const empty =
-    !props.list.loading && rows.length === 0 && failures.length === 0;
+  const empty = !props.list.loading && rows.length === 0;
   const section = props.emptyState !== undefined;
-  // Every catalog failed and nothing is held: that failure is the page's state, said once.
-  const pageFailure = !props.list.loading && rows.length === 0 && failures.length > 0 && props.showEmptyState !== false && !section;
   return (
     <View style={styles.body}>
       {/* Said once above the results (lab h:unreachable, as Discover does), so rows arriving later only ever land under it.
           On its page it stands a step clear of the search, as page status rather than the field's caption. */}
       {/* Under Discover's chip band (kind `search`) the band's own air leads it, as lab phone-lists-1115 S1 draws. */}
-      {failures.length === 0 ? null : <View style={!section && !pageFailure && props.kind !== 'search' ? styles.pageStatus : null}>
+      {failures.length === 0 ? null : <View style={!section && props.kind !== 'search' ? styles.pageStatus : null}>
       <RegistrySourcesUnavailable
         testID={`store.kind.${props.kind}.failure`}
-        size={pageFailure ? 'page' : 'line'}
+        size="line"
         // One owner for the words: "Couldn't reach {source}" (the failing catalog, else the one this page is
         // narrowed to, else the catalogs), with what the source said behind Details (the Plugins pattern).
         failures={failures.map((failure) => ({
@@ -1243,7 +1240,7 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
           title={t('capabilities.store.emptyTitle')}
           subtitle={t('capabilities.store.emptyBody')}
         />
-      ) : pageFailure ? null : (
+      ) : (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
           <Collection<Row>
             testID={`store.kind.${props.kind}.list`}

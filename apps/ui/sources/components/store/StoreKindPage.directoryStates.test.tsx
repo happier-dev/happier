@@ -34,12 +34,12 @@ describe('Store directory states', () => {
         expect(state.props.subtitle).toBeTruthy();
     });
 
-    it('says every catalog failing as the page state, not a line above an empty page', async () => {
+    it('keeps every catalog failure as a line above the directory empty state', async () => {
         const screen = await render({ sourceFailures: [
             { sourceId: 'a', message: 'A failed', onRetry: () => {} }, { sourceId: 'b', message: 'B failed', onRetry: () => {} },
         ] });
-        expect(screen.findByTestId('store.kind.bot.empty')).toBeFalsy();
-        expect(screen.findAllByType(SurfaceStateCard)[0]!.props.size).toBe('page');
+        expect(screen.findByTestId('store.kind.bot.empty')).toBeTruthy();
+        expect(screen.findAllByType(SurfaceStateCard)[0]!.props.size).toBe('line');
     });
 
     it('lets a section keep its own empty state instead of the page state', async () => {

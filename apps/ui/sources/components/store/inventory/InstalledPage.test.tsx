@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { act, createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
@@ -33,6 +33,17 @@ const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArti
 function Boundary({ children }: React.PropsWithChildren) { return <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>; }
 
 afterEach(async () => { standardCleanup(); routeMock.resetParams(); await account.reset(); rpc.reset(); });
+
+it('keeps desktop Installed visibly loading while an inventory family is unresolved', async () => {
+    const gate = createDeferred<void>();
+    onTestFinished(() => gate.resolve());
+    const home = await account.restore({ serverIdentityId: 'srv_installed_cold', machines: [] });
+    account.home.answer(home.serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: {
+        status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
+    }, respondAfter: gate.promise });
+    const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active><InstalledPage /></PluginSurfaceFocusEligibilityProvider>);
+    expect(screen.findByTestId('store.installed.loading')).not.toBeNull();
+});
 
 it('summarizes all-Machine membership once and keeps a subset explicit in the actual Installed rows', async () => {
     const { createSkillsSurfaceHarness } = await import('@/dev/testkit/harness/skillsSurfaceHarness');

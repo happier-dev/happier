@@ -15,6 +15,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
+import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -306,6 +307,7 @@ function InstalledBody(
           .join(' ');
   const empty =
     allLoaded && !partial && added === 0 && state.attention.length === 0;
+  const cold = loading && !filtering && state.rows.length === 0 && state.attention.length === 0;
   const inventoryDirectory = <ManagedInventoryDirectory
     state={state}
     input={props.input}
@@ -374,7 +376,9 @@ function InstalledBody(
           ) : null}
         </>
       )}
-      {empty ? (
+      {cold ? (
+        <SkeletonRows testID="store.installed.loading" rows={5} accessibilityLabel={t('common.loading')} />
+      ) : empty ? (
         <>
           {props.hasContributedKinds ? null : <EmptyState
             testID="store.installed.empty"
