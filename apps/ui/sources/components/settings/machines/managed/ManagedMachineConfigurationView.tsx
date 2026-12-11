@@ -303,7 +303,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const controllerCandidate = pooledDraft ? delegatedPreset ? undefined : scope.controller
         : creationPreset ? draft ? draft.controller : creationPreset.controller : draft?.controller ?? scope.controller;
     const catalog = useManagedConfigurationProvisioners({ serverId: props.serverId, provisionerKey: props.provisioner,
-        catalogContributionKey: props.presetOnly ? undefined : props.provisioner, onApprovalPending,
+        catalogContributionKey: props.provisioner, onApprovalPending,
         presetOnly: props.presetOnly === true, standalone: !props.presetOnly && !props.presetId, pooled: pooledDraft,
         enabled: !setupOnlyEdit && (!delegatedPreset || props.presetOnly === true) && (!props.presetId || !!creationPreset),
         controllerCandidate, controllerIsNamed: scope.controllerIsNamed });

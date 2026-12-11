@@ -134,4 +134,100 @@ describe('useManagedConfigurationProvisioners exact-availability cold recovery',
             });
         });
     });
+
+    it('recovers when exact Account Availability publishes before the cold read settles with account_availability_not_loaded', async () => {
+        const { DEVCONTAINER_PLUGIN } = await import('../../../../../../../packages/plugins/devcontainer/src/manifest');
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(DEVCONTAINER_PLUGIN.manifest);
+        onTestFinished(installBundledPluginUiDeclarationsForTests([{
+            pluginId: manifest.id,
+            pluginVersion: manifest.version,
+            packageName: '@happier-dev/plugins-devcontainer',
+            displayName: 'Docker container Machines',
+            hasMachineProvisioners: true,
+            entriesById: {},
+            normalizedManifest: manifest,
+        }]));
+
+        const serverId = await harness.addHome({
+            name: 'Compute',
+            serverUrl: 'https://devcontainer-race-recovery.example.test',
+            serverIdentityId: 'srv_devcontainer_race_recovery',
+            accountId: 'owner',
+            currentAccount: true,
+        });
+        const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' };
+        const provisionerKey = 'happier.devcontainer/devcontainer';
+        const descriptor = manifest.contributes.machineProvisioners[0]!;
+        const listResult = MachineProvisionersListResultV1Schema.parse({
+            provisioners: [{
+                contribution: { pluginId: manifest.id, localId: descriptor.id },
+                occurrenceId: JSON.stringify(['@happier-dev/plugins-devcontainer', manifest.id, manifest.version]),
+                acquireExecutionTarget: 'daemon',
+                credentialPurposes: [],
+                descriptor,
+            }],
+        });
+
+        let calls = 0;
+        let resolveFirstRead!: (value: unknown) => void;
+        readProvisionersMock.mockImplementation(() => {
+            calls += 1;
+            if (calls === 1) {
+                return new Promise((resolve) => {
+                    resolveFirstRead = resolve;
+                });
+            }
+            return Promise.resolve({ kind: 'succeeded' as const, value: listResult });
+        });
+
+        const { useManagedConfigurationProvisioners } = await import('./useManagedProvisioners');
+        const hook = await renderHook(() => useManagedConfigurationProvisioners({
+            serverId,
+            provisionerKey,
+            catalogContributionKey: provisionerKey,
+            enabled: true,
+            presetOnly: true,
+            standalone: false,
+            pooled: false,
+            controllerIsNamed: false,
+            onApprovalPending: () => {},
+        }));
+        onTestFinished(() => hook.unmount());
+
+        await waitForHomeGovernance(() => expect(calls).toBe(1));
+
+        // Account Availability publishes while the initial read is still in flight.
+        await act(async () => {
+            replacePluginAccountAvailabilityProjection({
+                scope,
+                pluginIds: [manifest.id],
+                snapshot: {
+                    availabilityCursor: 1,
+                    inventoryComplete: true,
+                    intentReads: [{
+                        pluginId: manifest.id,
+                        response: createEnabledMachinePluginIntentReadFixture(manifest),
+                    }],
+                    materializations: [],
+                    snapshots: [],
+                },
+            });
+        });
+
+        // Now the in-flight cold read settles with account_availability_not_loaded.
+        // Without checking live readiness on settlement, awaitingAccountAvailabilityRef
+        // is set after accountReader already published and never retries.
+        await act(async () => {
+            resolveFirstRead({ kind: 'failed' as const, code: 'account_availability_not_loaded' });
+            await Promise.resolve();
+        });
+
+        await waitForHomeGovernance(() => {
+            expect(calls).toBe(2);
+            expect(hook.getCurrent().provisioner?.contribution).toEqual({
+                pluginId: 'happier.devcontainer',
+                localId: 'devcontainer',
+            });
+        });
+    });
 });

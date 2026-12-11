@@ -172,17 +172,20 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
     // without aborting or re-issuing controller reads on ordinary bundled declaration loads.
     const awaitingAccountAvailabilityRef = React.useRef(false);
     const [accountAvailabilityRetryRevision, bumpAccountAvailabilityRetry] = React.useReducer(value => value + 1, 0);
-    React.useEffect(() => {
-        if (!awaitingAccountAvailabilityRef.current || !accountReader) return;
+    const isAccountAvailabilityReady = React.useCallback((reader: typeof accountReader) => {
+        if (!reader) return false;
         // Exact single-plugin readers publish `namedInventoryOnly: true`, so broad
         // family candidate reads stay pending even after the selected plugin is ready.
         const readinessCheck = contribution
-            ? accountReader.readCurrentAccountExecution(contribution.pluginId)
-            : accountReader.readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
-        if (readinessCheck?.kind === 'unavailable' && readinessCheck.code === 'account_availability_not_loaded') return;
+            ? reader.readCurrentAccountExecution(contribution.pluginId)
+            : reader.readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
+        return !(readinessCheck?.kind === 'unavailable' && readinessCheck.code === 'account_availability_not_loaded');
+    }, [contribution]);
+    React.useEffect(() => {
+        if (!awaitingAccountAvailabilityRef.current || !isAccountAvailabilityReady(accountReader)) return;
         awaitingAccountAvailabilityRef.current = false;
         bumpAccountAvailabilityRetry();
-    }, [accountReader, contribution]);
+    }, [accountReader, isAccountAvailabilityReady]);
     // Async callers (a returned Connect sheet, a finished repair) call refresh after a bearer refresh may have
     // replaced the binding and its reads; refresh always demands the mounted catalog's current read.
     const refreshTarget = React.useRef({ binding, homeId, contribution, controller, includeAccount, reads });
@@ -250,10 +253,20 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
                         : accountResult?.kind === 'failed' && !isAccountProvisionerAvailabilityPending(accountResult) ? accountResult.code : null });
             });
         };
+        const awaitAccountAvailability = () => {
+            // If Account Availability published while this read was in flight, the
+            // subscription effect already ran with awaiting=false; retry immediately.
+            if (isAccountAvailabilityReady(readPluginAccountAvailability(binding.scope))) {
+                awaitingAccountAvailabilityRef.current = false;
+                bumpAccountAvailabilityRetry();
+                return;
+            }
+            awaitingAccountAvailabilityRef.current = true;
+        };
         const selectedRead = reads.read('selected', selectedController, contribution ?? undefined);
         void selectedRead.then(async result => {
             if (!isCurrent()) return;
-            if (isAccountProvisionerAvailabilityPending(result)) awaitingAccountAvailabilityRef.current = true;
+            if (isAccountProvisionerAvailabilityPending(result)) awaitAccountAvailability();
             if (!includeAccount || !selectedController || contribution) {
                 publish(result);
                 return;
@@ -266,7 +279,7 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
                 const candidateCheck = readPluginAccountAvailability(binding.scope)
                     .readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' });
                 if (candidateCheck?.kind === 'unavailable' && candidateCheck.code === 'account_availability_not_loaded') {
-                    awaitingAccountAvailabilityRef.current = true;
+                    awaitAccountAvailability();
                     publish(result, accountPending);
                     return;
                 }
@@ -286,11 +299,11 @@ function useManagedProvisionerCatalog(source: ReturnType<typeof useManagedProvis
             }
             const accountResult = await reads.read('account');
             if (!isCurrent()) return;
-            if (isAccountProvisionerAvailabilityPending(accountResult)) awaitingAccountAvailabilityRef.current = true;
+            if (isAccountProvisionerAvailabilityPending(accountResult)) awaitAccountAvailability();
             publish(result, accountResult);
         });
         return () => { abort.abort(); retirement.dispose(); };
-    }, [enabled, binding, reads, homeId, requestKey, contribution, refreshRevision, lifetime, accountAvailabilityRetryRevision, includeAccount]);
+    }, [enabled, binding, reads, homeId, requestKey, contribution, refreshRevision, lifetime, accountAvailabilityRetryRevision, includeAccount, isAccountAvailabilityReady]);
     const boundAccountId = binding?.isCurrent() ? binding.accountId : resolution.kind === 'bound' ? resolution.scope.accountId : null;
     const sameAccount = state.lifetime === lifetime && (boundAccountId !== null ? state.accountId === boundAccountId
         : resolution.kind === 'resolving' && lifetime?.isCurrent() === true && retained === state);
