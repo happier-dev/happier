@@ -2,23 +2,20 @@ import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installAgentInputCommonModuleMocks } from '@/components/sessions/agentInput/agentInputTestHelpers';
-import { createProviderSettingsAccountHarness } from '@/dev/testkit/harness/providerSettingsHarness';
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createProviderSettingsAccountHarness, createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary,
+    installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { WorkflowSessionAuthoringSelectionSchema } from '@happier-dev/protocol/workflows/workflowV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema,
+    type CapabilitiesInvokeRequest } from '@happier-dev/protocol/capabilities';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { act } from 'react-test-renderer';
 
-installDisconnectedServerSocketBoundary();
+const rpc = createProviderSettingsHarness();
+installProviderSettingsRpcBoundary(rpc);
 installAgentInputCommonModuleMocks();
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(async (_request: unknown) => ({
-    ok: true, result: { availableModels: [{ id: 'terra', name: 'Terra' }], supportsFreeform: false,
-        runtimeDescriptorV1Accepted: true, source: 'dynamic' },
-})) }));
-// Machine RPC is the external boundary; picker, catalog and probe context stay real.
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', () => ({
-    machineRpcWithServerScope: async (request: { method: string; payload: unknown }) =>
-        request.method === 'capabilities.invoke' ? invoke(request.payload) : {},
-}));
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 
 const { useSessionAuthoringEnginePicker } = await import('./useSessionAuthoringEnginePicker');
@@ -26,7 +23,27 @@ const { t } = await import('@/text');
 const { getResolvedBackendCatalogEntries } = await import('@/agents/backendCatalog/getResolvedBackendCatalogEntries');
 const { resetDynamicModelProbeCacheForTests } = await import('@/sync/domains/models/dynamicModelProbeCache');
 const account = createProviderSettingsAccountHarness();
-afterEach(async () => { await standardCleanup(); await account.reset(); });
+afterEach(async () => { await standardCleanup(); await account.reset(); rpc.reset(); });
+
+async function restoreModelProbeMachine(machineId: string) {
+    rpc.state.machines.push(createMachineFixture({ id: machineId, activeAt: Date.now() }));
+    installBundledProviderDeclarationsRpcBoundary(rpc);
+    rpc.intercept(RPC_METHODS.CAPABILITIES_INVOKE, request => ({ ok: true, result:
+        (request.payload as CapabilitiesInvokeRequest).method === 'probeConfigOptions'
+            ? AgentConfigOptionsProbeObservationSchema.parse({ configOptions: [] })
+            : AgentModelsProbeObservationSchema.parse({ availableModels: [{ id: 'terra', name: 'Terra' }],
+                supportsFreeform: false, runtimeDescriptorV1Accepted: true, source: 'dynamic' }),
+    }));
+    const restored = await account.restore({ currentAccount: true, waivedActions: ['agents.models.list', 'agents.config_options.list'] });
+    resetDynamicModelProbeCacheForTests();
+    return restored.serverId;
+}
+
+function nativeModelRequests() {
+    return rpc.state.requests.filter(request => request.method === RPC_METHODS.CAPABILITIES_INVOKE)
+        .map(request => request.payload as CapabilitiesInvokeRequest)
+        .filter(payload => payload.method === 'probeModels');
+}
 
 it('keeps the last engine choices on HTTP 503 and offers Retry through the picker', async () => {
     const answer = { body: { status: 'present', revision: 1, content: { t: 'plain', v: {
@@ -90,8 +107,8 @@ it('honors unavailable rows and stages only the engine when choosing an existing
 });
 
 it.each(['same engine', 'mixed engines'] as const)('stages a model without clearing running modes or configuration for %s', async (recipients) => {
-    const { serverId } = await account.restore();
-    resetDynamicModelProbeCacheForTests();
+    const machineId = 'm1';
+    const serverId = await restoreModelProbeMachine(machineId);
     const { planExistingSessionChanges } = await import('@happier-dev/protocol/sessions/authoring/existingSessionPlanner');
     const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })[0]!;
     if (entry.backendTarget.kind !== 'agent') throw new Error('expected_agent_target');
@@ -106,7 +123,7 @@ it.each(['same engine', 'mixed engines'] as const)('stages a model without clear
                 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'served-pool' },
             } },
         }), onChangeFields,
-        facts: { agentPickerContext: { machineId: 'm1', serverId, directory: '/repo' },
+        facts: { agentPickerContext: { machineId, serverId, directory: '/repo' },
             agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: agentTarget, agentId: 'codex', pickerEntry: entry }] },
         engineOptions: [{ id: entry.backendTargetKey, label: 'Codex' }],
     }));
@@ -114,25 +131,28 @@ it.each(['same engine', 'mixed engines'] as const)('stages a model without clear
     if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
     const screen = await renderScreen(detail);
     const optionId = 'model-picker-overlay-option:' + JSON.stringify([entry.backendTargetKey, null, 'terra']);
-    await vi.waitFor(() => expect(screen.findByTestId(optionId)).not.toBeNull());
+    await waitForHomeGovernance(() => expect(screen.findByTestId(optionId), screen.getTextContent()).not.toBeNull());
     await screen.pressByTestIdAsync(optionId);
 
     const current = { address: { serverId, sessionId: 'already-codex' }, agentId: 'happier.agent.codex/codex',
-        machineId: 'm1', availableModeIds: [],
+        machineId, availableModeIds: [],
         sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1, overrides: { reasoning_effort: { value: 'high', updatedAt: 1 } } } };
     const other = { ...current, address: { serverId, sessionId: 'other' },
         agentId: recipients === 'mixed engines' ? 'happier.agent.claude/claude' : current.agentId };
     expect(onChangeFields).toHaveBeenCalled();
     const plan = planExistingSessionChanges(onChangeFields.mock.lastCall?.[0], [current, other], 'Hello');
     expect(plan.stages.map(stage => stage.actionId)).toEqual(recipients === 'mixed engines'
-        ? ['session.agent.transition', 'session.message.send'] : ['session.message.send']);
+        ? ['session.agent.transition', 'session.model.set', 'session.message.send']
+        : ['session.model.set', 'session.message.send']);
+    expect(plan.stages.find(stage => stage.actionId === 'session.model.set')?.targets).toEqual(
+        recipients === 'mixed engines' ? [current.address] : [current.address, other.address],
+    );
     expect(plan.stages.at(-1)).toMatchObject({ targets: [current.address, other.address], input: { message: 'Hello', modelOverride: 'terra' } });
 });
 
 it('offers models probed with the authored service, profile and runtime instead of Account defaults', async () => {
-    const { serverId } = await account.restore();
-    resetDynamicModelProbeCacheForTests();
-    invoke.mockClear();
+    const machineId = 'authored-machine';
+    const serverId = await restoreModelProbeMachine(machineId);
     const values = WorkflowSessionAuthoringSelectionSchema.parse({
         agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
         profileId: 'workflow-profile',
@@ -143,20 +163,119 @@ it('offers models probed with the authored service, profile and runtime instead 
     });
     const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })[0]!;
     const hook = await renderHook(() => useSessionAuthoringEnginePicker({ values, facts: {
-        agentPickerContext: { machineId: 'authored-machine', serverId, directory: '/repo' },
+        agentPickerContext: { machineId, serverId, directory: '/repo' },
         agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: values.agentTarget!, agentId: 'codex', pickerEntry: entry }],
     } }));
-    expect(invoke.mock.calls).toEqual([]);
+    expect(nativeModelRequests()).toEqual([]);
     const detail = hook.getCurrent().options[0]?.renderDetailContent?.({ onRequestClose: () => {} });
     if (!React.isValidElement(detail)) throw new Error('missing_picker_detail');
     const screen = await renderScreen(detail);
-    await vi.waitFor(() => {
-        const probe = invoke.mock.calls.map(([request]) => request as { method?: string; params?: unknown })
-            .find(request => request.method === 'probeModels');
-        expect(probe?.params).toMatchObject({ connectedServices: values.connectedServices,
+    await waitForHomeGovernance(() => {
+        expect(nativeModelRequests()[0]?.params, screen.getTextContent()).toMatchObject({ connectedServices: values.connectedServices,
             profileId: values.profileId, runtimeDescriptorV1: values.runtimeDescriptorV1 });
     });
     await vi.waitFor(() => expect(screen.findByTestId('model-picker-overlay-option:["agent:happier.agent.codex/codex",null,"terra"]')).not.toBeNull());
+});
+
+it('chooses installed signed-out executables and opens setup for a missing executable', async () => {
+    const { serverId } = await account.restore();
+    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+    const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities/machineAgentInventory');
+    const { useSessionAuthoringControlFacts } = await import('./useSessionAuthoringControlFacts');
+    const item = (agentId: string, installed: boolean, signIn: 'signedIn' | 'signedOut') => MachineAgentInventoryItemSchema.parse({
+        agentId, title: agentId, installed, version: installed ? '1' : null, latestVersion: null, update: { supported: false, command: null },
+        signIn: { status: signIn, loginSupport: 'login_terminal' }, platform: { supported: true },
+        install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+    });
+    machineAgentInventoryStore.publish(serverAccountScopedResourceKey({ serverId, accountId: 'account-a' }, 'machine-agents', 'm1'),
+        { status: 'ready', lastCheckedAt: 1, items: [item('claude', true, 'signedIn'), item('codex', true, 'signedOut'), item('gemini', false, 'signedOut')] });
+    const hook = await renderHook(() => {
+        const facts = useSessionAuthoringControlFacts({ machineId: 'm1', serverId, directory: '/repo' });
+        return useSessionAuthoringEnginePicker({ values: {}, facts, onChangeFields: () => {} });
+    });
+    const rows = hook.getCurrent().options;
+    const row = (agentId: string) => rows.find(option => option.id.endsWith(`/${agentId}`)) as
+        (typeof rows)[number] & { sectionId?: string; statusMarker?: unknown } | undefined;
+    // Executable selection precedes credential admission, while missing executables need setup.
+    const setupRows = rows.filter(option => (
+        option.sectionId === 'notOnMachine' && option.onSelectImmediate === undefined && option.renderDetailContent
+    ));
+    expect(setupRows.map(option => option.id.split('/').pop()).sort()).toEqual(['gemini']);
+    expect(row('claude')?.onSelectImmediate).toBeTypeOf('function');
+    expect(row('codex')?.onSelectImmediate).toBeTypeOf('function');
+    expect(row('gemini')?.sectionId).toBe('notOnMachine');
+    expect(row('codex')?.sectionId).toBeUndefined();
+    const detail = row('gemini')?.renderDetailContent?.({ onRequestClose: () => {} });
+    if (!React.isValidElement(detail)) throw new Error('missing_setup_detail');
+    const screen = await renderScreen(detail);
+    expect(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('engine-setup-pane.'))).not.toHaveLength(0);
+});
+
+it('keeps a saved not-ready Agent selected and says why, never swapping it', async () => {
+    const { serverId } = await account.restore();
+    const entries = getResolvedBackendCatalogEntries({ enabledAgentIds: ['claude', 'codex'] });
+    const codex = entries.find(entry => entry.agentId === 'codex')!;
+    const target = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const facts = { agentPickerContext: { machineId: 'm1', serverId, directory: '/repo' },
+        agentTargets: [{ id: codex.backendTargetKey, label: 'Codex', target, agentId: 'codex', pickerEntry: codex, readiness: 'needsSignIn' as const }] };
+    const saved = await renderHook(() => useSessionAuthoringEnginePicker({ values: { agentTarget: target }, facts, onChangeFields: () => {} }));
+    expect(saved.getCurrent().selectedOptionId).toBe(codex.backendTargetKey);
+    expect(saved.getCurrent().selectedNotReadyReason).toBe(t('machineAgents.needsSignIn'));
+    expect(saved.getCurrent().options.find(option => option.id === codex.backendTargetKey)).not.toMatchObject({ disabled: true });
+});
+
+it('offers "Same as session" as a first-class choice that clears the authored engine', async () => {
+    const { serverId } = await account.restore();
+    const entry = getResolvedBackendCatalogEntries({ enabledAgentIds: ['codex'] })[0]!;
+    const codex = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+    const onChangeFields = vi.fn();
+    const facts = { agentPickerContext: { machineId: 'm1', serverId, directory: '/repo' },
+        agentTargets: [{ id: entry.backendTargetKey, label: 'Codex', target: codex, agentId: 'codex', pickerEntry: entry }] };
+    const inherited = await renderHook(() => useSessionAuthoringEnginePicker({ values: {}, facts, onChangeFields, inherit: { kind: 'session' } }));
+    expect(inherited.getCurrent().selectedOptionId).toBe('inherit');
+    const explicit = await renderHook(() => useSessionAuthoringEnginePicker({ values: { agentTarget: codex }, facts, onChangeFields, inherit: { kind: 'session' } }));
+    expect(explicit.getCurrent().selectedOptionId).toBe(entry.backendTargetKey);
+    explicit.getCurrent().options.find(option => option.id === 'inherit')?.onSelectImmediate?.();
+    expect(onChangeFields).toHaveBeenLastCalledWith({ agentTarget: undefined, modelSelection: null, acpSessionModeId: null, sessionConfigOptionOverrides: null });
+});
+
+it('projects each Agent target\'s readiness on the exact Machine from the Machine Agent inventory', async () => {
+    const { serverId } = await account.restore();
+    const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+    const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+    const { MachineAgentInventoryItemSchema } = await import('@happier-dev/protocol/capabilities/machineAgentInventory');
+    const { useSessionAuthoringControlFacts } = await import('./useSessionAuthoringControlFacts');
+    const item = (agentId: string, signIn: 'signedIn' | 'signedOut') => MachineAgentInventoryItemSchema.parse({
+        agentId, title: agentId, installed: true, version: '1', latestVersion: null, update: { supported: false, command: null },
+        signIn: { status: signIn, loginSupport: 'login_terminal' }, platform: { supported: true },
+        install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [],
+    });
+    machineAgentInventoryStore.publish(serverAccountScopedResourceKey({ serverId, accountId: 'account-a' }, 'machine-agents', 'm1'),
+        { status: 'ready', lastCheckedAt: 1, items: [item('claude', 'signedIn'), item('codex', 'signedOut')] });
+    const hook = await renderHook(() => useSessionAuthoringControlFacts({ machineId: 'm1', serverId, directory: '/repo' }));
+    const readiness = Object.fromEntries((hook.getCurrent().agentTargets ?? [])
+        .filter(target => target.agentId === 'claude' || target.agentId === 'codex').map(target => [target.agentId, target.readiness]));
+    expect(readiness).toEqual({ claude: 'ready', codex: 'needsSignIn' });
+});
+
+it('reads a Machine\'s Agent readiness itself while open, through the one inventory owner, and not while closed', async () => {
+    const { serverId } = await account.restore();
+    const { readMachineAgentsForScope } = await import('@/agents/machineAgents/useMachineAgents');
+    const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+    const { useSessionAuthoringControlFacts } = await import('./useSessionAuthoringControlFacts');
+    const hook = await renderHook(() => {
+        const facts = useSessionAuthoringControlFacts({ machineId: 'm-unread', serverId, directory: '/repo' });
+        const picker = useSessionAuthoringEnginePicker({ values: {}, facts, onChangeFields: () => {} });
+        return { picker, lifetime: useServerCredentialAccountScopeBinding(serverId).binding };
+    });
+    const status = () => readMachineAgentsForScope(hook.getCurrent().lifetime!, 'm-unread').status;
+    // A closed picker and its facts only observe: nothing has read this Machine yet.
+    expect(status()).toBe('idle');
+    const demand = hook.getCurrent().picker.readinessDemand;
+    if (!React.isValidElement(demand)) throw new Error('missing_readiness_demand');
+    await renderScreen(demand);
+    await vi.waitFor(() => expect(status()).not.toBe('idle'));
 });
 
 it('chooses no model while the Sessions it writes to differ, and says so on the running line (Mixed)', async () => {
