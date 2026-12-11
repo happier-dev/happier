@@ -87,10 +87,14 @@ const prepareRow = (it) => ({ ...it,
   _t: norm(it.title), _p: norm(it.publisher?.name), _c: norm(`${it.category} ${KIND[it.kind].one} ${KIND[it.kind].label}`),
   _d: norm(it.description), _i: norm(it.itemId) });
 
-async function load() {
-  DATA = await storeData.index();
+function applyStoreData(data) {
+  DATA = data;
   ITEMS = DATA.items.filter(it => KIND[it.kind]).map(prepareRow);
   BY_SLUG = new Map(ITEMS.map((it) => [it.slug, it]));
+}
+
+async function load() {
+  applyStoreData(await storeData.index());
 }
 const previewOf = (kind) => ITEMS.filter(it => it.kind === kind);
 const countOf = (kind) => DATA.kinds[kind]?.count ?? 0;
@@ -374,13 +378,22 @@ function render() {
 }
 
 function paintKinds() {
-  const counts = Object.fromEntries(KINDS.map((k) => [k.id, countOf(k.id)]));
   kindsEl.insertAdjacentHTML('beforeend',
-    `<button class="kind" type="button" data-kind="all" aria-pressed="true">All <span class="n">${fmtN(DATA.total)}</span></button>` +
-    KINDS.map((k) => `<button class="kind" type="button" id="${storeKindAnchor(k.id)}" data-kind="${k.id}" aria-pressed="false">${esc(k.label)}${counts[k.id] ? ` <span class="n">${fmtN(counts[k.id])}</span>` : ''}</button>`).join(''));
-  moveIndicator(false);
+    '<button class="kind" type="button" data-kind="all" aria-pressed="true">All <span class="n"></span></button>' +
+    KINDS.map((k) => `<button class="kind" type="button" id="${storeKindAnchor(k.id)}" data-kind="${k.id}" aria-pressed="false">${esc(k.label)} <span class="n" hidden></span></button>`).join(''));
+  updateKindCounts();
   addEventListener('resize', () => moveIndicator(false));
   document.fonts?.ready.then(() => moveIndicator(false));
+}
+function updateKindCounts() {
+  for (const button of kindsEl.querySelectorAll('.kind')) {
+    const kind = button.dataset.kind;
+    const count = kind === 'all' ? DATA.total : countOf(kind);
+    const label = button.querySelector('.n');
+    label.textContent = fmtN(count);
+    label.hidden = kind !== 'all' && !count;
+  }
+  moveIndicator(false);
 }
 function moveIndicator(animate = true) {
   const ind = $('.kinds__ind', kindsEl);
@@ -778,10 +791,12 @@ function isBrowseRoute(hash) {
   return !route || route === 'store' || KINDS.some((kind) => storeKindAnchor(kind.id) === route);
 }
 
-async function refreshCommunityBrowse() {
-  await load();
+async function refreshCommunityBrowse(hash) {
+  const data = await storeData.index();
+  if (location.hash !== hash) return;
+  applyStoreData(data);
   searchRows.clear();
-  paintKinds();
+  updateKindCounts();
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
   render();
   refreshRows();
@@ -792,10 +807,9 @@ addEventListener('hashchange', (e) => {
   if (to !== location.hash) return;
   const from = new URL(e.oldURL).hash;
   if (!/^#(item|job)-/.test(from) && /^#(item|job)-/.test(to)) pushedFromPage = true;
+  route();
   if (isBrowseRoute(to)) {
-    void refreshCommunityBrowse().then(route, route);
-  } else {
-    route();
+    void refreshCommunityBrowse(to).catch(() => {});
   }
 });
 
