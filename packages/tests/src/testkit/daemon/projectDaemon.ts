@@ -472,8 +472,9 @@ export async function startProjectDaemonFixture(params: Readonly<{
         const enrollment = await (async () => {
           if (options.pairedHome) return readEnrolledProjectDaemonHome({ homeDir, serverId, accountToken: account.auth.token });
           if (params.daemonAuthentication === 'existing-terminal') {
+            const terminal = await createTestTerminalAuth(actionServerApiUrl, account.auth, 'ml-dsa-65');
             return seedCliAuthForTestAccount({ cliHome: homeDir, serverUrl: actionServerApiUrl,
-              auth: account.auth, mode: 'dataKey', expectedHomeServerIdentityId: serverId });
+              auth: terminal, mode: 'dataKey', expectedHomeServerIdentityId: serverId });
           }
           return enrollProjectDaemonHome({ homeDir, testDir: directory,
             serverUrl: actionServerApiUrl, serverId, sourceOptions, account, cliLaunchSpec: options.cliLaunchSpec, env: enrollmentEnv,

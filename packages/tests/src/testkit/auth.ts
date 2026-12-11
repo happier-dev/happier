@@ -4,9 +4,10 @@ import { randomBytes } from 'node:crypto';
 
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
+import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 
 import { fetchJson } from './http';
-import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema } from '@happier-dev/protocol/auth/keyChallenge';
+import { createKeyChallengeProofSigningInputV3, KeyChallengeV2IssueResponseSchema, type KeyChallengeProofSuite } from '@happier-dev/protocol/auth/keyChallenge';
 
 export type TestSigningAuth = {
   token: string;
@@ -23,8 +24,10 @@ export type TestAuthMtls = {
 };
 
 /** Obtain a real terminal credential for the same Account; never relabel an Account bearer. */
-export async function createTestTerminalAuth<T extends TestSigningAuth>(baseUrl: string, auth: T): Promise<T> {
-  return signInTestRecoveryKey(baseUrl, auth, 'terminal');
+export async function createTestTerminalAuth<T extends TestSigningAuth>(
+  baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
+): Promise<T> {
+  return signInTestRecoveryKey(baseUrl, auth, 'terminal', proofSuite);
 }
 
 /** Obtain an unbound, present-user credential for an existing test Account. */
@@ -34,6 +37,7 @@ export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(b
 
 async function signInTestRecoveryKey<T extends TestSigningAuth>(
   baseUrl: string, auth: T, credentialKind: 'account' | 'terminal',
+  proofSuite: KeyChallengeProofSuite = 'ed25519',
 ): Promise<T> {
   const label = credentialKind === 'terminal' ? 'Terminal' : 'Account';
   const issue = await fetchJson<unknown>(`${baseUrl}/v1/auth/challenge`, {
@@ -44,15 +48,18 @@ async function signInTestRecoveryKey<T extends TestSigningAuth>(
   const signing = tweetnacl.sign.keyPair.fromSeed(auth.accountSigningSeed);
   let signature: Uint8Array<ArrayBuffer>;
   try {
-    signature = Uint8Array.from(tweetnacl.sign.detached(createKeyChallengeProofSigningInputV3({
-      proofSuite: 'ed25519', purpose: 'account', credentialKind, locator: signing.publicKey, challenge,
-    }), signing.secretKey));
+    const signingInput = createKeyChallengeProofSigningInputV3({
+      proofSuite, purpose: 'account', credentialKind, locator: signing.publicKey, challenge,
+    });
+    signature = Uint8Array.from(proofSuite === 'ml-dsa-65'
+      ? await signInitialAccountMlDsa65Proof(signingInput, auth.accountSigningSeed, randomBytes)
+      : tweetnacl.sign.detached(signingInput, signing.secretKey));
   } finally {
     signing.secretKey.fill(0);
   }
   const response = await fetchJson<{ token?: string }>(`${baseUrl}/v1/auth`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ proofSuite: 'ed25519', challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
+    body: JSON.stringify({ proofSuite, challengeId: challenge.challengeId, publicKey: auth.publicKeyBase64,
       signature: privacyKit.encodeBase64(signature), ...(credentialKind === 'terminal' ? { credentialKind } : {}) }),
   });
   if (response.status !== 200 || !response.data?.token) throw new Error(`${label} login failed (${response.status})`);
