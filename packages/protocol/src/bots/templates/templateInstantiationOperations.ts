@@ -15,7 +15,7 @@ import { MemoryMutationResultV1Schema } from '../../prompts/library/memoryAction
 import { readSkillFrontmatterV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
 import { decodeBase64 } from '../../crypto/base64.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
-import { readBotTemplateInstanceV1, type BotTemplateInstanceV1 } from './templateInstanceV1.js';
+import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import { projectBotTemplateArtifactHeaderV1 } from './botTemplateV1.js';
 import { BotTemplateInstantiateInputV1Schema, type BotTemplatePreviewResultV1, type BotTemplatePetOutcomeV1 } from './botTemplateActionsV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
@@ -33,10 +33,10 @@ export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & 
     executionTarget?: Readonly<{ machineId: string; agentId: string }>;
   }>>;
   /** The registered private field writer preserves concurrent Session fields and expects an absent instance. */
-  writeInstance(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstanceV1,
+  writeInstance(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
     context: ActionExecutorContext): Promise<void>;
-  updateInstance?(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstanceV1,
-    expectedInstance: BotTemplateInstanceV1, context: ActionExecutorContext): Promise<void>;
+  updateInstance?(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
+    expectedInstance: BotTemplateInstance, context: ActionExecutorContext): Promise<void>;
   content?: Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute'>;
 }>;
 const fail = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
@@ -123,7 +123,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
         const execute = async (context: ActionExecutorContext): Promise<ActionExecuteResult> => {
         let knownSessionId: string | undefined;
         let contentFailure: { error: unknown } | undefined;
-        let acceptedInstance: BotTemplateInstanceV1 | undefined;
+        let acceptedInstance: BotTemplateInstance | undefined;
         const resourceIds: string[] = [];
         try {
           const invoke = async (action: typeof children[number]['action'], role: string, value: unknown,
@@ -165,7 +165,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
               context.operationProgress?.update({ phase: 'content' });
               if (birth.disposition === 'rejoined') {
                 const snapshot = await recipient.readSession(ref, context);
-                const existing = readBotTemplateInstanceV1(readRecord(snapshot.metadata.work).templateInstance);
+                const existing = readBotTemplateInstance(readRecord(snapshot.metadata.work).templateInstance);
                 if (existing) {
                   if (existing.acceptedVersion !== resolved.release.version || !sameStrictJsonValue(existing.source, resolved.source)) return fail('creation_conflict');
                   acceptedInstance = existing; return;
@@ -226,7 +226,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
               await port.artifacts.create({ artifactId: baseId, header: projectBotTemplateArtifactHeaderV1(envelope),
                 body: JSON.stringify(envelope), savedBy: null, signal: context.signal });
               resourceIds.push(baseId);
-              acceptedInstance = { v: 1, source: resolved.source, acceptedVersion: resolved.release.version,
+              acceptedInstance = { v: resolved.source.kind === 'registry' ? 2 : 1, source: resolved.source, acceptedVersion: resolved.release.version,
                 acceptedBase: { serverId, artifactId: baseId }, skillIds, mcpServerIds,
                 ...postBirthNeeds, follow: true };
               await recipient.writeInstance(ref, acceptedInstance, context);

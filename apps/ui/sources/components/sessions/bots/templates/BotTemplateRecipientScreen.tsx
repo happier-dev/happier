@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { v5 as uuidv5 } from 'uuid';
-import type { BotTemplateReleaseSourceV1, BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateReleaseSourceV2, BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplateExportFileResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -30,7 +30,7 @@ const CopyForm = React.lazy(() => import('./BotTemplateCopyForm'));
 const UpdateReview = React.lazy(() => import('./BotTemplateUpdateReview').then(module => ({ default: module.BotTemplateUpdateReview })));
 
 type BotTemplateRecipientProps = Readonly<{
-    source: BotTemplateReleaseSourceV1;
+    source: BotTemplateReleaseSourceV2;
     serverId: string;
     sessionRef?: BotTemplateSourceSessionRefV1;
 }>;
@@ -54,7 +54,7 @@ export function BotTemplateRecipientContent(props: BotTemplateRecipientProps) {
     return <Recipient key={JSON.stringify([home, props.source])} source={props.source} serverId={home} />;
 }
 
-function Recipient({ source, serverId }: Readonly<{ source: BotTemplateReleaseSourceV1; serverId: string }>) {
+function Recipient({ source, serverId }: Readonly<{ source: BotTemplateReleaseSourceV2; serverId: string }>) {
     const reader = useBotTemplateRecipient(source, serverId);
     return <BotTemplateRecipientBody key={JSON.stringify([reader.execution.binding?.scope, reader.execution.binding?.revision])}
         reader={reader} source={source} serverId={serverId} />;
@@ -62,7 +62,7 @@ function Recipient({ source, serverId }: Readonly<{ source: BotTemplateReleaseSo
 
 /** The previewed release; the dev specimen renders it with seed data. */
 export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<{ reader: ReturnType<typeof useBotTemplateRecipient>;
-    source: BotTemplateReleaseSourceV1; serverId: string }>) {
+    source: BotTemplateReleaseSourceV2; serverId: string }>) {
     const { preview, execution } = reader;
     const phone = useDeviceType() === 'phone';
     const [draftParams, setDraftParams] = React.useState<NewSessionHostParams | null>(null);
@@ -130,11 +130,12 @@ export function BotTemplateRecipientBody({ reader, source, serverId }: Readonly<
     // One primary: beside the identity on wide layouts, pinned full width under the scroll on a phone.
     const makeOwnButton = <RoundButton testID="bot-template-make-own" title={t('botTemplates.makeOwnEllipsis')}
         disabled={!execution.ready || refreshing || reader.failed} onPress={makeOwn} />;
+    const bundled = preview.source.kind === 'plugin' && isBundledBotTemplateSource(preview.source);
     return <BotTemplatePageLayout testID="bot-template-recipient" content={preview.release.content}
         footer={phone ? makeOwnButton : undefined}
         header={<BotTemplateHeader identity={preview.release.content.identity} pet={preview.release.content.pet} version={preview.release.version}
-            author={isBundledBotTemplateSource(preview.source) ? t('botTemplates.fromHappier') : undefined}
-            fromHappier={isBundledBotTemplateSource(preview.source)}
+            author={bundled ? t('botTemplates.fromHappier') : undefined}
+            fromHappier={bundled}
             presentation={preview.presentation} descriptionPlacement="body"
             actions={phone ? undefined : makeOwnButton} />}
         notice={<>

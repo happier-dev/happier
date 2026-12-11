@@ -21,7 +21,7 @@ import type { SessionUsageLimitRecoveryV1 } from './valueSchemas/usageLimitRecov
 import type { SessionRunnerRuntimeStateV1 } from '../control/sessionRunnerRuntimeV1.js';
 import type { SessionRuntimeActivitySnapshot } from '../runtime/activity/sessionRuntimeActivity.js';
 import type { SessionTurnProgressV1 } from './valueSchemas/turnProgress.js';
-import type { BotTemplateInstanceV1 } from '../../bots/templates/templateInstanceV1.js';
+import type { BotTemplateInstance } from '../../bots/templates/templateInstanceV1.js';
 
 export type SessionStateFieldId = (typeof SESSION_STATE_FIELD_IDS)[number];
 export type SessionStateFieldClass = (typeof SESSION_STATE_FIELD_CLASSES)[number];
@@ -70,7 +70,7 @@ export interface SessionStateFieldRegistry {
   'intent.approvalProfileId': { value: string | null };
   'intent.voicePreference': { value: SessionVoicePreferenceV1 | null };
   'intent.templateDraftRef': { value: z.infer<typeof BotTemplateDraftRefV1Schema> | null };
-  'intent.templateInstance': { value: BotTemplateInstanceV1 | null };
+  'intent.templateInstance': { value: BotTemplateInstance | null };
   'intent.context': { value: SessionContextIntentV1 };
   'intent.permissionMode': { value: PermissionModeIntentV1 };
   'intent.acpSessionMode': { value: AcpSessionModeIntentV1 };

@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { BotTemplateDraftRefV1Schema, BotTemplateInstanceV1Schema, readBotTemplateInstanceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateDraftRefV1Schema, BotTemplateInstanceSchema, readBotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
@@ -42,11 +42,11 @@ export const sessionTemplateInstanceBinding: SessionStateBinding<'intent.templat
   readMutationBasis: metadata => sessionTemplateInstanceBinding.read(metadata).value,
   read: metadata => {
     const work = metadata.work;
-    return { value: readBotTemplateInstanceV1(work && typeof work === 'object' && 'templateInstance' in work
+    return { value: readBotTemplateInstance(work && typeof work === 'object' && 'templateInstance' in work
       ? work.templateInstance : undefined), updatedAt: null };
   },
   write: (metadata, update) => {
-    const instance = z.nullable(BotTemplateInstanceV1Schema).parse(update.value);
+    const instance = z.nullable(BotTemplateInstanceSchema).parse(update.value);
     const work: Readonly<Record<string, unknown>> = { ...(metadata.work && typeof metadata.work === 'object' ? metadata.work : {}) };
     if (sameStrictJsonValue(work.templateInstance ?? null, instance)) return metadata;
     const { templateInstance: _previous, ...rest } = work;

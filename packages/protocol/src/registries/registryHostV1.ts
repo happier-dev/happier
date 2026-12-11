@@ -25,7 +25,7 @@ import { RegistryFetchRequestV1Schema,RegistryFetchResponseV1Schema,type Registr
 import type { RegistrySourcesMutationV1,RegistrySourcesMutationResultV1 } from './registrySourcesMutationV1.js';
 import type { RegistryUpdateCheckResultV1 } from './registryUpdatesV1.js';
 import { selectRegistryBotTemplateUpdatePointerV1 } from './registryBotTemplateUpdatePointerV1.js';
-import type { ResolvedBotTemplateReleaseV1 } from '../bots/templates/botTemplateV1.js';
+import { readBotTemplateArtifactV1, type ResolvedBotTemplateReleaseV1 } from '../bots/templates/botTemplateV1.js';
 import type { PluginBotTemplateContributionV1 } from '../plugins/contributions/botTemplates.js';
 import type { RegistryPetAcquisitionV1 } from './registryPetV1.js';
 import { getCanonicalPetSpritesheetMediaTypeV1 } from '../pets/assetFormats.js';
@@ -679,6 +679,26 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
     }
     return REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(output);
   };
+  /** Store Bot releases are direct Community Artifact payloads, unlike plugin contributions. */
+  const readStoreBotTemplateResponse = (response: RegistryFetchResponseV1, pointer: RegistryItemPointerV1): ResolvedBotTemplateReleaseV1 => {
+    if (response.op !== 'read' || response.item.payload.kind !== 'botTemplate') {
+      throw new RegistryFetchErrorV1(response.op === 'error' && response.status.state !== 'ok'
+        ? response.status : { state: 'invalid_source' });
+    }
+    const artifact = readBotTemplateArtifactV1(response.item.payload);
+    if (!artifact || artifact.state !== 'released') throw new RegistryFetchErrorV1({ state: 'invalid_source' });
+    return { source: { kind: 'registry', registryItem: pointer }, release: artifact.release };
+  };
+  const readStoreBotTemplate = async (pointer: RegistryItemPointerV1): Promise<ResolvedBotTemplateReleaseV1> =>
+    readStoreBotTemplateResponse(await fetchRequest({ op: 'read', kind: 'botTemplate', ...pointer }), pointer);
+  const readStoreBotTemplateUpdate = async (pointer: RegistryItemPointerV1): Promise<ResolvedBotTemplateReleaseV1> => {
+    const response = await fetchRequest({ op: 'read', kind: 'botTemplate', sourceId: pointer.sourceId, itemId: pointer.itemId });
+    if (response.op !== 'read' || typeof response.item.summary.version !== 'string') {
+      throw new RegistryFetchErrorV1(response.op === 'error' && response.status.state !== 'ok'
+        ? response.status : { state: 'invalid_source' });
+    }
+    return readStoreBotTemplateResponse(response, { sourceId: pointer.sourceId, itemId: pointer.itemId, version: response.item.summary.version });
+  };
   const host = {
     // The public fetch boundary always resolves Account authority; callers cannot supply a descriptor.
     execute, fetchRequest: (request: RegistryFetchRequestV1) => fetchRequest(request), readRegistryItem, readRegistryTheme, readRegistrySource: sourceById,
@@ -733,6 +753,8 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       const selected = selectRegistryBotTemplateUpdatePointerV1(pointer, listing);
       return host.readBotTemplate(selected, contributionId);
     },
+    readStoreBotTemplate,
+    readStoreBotTemplateUpdate,
     /** One host-local operation consumes its admitted source across discovery and exact reads. */
     withSource: async <T>(sourceId: string, operation: (
       source: RegistrySourceDescriptorV1,

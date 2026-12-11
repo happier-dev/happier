@@ -89,10 +89,10 @@ it('D7 draws curated app marks from one source listing without acquiring app pay
         choices.map(choice => ({ uri: `https://raw.githubusercontent.com/coollabsio/coolify/${commit}/public/${choice.logo}` })));
 });
 
-async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow',
+async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'plugin' | 'app' | 'starter' | 'agent' | 'asset' | 'workflow' | 'botTemplate',
     handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>) {
     const serverUrl = `https://store-parity-${suffix}.test`;
-    const sourceUrl = `${serverUrl}${kind === 'asset' || kind === 'workflow' ? '/v1/community-index' : ''}/catalog.json`;
+    const sourceUrl = `${serverUrl}${kind === 'asset' || kind === 'workflow' || kind === 'botTemplate' ? '/v1/community-index' : ''}/catalog.json`;
     const sourceId = deriveMarketplaceSourceId(sourceUrl);
     const source: RegistrySourceV1 = { id: sourceId, title: 'Catalog', url: sourceUrl,
         format: kind === 'mcpServer' ? 'mcp-registry' : kind === 'agent' ? 'acp-registry' : 'happier-catalog', kinds: [kind], enabled: true, addedAt: 1 };
@@ -112,7 +112,7 @@ async function setup(suffix: string, kind: 'browserExtension' | 'mcpServer' | 'p
         features: { ...baseFeatures.features, workflows: { enabled: true }, communityIndex: { enabled: true } },
     };
     const fixture = await createPlainArtifactHomeFixture(serverUrl, { accountId: 'alice', currentAccount: true, handleExternalRequest,
-        ...(kind === 'workflow' ? { serverFeatures } : {}),
+        ...(kind === 'workflow' || kind === 'botTemplate' ? { serverFeatures } : {}),
         handleRequest: async (path, init) => {
             const catalogResponse = await catalog.handle(path, init);
             if (catalogResponse) return catalogResponse;
@@ -167,6 +167,57 @@ it('uses a pinned Store Workflow bundle in the recipient Home without creating a
     expect(childHeader.metadata.storeCopy).toMatchObject({ lineage: { source, memberKey }, automations: [] });
     expect(child!.id).not.toBe(memberKey);
     expect(fixture.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
+});
+
+it('opens a Store Bot copy against its exact Community source', async () => {
+    const { answer, fixture, sourceId } = await setup('bot-template-source', 'botTemplate');
+    const { BotTemplateArtifactV1Schema, BotTemplateArtifactHeaderV1Schema, BotTemplateContentV1Schema,
+        projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
+    const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
+    const { resolveArtifactOpenRoute } = await import('@/components/artifacts/artifactBrowserModel');
+    const { readBotTemplateRecipientRoute } = await import('@/components/sessions/bots/templates/botTemplateRecipientDestination');
+    const source = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
+    const publication = BotTemplateArtifactV1Schema.parse({
+        v: 1,
+        state: 'released',
+        release: {
+            v: 1,
+            version: source.version,
+            releasedAtMs: 1,
+            changelog: 'First release',
+            content: BotTemplateContentV1Schema.parse({
+                v: 1,
+                identity: { name: 'Garden Bot', description: 'Helps with gardens' },
+                instructions: { markdown: 'Use native plants.' },
+                memoryRules: [],
+                skills: [],
+                needs: { software: [], connectedAccounts: [], mcpServers: [] },
+            }),
+        },
+    });
+    const header = projectBotTemplateArtifactHeaderV1(publication);
+    answer('/v1/community-index/listings/garden-bot/versions/1.0.0', { body: {
+        fetchedAt: 1,
+        summary: { ...source, kind: 'botTemplate', title: 'Garden Bot' },
+        payload: { kind: 'botTemplate', version: source.version, artifactKind: header.kind, header, body: JSON.stringify(publication) },
+    } });
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const { adoptStoreWave2Artifact } = await import('./community/adoptStoreItem');
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    try {
+        await act(async () => { await adoptStoreWave2Artifact('botTemplate', source, account.accountLifetime); });
+    } finally {
+        account.dispose();
+    }
+    const [copy] = fixture.boundary.list();
+    if (!copy) throw new Error('Expected the Store Bot copy');
+    const copyHeader = BotTemplateArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(copy.header));
+    expect(copyHeader.storeCopy?.lineage.source).toEqual(source);
+    const route = new URL(resolveArtifactOpenRoute({ id: copy.id, header: copyHeader, sourceServerId: fixture.home.id }), 'https://app.test');
+    expect(readBotTemplateRecipientRoute(Object.fromEntries(route.searchParams))).toEqual({
+        source: { kind: 'registry', registryItem: source },
+        serverId: fixture.home.id,
+    });
 });
 
 it('browses, installs, updates and reports the same Community Workflow through its source Home', async () => {

@@ -286,6 +286,8 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
     readBotTemplateContributions: async (...args) => (await ensureHost()).readBotTemplateContributions(...args),
     readBotTemplate: async (...args) => (await ensureHost()).readBotTemplate(...args),
     readBotTemplateUpdate: async (...args) => (await ensureHost()).readBotTemplateUpdate(...args),
+    readStoreBotTemplate: async (...args) => (await ensureHost()).readStoreBotTemplate(...args),
+    readStoreBotTemplateUpdate: async (...args) => (await ensureHost()).readStoreBotTemplateUpdate(...args),
     withSource: async (...args) => (await ensureHost()).withSource(...args),
     fetchRegistrySkillFiles: async (...args) => (await ensureHost()).fetchRegistrySkillFiles(...args),
     filesForPointer: async (...args) => (await ensureHost()).filesForPointer(...args),

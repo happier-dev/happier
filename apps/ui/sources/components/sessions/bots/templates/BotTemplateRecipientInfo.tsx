@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { BotTemplateInstanceV1, BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateInstance, BotTemplateSourceSessionRefV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { isBundledBotTemplateSource } from '@happier-dev/plugins-bot-templates/catalog';
 import { BotTemplateFollowResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -9,7 +9,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { t } from '@/text';
 import { buildBotTemplateRecipientRoute } from './botTemplateRecipientDestination';
-import { useBotTemplateFollowOffer, type BotTemplateFollowOffer } from './useBotTemplateFollowOffer';
+import { useBotTemplateFollowState, type BotTemplateFollowOffer } from './useBotTemplateFollowOffer';
 
 const PluginFollowOffer = React.lazy(() => import('./BotTemplatePluginFollowOffer'));
 
@@ -22,20 +22,22 @@ export type BotTemplateRecipientInfoPresentation = Readonly<{
 }>;
 
 export function BotTemplateRecipientInfo({ instance: suppliedInstance, serverId, sessionRef, renderTemplate }: Readonly<{
-    instance: BotTemplateInstanceV1; serverId: string; sessionRef: BotTemplateSourceSessionRefV1;
+    instance: BotTemplateInstance; serverId: string; sessionRef: BotTemplateSourceSessionRefV1;
     renderTemplate?: (facts: BotTemplateRecipientInfoPresentation) => React.ReactNode;
 }>) {
     const router = useRouter();
     const key = JSON.stringify([sessionRef, suppliedInstance]);
-    const [settled, setSettled] = React.useState<Readonly<{ key: string; instance: BotTemplateInstanceV1 }> | null>(null);
+    const [settled, setSettled] = React.useState<Readonly<{ key: string; instance: BotTemplateInstance }> | null>(null);
     const instance = settled?.key === key ? settled.instance : suppliedInstance;
-    const offer = useBotTemplateFollowOffer(instance);
-    const review = () => router.pushRetainingCurrent(buildBotTemplateRecipientRoute(instance.source, serverId, sessionRef) as Href);
+    const follow = useBotTemplateFollowState(instance);
+    const displayedInstance = React.useMemo<BotTemplateInstance>(() => instance.source.kind === 'artifact' && follow.registrySource
+        ? { ...instance, v: 2, source: follow.registrySource } : instance, [instance, follow.registrySource]);
+    const review = () => router.pushRetainingCurrent(buildBotTemplateRecipientRoute(displayedInstance.source, serverId, sessionRef) as Href);
     const present = (current: BotTemplateFollowOffer | null) => {
         const availableVersion = instance.follow && current?.offer === 'available' ? current.version : null;
         const details = <>
         <Item testID="bot-template-source" title={t('botTemplateRecipient.source')}
-            onPress={() => router.pushRetainingCurrent(buildBotTemplateRecipientRoute(instance.source, serverId) as Href)} />
+            onPress={() => router.pushRetainingCurrent(buildBotTemplateRecipientRoute(displayedInstance.source, serverId) as Href)} />
         <Item testID="bot-template-accepted-preview" title={t('botTemplateRecipient.acceptedVersion', { version: instance.acceptedVersion })}
             onPress={() => router.pushRetainingCurrent(buildBotTemplateRecipientRoute({ kind: 'artifact', ...instance.acceptedBase }, serverId) as Href)} />
         <Item title={t('botTemplateRecipient.follow')} subtitle={instance.follow ? undefined : t('botTemplateRecipient.independentCopy')}
@@ -48,13 +50,14 @@ export function BotTemplateRecipientInfo({ instance: suppliedInstance, serverId,
         </>;
         return renderTemplate ? renderTemplate({ name: current?.name ?? null, author: current?.author ?? null, availableVersion, review, details }) : details;
     };
-    return instance.follow && instance.source.kind === 'plugin' && !isBundledBotTemplateSource(instance.source)
-        ? <React.Suspense fallback={present(null)}><PluginFollowOffer instance={{ ...instance, source: instance.source }} serverId={serverId}>
-            {present}</PluginFollowOffer></React.Suspense> : present(offer);
+    return displayedInstance.follow && (displayedInstance.source.kind === 'registry'
+        || displayedInstance.source.kind === 'plugin' && !isBundledBotTemplateSource(displayedInstance.source))
+        ? <React.Suspense fallback={present(null)}><PluginFollowOffer instance={{ ...displayedInstance, source: displayedInstance.source }} serverId={serverId}>
+            {present}</PluginFollowOffer></React.Suspense> : present(follow.offer);
 }
 
 /** Stopping uses only the recipient's private instance, so an unavailable source cannot hide recovery. */
-function StopFollowing(props: Readonly<{ sessionRef: BotTemplateSourceSessionRefV1; onStopped: (instance: BotTemplateInstanceV1) => void }>) {
+function StopFollowing(props: Readonly<{ sessionRef: BotTemplateSourceSessionRefV1; onStopped: (instance: BotTemplateInstance) => void }>) {
     const execution = useMountedActionExecution(props.sessionRef.serverId);
     const [busy, setBusy] = React.useState(false);
     const [errorCode, setErrorCode] = React.useState<string | null>(null);

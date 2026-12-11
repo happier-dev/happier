@@ -142,20 +142,49 @@ export const BotTemplateArtifactHeaderV1Schema = lazyZodSchema(() => z.discrimin
 ]));
 export type BotTemplateArtifactHeaderV1 = z.infer<typeof BotTemplateArtifactHeaderV1Schema>;
 
+export const BotTemplateArtifactReleaseSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('artifact'), serverId: text(), artifactId: text(),
+}));
+export const BotTemplatePluginReleaseSourceV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('plugin'), registryItem: RegistryItemPointerV1Schema, contributionId: text(),
+}));
+/** Source forms persisted by V1 recipient instances. */
 export const BotTemplateReleaseSourceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('artifact'), serverId: text(), artifactId: text() }),
-  z.strictObject({ kind: z.literal('plugin'), registryItem: RegistryItemPointerV1Schema, contributionId: text() }),
+  BotTemplateArtifactReleaseSourceV1Schema,
+  BotTemplatePluginReleaseSourceV1Schema,
 ]));
 export type BotTemplateReleaseSourceV1 = z.infer<typeof BotTemplateReleaseSourceV1Schema>;
+/** A direct Community source keeps the Store copy's immutable Registry lineage as the authority. */
+export const BotTemplateRegistryReleaseSourceV2Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('registry'), registryItem: RegistryItemPointerV1Schema,
+}));
+export type BotTemplateRegistryReleaseSourceV2 = z.infer<typeof BotTemplateRegistryReleaseSourceV2Schema>;
+export const BotTemplateReleaseSourceV2Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  BotTemplateArtifactReleaseSourceV1Schema,
+  BotTemplatePluginReleaseSourceV1Schema,
+  BotTemplateRegistryReleaseSourceV2Schema,
+]));
+export type BotTemplateReleaseSourceV2 = z.infer<typeof BotTemplateReleaseSourceV2Schema>;
 export const BotTemplateArtifactPresentationV1Schema = lazyZodSchema(() => z.strictObject({
   ownerDisplayName: z.optional(z.nullable(z.string())), shared: z.optional(z.boolean()),
 }));
 export type BotTemplateArtifactPresentationV1 = z.infer<typeof BotTemplateArtifactPresentationV1Schema>;
-export const BotTemplatePreviewResultV1Schema = lazyZodSchema(() => z.strictObject({ source: BotTemplateReleaseSourceV1Schema,
+export const BotTemplatePreviewResultV1Schema = lazyZodSchema(() => z.strictObject({ source: BotTemplateReleaseSourceV2Schema,
   release: BotTemplateReleaseV1Schema, revision: z.optional(ArtifactRevisionV1Schema),
   presentation: z.optional(BotTemplateArtifactPresentationV1Schema) }));
 export type BotTemplatePreviewResultV1 = z.infer<typeof BotTemplatePreviewResultV1Schema>;
-export type ResolvedBotTemplateReleaseV1 = Readonly<{ release: BotTemplateReleaseV1; source: BotTemplateReleaseSourceV1 }>;
+export type ResolvedBotTemplateReleaseV1 = Readonly<{ release: BotTemplateReleaseV1; source: BotTemplateReleaseSourceV2 }>;
+
+/** The copied Artifact remains the UI entry point; the Store lineage names the update authority. */
+export function resolveBotTemplateArtifactReleaseSourceV2(input: Readonly<{
+  serverId: string; artifactId: string; header: unknown;
+}>): BotTemplateReleaseSourceV2 {
+  const header = BotTemplateArtifactHeaderV1Schema.safeParse(input.header);
+  const source = header.success ? header.data.storeCopy?.lineage.source : undefined;
+  return source ? { kind: 'registry', registryItem: source } : {
+    kind: 'artifact', serverId: input.serverId, artifactId: input.artifactId,
+  };
+}
 
 /** Private candidates can replace, omit or generalize copied items. Only portable fields leave this owner. */
 export function projectBotTemplateContentV1(draft: BotTemplateDraftV1): BotTemplateContentV1 {
@@ -213,13 +242,14 @@ function assertSupportedContentVersion(value: unknown): void {
 }
 
 export function readBotTemplateReleaseV1(value: unknown): BotTemplateReleaseV1;
-export function readBotTemplateReleaseV1(value: unknown, source: BotTemplateReleaseSourceV1): ResolvedBotTemplateReleaseV1;
+export function readBotTemplateReleaseV1(value: unknown, source: BotTemplateReleaseSourceV2): ResolvedBotTemplateReleaseV1;
 /** Transport supplies provenance separately; portable authored bytes never attest their own source. */
-export function readBotTemplateReleaseV1(value: unknown, source?: BotTemplateReleaseSourceV1): BotTemplateReleaseV1 | ResolvedBotTemplateReleaseV1 {
+export function readBotTemplateReleaseV1(value: unknown, source?: BotTemplateReleaseSourceV2): BotTemplateReleaseV1 | ResolvedBotTemplateReleaseV1 {
   assertSupportedContentVersion(value);
   const parsed = BotTemplateReleaseV1Schema.safeParse(value);
   if (!parsed.success) throw Object.assign(new Error('invalid_request'), { code: 'invalid_request' });
   return source ? { release: parsed.data, source } : parsed.data;
 }
 
-export { BotTemplateInstanceV1Schema, readBotTemplateInstanceV1, type BotTemplateInstanceV1 } from './templateInstanceV1.js';
+export { BotTemplateInstanceSchema, BotTemplateInstanceV1Schema, BotTemplateInstanceV2Schema,
+  readBotTemplateInstance, readBotTemplateInstanceV1, type BotTemplateInstance, type BotTemplateInstanceV1, type BotTemplateInstanceV2 } from './templateInstanceV1.js';

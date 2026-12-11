@@ -31,6 +31,7 @@ import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { createWorkflowDefinitionRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createInboxItemRoute, readInboxApprovalServerId } from '@/components/inbox/inboxItemFocus';
 import { buildBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
+import { resolveBotTemplateArtifactReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { artifactViewRoute } from './artifactViewRoute';
 export { artifactViewRoute } from './artifactViewRoute';
 
@@ -104,7 +105,9 @@ export function resolveArtifactOpenRoute(artifact: Pick<ArtifactBrowserArtifact,
     switch (target.kind) {
         case 'bot_template': {
             if (!artifact.sourceServerId) return artifactViewRoute(artifact.id);
-            const route = buildBotTemplateRecipientRoute({ kind: 'artifact', serverId: artifact.sourceServerId, artifactId: artifact.id }, artifact.sourceServerId);
+            const route = buildBotTemplateRecipientRoute(resolveBotTemplateArtifactReleaseSourceV2({
+                serverId: artifact.sourceServerId, artifactId: artifact.id, header,
+            }), artifact.sourceServerId);
             return `${route.pathname}?${new URLSearchParams(route.params)}`;
         }
         case 'approval': {

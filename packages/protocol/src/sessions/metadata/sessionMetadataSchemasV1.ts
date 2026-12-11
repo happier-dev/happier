@@ -15,7 +15,7 @@ import {
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ApprovalProfileIdV1Schema } from '../../actions/approvalProfiles.js';
 import { BotTemplateDraftRefV1Schema } from '../../bots/templates/botTemplateV1.js';
-import { BotTemplateInstanceV1Schema } from '../../bots/templates/templateInstanceV1.js';
+import { BotTemplateInstanceSchema } from '../../bots/templates/templateInstanceV1.js';
 import { AgentSessionToolPolicyShapeV1 } from '../../runtime/permissionIntentV1.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';
 import { NonBlankOpaqueIdentifierSchema, readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
@@ -1478,7 +1478,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   memoryEnabled: z.optional(z.boolean()),
   voicePreference: z.optional(SessionVoicePreferenceV1Schema),
   templateDraftRef: z.optional(BotTemplateDraftRefV1Schema),
-  templateInstance: z.optional(BotTemplateInstanceV1Schema),
+  templateInstance: z.optional(BotTemplateInstanceSchema),
   promptStack: z.optional(SessionPromptStackV1Schema),
   disabledInheritedEntryIds: z.optional(SessionDisabledInheritedEntryIdsV1Schema),
   viewPreferences: z.optional(z.strictObject({ showToolCalls: z.optional(z.boolean()) })),

@@ -1,9 +1,9 @@
 import { createBotTemplateActionExecuteV1, readBotTemplateAuthorDraftV1, listSharedBotTemplateSummariesV1, type BotTemplateOperationPortV1 } from '@happier-dev/protocol/bots/templates/botTemplateOperations';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
-import { BotTemplateArtifactHeaderV1Schema, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import { BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2, type BotTemplateDraftV1, type BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { listAccountPets, readAccountPetSpritesheet } from '@/sync/api/pets/apiAccountPets';
-import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInstanceV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
+import type { BotTemplateOpenInputV1, BotTemplateDraftResultV1, BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
@@ -54,7 +54,10 @@ export async function readUiBotTemplateReleaseHeader(input: Readonly<{
         const row = await account.readArtifactHeader(input.artifactId, { signal });
         const header = BotTemplateArtifactHeaderV1Schema.safeParse(row?.rawHeader ?? row?.header);
         // Whose template it is travels with the row, never inside the template's own header.
-        return header.success && header.data.state === 'released' ? { ...header.data, author: row?.ownerDisplayName ?? null } : null;
+        if (!header.success || header.data.state !== 'released') return null;
+        const source = resolveBotTemplateArtifactReleaseSourceV2({ serverId: input.serverId, artifactId: input.artifactId, header: header.data });
+        return { title: header.data.title, version: header.data.version, author: row?.ownerDisplayName ?? null,
+            registrySource: source.kind === 'registry' ? source : null };
     } finally { account.dispose(); }
 }
 
@@ -108,8 +111,8 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
     registryPort?: PromptLibraryStackActionPortV1,
     getContent?: () => Pick<ActionExecutorDeps, 'promptDocGet' | 'skillActionExecute'>,
     delivery?: Readonly<{ onPublicLinkIssued?: (link: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactPublicLinkIssuedV1) => void | Promise<void> }>) {
-    const writeInstance = async (ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstanceV1,
-        expectedInstance: BotTemplateInstanceV1 | null, context: ActionExecutorContext) => {
+    const writeInstance = async (ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
+        expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext) => {
         const result = await writeUiSessionStateField({ sessionId: ref.sessionId,
             fieldId: 'intent.templateInstance', value: instance, expectedValue: expectedInstance,
             metadataReason: expectedInstance ? 'template.updates.apply' : 'template.instantiate',
@@ -138,6 +141,13 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             const registry = await createUiRegistryHostV1(account, registryPort, { ...context, signal: signal ?? context.signal });
             return purpose === 'update' ? registry.readBotTemplateUpdate(source.registryItem, source.contributionId)
                 : registry.readBotTemplate(source.registryItem, source.contributionId);
+        },
+        resolveRegistryRelease: async (source, context, signal, purpose) => {
+            if (!registryPort) return unavailable('unsupported_action');
+            const { createUiRegistryHostV1 } = await import('@/registries/registryHostDeps');
+            const registry = await createUiRegistryHostV1(account, registryPort, { ...context, signal: signal ?? context.signal });
+            return purpose === 'update' ? registry.readStoreBotTemplateUpdate(source.registryItem)
+                : registry.readStoreBotTemplate(source.registryItem);
         },
         recipient: {
             content: {

@@ -7,6 +7,7 @@ import {computeGitBlobShaV1,computeGitTreeShaV1} from './registryGitTreeV1.js';
 import {encodeBase64} from '../crypto/base64.js';
 import {REGISTRY_ACTION_OUTPUT_SCHEMAS_V1} from './registryActionsV1.js';
 import {REPOSITORY_REVIEW_WORKFLOW_V1} from '../workflows/builtins/repositoryReview.js';
+import { BotTemplateArtifactV1Schema, BotTemplateContentV1Schema, projectBotTemplateArtifactHeaderV1 } from '../bots/templates/botTemplateV1.js';
 const commit='1'.repeat(40);
 const source=(id:string):RegistrySourceDescriptorV1=>({id,title:id,format:'git',kinds:['skill'],url:`https://github.com/account/${id}`,enabled:true,addedAt:0,origin:{kind:'user'},removable:true});
 const tree={sha:'tree',tree:[{path:'review/SKILL.md',type:'blob',mode:'100644',sha:'blob',size:3},{path:'review',type:'tree',mode:'040000',sha:'subtree'}]};
@@ -64,6 +65,45 @@ describe('registry link operation',()=>{
     await expect(host.fetchRequest({ op: 'read', sourceId, kind: 'theme', itemId: 'starlight', version: '2' }))
       .resolves.toMatchObject({ op: 'read', item: { summary, payload: { kind: 'theme', version: '2' } } });
     expect(urls).toEqual([catalogUrl, 'https://community.happier.dev/v1/community-index/listings/starlight/versions/2']);
+  });
+
+  it('keeps a Store Bot pointer exact for preview and reads its current Community release for updates', async () => {
+    const sourceId = 'builtin:happier-community';
+    const catalogUrl = 'https://community.happier.dev/v1/community-index/catalog.json';
+    const pointer = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
+    const publication = (version: string) => {
+      const artifact = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release: { v: 1, version,
+        releasedAtMs: 1, changelog: '', content: BotTemplateContentV1Schema.parse({ v: 1,
+          identity: { name: 'Garden Bot', description: '' }, instructions: { markdown: version }, memoryRules: [], skills: [],
+          needs: { software: [], connectedAccounts: [], mcpServers: [] },
+        }) } });
+      return { kind: 'botTemplate' as const, version, artifactKind: 'bot_template.v1' as const,
+        header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) };
+    };
+    const urls: string[] = [];
+    const host = createRegistryHostV1({ host: 'web',
+      readSources: async () => listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] }),
+      http: { getText: async () => { throw new Error('Unexpected text transport'); }, getBytes: async () => { throw new Error('Unexpected byte transport'); },
+        getJson: async url => {
+          urls.push(url);
+          if (url === catalogUrl) return { ok: true as const, fetchedAt: 1, value: { v: 1, kind: 'happier-catalog', items: [{
+            summary: { ...pointer, kind: 'botTemplate', title: 'Garden Bot' },
+          }] } };
+          const version = url.endsWith('/versions/1.0.0') ? '1.0.0' : '1.1.0';
+          return { ok: true as const, fetchedAt: 1, value: { fetchedAt: 1,
+            summary: { sourceId, itemId: pointer.itemId, kind: 'botTemplate', title: 'Garden Bot', version }, payload: publication(version) } };
+        } },
+    });
+    await expect(host.readStoreBotTemplate(pointer)).resolves.toMatchObject({
+      source: { kind: 'registry', registryItem: pointer }, release: { version: '1.0.0' },
+    });
+    await expect(host.readStoreBotTemplateUpdate(pointer)).resolves.toMatchObject({
+      source: { kind: 'registry', registryItem: { ...pointer, version: '1.1.0' } }, release: { version: '1.1.0' },
+    });
+    expect(urls).toEqual([
+      'https://community.happier.dev/v1/community-index/listings/garden-bot/versions/1.0.0',
+      'https://community.happier.dev/v1/community-index/listings/garden-bot/versions',
+    ]);
   });
 
   it('browses and selects each typed member of one mixed catalog', async () => {

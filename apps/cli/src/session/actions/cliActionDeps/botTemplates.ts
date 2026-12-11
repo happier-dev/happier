@@ -122,6 +122,13 @@ export function createCliBotTemplateActionDeps(
         return purpose === 'update' ? registry.readBotTemplateUpdate(source.registryItem, source.contributionId)
           : registry.readBotTemplate(source.registryItem, source.contributionId);
       },
+      resolveRegistryRelease: async (source, _context, _signal, purpose) => {
+        const { createCliRegistryHostV1 } = await import('@/registries/createCliRegistryHost');
+        const registry = createCliRegistryHostV1({ credentials: params.credentials, port: host.registryPort, signal,
+          operationContext: params.savedSecretOperationContext, actionContext: context });
+        return purpose === 'update' ? registry.readStoreBotTemplateUpdate(source.registryItem)
+          : registry.readStoreBotTemplate(source.registryItem);
+      },
       isSameServerId: (left, right) => host.isSameActionHomeId(left) && host.isSameActionHomeId(right),
       recipient: { content: host.content,
         reportAcceptedVersion: async (input, reportContext) => {

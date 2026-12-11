@@ -5,8 +5,8 @@ import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js'
 import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
 import { ThreeWayTextChoiceV1Schema, ThreeWayTextComparisonV1Schema } from '../../diff/threeWayTextSchemas.js';
 import { SkillUpdateFileV1Schema } from '../../prompts/library/skills/skillActionSchemasV1.js';
-import { BotTemplateInstanceV1Schema } from './templateInstanceV1.js';
-import type { BotTemplateInstanceV1 } from './templateInstanceV1.js';
+import { BotTemplateInstanceSchema } from './templateInstanceV1.js';
+import type { BotTemplateInstance } from './templateInstanceV1.js';
 import { BotTemplateSetupSelectionsV1Schema } from './templateSetupSelectionsV1.js';
 import { BotTemplateContentV1Schema, BotTemplateDraftRefV1Schema, BotTemplatePreviewResultV1Schema,
   BotTemplateSourceSessionRefV1Schema, BotTemplateVersionV1Schema } from './botTemplateV1.js';
@@ -15,7 +15,7 @@ const choices = lazyZodSchema(() => z.record(z.string(), ThreeWayTextChoiceV1Sch
 export const BotTemplateUpdateDiffInputV1Schema = lazyZodSchema(() => z.strictObject({ sessionRef: BotTemplateSourceSessionRefV1Schema }));
 export const BotTemplateUpdateDiffResultV1Schema = lazyZodSchema(() => z.strictObject({
   sessionRef: BotTemplateSourceSessionRefV1Schema,
-  metadataRevision: z.number().check(z.int(), z.nonnegative()), instance: BotTemplateInstanceV1Schema,
+  metadataRevision: z.number().check(z.int(), z.nonnegative()), instance: BotTemplateInstanceSchema,
   executionTarget: z.optional(z.strictObject({ machineId: z.string(), agentId: z.string() })),
   connectedServices: z.optional(ConnectedServiceBindingsV2Schema),
   offer: z.enum(['available', 'current', 'skipped', 'stopped']),
@@ -48,14 +48,14 @@ export const BotTemplateUpdateFailureDetailsV1Schema = lazyZodSchema(() => z.str
 export type BotTemplateUpdateFailureDetailsV1 = z.infer<typeof BotTemplateUpdateFailureDetailsV1Schema>;
 export const BotTemplateUpdateSkipInputV1Schema = lazyZodSchema(() => z.strictObject({ sessionRef: BotTemplateSourceSessionRefV1Schema, version: BotTemplateVersionV1Schema }));
 export const BotTemplateFollowStopInputV1Schema = BotTemplateUpdateDiffInputV1Schema;
-export const BotTemplateFollowResultV1Schema = lazyZodSchema(() => z.strictObject({ instance: BotTemplateInstanceV1Schema, changed: z.boolean() }));
+export const BotTemplateFollowResultV1Schema = lazyZodSchema(() => z.strictObject({ instance: BotTemplateInstanceSchema, changed: z.boolean() }));
 export type BotTemplateUpdateDiffInputV1 = z.infer<typeof BotTemplateUpdateDiffInputV1Schema>;
 export type BotTemplateUpdateDiffResultV1 = z.infer<typeof BotTemplateUpdateDiffResultV1Schema>;
 export type BotTemplateUpdateApplyInputV1 = z.infer<typeof BotTemplateUpdateApplyInputV1Schema>;
 export type BotTemplateUpdateApplyResultV1 = z.infer<typeof BotTemplateUpdateApplyResultV1Schema>;
 
 /** Both body review and the Info summary use this one offer decision. */
-export function readBotTemplateUpdateOfferV1(instance: BotTemplateInstanceV1, offeredVersion: string): 'available' | 'current' | 'skipped' | 'stopped' {
+export function readBotTemplateUpdateOfferV1(instance: BotTemplateInstance, offeredVersion: string): 'available' | 'current' | 'skipped' | 'stopped' {
   if (!instance.follow) return 'stopped';
   if (!semverGt(offeredVersion, instance.acceptedVersion)) return 'current';
   return instance.skippedVersion === offeredVersion ? 'skipped' : 'available';

@@ -354,6 +354,75 @@ describe('Template Info slot', () => {
             await screen.unmount();
         } finally { await home.dispose(); }
     });
+    it('uses Community lineage for a legacy Store copy even when its frozen header matches the accepted version', async () => {
+        const home = await createPlainArtifactHomeFixture('https://template-follow-store-copy.test', { currentAccount: true });
+        try {
+            const source = { kind: 'artifact' as const, serverId: home.home.id, artifactId: 'store-copy' };
+            await act(async () => { storage.getState().updateArtifact({ id: source.artifactId, sourceServerId: home.home.id,
+                isDecrypted: true, title: 'Garden', header: { v: 1, kind: BOT_TEMPLATE_ARTIFACT_KIND_V1, state: 'released', title: 'Garden',
+                    description: '', version: '1.0.0', changelog: '', storeCopy: { lineage: {
+                        source: { sourceId: 'community', itemId: 'garden-bot', version: '1.0.0' }, baseContentHash: 'a'.repeat(64),
+                    } } }, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }); });
+            const sessionRef = { serverId: home.home.id, sessionId: 'recipient' };
+            const screen = await renderScreen(<BotTemplateRecipientInfo instance={{ v: 1, source, acceptedVersion: '1.0.0',
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                serverId={home.home.id} sessionRef={sessionRef} />);
+            expect(screen.findByTestId('bot-template-review-updates')).not.toBeNull();
+            await screen.pressByTestIdAsync('bot-template-review-updates');
+            expect(router.push).toHaveBeenCalledWith(buildBotTemplateRecipientRoute({ kind: 'registry', registryItem: {
+                sourceId: 'community', itemId: 'garden-bot', version: '1.0.0',
+            } }, home.home.id, sessionRef));
+            await screen.unmount();
+        } finally { await home.dispose(); }
+    });
+    it('checks the latest Community payload for a direct Store source while Info is open', async () => {
+        const serverUrl = 'https://template-follow-store-source.test';
+        const sourceUrl = `${serverUrl}/v1/community-index/catalog.json`;
+        const sourceId = deriveMarketplaceSourceId(sourceUrl);
+        const pointer = { sourceId, itemId: 'garden-bot', version: '1.0.0' };
+        const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.1.0', releasedAtMs: 1, changelog: '', content: {
+            v: 1, identity: { name: 'Garden', description: '' }, instructions: { markdown: 'Care for herbs' },
+            skills: [], memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] },
+        } });
+        const { BotTemplateArtifactV1Schema, projectBotTemplateArtifactHeaderV1 } = await import('@happier-dev/protocol/bots/templates/botTemplateV1');
+        const artifact = BotTemplateArtifactV1Schema.parse({ v: 1, state: 'released', release });
+        const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+            value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Garden catalog', format: 'happier-catalog',
+                kinds: ['botTemplate'], url: sourceUrl, enabled: true, addedAt: 1 }] } }] });
+        const previewSources: unknown[] = [];
+        const home = await createPlainArtifactHomeFixture(serverUrl, { currentAccount: true, handleRequest: async (path, init) => {
+            const catalogResponse = await catalog.handle(path, init);
+            if (catalogResponse) return catalogResponse;
+            if (path === '/v1/community-index/catalog.json') return Response.json({ v: 1, kind: 'happier-catalog', items: [{
+                summary: { ...pointer, kind: 'botTemplate', title: 'Garden' },
+            }] });
+            if (path === '/v1/community-index/listings/garden-bot/versions') return Response.json({ fetchedAt: 1,
+                summary: { ...pointer, kind: 'botTemplate', title: 'Garden', version: '1.1.0' }, payload: { kind: 'botTemplate', version: '1.1.0',
+                    artifactKind: BOT_TEMPLATE_ARTIFACT_KIND_V1, header: projectBotTemplateArtifactHeaderV1(artifact), body: JSON.stringify(artifact) } });
+            if (path !== '/v1/actions/template.preview') return null;
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
+            if (!envelope.input || typeof envelope.input !== 'object' || !('source' in envelope.input)) throw new Error('Expected template source');
+            previewSources.push(envelope.input.source);
+            return Response.json({ v: 1, actionId: 'template.preview', requestId: envelope.requestId,
+                execution: { ok: true, result: { source: envelope.input.source, release } } });
+        } });
+        try {
+            await home.hydrateAccountSettings();
+            const source = { kind: 'registry' as const, registryItem: pointer };
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.home.serverUrl);
+            let availableVersion: string | null = null;
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><BotTemplateRecipientInfo instance={{ v: 2, source, acceptedVersion: '1.0.0',
+                acceptedBase: { serverId: home.home.id, artifactId: 'base' }, skillIds: {}, mcpServerIds: {}, follow: true }}
+                serverId={home.home.id} sessionRef={{ serverId: home.home.id, sessionId: 'recipient' }}
+                renderTemplate={facts => { availableVersion = facts.availableVersion; return facts.details; }} /></InjectedAuthProvider>);
+            await waitForHomeGovernance(() => expect(home.requests.map(request => request.path))
+                .toContain('/v1/community-index/listings/garden-bot/versions'));
+            await waitForHomeGovernance(() => expect(availableVersion).toBe('1.1.0'));
+            expect(previewSources).toEqual([]);
+            expect(home.requests.some(request => request.path.startsWith('/v1/artifacts/'))).toBe(false);
+            await screen.unmount();
+        } finally { await home.dispose(); }
+    });
     it('consumes pushed release headers and suppresses only the accepted or specifically skipped offer', async () => {
         const home = await createPlainArtifactHomeFixture('https://template-follow-header.test', { currentAccount: true });
         try {

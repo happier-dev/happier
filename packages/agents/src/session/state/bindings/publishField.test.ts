@@ -19,6 +19,12 @@ describe('readSessionStateFieldFromMetadata', () => {
       'intent.templateInstance')).toBeUndefined();
     expect(createSessionOwnerMetadataV1({ metadata: { work: { templateInstance: instance } } }))
       .toEqual({ ok: true, ownerMetadata: { v: 1, work: { templateInstance: instance } } });
+    const communityInstance = { ...instance, v: 2 as const,
+      source: { kind: 'registry' as const, registryItem: { sourceId: 'community', itemId: 'garden-bot', version: '1.2.3' } } };
+    const communityMetadata = writeSessionStateFieldToMetadata(metadata, 'intent.templateInstance', communityInstance);
+    expect(readSessionStateFieldFromMetadata(communityMetadata, 'intent.templateInstance')).toEqual(communityInstance);
+    expect(createSessionOwnerMetadataV1({ metadata: { work: { templateInstance: communityInstance } } }))
+      .toEqual({ ok: true, ownerMetadata: { v: 1, work: { templateInstance: communityInstance } } });
   });
   it('retains the private template address through the registered metadata writer and clears it independently', () => {
     const ref = { serverId: 'home', artifactId: '7e23f798-230a-42f3-931f-e38b20736333' };

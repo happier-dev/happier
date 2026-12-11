@@ -1,10 +1,10 @@
 import * as React from 'react';
-import type { BotTemplateReleaseSourceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateReleaseSourceV2 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplatePreviewResultV1Schema, type BotTemplatePreviewResultV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { readBotTemplateOpenRefusal, type BotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 
-export function useBotTemplateRecipient(source: BotTemplateReleaseSourceV1, serverId: string, enabled = true) {
+export function useBotTemplateRecipient(source: BotTemplateReleaseSourceV2, serverId: string, enabled = true) {
     const execution = useMountedActionExecution(serverId);
     const key = JSON.stringify([source, execution.binding?.scope, execution.binding?.revision]);
     const currentKey = React.useRef(key);

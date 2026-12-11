@@ -18038,3 +18038,26 @@ by an earlier 0.3 development Home. No `verified` member is emitted: Community
 Index and Account profiles have no canonical official/verified publisher or
 listing fact. A Store surface may show `Verified` only after that fact has a
 canonical owner.
+
+## Store Bot template lineage (unreleased 0.3)
+
+Store-imported Bot Artifact copies retain their existing `storeCopy.lineage`
+Registry pointer. Opening such a copy now persists a V2 template instance whose
+source is that exact Registry pointer; it does not reinterpret the copied
+Artifact as the update authority. V1 instances remain readable. Registry sources
+write V2; ordinary Artifact and plugin instances retain V1, including skip/stop
+mutations.
+
+A V1 Artifact source whose existing header already carries Store lineage uses
+that lineage for refresh and migrates to V2 after its next successful update.
+Other V1 Artifact sources remain local.
+
+The recipient continues to keep exactly one `acceptedBase` Artifact. Update
+comparison reads that accepted base, the recipient's local edits, and the
+current Community release. It does not add a second accepted-base snapshot or
+change `RegistryItemPointerV1` semantics. UI and CLI action hosts resolve both
+the exact preview and the current update through the same Registry host.
+
+The inspected 0.2 frontier (`d72d719d48a446d03f83f6cc4ac2464ffaa6c9ad`) has
+no Bot-template protocol corridor. Current strict 0.3 Session metadata readers
+must therefore accept V1 and V2 before any V2 writer is used.

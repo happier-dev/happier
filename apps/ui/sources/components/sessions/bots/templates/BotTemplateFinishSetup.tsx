@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
 import { CHANNELS_PLUGIN_ID, CHANNELS_SESSION_CONVERSATIONS_RESOURCE_ID } from '@happier-dev/channels-protocol/v1';
-import type { BotTemplateInstanceV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateInstance } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { readAppliedSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { readSessionCapabilityOverrideV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -49,7 +49,7 @@ export function BotTemplateFinishSetup(props: Props) {
 }
 
 function FinishSetupRows({ instance, session, serverId, metadata, onRevealComposer, onOpenConnections, onOpenAutomations }: Props & Readonly<{
-    instance: BotTemplateInstanceV1;
+    instance: BotTemplateInstance;
     metadata: ReturnType<typeof readSessionOwnerMetadataView>;
 }>) {
     const [optionalDeferred, setOptionalDeferred] = React.useState(false);
@@ -117,7 +117,7 @@ function StarterAutomationsRow({ sessionId, serverId, onOpen }: Readonly<{
 }
 
 function FinishWorkflowSetup({ sessionId, serverId, workflows, accountLifetime }: Readonly<{
-    sessionId: string; serverId: string; workflows: NonNullable<BotTemplateInstanceV1['sourceWorkflowNeeds']>;
+    sessionId: string; serverId: string; workflows: NonNullable<BotTemplateInstance['sourceWorkflowNeeds']>;
     accountLifetime: ServerAccountScopeLifetime | null;
 }>) {
     const homeId = resolvePortableServerIdentityForRoutingId(serverId);

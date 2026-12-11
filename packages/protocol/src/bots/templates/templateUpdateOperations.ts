@@ -19,7 +19,7 @@ import { MachineSetupPlanResultV1Schema, MachineSetupApplyResultV1Schema, machin
 import { BotTemplateUpdateApplyInputV1Schema, BotTemplateUpdateDiffInputV1Schema, BotTemplateUpdateDiffResultV1Schema,
   BotTemplateUpdateSkipInputV1Schema, BotTemplateFollowStopInputV1Schema, readBotTemplateUpdateOfferV1,
   type BotTemplateUpdateDiffResultV1 } from './templateUpdateActionsV1.js';
-import { readBotTemplateInstanceV1, type BotTemplateInstanceV1 } from './templateInstanceV1.js';
+import { readBotTemplateInstance, type BotTemplateInstance } from './templateInstanceV1.js';
 import type { BotTemplatePreviewResultV1 } from './botTemplateActionsV1.js';
 import { readBotTemplateArtifactV1, projectBotTemplateArtifactHeaderV1, type BotTemplateReleaseV1 } from './botTemplateV1.js';
 import type { BotTemplateOperationPortV1 } from './botTemplateOperations.js';
@@ -37,7 +37,7 @@ function failure(error: unknown): ActionExecuteFailure {
 async function readInstance(port: BotTemplateOperationPortV1, ref: { serverId: string; sessionId: string }, context: ActionExecutorContext) {
   const recipient = port.recipient ?? fail('unsupported_action');
   const snapshot = await recipient.readSession(ref, context);
-  const instance = readBotTemplateInstanceV1(readRecord(snapshot.metadata.work).templateInstance) ?? fail('template_instance_unavailable');
+  const instance = readBotTemplateInstance(readRecord(snapshot.metadata.work).templateInstance) ?? fail('template_instance_unavailable');
   return { recipient, snapshot, instance };
 }
 function changedNeeds(base: BotTemplateReleaseV1, upstream: BotTemplateReleaseV1): BotTemplateReleaseV1['content']['needs'] {
@@ -53,7 +53,7 @@ function changedNeeds(base: BotTemplateReleaseV1, upstream: BotTemplateReleaseV1
 
 /** A demanded review opens only the accepted release and bound recipient resources. Memory is never loaded. */
 export async function readBotTemplateUpdateDiffV1(port: BotTemplateOperationPortV1, input: unknown, context: ActionExecutorContext,
-  resolve: (source: BotTemplateInstanceV1['source'], context: ActionExecutorContext) => Promise<BotTemplatePreviewResultV1>,
+  resolve: (source: BotTemplateInstance['source'], context: ActionExecutorContext) => Promise<BotTemplatePreviewResultV1>,
   opened?: Awaited<ReturnType<typeof readInstance>>): Promise<BotTemplateUpdateDiffResultV1> {
   const { sessionRef } = BotTemplateUpdateDiffInputV1Schema.parse(input);
   const { recipient, snapshot, instance } = opened ?? await readInstance(port, sessionRef, context);
@@ -122,7 +122,9 @@ export async function mutateBotTemplateFollowV1(port: BotTemplateOperationPortV1
   const skip = actionId === 'template.updates.skip' ? BotTemplateUpdateSkipInputV1Schema.parse(input) : undefined;
   const parsed = skip ?? BotTemplateFollowStopInputV1Schema.parse(input);
   const { recipient, instance } = await readInstance(port, parsed.sessionRef, context);
-  const next: BotTemplateInstanceV1 = skip ? { ...instance, skippedVersion: skip.version } : { ...instance, follow: false };
+  const next: BotTemplateInstance = skip
+    ? { ...instance, skippedVersion: skip.version }
+    : { ...instance, follow: false };
   if (sameStrictJsonValue(instance, next)) return { instance, changed: false };
   if (!recipient.updateInstance) return fail('unsupported_action');
   await recipient.updateInstance(parsed.sessionRef, next, instance, context);
@@ -132,14 +134,14 @@ export async function mutateBotTemplateFollowV1(port: BotTemplateOperationPortV1
 /** Admission captures one review; selected owner writes retain their existing revision checks. */
 export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV1,
   request: HostReviewedChildrenPreparationRequestV1,
-  resolve: (source: BotTemplateInstanceV1['source'], context: ActionExecutorContext) => Promise<BotTemplatePreviewResultV1>): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteResult> {
+  resolve: (source: BotTemplateInstance['source'], context: ActionExecutorContext) => Promise<BotTemplatePreviewResultV1>): Promise<HostReviewedChildrenPreparationV1 | ActionExecuteResult> {
   try {
     const input = BotTemplateUpdateApplyInputV1Schema.parse(request.input);
     const opened = await readInstance(port, input.sessionRef, request.context);
     const review = await readBotTemplateUpdateDiffV1(port, { sessionRef: input.sessionRef }, request.context, resolve, opened);
     if (review.offer !== 'available' && review.offer !== 'skipped') return fail('version_mismatch');
     if (review.upstream.release.version !== input.expectedVersion
-      || review.instance.source.kind === 'artifact' && !input.expectedRevision
+      || review.upstream.source.kind === 'artifact' && !input.expectedRevision
       || input.expectedRevision && !sameStrictJsonValue(input.expectedRevision, review.upstream.revision)) return fail('version_mismatch');
     if (input.instructions && (!review.instructions || !sameStrictJsonValue(input.instructions.expectedRevision, review.instructions.revision))) return fail('revision_conflict');
     for (const [key, selection] of Object.entries(input.skills ?? {})) {
@@ -318,7 +320,8 @@ export async function prepareBotTemplateUpdateV1(port: BotTemplateOperationPortV
           }
           const { skippedVersion: _skipped, channelNeeds: _previousChannelNeeds,
             sourceWorkflowNeeds: _previousSourceWorkflowNeeds, ...previous } = review.instance;
-          const nextInstance = { ...previous, source: review.upstream.source, acceptedVersion: release.version,
+          const nextInstance: BotTemplateInstance = { ...previous, v: review.upstream.source.kind === 'registry' ? 2 : 1,
+            source: review.upstream.source, acceptedVersion: release.version,
             ...projectBotTemplatePostBirthNeedsV1(release.content.needs, release.content.pausedWorkflows),
             acceptedBase: { serverId: input.sessionRef.serverId, artifactId: acceptedBaseId }, skillIds, mcpServerIds };
           const recipient = port.recipient!; if (!recipient.updateInstance) return fail('unsupported_action');

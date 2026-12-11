@@ -11,8 +11,9 @@ import type { ActionExecutorContext, ActionExecuteFailure, HostReviewedChildrenP
 import { prepareBotTemplateInstantiationV1, type BotTemplateRecipientPortV1 } from './templateInstantiationOperations.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { readBotTemplateArtifactV1, projectBotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, projectBotTemplateContentV1,
-  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema,
-  type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
+  BOT_TEMPLATE_ARTIFACT_KIND_V1, BotTemplateArtifactHeaderV1Schema, resolveBotTemplateArtifactReleaseSourceV2,
+  type BotTemplateDraftV1, type BotTemplateReleaseV1, type BotTemplateReleaseSourceV1, type BotTemplateReleaseSourceV2,
+  type ResolvedBotTemplateReleaseV1 } from './botTemplateV1.js';
 import { BotTemplateActionInputSchemasV1, type BotTemplateActionIdV1, type BotTemplateOpenInputV1,
   type BotTemplateDraftResultV1, type BotTemplatePreviewResultV1, type BotTemplateExportFileResultV1 } from './botTemplateActionsV1.js';
 import { readBotTemplateUpdateDiffV1, mutateBotTemplateFollowV1, prepareBotTemplateUpdateV1 } from './templateUpdateOperations.js';
@@ -31,6 +32,9 @@ export type BotTemplateOperationPortV1 = Readonly<{
   open?(input: BotTemplateOpenInputV1): void | Promise<void>;
   /** Plugin acquisition stays with its registry/package owner; returned provenance is transport-owned. */
   resolvePluginRelease?(source: Extract<BotTemplateReleaseSourceV1, { kind: 'plugin' }>, context: ActionExecutorContext,
+    signal?: AbortSignal, purpose?: 'update'): Promise<ResolvedBotTemplateReleaseV1>;
+  /** Direct Store listings retain their exact registry item provenance. */
+  resolveRegistryRelease?(source: Extract<BotTemplateReleaseSourceV2, { kind: 'registry' }>, context: ActionExecutorContext,
     signal?: AbortSignal, purpose?: 'update'): Promise<ResolvedBotTemplateReleaseV1>;
   recipient?: BotTemplateRecipientPortV1;
   isSameServerId?(left: string, right: string): boolean;
@@ -95,9 +99,19 @@ export async function listSharedBotTemplateSummariesV1(input: Readonly<{
   return { items, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }), coverage };
 }
 /** The same addressed admission supplies preview, downloads and the reviewed application. */
-export async function resolveBotTemplateReleaseV1(port: BotTemplateOperationPortV1, source: BotTemplateReleaseSourceV1,
+export async function resolveBotTemplateReleaseV1(port: BotTemplateOperationPortV1, source: BotTemplateReleaseSourceV2,
   context: ActionExecutorContext, signal = context.signal, purpose?: 'update'): Promise<BotTemplatePreviewResultV1> {
   signal?.throwIfAborted();
+  const resolveRegistryRelease = async (registrySource: Extract<BotTemplateReleaseSourceV2, { kind: 'registry' }>) => {
+    if (!port.resolveRegistryRelease) return failure('unsupported_action');
+    try { return await port.resolveRegistryRelease(registrySource, context, signal, purpose); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof RegistryFetchErrorV1) throw { ok: false, errorCode: error.code, error: error.code,
+        details: { registryStatus: error.status } } satisfies ActionExecuteFailure;
+      throw error;
+    }
+  };
   if (source.kind === 'plugin') {
     if (!port.resolvePluginRelease) return failure('unsupported_action');
     try { return await port.resolvePluginRelease(source, context, signal, purpose); }
@@ -108,10 +122,15 @@ export async function resolveBotTemplateReleaseV1(port: BotTemplateOperationPort
       throw error;
     }
   }
+  if (source.kind === 'registry') return resolveRegistryRelease(source);
   if (context.serverId && context.serverId !== source.serverId && !port.isSameServerId?.(context.serverId, source.serverId)) return failure('server_scope_mismatch');
   const stored = await port.artifacts.read(source.artifactId, { signal });
   signal?.throwIfAborted();
   if (!stored) return failure('artifact_not_found');
+  const effectiveSource = resolveBotTemplateArtifactReleaseSourceV2({
+    serverId: source.serverId, artifactId: source.artifactId, header: stored.header,
+  });
+  if (effectiveSource.kind === 'registry') return resolveRegistryRelease(effectiveSource);
   const artifact = readBotTemplateArtifactV1(stored);
   if (!artifact || artifact.state !== 'released') return failure('invalid_request');
   return { source, release: artifact.release, revision: stored.revision,

@@ -4,7 +4,7 @@ import { createActionAutomationPortV1 } from '../../actions/executor/actionAutom
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { createBotTemplateActionExecuteV1, type BotTemplateOperationPortV1 } from './botTemplateOperations.js';
 import { type BotTemplateReleaseV1, projectBotTemplateArtifactHeaderV1, readBotTemplateReleaseV1 } from './botTemplateV1.js';
-import { type BotTemplateInstanceV1 } from './templateInstanceV1.js';
+import { type BotTemplateInstance } from './templateInstanceV1.js';
 import { createPromptDocInLibrary, readPromptDocInLibrary, updatePromptDocInLibrary, type PromptLibraryArtifactStore,
   type PromptLibraryStoredArtifact } from '../../prompts/library/promptLibraryActionOperations.js';
 import { createWorkBoardArtifactBoundary } from '../../boards/workBoardArtifactV1.testkit.js';
@@ -38,11 +38,16 @@ const upstream: BotTemplateReleaseV1 = { ...base, version: '1.1.0', content: { .
   instructions: { markdown: 'author\ntwo\nnew three\n' }, memoryRules: [] } };
 
 async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'machineSetupApply' | 'actionOperationAction'> = {},
-  pluginRelease?: BotTemplateOperationPortV1['resolvePluginRelease'], executionContext: Partial<ActionExecutorContext> = {}) {
+  pluginRelease?: BotTemplateOperationPortV1['resolvePluginRelease'], executionContext: Partial<ActionExecutorContext> = {},
+  registryRelease?: BotTemplateOperationPortV1['resolveRegistryRelease'], legacyStoreCopy = false) {
   const boundary = createWorkBoardArtifactBoundary();
   for (const [artifactId, release] of [[sourceId, upstream], [baseId, base]] as const) {
     const envelope = { v: 1 as const, state: 'released' as const, release };
-    boundary.rows.set(artifactId, { artifactId, header: projectBotTemplateArtifactHeaderV1(envelope), body: JSON.stringify(envelope),
+    const header = projectBotTemplateArtifactHeaderV1(envelope);
+    boundary.rows.set(artifactId, { artifactId, header: artifactId === sourceId && legacyStoreCopy ? {
+      ...header, storeCopy: { lineage: { source: { sourceId: 'community', itemId: 'garden-helper', version: '1.0.0' },
+        baseContentHash: 'a'.repeat(64) } },
+    } : header, body: JSON.stringify(envelope),
       revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner', shared: false });
   }
   const docs = new Map<string, PromptLibraryStoredArtifact>();
@@ -61,7 +66,10 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   };
   const doc = await createPromptDocInLibrary({ store, request: { title: 'Local instructions', markdown: 'mine\ntwo\nthree\n' } });
   const memory = await createPromptDocInLibrary({ store, request: { title: 'Learned memory', markdown: 'learned private fact' } });
-  let instance: BotTemplateInstanceV1 = { v: 1, source: pluginRelease
+  let instance: BotTemplateInstance = registryRelease && !legacyStoreCopy ? { v: 2, source: {
+      kind: 'registry', registryItem: { sourceId: 'community', itemId: 'garden-helper', version: '1.0.0' },
+    }, acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true }
+    : { v: 1, source: pluginRelease
     ? { kind: 'plugin', registryItem: { sourceId: 'templates', itemId: '@acme/helper', version: '1.0.0' }, contributionId: 'helper' }
     : { kind: 'artifact', serverId: 'home', artifactId: sourceId }, acceptedVersion: '1.0.0',
     acceptedBase: { serverId: 'home', artifactId: baseId }, skillIds: {}, mcpServerIds: {}, follow: true };
@@ -109,6 +117,7 @@ async function fixture(options: Pick<ActionExecutorDeps, 'machineSetupPlan' | 'm
   } }, randomId: () => '60f7dabe-1f05-44b7-8e44-d98f2127f523',
     readSourceDraftRef: async () => null, writeSourceDraftRef: async () => {}, grant: async () => {},
     ...(pluginRelease ? { resolvePluginRelease: pluginRelease } : {}),
+    ...(registryRelease ? { resolveRegistryRelease: registryRelease } : {}),
     recipient: { readSession: async () => ({ metadata: metadata(), revision,
       executionTarget: { machineId: 'recipient-machine', agentId: 'codex' } }), writeInstance: async () => { throw new Error('birth only'); },
       updateInstance: async (_ref, next, expected) => {
@@ -292,7 +301,7 @@ describe('template update composition', () => {
 
     const result = await f.apply(review);
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
-    expect(f.state()).toMatchObject({ title: 'My renamed helper', instance: { acceptedVersion: '1.1.0' } });
+    expect(f.state()).toMatchObject({ title: 'My renamed helper', instance: { v: 1, acceptedVersion: '1.1.0' } });
   });
 
   it('projects changed first-task and Agent suggestions from the accepted base and current release', async () => {
@@ -368,6 +377,53 @@ describe('template update composition', () => {
     expect(f.state().instance.acceptedVersion).toBe('1.1.0');
     expect(f.state().instance.source).toEqual({ kind: 'plugin', registryItem: {
       sourceId: 'templates', itemId: '@acme/helper', version: '1.1.0' }, contributionId: 'helper' });
+  });
+  it('compares a Store Bot local edit against the one accepted base and the current Community release', async () => {
+    const f = await fixture({}, undefined, {}, async (source, _context, _signal, purpose) => {
+      expect(purpose).toBe('update');
+      return readBotTemplateReleaseV1(upstream, { ...source, registryItem: { ...source.registryItem, version: '1.1.0' } });
+    });
+    const review = await f.diff();
+    const acceptedBase = review.instance.acceptedBase;
+    expect(review).toMatchObject({
+      instance: { v: 2, source: { kind: 'registry', registryItem: { sourceId: 'community', itemId: 'garden-helper', version: '1.0.0' } }, acceptedBase },
+      upstream: { source: { kind: 'registry', registryItem: { sourceId: 'community', itemId: 'garden-helper', version: '1.1.0' } }, release: { version: '1.1.0' } },
+      instructions: { comparison: { text: 'mine\ntwo\nnew three\n' } },
+    });
+    // Direct Community resolution never rereads the copied local source Artifact; only the accepted base is read.
+    expect(f.state().sourceReads).toBe(1);
+    expect(await f.apply(review)).toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
+    expect(f.state().instance).toMatchObject({ v: 2, source: { kind: 'registry', registryItem: {
+      sourceId: 'community', itemId: 'garden-helper', version: '1.1.0' } } });
+    expect(f.state().instance.acceptedBase).not.toEqual(acceptedBase);
+    expect(f.boundary.rows.has(acceptedBase.artifactId)).toBe(false);
+  });
+  it('moves a legacy Store Bot copy to its existing Community lineage on the next update', async () => {
+    const f = await fixture({}, undefined, {}, async (source, _context, _signal, purpose) => {
+      expect(source).toEqual({ kind: 'registry', registryItem: {
+        sourceId: 'community', itemId: 'garden-helper', version: '1.0.0',
+      } });
+      return readBotTemplateReleaseV1(purpose === 'update' ? upstream : base, { ...source, registryItem: {
+        ...source.registryItem, version: purpose === 'update' ? '1.1.0' : source.registryItem.version,
+      } });
+    }, true);
+    expect(await f.executor.execute('template.preview', { source: { kind: 'artifact', serverId: 'home', artifactId: sourceId } }, f.context))
+      .toMatchObject({ ok: true, result: { source: { kind: 'registry', registryItem: {
+        sourceId: 'community', itemId: 'garden-helper', version: '1.0.0' } }, release: { version: '1.0.0' } } });
+    const review = await f.diff();
+    const acceptedBase = review.instance.acceptedBase;
+    expect(review).toMatchObject({
+      instance: { v: 1, source: { kind: 'artifact', serverId: 'home', artifactId: sourceId }, acceptedBase },
+      upstream: { source: { kind: 'registry', registryItem: { sourceId: 'community', itemId: 'garden-helper', version: '1.1.0' } },
+        release: { version: '1.1.0' } },
+    });
+    // Preview and refresh each read the legacy source header; the sole accepted base remains the only comparison snapshot.
+    expect(f.state().sourceReads).toBe(3);
+    const applied = await f.apply(review);
+    expect(applied, JSON.stringify(applied)).toMatchObject({ ok: true, result: { acceptedVersion: '1.1.0' } });
+    expect(f.state().instance).toMatchObject({ v: 2, source: { kind: 'registry', registryItem: {
+      sourceId: 'community', itemId: 'garden-helper', version: '1.1.0' } } });
+    expect(f.state().instance.acceptedBase).not.toEqual(acceptedBase);
   });
   it('uses the retained base, combines disjoint changes and leaves learned memory byte-for-byte unchanged', async () => {
     const f = await fixture(); const before = structuredClone(f.docs.get(f.memory.artifactId));
@@ -664,11 +720,12 @@ describe('template update composition', () => {
   it('skip/stop only patch private intent and never load content; repeated choice writes nothing', async () => {
     const f = await fixture();
     expect(await f.executor.execute('template.updates.skip', { sessionRef: ref, version: '1.1.0' }, f.context)).toMatchObject({ ok: true, result: { changed: true } });
+    expect(f.state().instance.v).toBe(1);
     expect(await f.executor.execute('template.updates.skip', { sessionRef: ref, version: '1.1.0' }, f.context)).toMatchObject({ ok: true, result: { changed: false } });
     expect(readBotTemplateUpdateOfferV1(f.state().instance, '1.1.0')).toBe('skipped');
     expect(readBotTemplateUpdateOfferV1(f.state().instance, '1.2.0')).toBe('available');
     expect(await f.executor.execute('template.follow.stop', { sessionRef: ref }, f.context)).toMatchObject({ ok: true });
-    expect(f.state()).toMatchObject({ instanceWrites: 2, sourceReads: 0, instance: { follow: false, acceptedVersion: '1.0.0' } });
+    expect(f.state()).toMatchObject({ instanceWrites: 2, sourceReads: 0, instance: { v: 1, follow: false, acceptedVersion: '1.0.0' } });
     expect(f.writes).toEqual([]);
   });
 });

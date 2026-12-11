@@ -222,7 +222,7 @@ function fixture(carried = false, operations = false, observeCommit = false, fai
         return { type: 'error', code: 'spawn_failed', retryable: true };
       }
       expect(metadata).toMatchObject({ bot: { kind: 'bot' }, createdAsBot: true,
-        work: { templateInstance: { acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: instanceBaseId } } } });
+        work: { templateInstance: { v: 1, acceptedVersion: '1.0.0', acceptedBase: { serverId: 'home', artifactId: instanceBaseId } } } });
       expect(continuation?.hostOnboarding).toEqual({ templateName: 'Helper', templateVersion: '1.0.0', firstTask: 'Review my change' });
       expect(input.permissionMode).toBe(actionInput.creation.permissionMode);
       if (observeCommit) expect(input.observeSessionCommit).toBeUndefined();

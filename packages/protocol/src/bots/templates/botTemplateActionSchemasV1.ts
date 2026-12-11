@@ -6,7 +6,7 @@ import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js'
 import { PrincipalRefV1Schema } from '../../teams/principal.js';
 import { BOT_TEMPLATE_ACTION_IDS_V1 } from './botTemplateActionIdsV1.js';
 import { BotTemplateCandidatesV1Schema, BotTemplateContentV1Schema, BotTemplateContentV1AuthoringSchema, BotTemplateReleaseV1Schema,
-  BotTemplateReleaseSourceV1Schema, BotTemplateSourceSessionRefV1Schema, BotTemplateVersionV1Schema,
+  BotTemplateReleaseSourceV2Schema, BotTemplateSourceSessionRefV1Schema, BotTemplateVersionV1Schema,
   BotTemplatePreviewResultV1Schema } from './botTemplateV1.js';
 export { BotTemplateArtifactPresentationV1Schema, type BotTemplateArtifactPresentationV1,
   BotTemplatePreviewResultV1Schema, type BotTemplatePreviewResultV1 } from './botTemplateV1.js';
@@ -21,7 +21,8 @@ import { BotTemplateUpdateDiffInputV1Schema, BotTemplateUpdateDiffResultV1Schema
   BotTemplateUpdateApplyResultV1Schema, BotTemplateUpdateSkipInputV1Schema, BotTemplateFollowStopInputV1Schema,
   BotTemplateFollowResultV1Schema } from './templateUpdateActionSchemasV1.js';
 export * from './templateUpdateActionSchemasV1.js';
-export { BotTemplateInstanceV1Schema, type BotTemplateInstanceV1 } from './templateInstanceV1.js';
+export { BotTemplateInstanceSchema, BotTemplateInstanceV1Schema, BotTemplateInstanceV2Schema,
+  type BotTemplateInstance, type BotTemplateInstanceV1, type BotTemplateInstanceV2 } from './templateInstanceV1.js';
 
 export { BOT_TEMPLATE_ACTION_IDS_V1 } from './botTemplateActionIdsV1.js';
 export const BotTemplateActionIdV1Schema = lazyZodSchema(() => z.enum(BOT_TEMPLATE_ACTION_IDS_V1));
@@ -46,15 +47,15 @@ export const BotTemplateOpenInputV1Schema = lazyZodSchema(() => z.strictObject({
 export type BotTemplateDraftInputV1 = z.infer<typeof BotTemplateDraftInputV1Schema>;
 export type BotTemplateReleaseInputV1 = z.infer<typeof BotTemplateReleaseInputV1Schema>;
 export type BotTemplateOpenInputV1 = z.infer<typeof BotTemplateOpenInputV1Schema>;
-export const BotTemplatePreviewInputV1Schema = lazyZodSchema(() => z.strictObject({ source: BotTemplateReleaseSourceV1Schema }));
-export const BotTemplateExportFileInputV1Schema = lazyZodSchema(() => z.strictObject({ source: BotTemplateReleaseSourceV1Schema,
+export const BotTemplatePreviewInputV1Schema = lazyZodSchema(() => z.strictObject({ source: BotTemplateReleaseSourceV2Schema }));
+export const BotTemplateExportFileInputV1Schema = lazyZodSchema(() => z.strictObject({ source: BotTemplateReleaseSourceV2Schema,
   skillKey: z.string().check(z.minLength(1)), path: z.string().check(z.minLength(1)) }));
 export const BotTemplateExportFileResultV1Schema = lazyZodSchema(() => z.strictObject({
   fileName: z.string().check(z.minLength(1)), contentBase64: z.string(), contentKind: z.enum(['utf8', 'binary']) }));
 export type BotTemplateExportFileResultV1 = z.infer<typeof BotTemplateExportFileResultV1Schema>;
 /** Uses the existing ordinary creation vocabulary; the owner replaces first input and Bot identity. */
 export const BotTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
-  source: BotTemplateReleaseSourceV1Schema, expectedVersion: BotTemplateVersionV1Schema,
+  source: BotTemplateReleaseSourceV2Schema, expectedVersion: BotTemplateVersionV1Schema,
   expectedRevision: z.optional(ArtifactRevisionV1Schema), creation: SessionSpawnNewActionInputV2Schema,
   name: z.optional(z.string().check(z.trim(), z.minLength(1))), face: z.optional(SessionBotFaceV1AuthoringSchema),
   setup: z.optional(BotTemplateSetupSelectionsV1Schema),
