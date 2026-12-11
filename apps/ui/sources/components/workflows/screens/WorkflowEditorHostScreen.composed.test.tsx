@@ -977,6 +977,9 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         accountId: 'account-a', currentAccount: true, settings, accountMode, encryptionCurrentness: () => currentness,
         ...(encryptedCredentials ? { credentials: encryptedCredentials } : {}),
         ...(serverIdentityId ? { serverIdentityId } : {}) }], route: async request => {
+        const runResponse = await runActionBoundary?.handle(request.url, { method: request.method,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
+        if (runResponse) return runResponse;
         const memoryResponse = await handlePersonalMemoryHttp(request.url, { method: request.method,
             ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) });
         if (memoryResponse) return memoryResponse;
@@ -6230,6 +6233,70 @@ async function dismissRunComposer(screen: Readonly<{ findAll: (predicate: (node:
         && node.findAll((child) => child.props.testID === 'workflow-run-inputs').length > 0).at(-1);
     await act(async () => { invokeTestInstanceHandler(presenter, 'onRequestClose', undefined, 'Run composer presenter'); });
 }
+
+it('takes an authored Group and Always step through Run admission into Debug', async () => {
+    const serverIdentityId = 'srv_workflow-editor-journey';
+    const boundary = await serveMountedDraftActionHome(undefined, true, serverIdentityId);
+    runActionBoundary = await createExternalActionAccountHttpBoundary({
+        serverUrl: boundary.homes.home!.serverUrl, serverIdentityId, accountId: 'account-a',
+        machineId: 'machine-a', actionId: 'workflow.run.start', tokenEpoch: 0,
+        execute: async (raw, context) => runStartSpy(WorkflowRunStartRequestV1Schema.parse(raw), { externalActionTarget: context.target }),
+    });
+    setEditorMachines([createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+    const { addWorkflowEditorBlock } = await import('../editor/WorkflowBlockListEditor');
+    const { updateWorkflowBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+    const { storeWorkflowDebugRunSeed } = await import('@/sync/domains/workflows/workflowDebugRunSeed');
+    const definitionId = SAVED_TRIGGER_WORKFLOW_ID;
+    const project = { machineId: 'machine-a', directory: '/repo' };
+    const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+    const editor = readBodyProps()!;
+    const add = (list: Parameters<typeof addWorkflowEditorBlock>[0]['list'], request: Parameters<typeof addWorkflowEditorBlock>[0]['request']) =>
+        addWorkflowEditorBlock({ draft: editor.draftStore.get(), list, request, onChange: editor.onChange, onSelect: () => {} });
+    await act(async () => add({ kind: 'root' }, { kind: 'group' }));
+    const group = editor.draftStore.get().blocks.at(-1);
+    if (group?.kind !== 'group') throw new Error('Expected the authored Group');
+    await act(async () => add({ kind: 'groupAlways', groupId: group.id }, { kind: 'wait' }));
+    const authored = editor.draftStore.get().blocks.at(-1);
+    if (authored?.kind !== 'group') throw new Error('Expected the authored Always list');
+    const bodyId = authored.body[0]!.id;
+    const cleanupId = authored.always![0]!.id;
+    const fillPrompt = (blockId: string, text: string) => editor.onChange(updateWorkflowBlock(editor.draftStore.get(), blockId, block =>
+        block.kind === 'step' || block.kind === 'wait' ? { ...block, document: { ...block.document, text } } : block));
+    await act(async () => {
+        fillPrompt(bodyId, 'Review the change');
+        fillPrompt(cleanupId, 'Record the result');
+        editor.onChangeProjectTarget!(project);
+    });
+    expect(boundary.updates).toHaveLength(0);
+    await act(async () => { readBodyProps()!.onSave!(); });
+    await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus?.kind).toBe('saved'));
+    expect(boundary.updates).toHaveLength(1);
+    await act(async () => { readBodyProps()!.onRunNow!(); });
+    await pressRunStart(screen);
+    await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledOnce());
+    const { runId } = runStartSpy.mock.calls[0]![0];
+    const admitted = await runStartSpy.mock.results[0]!.value;
+    expect(admitted.run.id).toBe(runId);
+    await screen.unmount();
+
+    const fromOccurrencePath = { blockId: cleanupId, scope: [] };
+    const debugRunSeedId = storeWorkflowDebugRunSeed({
+        sourceRunId: runId, sourceAttemptId: 'cleanup-attempt', definitionId, fromOccurrencePath,
+        stepLabel: 'Record the result', project, inputs: {}, executionTarget: { kind: 'session' },
+    });
+    const debug = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId, debugRunSeedId }} />);
+    await waitForHomeGovernance(() => expect(debug.findByTestId('workflow-editor-step-io-output-pane')).not.toBeNull());
+    expect(readBodyProps()?.draftStore.get().blocks.at(-1)).toMatchObject({
+        kind: 'group', id: group.id, body: [{ id: bodyId }], always: [{ id: cleanupId }],
+    });
+    expect(readBodyProps()?.debugRun).toEqual({ runId, fromOccurrencePath, sourceAttemptId: 'cleanup-attempt' });
+    await debug.pressByTestIdAsync('workflow-editor-step-io-close');
+    await debug.pressByTestIdAsync('workflow-editor-debug-rerun');
+    await vi.waitFor(() => expect(runStartSpy).toHaveBeenCalledTimes(2));
+    expect(runStartSpy.mock.calls[1]?.[0].source).toMatchObject({ replay: { runId, fromOccurrencePath, sourceAttemptId: 'cleanup-attempt' } });
+    await debug.unmount();
+});
 
 describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
     const fromOccurrencePath = { blockId: 'analyze', scope: [] };
