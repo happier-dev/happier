@@ -1,6 +1,6 @@
 import type { GithubTriageInvocationContext } from '../invocation.js';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
-import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isPluginError, PluginError, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated, type DeploymentsActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
   isOwnServerPreviewTargetV1, pluginJsonValuesEqual, projectDeploymentPreviewPublicationStatusV1, projectDeploymentPreviewStateV1,
@@ -42,8 +42,11 @@ export function classifyGithubPreviewReadFailure(fallbackCode: string, requestId
     ...(requestId === undefined ? {} : { requestId }) };
 }
 
-function fail(code: string, requestId?: string, cause?: unknown): Refusal {
-  return { kind: 'failed', failure: classifyGithubPreviewReadFailure(code, requestId, cause) };
+function fail(code: string, requestId?: string, cause?: unknown,
+  causeKind: 'not_found' | 'native_failure' | 'incomplete' = cause === undefined ? 'not_found' : 'native_failure'): Refusal {
+  const result: Refusal = { kind: 'failed', failure: classifyGithubPreviewReadFailure(code, requestId, cause) };
+  return code === 'deployment_unavailable' ? withActionFailureDiagnostic(result, { phase: 'deployment.github.preview.read',
+    causeKind, error: cause }) : result;
 }
 
 function changed(): Refusal { return { kind: 'refused', reason: 'preview_context_changed' }; }
@@ -52,8 +55,8 @@ async function readEnvironment(environmentId: string, request: Pick<Request, 'se
   const value = await context.services.actions.execute('deployments.environments.get', {
     serverId: request.serverId, environmentId,
   }, { signal: context.signal });
-  if (isPluginActionApprovalRequestCreated(value)) return fail('deployment_unavailable', context.requestId);
-  if (!value.ok) return fail(value.error, context.requestId);
+  if (isPluginActionApprovalRequestCreated(value)) return fail('deployment_unavailable', context.requestId, undefined, 'incomplete');
+  if (!value.ok) return fail(value.error, context.requestId, value);
   return value;
 }
 
@@ -74,10 +77,10 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   } catch (error) { context.signal.throwIfAborted(); return fail('deployment_unavailable', context.requestId, error); }
   if (!isEnvironment(child)) return child;
   const controller = child.controller ? { controller: child.controller } : {};
-  if (isPluginActionApprovalRequestCreated(receiptRaw)) return { ...fail('deployment_unavailable', context.requestId), ...controller };
-  if (!receiptRaw.ok) return { ...fail(receiptRaw.error, context.requestId), ...controller };
+  if (isPluginActionApprovalRequestCreated(receiptRaw)) return Object.assign(fail('deployment_unavailable', context.requestId, undefined, 'incomplete'), controller);
+  if (!receiptRaw.ok) return Object.assign(fail(receiptRaw.error, context.requestId, receiptRaw), controller);
   const deployment = receiptRaw.items[0];
-  if (!deployment) return { ...fail('deployment_unavailable', context.requestId), ...controller };
+  if (!deployment) return Object.assign(fail('deployment_unavailable', context.requestId), controller);
   const environment = child.environment;
   if (environment.id !== request.environmentId || environment.serverId !== request.serverId
     || environment.purpose !== 'preview' || !environment.previewTemplateEnvironmentId) return changed();
@@ -95,13 +98,13 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (!isEnvironment(template)) return template;
   if (isPluginActionApprovalRequestCreated(sourceResult)) return fail('source_unavailable', context.requestId);
   if (!sourceResult.ok) return fail(sourceResult.error, context.requestId);
-  if (isPluginActionApprovalRequestCreated(receipt)) return fail('deployment_unavailable', context.requestId);
-  if (!receipt.ok) return fail(receipt.error, context.requestId);
+  if (isPluginActionApprovalRequestCreated(receipt)) return Object.assign(fail('deployment_unavailable', context.requestId, undefined, 'incomplete'), controller);
+  if (!receipt.ok) return Object.assign(fail(receipt.error, context.requestId, receipt), controller);
   // The list selects the latest receipt identity. Its exact detail owns current operation and state.
   const current = receipt.deployment;
   if (current.id !== deployment.id || current.revision < deployment.revision || current.environmentId !== environment.id
     || current.environmentId !== deployment.environmentId || current.targetLinkId !== deployment.targetLinkId) return changed();
-  if (current.contentArtifactId === null) return { ...fail('deployment_content_unavailable', context.requestId), ...controller };
+  if (current.contentArtifactId === null) return Object.assign(fail('deployment_content_unavailable', context.requestId), controller);
   // Only the native Account projection decides whether the receipt owns this child's runtime.
   const provenance = receipt.previewStatus;
   if (!provenance) return changed();
@@ -157,7 +160,9 @@ async function publishReceiptPreviewStatus(request: ReceiptRequest,
   if (!route) return changed();
   const preview = await readGithubPreviewDeployment(request, { route }, context);
   if (preview.kind !== 'deployment') return preview.kind === 'failed'
-    ? { kind: preview.kind, failure: preview.failure } : { kind: preview.kind, reason: preview.reason };
+    ? withActionFailureDiagnostic({ kind: preview.kind, failure: preview.failure },
+      { phase: 'deployment.github.preview.admission', causeKind: 'native_failure', error: preview })
+    : { kind: preview.kind, reason: preview.reason };
   const localRef = buildGithubEntryLocalRef({ kindId: 'pull-request', repositoryId: repository.repositoryId,
     nativeItemId: String(preview.provenance.pullRequestNumber) });
   if (!localRef) return changed();
@@ -177,7 +182,9 @@ async function publishReviewedPreviewStatus(request: Request,
   if (!admitted.ok) return { kind: 'failed', failure: admitted.failure };
   const preview = await readGithubPreviewDeployment(request, admitted, context);
   if (preview.kind !== 'deployment') return preview.kind === 'failed'
-    ? { kind: preview.kind, failure: preview.failure } : { kind: preview.kind, reason: preview.reason };
+    ? withActionFailureDiagnostic({ kind: preview.kind, failure: preview.failure },
+      { phase: 'deployment.github.preview.admission', causeKind: 'native_failure', error: preview })
+    : { kind: preview.kind, reason: preview.reason };
   return publishAdmittedPreview(request, preview, admitted, context);
 }
 
@@ -185,7 +192,7 @@ async function publishAdmittedPreview(request: Pick<Request, 'serverId' | 'envir
   | 'deploymentId' | 'expectedHeadSha' | 'status' | 'targetUrl'>, preview: Extract<PreviewDeployment, { kind: 'deployment' }>,
   admitted: Extract<GithubAdmittedInvocationV1, { ok: true }>, context: GithubTriageInvocationContext): Promise<GithubPullRequestPreviewStatusResultV1> {
   const environments = await readGithubPreviewEnvironments(request.serverId, admitted.route, preview.provenance.pullRequestId, context);
-  if (!environments.ok) return fail(environments.error, context.requestId);
+  if (!environments.ok) return fail(environments.error, context.requestId, environments);
   if (!environments.items.some(environment => environment.id === request.environmentId)) return changed();
   if (preview.environment.previewTemplateEnvironmentId !== request.templateEnvironmentId
     || preview.deployment.targetLinkId !== request.targetLinkId || preview.deployment.id !== request.deploymentId
