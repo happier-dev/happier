@@ -1,4 +1,5 @@
 import { resolveLimitTable } from "@/app/plans/accountLimits";
+import { hasPaidPlanOffer } from "@/app/plans/plansConfig";
 
 import { readPlansFeatureEnv } from "./catalog/readFeatureEnv";
 import type { FeaturesPayloadDelta } from "./types";
@@ -14,9 +15,9 @@ import type { FeaturesPayloadDelta } from "./types";
 export function resolvePlansFeature(env: NodeJS.ProcessEnv): FeaturesPayloadDelta {
     const flags = readPlansFeatureEnv(env);
     const table = resolveLimitTable(env);
-    const sellsPlans = table.ok && (table.plans.size > 0 || table.config?.teams != null);
-    const hasSomethingToShow = sellsPlans
-        || (table.ok && Object.values(table.base).some((limit) => limit !== null));
+    const sellsPlans = table.ok && hasPaidPlanOffer(table.config);
+    const hasSomethingToShow = table.ok && (table.plans.size > 0 || sellsPlans
+        || Object.values(table.base).some((limit) => limit !== null));
     return {
         features: {
             plans: {

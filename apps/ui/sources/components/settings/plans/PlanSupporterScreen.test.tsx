@@ -22,6 +22,9 @@ import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
 
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+
 import { PlanHistoryBody } from './PlanHistorySection';
 import { PlanSupporterScreen } from './PlanSupporterScreen';
 
@@ -83,11 +86,32 @@ const stylePickers = (screen: Awaited<ReturnType<typeof renderScreen>>) => scree
 const texts = (root: { findAll: (predicate: (node: { type: unknown; props: Record<string, unknown> }) => boolean) => Array<{ props: { children?: unknown } }> }) =>
     root.findAll((node) => node.type === 'Text').map((node) => node.props.children).flat(Infinity).filter((value) => typeof value === 'string').join(' | ');
 
+function publishPlansFeatures(serverId: string, paid: boolean) {
+    const features = createRootLayoutFeaturesResponse({
+        features: { plans: { enabled: true, paid: { enabled: paid } }, supporter: { enabled: true } },
+    });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    return features;
+}
+
 describe('PlanSupporterScreen', () => {
     let respond: () => Response;
     let leaving: () => Response;
     let summary: () => Response;
     let planReads = 0;
+
+    it.each([true, false])('uses plans.paid=%s for the ladder on a custom Home URL', async (paid) => {
+        await upsertAndActivateServer({ serverUrl: 'https://qa-plans.example.test' });
+        publishPlansFeatures(getActiveServerSnapshot().serverId, paid);
+        // Keep offers identical so the paid decision, rather than a local price scan, decides.
+        respond = () => Response.json(freeOnCloud([{ id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] }]));
+        const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await vi.waitFor(() => expect(planReads).toBeGreaterThan(0));
+        await flush();
+        expect(texts(screen.root as never)).toContain(paid ? 'You’re on Free' : 'Support Happier');
+        expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
+        await screen.unmount();
+    });
 
     it('releases its quota demand while the mounted Plans screen is blurred', async () => {
         respond = () => Response.json(freeOnCloud([]));
@@ -120,10 +144,12 @@ describe('PlanSupporterScreen', () => {
         resetAccountPlanResourceForTests();
         resetLeavingSessionsResourceForTests();
         await upsertAndActivateServer({ serverUrl: HAPPIER_CLOUD_SERVER_URL });
+        const features = publishPlansFeatures(getActiveServerSnapshot().serverId, true);
         planReads = 0;
         leaving = () => new Response('{}', { status: 404 });
         summary = () => new Response('{}', { status: 404 });
         setRuntimeFetch(async (input) => {
+            if (String(input).endsWith('/v1/features')) return Response.json(features);
             if (String(input).replace(/\?.*$/, '').endsWith('/v1/account/plan')) {
                 planReads += 1;
                 return respond();
@@ -152,6 +178,9 @@ describe('PlanSupporterScreen', () => {
             accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { body: {
             ...cloud, backupVaultReplacement: { previousDeletedAt, renewed: false },
             offers: { ...cloud.offers, baseLimits: limits(60, 7, 50), billingReference: 'account', backupVault },
@@ -197,9 +226,11 @@ describe('PlanSupporterScreen', () => {
         publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation });
         storage.setState({ profileScope: { serverId, accountId }, settingsScope: { serverId, accountId } });
         installBrowserClipboardBoundary(async value => { copied.push(value); });
+        const features = publishPlansFeatures(serverId, true);
         setRuntimeFetch(async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/auth/ping' || url.pathname === '/health') return Response.json({ ok: true });
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') return Response.json(features);
             if (url.pathname === '/v1/account/plan') return Response.json(referred);
             if (url.pathname === '/v1/account/referral-link' && init?.method === 'POST') {
                 referralRequests += 1;
@@ -479,6 +510,9 @@ describe('PlanSupporterScreen', () => {
             accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
+        const features = publishPlansFeatures(serverId, true);
+        homes.answer(serverId, '/v1/features', { body: features });
+        homes.answer(serverId, '/v1/features/authenticated', { body: features });
         homes.answer(serverId, '/v1/account/plan', { select: () => {
             const data = read();
             return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };

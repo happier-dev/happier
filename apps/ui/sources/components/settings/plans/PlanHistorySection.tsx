@@ -24,7 +24,9 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { GoldChip } from './GoldChip';
-import { usePlanSurfacePresentation, usePlanSurfaceVisibility } from './usePlanSurfaceVisibility';
+import { usePlanSurfaceVisibility } from './usePlanSurfaceVisibility';
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 
 const RIBBON_INSET = 20;
 const DAY_MS = 86_400_000;
@@ -95,12 +97,13 @@ function YourHistoryGroup(props: Readonly<{ totalSessions: number | null }>) {
 export function PlanHistoryBody() {
     const { theme } = useUnistyles();
     const data = useAccountPlan(selectData);
-    const { isCloudServer } = usePlanSurfacePresentation(true);
+    const { serverUrl } = useActiveServerSnapshot();
+    const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const compact = useDeviceType() === 'phone';
     // The history card is about what the server lets go. Happier Cloud always has a rule; a self-hosted server shows
     // it only when its operator set one.
     const historyLimited = data ? data.limits.sessionRetentionDays !== null : false;
-    const showHistory = Boolean(data) && (isCloudServer || historyLimited);
+    const showHistory = Boolean(data) && (isOfficialCloud || historyLimited);
     const summaryState = useRetentionSummaryOnOpen(showHistory);
     if (!data) return <YourHistoryGroup totalSessions={null} />;
     const isMember = data.plan !== null;
@@ -109,12 +112,12 @@ export function PlanHistoryBody() {
         <>
         {showHistory ? (
         <LeavingSessionsProvider enabled>
-        <ItemGroup title={t(isCloudServer ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle')}>
+        <ItemGroup title={t(isOfficialCloud ? 'planSurface.historyTitle' : 'planSurface.selfHistoryTitle')}>
             <View style={[styles.historyTop, compact ? styles.historyTopCompact : null]} testID="plan-history-stats">
                 {summaryState.summary ? (
                     <View style={styles.stat}>
                         <Text style={styles.statValue}>{String(summaryState.summary.sessions)}</Text>
-                        <Text style={styles.statLabel}>{t(isCloudServer ? 'planSurface.statSessions' : 'planSurface.statSessionsSelf')}</Text>
+                        <Text style={styles.statLabel}>{t(isOfficialCloud ? 'planSurface.statSessions' : 'planSurface.statSessionsSelf')}</Text>
                     </View>
                 ) : null}
                 <View style={styles.stat}>

@@ -21,7 +21,7 @@ import { t } from '@/text';
 /**
  * The Connect sheet's last body block (lab arConnect, C3): "No account yet?" and the service's sign-up
  * link. A referral link says so and offers the plain page; a promo shows its benefit; with referral
- * links off it is the plugin's own sign-up page. Cloud only: a self-hosted server shows nothing here.
+ * links off it is the plugin's own sign-up page. The Home shows this block when it offers paid plans.
  */
 export const ConnectedAccountSignupOffer = React.memo(
   function ConnectedAccountSignupOffer(
@@ -34,11 +34,11 @@ export const ConnectedAccountSignupOffer = React.memo(
     }>,
   ) {
     const { theme } = useUnistyles();
-    const { cloudPlans } = usePlanSurfaceVisibility();
+    const { paidPlans } = usePlanSurfaceVisibility();
     const { signupUrl } = props;
-    const offers = useProviderOffers(cloudPlans && signupUrl !== null);
+    const offers = useProviderOffers(paidPlans && signupUrl !== null);
     const showReferralLinks = useSetting('showReferralLinks');
-    if (!cloudPlans || signupUrl === null) return null;
+    if (!paidPlans || signupUrl === null) return null;
     // The block waits for the first answer instead of switching from the plain link to a referral one.
     if (offers.status === 'loading') return null;
     const offer = findServiceOffer(offers.offers, props.service);

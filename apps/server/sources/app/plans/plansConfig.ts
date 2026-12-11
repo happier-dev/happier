@@ -95,6 +95,11 @@ export function parsePlansOverrideDocument(raw: string, base: PlansConfigV1): Pl
 
 export const DEFAULT_SUPPORTER_PORTAL_URL = "https://polar.sh/happier/portal";
 
+export function hasPaidPlanOffer(config: PlansConfigV1 | null): boolean {
+    return config !== null && (config.teams !== null
+        || config.plans.some((plan) => plan.prices.some((price) => price.amountMinor > 0)));
+}
+
 /** Plan identity and monthly price come from the same operator catalog as checkout. */
 export function readAlwaysOnMonthlyOffer(config: PlansConfigV1 | null) {
     const addOns = config?.alwaysOn;

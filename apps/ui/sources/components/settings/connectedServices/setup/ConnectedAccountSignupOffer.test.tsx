@@ -16,6 +16,7 @@ import {
   primeServerFeaturesSnapshot,
   resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
@@ -97,7 +98,7 @@ describe('ConnectedAccountSignupOffer', () => {
   let offerReads: string[];
   let dispose: (() => void) | null = null;
 
-  async function onHome(serverUrl: string, plans: boolean) {
+  async function onHome(serverUrl: string, paid: boolean) {
     await homes.addHome({ name: 'Signup', serverUrl, accountId: 'signup-account', currentAccount: true });
     const server = await upsertAndActivateServer({ serverUrl });
     const binding = await activateStorageAccountScope({
@@ -109,7 +110,7 @@ describe('ConnectedAccountSignupOffer', () => {
       serverId: server.id,
       snapshot: {
         status: 'ready',
-        features: { capabilities: {}, features: { plans: { enabled: plans } } },
+        features: createRootLayoutFeaturesResponse({ features: { plans: { enabled: true, paid: { enabled: paid } } } }),
       },
     });
     return server.id;
@@ -157,7 +158,7 @@ describe('ConnectedAccountSignupOffer', () => {
   });
 
   it('uses the external-link Action policy for both referral and plain-page links', async () => {
-    const serverId = await onHome(HAPPIER_CLOUD_SERVER_URL, true);
+    const serverId = await onHome('https://qa-plans.example.test', true);
     offers = () => Response.json({ offers: [railwayOffer('referral_credit')] });
     await homes.setActionPolicy(serverId, 'links.openExternal', 'ui', 'off');
     const screen = await render();
@@ -257,8 +258,8 @@ describe('ConnectedAccountSignupOffer', () => {
     ).toHaveLength(0);
   });
 
-  it('shows nothing and reads nothing on a self-hosted server', async () => {
-    await onHome('https://happier.self-hosted.test', true);
+  it('shows nothing and reads nothing on a custom Home with limits only', async () => {
+    await onHome('https://happier.self-hosted.test', false);
     const screen = await render();
     await flush();
 
@@ -266,7 +267,7 @@ describe('ConnectedAccountSignupOffer', () => {
     expect(offerReads).toHaveLength(0);
   });
 
-  it('shows nothing and reads nothing when Cloud plans are off', async () => {
+  it('shows nothing and reads nothing when paid plans are off', async () => {
     await onHome(HAPPIER_CLOUD_SERVER_URL, false);
     const screen = await render();
     await flush();

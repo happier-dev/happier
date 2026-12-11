@@ -239,7 +239,7 @@ same accounting owner during that transition.
 ### Paid plans feature id (0.3 development)
 
 `plans` says a Home has plan limits or use to show. `plans.paid` is its child and says
-the Home sells something: a paid plan or Team seats in its plans configuration. It is a
+the Home offers at least one plan with a positive price, or a Team seat offer. It is a
 fact of that configuration, not an operator switch or an Account preference, so it has
 no environment key of its own. `resolvePlansFeature` decides both bits from the one limit
 table and the existing `HAPPIER_FEATURE_PLANS__ENABLED` opt-out; the catalog dependency
@@ -247,7 +247,8 @@ keeps `plans.paid` off whenever `plans` is off. A Home that only shows base limi
 Self-Hosted server with a pin or retention limit) publishes `plans` on and `plans.paid`
 off, and a Home that omits the child bit reads as not selling.
 
-The Home console offers Billing and Economics, and a person's Plan & usage on People,
+The account Plans page uses the same decision to show paid offers. The Home console
+offers Billing and Economics, and a person's Plan & usage on People,
 only when the captured Home's `plans.paid` decision is enabled and the viewer can manage
 Home settings. `homeConsoleDestinations.ts` owns that rule; the rail, the phone index,
 People and the two pages consume it. The bit decides what the console offers. Each

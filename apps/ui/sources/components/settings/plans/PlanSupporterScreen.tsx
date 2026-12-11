@@ -5,6 +5,7 @@ import { ActivityIndicator, Platform, Pressable, View, type LayoutChangeEvent } 
 import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
@@ -41,6 +42,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { fetchAccountPlanSwitchEstimate, fetchAccountSupporter, fetchCloudNextSupporterNumber, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/utils/ui/clipboard';
@@ -88,34 +90,36 @@ export type PlanSupporterScreenProps = Readonly<{
 }>;
 
 /**
- * Settings › Plans & Supporter (Cloud) or Support Happier (self-hosted), plan 04 U1/U8.
+ * Settings › Plans on Homes with paid offers, or Support Happier.
  *
- * Everything shown comes from one `GET /v1/account/plan`. A read that failed with nothing known
+ * Plan details come from one `GET /v1/account/plan`. A read that failed with nothing known
  * renders an error and never a plan; a later failure keeps the last-known page with a quiet line.
  */
 export const PlanSupporterScreen = React.memo(function PlanSupporterScreen(props: PlanSupporterScreenProps) {
-    const { cloudPlans, isCloudServer } = usePlanSurfacePresentation(props.plans);
+    const { paidPlans } = usePlanSurfacePresentation(props.plans);
+    const { serverUrl } = useActiveServerSnapshot();
+    const isOfficialCloud = isHappierCloudServerUrl(serverUrl);
     const focused = useIsFocused();
     useBackupVaultCheckoutEmailOffer(focused ? props.vaultCheckoutId : undefined);
-    // The Cloud Plans page shows this month's quota, so its plan read asks for it.
-    const entry = useAccountPlan(selectEntry, { quota: cloudPlans, enabled: focused });
-    return <PlanSupporterBody {...props} entry={entry} cloudPlans={cloudPlans} isCloudServer={isCloudServer}
+    // The paid Plans page shows this month's quota, so its plan read asks for it.
+    const entry = useAccountPlan(selectEntry, { quota: paidPlans, enabled: focused });
+    return <PlanSupporterBody {...props} entry={entry} paidPlans={paidPlans} isOfficialCloud={isOfficialCloud}
         loadSwitchEstimate={fetchAccountPlanSwitchEstimate} />;
 });
 
 export type PlanSupporterBodyProps = PlanSupporterScreenProps & Readonly<{
     entry: AccountPlanEntry;
     loadSwitchEstimate?: typeof fetchAccountPlanSwitchEstimate;
-    /** Happier Cloud with paid offers: the Plans page. Otherwise Support Happier. */
-    cloudPlans: boolean;
-    isCloudServer: boolean;
+    /** The Home offers paid plans or Team seats. */
+    paidPlans: boolean;
+    isOfficialCloud: boolean;
 }>;
 
 /** The page over the plan read it is given: the screen binds the owners, `/dev/plans` binds fixtures. */
 export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const { theme } = useUnistyles();
     const router = useRouter();
-    const { entry, cloudPlans, isCloudServer } = props;
+    const { entry, paidPlans, isOfficialCloud } = props;
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const accountId = useStorage((state) => state.profile.id);
     const firstName = useStorage((state) => state.profile.firstName);
@@ -134,7 +138,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const data = entry.data;
     // A self-hosted server cannot say which number Cloud would issue next, so the preview asks Cloud.
     const cloudNextNumber = useCloudNextSupporterNumber(
-        Boolean(data) && !isCloudServer && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
+        Boolean(data) && !isOfficialCloud && !(data?.supporter.active && data.supporter.number !== null) && data?.nextSupporterNumber == null,
     );
     const planId = data?.plan?.id ?? null;
     const planName = data?.plan?.name ?? null;
@@ -266,12 +270,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         void putSupporterRing(visible).catch(() => setInlineError(t('planSurface.ringFailed')));
     }, []);
 
-    const title = planSurfaceTitle({ cloudPlans });
-    const cloudPlan = cloudPlans && data?.plan ? data.plan : null;
-    const cloudPlanPrice = cloudPlan ? monthlyPrice(data?.offers?.plans.find((plan) => plan.id === cloudPlan.id) ?? { prices: [] }) : null;
-    const manageable = Boolean(cloudPlan) && (hostedCheckout || (storeCheckout && (cloudPlan?.source === 'app_store' || cloudPlan?.source === 'play')));
-    // Cloud: why the plans exist, then where the person stands, and billing one press away (plans-system r2).
-    const hero = cloudPlans ? (
+    const title = planSurfaceTitle({ paidPlans });
+    const currentPlan = paidPlans && data?.plan ? data.plan : null;
+    const currentPlanPrice = currentPlan ? monthlyPrice(data?.offers?.plans.find((plan) => plan.id === currentPlan.id) ?? { prices: [] }) : null;
+    const manageable = Boolean(currentPlan) && (hostedCheckout || (storeCheckout && (currentPlan?.source === 'app_store' || currentPlan?.source === 'play')));
+    const hero = paidPlans ? (
         <SettingsPageHeader
             title={title}
             description={t('planSurface.philosophyShort')}
@@ -280,11 +283,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 <View style={styles.statusLines} testID="plan-status-line">
                     <Text style={styles.statusLine}>
                         {[
-                            t('planSurface.youreOn', { plan: cloudPlan?.name ?? t('planSurface.free') }),
-                            cloudPlan ? formatPlanPeriod(cloudPlan, cloudPlanPrice) : null,
+                            t('planSurface.youreOn', { plan: currentPlan?.name ?? t('planSurface.free') }),
+                            currentPlan ? formatPlanPeriod(currentPlan, currentPlanPrice) : null,
                         ].filter(Boolean).join(' · ')}
                     </Text>
-                    {cloudPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
+                    {currentPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
                 </View>
             ) : undefined}
             actions={manageable ? (
@@ -294,12 +297,11 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     ) : (
         <SettingsPageHeader
             title={title}
-            titleAccessory={data ? <PlanChip data={data} cloudPlans={cloudPlans} /> : undefined}
+            titleAccessory={data ? <PlanChip data={data} paidPlans={paidPlans} /> : undefined}
             description={t('planSurface.storyLede')}
             detailsPlacement="column"
             details={(
                 <PlanStory
-                    cloudPlans={cloudPlans}
                     onClaimNumber={data && props.supporter && data.offers?.supporter && !(data.supporter.active && data.supporter.number !== null) && !data.plan
                         && canPurchaseSupporterOffer(data.offers.supporter)
                         ? openSupporterSheet
@@ -311,7 +313,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
     if (!data) {
         return (
-            <ItemList pageColumn={cloudPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
+            <ItemList pageColumn={paidPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
                 <View onLayout={onLayout}>{hero}</View>
                 {entry.status === 'error' || entry.status === 'unavailable' ? (
                     <ItemGroup>
@@ -335,11 +337,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const offers = data.offers;
     const memberPlanPeriod = data.plan ? formatPlanPeriod(data.plan,
         monthlyPrice(offers?.plans.find((plan) => plan.id === data.plan?.id) ?? { prices: [] })) : null;
-    const ladder = props.plans && offers
+    const ladder = paidPlans && offers
         ? buildPlanLadder({ baseLimits: offers.baseLimits, plans: offers.plans, currentPlanId: planId })
         : [];
-    // The print stands only where the server offers a plan to buy; a server with `plans: []` shows none.
-    const showLadder = props.plans && ladder.some((column) => column.price !== null && column.price.amountMinor > 0);
     const currentColumn = ladder.find((column) => column.current) ?? null;
     // Lapsed: the person's own paid period ended without renewing and the plan now runs on its grace days.
     const lapsedPlanId = data.plan && data.plan.via === 'account' && !data.plan.renews && data.plan.graceEndsAt !== null
@@ -401,12 +401,12 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const supporterFrom = supporterOffer ? shownHostedAmount(supporterOffer.minimumMinor, supporterOffer.currency) : null;
     // Support Happier for anyone without a pass of their own. Its preview pass is styled in the Supporter
     // sheet, the one picker for a pass not yet owned (owner 12-09, PL1).
-    const supportBlock = supporterOffer && !cloudPlans && !isMember && !isSupporter ? (
+    const supportBlock = supporterOffer && !paidPlans && !isMember && !isSupporter ? (
         <ItemGroup header="none">
             <SupporterOfferBlock
                 compact={compact}
                 previewNumber={data.nextSupporterNumber ?? cloudNextNumber}
-                primary={!cloudPlans}
+                primary={!paidPlans}
                 fromLabel={supporterFrom ? t('planSurface.fromAmount', { amount: supporterFrom }) : null}
                 onSupport={canPurchaseSupporterOffer(supporterOffer) ? () => openSupporterSheet(null) : null}
             />
@@ -419,7 +419,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const contributorPerks = data.discordAvailable ? CONTRIBUTOR_PERKS : CONTRIBUTOR_PERKS.filter((perk) => perk.id !== 'discord');
 
     return (
-        <ItemList pageColumn={cloudPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
+        <ItemList pageColumn={paidPlans ? 'wide' : 'reading'} style={styles.list} testID="plan-supporter-screen">
             <View onLayout={onLayout}>{hero}</View>
 
             {entry.status === 'error' && entry.readAtMs ? (
@@ -431,20 +431,20 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </View>
             ) : null}
 
-            {cloudPlans ? <PlanQuotaSection data={data} /> : null}
+            {paidPlans ? <PlanQuotaSection data={data} /> : null}
 
-            {showLadder ? (
+            {paidPlans && offers ? (
                 <ItemGroup surface="none" header="none" testID="plan-print-group">
                     <PlanLadder
                         columns={ladder}
-                        team={cloudPlans && offers?.teams ? { freeSeats: offers.teams.freeSeats, seatPrice: monthlyPrice({ prices: offers.teams.seatPrices }), full: offers.teams.full === true } : null}
+                        team={offers.teams ? { freeSeats: offers.teams.freeSeats, seatPrice: monthlyPrice({ prices: offers.teams.seatPrices }), full: offers.teams.full === true } : null}
                         compact={compact}
                         purchasable={purchasable}
                         busyPlanId={busyPlanId}
                         onChoosePlan={choosePlan}
                         onMovePlan={hostedCheckout || storeCheckout ? () => void manage() : null}
                         onResubscribe={lapsedPlanId ? () => void startCheckout(lapsedPlanId).then(reportCheckout) : null}
-                        onSetUpTeam={cloudPlans ? () => router.push(SETTINGS_ROUTES.teams) : null}
+                        onSetUpTeam={() => router.push(SETTINGS_ROUTES.teams)}
                     />
                     <PlanFootnotes>
                         {ladder.some((column) => includesHostedCustody(column.limits)) ? (
@@ -464,7 +464,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
 
-            {cloudPlans ? (
+            {paidPlans ? (
                 <PlanAddOns
                     supporterIncluded={isMember || isSupporter}
                     supporterFrom={supporterFrom}
@@ -483,7 +483,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 />
             ) : null}
 
-            {cloudPlans && data.customerReferralsAvailable
+            {paidPlans && data.customerReferralsAvailable
                 ? <PlanReferralsSection referralCode={props.friendReferral} /> : null}
 
             {isMember && data.plan ? (
@@ -653,7 +653,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             ) : null}
 
             {contributorIdentity ? null : supportBlock}
-            {cloudPlans ? null : <CompanyPassGroup companyPass={companyPass} />}
+            {paidPlans ? null : <CompanyPassGroup companyPass={companyPass} />}
 
             {/* Bringing an existing code or a GitHub sponsorship is a browser and desktop task, never on a phone. */}
             {props.supporter && Platform.OS === 'web' ? (
@@ -673,9 +673,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 </ItemGroup>
             ) : null}
 
-            {cloudPlans ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
+            {paidPlans && isOfficialCloud ? <PlanFundingEntry onPress={() => router.push(SETTINGS_ROUTES.planFunding)} /> : null}
 
-            {cloudPlans ? (
+            {paidPlans ? (
                 <View style={[styles.foot, contentWidth]} testID="plan-philosophy-foot">
                     <Text style={styles.trustText} testID="plan-trust-line">{t('planSurface.trustLine')}</Text>
                     <Text style={styles.footText}>{t('planSurface.philosophyFull')}</Text>
@@ -705,12 +705,12 @@ const STORY_FACTS = [
  * is free everywhere, and supporters (and, on Cloud, plans) are what fund it. A person who is not a
  * supporter yet is invited to the permanent number, with no number promised until the server gives one.
  */
-function PlanStory(props: Readonly<{ cloudPlans: boolean; onClaimNumber: ((prefilledCode: string | null) => void) | null }>) {
+function PlanStory(props: Readonly<{ onClaimNumber: ((prefilledCode: string | null) => void) | null }>) {
     const { theme } = useUnistyles();
     const { onClaimNumber } = props;
     return (
         <View style={styles.story} testID="plan-story">
-            <Text style={styles.storyBody}>{props.cloudPlans ? t('planSurface.storyBodyCloud') : t('planSurface.storyBodySelf')}</Text>
+            <Text style={styles.storyBody}>{t('planSurface.storyBodySelf')}</Text>
             <View style={[styles.storyFacts, { borderTopColor: theme.colors.border.default }]}>
                 {STORY_FACTS.map((fact) => (
                     <View key={fact.icon} style={styles.storyFact}>
@@ -735,13 +735,13 @@ function PlanStory(props: Readonly<{ cloudPlans: boolean; onClaimNumber: ((prefi
     );
 }
 
-function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; cloudPlans: boolean }>) {
+function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; paidPlans: boolean }>) {
     const number = props.data.supporter.active && props.data.supporter.number ? formatSupporterNumber(props.data.supporter.number) : null;
     if (props.data.plan) {
         return <GoldChip label={number ? t('planSurface.chipPlanNumber', { plan: props.data.plan.name, number }) : props.data.plan.name} />;
     }
     if (number) return <GoldChip label={t('planSurface.chipSupporterNumber', { number })} />;
-    return props.cloudPlans
+    return props.paidPlans
         ? <StatusPill variant="neutral" label={t('planSurface.free')} labelVariant="phrase" />
         : null;
 }

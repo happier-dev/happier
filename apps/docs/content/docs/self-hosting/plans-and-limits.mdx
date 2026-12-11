@@ -20,6 +20,8 @@ The 0.3 development server supports Team member and per-account file storage lim
 
 On a 0.3 development Home with Plans enabled, set the catalog and prices in the deployment environment. Home owners can preview and apply limits and grace in Home Administration → Plans. An explicit `HAPPIER_PLANS__OVERRIDES` deployment value locks Apply. A catalog already saved in Home settings stays in use until a deployment value takes precedence.
 
+The app shows the paid Plans page when the Home offers a plan with a positive price or a Team seat offer, including on custom domains. With only limits or unpriced tiers, the Supporter page remains available when enabled.
+
 When a Home uses the Cloud catalog, the Plans editor requires at least 30 days before a reduction takes effect. An immediate increase preserves scheduled edits. If the increase would turn a scheduled change into a new reduction, that reduction also needs 30 days' notice. Homes with a custom catalog can choose when changes take effect.
 
 ### Paid-plan subscriber caps in 0.3 development

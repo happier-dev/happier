@@ -1,3 +1,6 @@
+import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
+
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { WorkspaceRouteEntry } from '@/components/appShell/workspace/createWorkspaceRouteEntry';
 import { Redirect } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -7,7 +10,8 @@ import { usePlanSurfaceVisibility } from '@/components/settings/plans/usePlanSur
 /** Plans › How Happier is funded: Happier Cloud only; anywhere else it is Plans (or Support Happier). */
 export function WorkspaceRouteBody() {
     const visibility = usePlanSurfaceVisibility();
-    if (!visibility.cloudPlans) {
+    const { serverUrl } = useActiveServerSnapshot();
+    if (!visibility.paidPlans || !isHappierCloudServerUrl(serverUrl)) {
         if (!visibility.resolved) return null;
         return <Redirect href={visibility.visible ? SETTINGS_ROUTES.plan : SETTINGS_ROUTES.general} />;
     }
