@@ -37,7 +37,7 @@ beforeEach(() => { execute.mockReset(); });
 it('keeps the Project Source on the detached Describe Run through Action dispatch', async () => {
     const sourceRef = { serverId: 'home', sourceId: 'team-project' };
     execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
-        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async (_sessionId, request) => request.projectContext?.sourceRef?.sourceId === sourceRef.sourceId
             && request.projectContext.sourceRef.serverId === sourceRef.serverId
@@ -54,7 +54,7 @@ it('keeps the Project Source on the detached Describe Run through Action dispatc
 it('preserves the typed Team policy reason when Start refuses Describe before a Run is created', async () => {
     const refusal = { code: 'session_team_credential_binding_rejected', details: { reason: 'team_context_required' } } as const;
     execute.mockImplementation(createActionExecutor(createActionExecutorBoundaryFixture({
-        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ ok: false, errorCode: refusal.code, error: 'Team credential binding refused',
             details: { ...refusal.details, executionRunStart: { v: 1, runCreation: 'noRunCreated' } } }),
@@ -71,7 +71,7 @@ it('uses the first ready online Machine once and checks model output against the
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         agentsModelsList: async args => {
             machines.push(args.machineId ?? '');
-            return { llmTaskRunner: args.machineId === 'signed-out' ? { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
+            return { items: [], llmTaskRunner: args.machineId === 'signed-out' ? { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE',
                 reason: 'no_ready_agent', unavailableAgents: [{ agentTargetKey: runner.modelSelection.agentTargetKey, reason: 'sign_in_required' }] }
                 : { ok: true, source: 'auto', runner, title: 'Claude' } };
         },
@@ -106,7 +106,7 @@ it('observes the same Suggest Run after the initial observation times out', asyn
     });
     const progress = vi.fn();
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
         executionRunWait: async () => ({ ok: true, status: 'running', disposition: 'observation_timeout',
@@ -155,7 +155,7 @@ it('reads one catalog for a question round and reuses it for the answered run', 
         deploymentSuggestionTargets: async () => ({ targets: catalog.targets, stores: [] }),
         deploymentSuggestionForges: async () => catalog.forges,
         machineSetupPlan: async () => ({ targets: [] }),
-        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
         executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal(++round === 1
@@ -181,7 +181,7 @@ it('reads one catalog for a question round and reuses it for the answered run', 
 });
 
 it('returns per-Machine repair reasons without starting a run when no Agent is ready', async () => {
-    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ agentsModelsList: async () => ({ llmTaskRunner: {
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ agentsModelsList: async () => ({ items: [], llmTaskRunner: {
         ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_ready_agent', unavailableAgents: [
             { agentTargetKey: runner.modelSelection.agentTargetKey, reason: 'sign_in_required' }],
     } }) }));
@@ -222,7 +222,7 @@ it('preserves a refused Machine inventory read separately from an empty inventor
 });
 
 it('surfaces an explicit no-tools refusal through the existing per-Machine repair result', async () => {
-    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ agentsModelsList: async () => ({ llmTaskRunner: {
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ agentsModelsList: async () => ({ items: [], llmTaskRunner: {
         ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_matching_model', unavailableAgents: [],
     } }) }));
     execute.mockImplementation(executor.execute);
@@ -240,7 +240,7 @@ it.each(['stopped', 'succeeded', 'failed'] as const)(
     let stops = 0;
     const resolvedRunner = { ...runner, permissionMode: 'no_tools' } as const;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'explicit', runner: resolvedRunner } }),
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'explicit', runner: resolvedRunner } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
         executionRunStop: async () => { stops++; return status === 'stopped'
@@ -346,7 +346,7 @@ it('waits for an online Machine whose record is still opening instead of calling
     storage.getState().applyMachines([{ ...opened, metadata: null, availability: undefined }], true, { sourceServerId: 'home' });
     let starts = 0;
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
-        agentsModelsList: async () => ({ llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
+        agentsModelsList: async () => ({ items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } }),
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'opening' }),
         executionRunStart: async () => { starts++; return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }; },
         executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }),
@@ -371,12 +371,12 @@ it('probes in catalog order and stops after the first runner that can run the su
             const id = args.machineId ?? '';
             startedProbes.push(id);
             if (id === 'signed-out') {
-                return { llmTaskRunner: { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_ready_agent', unavailableAgents: [] } };
+                return { items: [], llmTaskRunner: { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_ready_agent', unavailableAgents: [] } };
             }
             if (id === 'ready') {
-                return { llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
+                return { items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
             }
-            return { llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
+            return { items: [], llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
         },
         executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
         executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
