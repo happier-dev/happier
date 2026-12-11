@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { MachineLiveStreamCaptureSourceV1Schema } from '../../machines/peer/mediation/stream/captureV1.js';
 
-import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
+import { BrowserDaemonAdapterKindV1Schema, BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserEventV1Schema } from '../events/v1.js';
 import { BrowserViewTargetV1Schema } from '../target/v1.js';
 import { BrowserHttpUrlV1Schema } from '../url.js';
@@ -216,7 +216,7 @@ export const BrowserDaemonViewV1Schema = lazyZodSchema(() => z.strictObject({
   sourceOccurrenceId: z.optional(IdSchema),
   target: BrowserViewTargetV1Schema,
   platform: BrowserPlatformV1Schema,
-  adapterKind: z.enum((['chromiumSidecar', 'streamedBrowserSurface', 'userBrowserExtension'] as const).map((value) => { if (!BrowserSemanticAdapterKindV1Schema.options.includes(value)) throw new Error(`Key ${value} not found in enum`); return value; })),
+  adapterKind: BrowserDaemonAdapterKindV1Schema,
   events: z.array(BrowserEventV1Schema),
   captureSource: z.optional(MachineLiveStreamCaptureSourceV1Schema),
 }));
