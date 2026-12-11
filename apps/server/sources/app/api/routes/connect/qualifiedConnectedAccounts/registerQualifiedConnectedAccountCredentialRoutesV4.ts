@@ -20,6 +20,7 @@ import { formatBrokerQuotaFreshnessHeader } from '@happier-dev/protocol/provider
 
 import type { Fastify } from "../../../types";
 import { isLegacyHomeCredentialDeniedForRoute, PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
+import { sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { createTeamCredentialBrokerPresenceReader } from '@/app/teams/credentials/providerBrokerAdmission';
@@ -1578,16 +1579,13 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 reply.header('vary', [...(Array.isArray(vary) ? vary : vary ? [String(vary)] : []), 'Authorization'].join(', '));
                 reply.header('cache-control', 'private, no-cache');
                 if (page.prefix) reply.header('x-happier-usage-projection-prefix', encodeURIComponent(JSON.stringify(page.prefix)));
+                const body = { projection: page.projection, complete: page.complete };
                 if (etag) {
-                    reply.header('etag', etag);
                     // Qualified source, Account mode and accepted prefix were
                     // admitted above; a validator can never bypass those checks.
-                    if (request.headers['if-none-match']?.split(',').some(value => {
-                        const validator = value.trim();
-                        return validator === '*' || validator.replace(/^W\//u, '') === etag;
-                    })) return reply.code(304).send(undefined);
+                    return sendJsonWithHttpEntityTag(request, reply, body, etag);
                 }
-                return reply.send({ projection: page.projection, complete: page.complete });
+                return reply.send(body);
             }
             if ('history' in query && request.headers.accept?.includes('application/x-ndjson')) {
                 return reply.type('application/x-ndjson').send(Readable.from(streamQualifiedProviderAccountUsageHistory({

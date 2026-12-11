@@ -282,6 +282,75 @@ describe("W79 Network Wire & Semantic Over-Fetch (server)", () => {
         });
     });
 
+    it("F7b: GET /v1/kv/:key and GET /v1/kv bind ETag to caller accountId so identical (key, version) across two Accounts never returns cross-account 304", async () => {
+        const accountA = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const accountB = await db.account.create({
+            data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },
+            select: { id: true },
+        });
+        const valA = Buffer.from("account-a-secret-value").toString("base64");
+        const valB = Buffer.from("account-b-different-value").toString("base64");
+        await kvMutate({ uid: accountA.id }, [{ key: "pref.shared", value: valA, version: -1 }]);
+        await kvMutate({ uid: accountB.id }, [{ key: "pref.shared", value: valB, version: -1 }]);
+
+        await withAuthenticatedTestApp(app => kvRoutes(app), async app => {
+            const getA = await app.inject({ method: "GET", url: "/v1/kv/pref.shared", headers: { "x-test-user-id": accountA.id } });
+            expect(getA.statusCode).toBe(200);
+            expect(getA.headers["cache-control"]).toBe("private, no-cache");
+            const etagA = String(getA.headers.etag ?? "");
+            expect(etagA).toMatch(/^"[a-f0-9]{64}"$/);
+
+            const listA = await app.inject({ method: "GET", url: "/v1/kv?prefix=pref.", headers: { "x-test-user-id": accountA.id } });
+            expect(listA.statusCode).toBe(200);
+            expect(listA.headers["cache-control"]).toBe("private, no-cache");
+            const listEtagA = String(listA.headers.etag ?? "");
+            expect(listEtagA).toMatch(/^"[a-f0-9]{64}"$/);
+
+            // Account B sending Account A's ETag for same (key, version) MUST receive 200 with Account B's own value, NEVER 304
+            const getBWithA = await app.inject({
+                method: "GET",
+                url: "/v1/kv/pref.shared",
+                headers: { "x-test-user-id": accountB.id, "if-none-match": etagA },
+            });
+            expect(getBWithA.statusCode).toBe(200);
+            expect(getBWithA.headers["cache-control"]).toBe("private, no-cache");
+            expect(getBWithA.headers.etag).not.toBe(etagA);
+            expect((getBWithA.json() as { value: string }).value).toBe(valB);
+
+            const listBWithA = await app.inject({
+                method: "GET",
+                url: "/v1/kv?prefix=pref.",
+                headers: { "x-test-user-id": accountB.id, "if-none-match": listEtagA },
+            });
+            expect(listBWithA.statusCode).toBe(200);
+            expect(listBWithA.headers["cache-control"]).toBe("private, no-cache");
+            expect(listBWithA.headers.etag).not.toBe(listEtagA);
+            expect((listBWithA.json() as { items: Array<{ value: string }> }).items[0]?.value).toBe(valB);
+
+            // Same-Account replay still hits 304 with Cache-Control: private, no-cache
+            const getB304 = await app.inject({
+                method: "GET",
+                url: "/v1/kv/pref.shared",
+                headers: { "x-test-user-id": accountB.id, "if-none-match": String(getBWithA.headers.etag) },
+            });
+            expect(getB304.statusCode).toBe(304);
+            expect(getB304.headers["cache-control"]).toBe("private, no-cache");
+            expect(Buffer.byteLength(getB304.body, "utf8")).toBe(0);
+
+            const listB304 = await app.inject({
+                method: "GET",
+                url: "/v1/kv?prefix=pref.",
+                headers: { "x-test-user-id": accountB.id, "if-none-match": String(listBWithA.headers.etag) },
+            });
+            expect(listB304.statusCode).toBe(304);
+            expect(listB304.headers["cache-control"]).toBe("private, no-cache");
+            expect(Buffer.byteLength(listB304.body, "utf8")).toBe(0);
+        });
+    });
+
     it("F8: applyUserKvMutationsInTx selects only { key, version } on happy-path writes (0 value bytes read) and still returns value on version-mismatch", async () => {
         const account = await db.account.create({
             data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" },

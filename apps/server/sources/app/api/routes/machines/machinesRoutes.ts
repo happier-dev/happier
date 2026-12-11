@@ -16,6 +16,7 @@ import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { applyHttpEntityTagPolicy } from "@/app/api/utils/httpEntityTag";
 import { requireNonMachinePresentUserSignIn, PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import tweetnacl from "tweetnacl";
 import * as privacyKit from "privacy-kit";
@@ -1279,8 +1280,8 @@ export function machinesRoutes(app: Fastify) {
                 hash.update(JSON.stringify(row));
             }
             const etag = `W/"machine-census-v1-${hash.digest('hex')}"`;
-            reply.header('ETag', etag).header('Cache-Control', 'private, no-store');
-            if (request.headers['if-none-match']?.split(',').some(value => value.trim() === etag)) {
+            reply.header('Cache-Control', 'private, no-store');
+            if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) {
                 return reply.code(304).send();
             }
         }

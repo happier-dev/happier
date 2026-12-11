@@ -112,7 +112,7 @@ export function kvRoutes(app: Fastify) {
                 [result],
             );
 
-            const etag = makeHttpEntityTag(JSON.stringify(["kv:v1", result.key, result.version]));
+            const etag = makeHttpEntityTag(JSON.stringify(["kv:v1", userId, result.key, result.version]));
             return sendJsonWithHttpEntityTag(
                 request,
                 reply,
@@ -178,6 +178,7 @@ export function kvRoutes(app: Fastify) {
             );
             const etag = makeHttpEntityTag(JSON.stringify([
                 "kv-list:v1",
+                userId,
                 prefix ?? null,
                 afterKey ?? null,
                 limit,
