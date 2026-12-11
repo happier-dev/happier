@@ -138,12 +138,23 @@ export const DEVIN_PLUGIN = definePlugin({
           executable: {
             binaryName: 'devin',
             knownUserBinDirSuffixes: ['.local/bin'],
+            knownEnvironmentBinDirs: [{ envVar: 'LOCALAPPDATA', relativeDir: 'devin/cli/bin' }],
             sourcePreference: 'system-first',
             systemCommandResolutionStrategy: 'path-first',
           },
           install: {
             managed: null,
-            manual: { kind: 'command' },
+            manual: {
+              kind: 'vendor_recipe',
+              recipes: {
+                darwin: [{ cmd: 'bash', args: ['-o', 'pipefail', '-c', 'curl -fsSL https://cli.devin.ai/install.sh | bash'] }],
+                linux: [{ cmd: 'bash', args: ['-o', 'pipefail', '-c', 'curl -fsSL https://cli.devin.ai/install.sh | bash'] }],
+                win32: [{
+                  cmd: 'powershell.exe',
+                  args: ['-NoProfile', '-NonInteractive', '-Command', 'Invoke-RestMethod https://static.devin.ai/cli/setup.ps1 | Invoke-Expression'],
+                }],
+              },
+            },
             guideUrl: 'https://docs.devin.ai/work-with-devin/devin-cli',
             docsUrl: 'https://docs.devin.ai/work-with-devin/devin-cli',
           },

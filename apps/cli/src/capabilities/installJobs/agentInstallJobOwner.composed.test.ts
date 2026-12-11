@@ -12,6 +12,8 @@ import { execFileWithDeadline, isPidPresent, ExecFileTerminationError } from '@h
 import { create as createTar } from 'tar';
 import type { AgentInstallJobOutcome } from '@happier-dev/protocol';
 import { PluginAgentContributionV2Schema, PluginManifestV2Schema } from '@happier-dev/protocol';
+import { projectAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
+import { PLUGIN_MANIFEST as devinManifest } from '@happier-dev/plugins-devin/manifest';
 import { PLUGIN_MANIFEST as kiroManifest } from '@happier-dev/plugins-kiro/manifest';
 import cliTestConfig from '../../../vitest.config';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
@@ -296,6 +298,38 @@ test.skipIf(process.platform === 'win32')('plugin agent job streams bytes, rejec
     await stopFixture(owner);
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('consented Devin install resolves the CLI from the vendor bin directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-devin-install-'));
+  const declaration = PluginManifestV2Schema.parse(devinManifest).contributes.agents.find((agent) => agent.id === 'devin');
+  const spec = projectAgentCliRuntimeSpec('devin', declaration?.cli);
+  if (!spec) throw new Error('Missing Devin CLI declaration');
+  const binary = join(root, '.local', 'bin', 'devin');
+  const owner = createAgentInstallJobOwner({
+    readRegistry: () => registryWith(spec),
+    env: { HOME: root, HAPPIER_HOME_DIR: root, PATH: '/bin' },
+    installerDeps: {
+      execFileWithDeadline: async (command, args, options) => {
+        // The vendor shell process is the external boundary. Verify the resulting CLI for real.
+        if (command === binary) return execFileWithDeadline(command, args, options);
+        if (command !== 'bash' || !args.some((arg) => arg.includes('https://cli.devin.ai/install.sh'))) {
+          throw new Error('Unexpected Devin installer command');
+        }
+        await mkdir(dirname(binary), { recursive: true });
+        await writeFile(binary, '#!/bin/sh\nprintf "devin 1.2.3\\n"\n', { mode: 0o755 });
+        return { stdout: '', stderr: '' };
+      },
+    },
+  });
+  try {
+    const started = owner.start({ agentId: spec.id, intent: 'install', consent: { vendorRecipe: true } });
+    if (!started.ok) throw new Error('Expected install admission');
+    expect(await outcome(owner, started.jobId)).toEqual({ kind: 'succeeded', version: '1.2.3' });
+  } finally {
+    await stopFixture(owner);
     await rm(root, { recursive: true, force: true });
   }
 });

@@ -1,7 +1,8 @@
 # Devin plugin
 
-First-party Happier integration for the user-installed Devin CLI through its
-ACP stdio server (`devin acp`). The host owns session and execution-run
+First-party Happier integration for the Devin CLI through its ACP stdio server
+(`devin acp`). In 0.3 development, the Agent's CLI declaration supplies the
+vendor installers for macOS, Linux and Windows. The host owns session and execution-run
 composition; this plugin owns Devin-specific executable, authentication,
 permission-mode, model-option, resume, native MCP configuration, and UI facts.
 
