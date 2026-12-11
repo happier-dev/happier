@@ -116,6 +116,8 @@ it('starts Demo through its storage entry and serves a ready Home through the Ac
     expect(getSessionListQueryHomeAvailability(scope.serverId)).toBe('online');
     expect(getSessionListQueryHomeAvailability('unrelated-home')).toBe('offline');
     expect(storage.getState().socketStatus).toBe('disconnected');
+    // The in-process backend is the Home's endpoint, so reads gated on endpoint admission are issued.
+    expect(storage.getState().endpointStatus).toBe('online');
     expect(sync.getCredentials()).toBeNull();
     expect(sync.getMachineDataKeysForScope(scope.serverId, scope.accountId)).toBeNull();
     await expect(sync.resumeSync('app-foreground')).resolves.toBeUndefined();

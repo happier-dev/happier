@@ -666,6 +666,8 @@ export type DemoStory = {
     team: ReturnType<typeof createTeam>;
     deployment: ReturnType<typeof createDeployment>;
     artifacts: ArtifactHttpReadV1[];
+    /** The signed-in link to the launch notes: its lookup id and key fragment, as a recipient opens it. */
+    signedInLink: { lookupId: string; fragment: string };
 };
 
 export function createDemoStory(nowMs: number, serverId = 'demo'): DemoStory {
@@ -758,6 +760,7 @@ export function createDemoStory(nowMs: number, serverId = 'demo'): DemoStory {
         ambient, continuation: APPROVAL_CONTINUATION, checkout: DEMO_CHECKOUT,
         discussion: createDiscussion(nowMs, serverId), workflow: createWorkflow(nowMs),
         projects: createProjects(nowMs, serverId), board, plugins: createPlugins(nowMs), team: createTeam(nowMs), deployment,
+        signedInLink: { lookupId: 'demo-northstar-notes-link', fragment: '#k=DemoNorthstarNotesLinkKeyNotASecret-demo000' },
         artifacts: [
             artifact(ARTIFACT_LAUNCH_ID, QA_BED_DEMO_STORY.artifact.title, QA_BED_DEMO_STORY.artifact.body, LAUNCH.id, nowMs - 240_000),
             artifact(ARTIFACT_REVIEW_ID, 'Checkout mobile review', JSON.stringify(review), CHECKOUT.id, nowMs - 60_000,

@@ -11,7 +11,9 @@ import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browser
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { captureNativeArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { installDemoBrowserStorage } from './demoStorage';
 
 const navigation = vi.hoisted(() => ({
@@ -113,7 +115,7 @@ afterAll(() => {
 const { bootDemoRuntime } = await import('./demoBoot');
 const { storage } = await import('@/sync/domains/state/storage');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-const { story, scope } = await bootDemoRuntime(new URL('?capture', startUrl));
+const { story, scope, backend } = await bootDemoRuntime(new URL('?capture', startUrl));
 // Settle executor module loading before timing the mounted route's Demo response.
 await import('@/sync/ops/actions/defaultActionExecutor');
 // The signed-out recovery shell hosts these behind a lazy boundary that renders nothing until they load.
@@ -202,6 +204,7 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         teamId: story.team.summary.id,
         pluginId: story.plugins.items[0]?.summary.itemId,
         agentId: 'claude',
+        lookupId: story.signedInLink.lookupId,
         // The Demo Account's role catalog is the built-in roles.
         roleId: BUILT_IN_ROLE_IDS_V1[0],
         id: ({
@@ -448,6 +451,26 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
         case 'settings/prompts/stacks/profiles':
             // The Demo Account saves no launch profiles, so the list is its own empty state.
             return has('promptStacks.profiles.empty');
+        case 'share/artifact/[lookupId]':
+            // The story's signed-in link opens to its own prompt; joining it is the recipient's press.
+            return has('artifact-signed-in-link-open');
+        case 'user/[id]':
+            // The Demo has no credentials to read a person with: the wait ends on the page's own not-found state.
+            return has('user-profile.not-found');
+        case 'plugins/[pluginId]/[localId]':
+        case 'plugins/[pluginId]/[localId]/[...subPath]':
+            // The Demo's plugin declares no page at the addressed path; the host names it instead of waiting.
+            return has('plugin-app-page-unavailable') && content.includes(t('pluginSurfaces.state.namedPageUnavailable', { name: story.plugins.items[0].summary.itemId }));
+        case 'preview-link/[exposureId]':
+            // The Demo has no shared Service to admit a viewer to: the landing says the preview is unreachable.
+            return has('local-service-preview-landing-unavailable');
+        case 'share/[token]':
+            // The Demo holds no public share records: the share page names the missing link.
+            return content.includes(t('session.sharing.shareNotFound'));
+        case 'settings/server/[homeId]':
+            // Accepted residual: the retention read is cached by the shared protocol cache, which keeps no error cause,
+            // so the page says the policy could not be read instead of the Demo refusal.
+            return content.includes(t('server.retention.readFailed'));
         case 'new/pick/machine':
             // JSDOM does not measure the virtualized Machine list, so its rows are never drawn; its frame and list are.
             return has('new-session-machine-list') && has('new-session-machine-picker-cancel');
@@ -568,8 +591,16 @@ it.each([
 
 async function renderRoute(file: string, load: (typeof routes)[number][1],
     location = resolveRoute(file), saved?: { title: string; control: string }): Promise<void> {
+    // The suite's per-test reset restores the platform fetch: the Demo's own backend answers every route, not only the first.
+    setRuntimeFetch(backend.fetch);
     Object.assign(navigation, location);
     resetTestRouteParams();
+    // A signed-in link carries its key in the URL fragment, which the opening surface captures and removes.
+    if (routeKey(file) === 'share/artifact/[lookupId]') {
+        window.history.replaceState(null, '', `${location.pathname}${story.signedInLink.fragment}`);
+        // A native intent hands the same fragment to the opening surface before routing.
+        captureNativeArtifactSignedInLinkSecret(window.location.href, location.pathname);
+    }
     let route = { file, load };
     const node = document.createElement('div');
     // JSDOM does not measure its DOM. Supply the narrow viewport at the platform

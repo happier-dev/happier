@@ -107,6 +107,9 @@ export async function bootDemoRuntime(url: URL, clock: DemoClock = {
     if (!lifetime) throw new Error('Demo Home scope unavailable');
     registerDemoServerCredentialAccountScope(lifetime, snapshot.generation);
     await registerDemoPlugins(backend, story, home.serverIdentityId);
+    // The in-process backend is this Home's endpoint: it answers every read, with its own refusal where it has no record.
+    storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0, nextRetryAt: null,
+        lastConnectedAt: clock.now(), lastDisconnectedAt: null, lastErrorMessage: null });
     storage.getState().applyReady();
     const featuredRoute = new URL(url);
     if (featuredRoute.pathname === '/' && !featuredRoute.searchParams.has('id') && !featuredRoute.hash) {
