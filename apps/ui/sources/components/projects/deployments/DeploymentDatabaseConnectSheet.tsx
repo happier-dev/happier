@@ -88,7 +88,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const existingExports = React.useMemo<readonly ServiceExport[]>(
     () => (sourceContent?.ownServer?.serviceExports ?? []).filter(
-      (entry) => entry.service === data.service && (isPrivateServiceExport(entry) || entry.exposure === 'public'),
+      (entry) => entry.service === data.service && isPrivateServiceExport(entry),
     ),
     [sourceContent, data.service],
   );
@@ -155,12 +155,17 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     return [happierNetwork, ...joined];
   }, [networks]);
 
-  // Separate credential-secret rows (P45:408): copy only Saved Secret references, never plaintext.
+  // Copy the full credential set the database declares (values AND secret refs), keeping secrets as refs (P45:408).
   const credentialBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(() => {
     if (!sourceContent) return [];
-    const names = new Set([data.variables?.username, data.variables?.password].filter((name): name is string => Boolean(name)));
+    const names = new Set(
+      [data.variables?.username, data.variables?.password, data.variables?.database].filter(
+        (name): name is string => Boolean(name),
+      ),
+    );
     return sourceContent.bindings.flatMap((binding) =>
-      binding.purpose === 'variable' && names.has(binding.name) && binding.source.kind === 'secret'
+      binding.purpose === 'variable' && names.has(binding.name)
+        && (binding.source.kind === 'secret' || binding.source.kind === 'value')
         ? [{ purpose: 'variable' as const, name: binding.name, phase: 'runtime' as const, source: binding.source }]
         : [],
     );
@@ -366,7 +371,9 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                     ? `${sourceName} · ${binding.source.export}`
                     : binding.source.kind === 'secret'
                       ? binding.source.ref
-                      : undefined}
+                      : binding.source.kind === 'value'
+                        ? binding.source.value
+                        : undefined}
                   mode="info"
                 />
               ))}

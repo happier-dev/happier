@@ -177,6 +177,10 @@ async function renderDatabase(
     setBindings?: React.ComponentProps<typeof DeploymentDatabasePage>['setBindings'];
     /** The Environment shares the database on a private network (its saved export). */
     shared?: boolean;
+    /** The Environment only has a public export (must not be offered as a Connect choice). */
+    publicExportOnly?: boolean;
+    /** Source database declares both DB_USER (value) and DB_PASSWORD (secret ref) bindings. */
+    databaseCredentials?: boolean;
     /** Register workflow.run.start for Cross-Machine Connect tests. */
     connectWorkflow?: boolean;
     moveDestination?: boolean;
@@ -261,10 +265,19 @@ async function renderDatabase(
       ...(input.shared ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
         { key: 'database', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'privateNetwork' as const,
           privateNetwork: 'shop-net' },
+      ] } } : input.publicExportOnly ? { ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [
+        { key: 'public-db', service: 'postgres', containerPort: 5432, scheme: 'postgres', exposure: 'public' as const },
       ] } } : {}),
-      ...(input.databaseRuntimeName ? { bindings: [...base.content.bindings, createDeploymentVariableBindingV1({
-        name: 'POSTGRES_DB', phase: 'runtime', source: { kind: 'value', value: input.databaseRuntimeName },
-      })] } : {}),
+      ...(input.databaseRuntimeName || input.databaseCredentials ? { bindings: [
+        ...base.content.bindings,
+        ...(input.databaseRuntimeName ? [createDeploymentVariableBindingV1({
+          name: 'POSTGRES_DB', phase: 'runtime', source: { kind: 'value', value: input.databaseRuntimeName },
+        })] : []),
+        ...(input.databaseCredentials ? [
+          createDeploymentVariableBindingV1({ name: 'DB_USER', phase: 'runtime', source: { kind: 'value', value: 'happier' } }),
+          createDeploymentSecretVariableBindingV1({ name: 'DB_PASSWORD', phase: 'runtime', resourceId: 'db-pass', resourceRevision: 2 }),
+        ] : []),
+      ] } : {}),
       template: {
         templateRef: {
           sourceId: 'apps',
@@ -283,7 +296,10 @@ async function renderDatabase(
           version: '17',
           service: 'postgres',
           port: 5432,
-          ...(input.databaseRuntimeName ? { variables: { database: 'POSTGRES_DB' } } : {}),
+          ...(input.databaseRuntimeName || input.databaseCredentials ? { variables: {
+            ...(input.databaseRuntimeName ? { database: 'POSTGRES_DB' } : {}),
+            ...(input.databaseCredentials ? { username: 'DB_USER', password: 'DB_PASSWORD' } : {}),
+          } } : {}),
         }, ...(input.movePickerScope ? [] : [{ engine: 'mysql' as const, service: 'mysql', port: 3306 }])],
       },
     },
@@ -2446,6 +2462,43 @@ describe('Environment → Data → Database page (P9)', () => {
       expect(await view.settle('project-deployments.connect.sharingUnavailable')).not.toBeNull();
       expect(view.screen.findByTestId('project-deployments.connect.openSettings')).toBeNull();
       expect(view.navigate).toHaveBeenCalledTimes(1);
+    } finally { await view.dispose(); }
+  });
+
+  it('excludes public exports from Connect choices so a public-only database is never offered as a Connect export (N1)', async () => {
+    const view = await renderDatabase({ storedDefinition: true, publicExportOnly: true, connectWorkflow: true });
+    try {
+      expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
+      await view.settle(`${page}.connect`);
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.export:public-db')).toBeNull();
+      // Public export is excluded; Connect shows the canonical private-sharing unavailable reason instead of offering a choice that cannot succeed.
+      expect(view.screen.findByTestId('project-deployments.connect.sharingUnavailable')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review')?.props.disabled).toBe(true);
+    } finally { await view.dispose(); }
+  });
+
+  it('copies both DB_USER (value) and DB_PASSWORD (secret ref) alongside DATABASE_URL when connecting (N2)', async () => {
+    const view = await renderDatabase({ shared: true, databaseCredentials: true, connectWorkflow: true });
+    try {
+      expect(await view.settle(`${page}.history.empty`)).not.toBeNull();
+      await view.settle(`${page}.connect`);
+      await view.screen.pressByTestIdAsync(`${page}.connect`);
+      expect(await view.settle('project-deployments.connect.destination:environment-web')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.destination:environment-web');
+      await view.screen.pressByTestIdAsync('project-deployments.connect.review');
+      expect(await view.settle('project-deployments.connect.reviewCard')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.binding:DB_USER')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.connect.review.binding:DB_PASSWORD')).not.toBeNull();
+      await view.screen.pressByTestIdAsync('project-deployments.connect.confirm');
+      await waitForHomeGovernance(() => expect(view.effects.some(effect => effect.actionId === 'workflow.run.start')).toBe(true));
+      const started = view.effects.find(effect => effect.actionId === 'workflow.run.start')?.input as { inputs?: { connect?: { bindings?: { set?: unknown[] } } } };
+      expect(started.inputs?.connect?.bindings?.set).toEqual(expect.arrayContaining([
+        expect.objectContaining({ name: 'DATABASE_URL', source: { kind: 'reference', environmentId: view.environmentId, export: 'database', via: 'auto' } }),
+        expect.objectContaining({ name: 'DB_USER', source: { kind: 'value', value: 'happier' } }),
+        expect.objectContaining({ name: 'DB_PASSWORD', source: expect.objectContaining({ kind: 'secret' }) }),
+      ]));
     } finally { await view.dispose(); }
   });
 

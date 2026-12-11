@@ -144,13 +144,7 @@ export function createDeploymentConnectWorkflowV1(
             ['serverId', 'environmentId', 'targetLinkId', 'requestKey'],
             reviewed?.dataDeploy,
           )),
-          success: (ref: References) => ({
-            kind: 'any' as const,
-            conditions: [
-              equal(ref('dataDeploy', ['state']), 'succeeded'),
-              equal(ref('dataDeploy', ['state']), 'running_unverified'),
-            ],
-          }),
+          success: (ref: References) => equal(ref('dataDeploy', ['state']), 'succeeded'),
           recoveryTitle: 'Database deploy did not settle',
           recoveryText: 'The database deployment did not reach a healthy settled receipt, so the app was not deployed. Inspect the database deployment receipt and resume once it settles.',
         }]

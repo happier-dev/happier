@@ -10,10 +10,11 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 
 function fixture(options: {
   dataDeployOutcome?: 'succeeded' | 'failed' | 'running_unverified';
-  consumerDeployOutcome?: 'succeeded' | 'failed';
+  consumerDeployOutcome?: 'succeeded' | 'failed' | 'running_unverified';
   withMachineSetup?: boolean;
+  refuseSourceRequester?: boolean;
 } = {}) {
-  const { dataDeployOutcome = 'succeeded', consumerDeployOutcome = 'succeeded', withMachineSetup = false } = options;
+  const { dataDeployOutcome = 'succeeded', consumerDeployOutcome = 'succeeded', withMachineSetup = false, refuseSourceRequester = false } = options;
   const calls: { id: string; input: Record<string, unknown> }[] = [];
   const store = createInMemoryWorkflowCoordinatorStore();
   const authored = buildDeploymentConnectWorkflowDefinition({
@@ -67,7 +68,10 @@ function fixture(options: {
   const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async (id, raw) => {
     const input = raw as Record<string, unknown>;
     calls.push({ id, input });
-    if (id === 'deployments.environments.update') return { ok: true, environmentId: 'env-db', revision: 4 };
+    if (id === 'deployments.environments.update') {
+      if (refuseSourceRequester) return { ok: false, errorCode: 'access_denied', error: 'access_denied' };
+      return { ok: true, environmentId: 'env-db', revision: 4 };
+    }
     if (id === 'deployments.bindings.set') return { ok: true, environmentId: 'env-app', revision: 6 };
     if (id === 'deployments.deploy') {
       const envId = input.environmentId;
@@ -77,7 +81,7 @@ function fixture(options: {
       }
       if (envId === 'env-app') {
         if (consumerDeployOutcome === 'failed') return { ok: false, errorCode: 'deployment_failed', error: 'deployment_failed' };
-        return { ok: true, environmentId: 'env-app', revision: 6, deploymentId: 'dep-app-1', deploymentRevision: 2, state: 'succeeded' };
+        return { ok: true, environmentId: 'env-app', revision: 6, deploymentId: 'dep-app-1', deploymentRevision: 2, state: consumerDeployOutcome };
       }
     }
     throw new Error(`Unexpected deployment transport: ${id}`);
@@ -164,6 +168,38 @@ describe('Cross-Machine Connect composed workflow execution (P45 R26)', () => {
       ['deployments.environments.update', 'env-db'],
       ['deployments.bindings.set', 'env-app'],
       ['deployments.deploy', 'env-db'],
+    ]);
+  });
+
+  it('stops at dataDeployRecovery when dataDeploy settles running_unverified without starting consumerDeploy (N3)', async () => {
+    const f = fixture({ dataDeployOutcome: 'running_unverified' });
+    const result = await f.run();
+    expect(result.state).not.toBe('succeeded');
+    expect(f.calls.map(c => [c.id, c.input.environmentId])).toEqual([
+      ['deployments.environments.update', 'env-db'],
+      ['deployments.bindings.set', 'env-app'],
+      ['deployments.deploy', 'env-db'],
+    ]);
+  });
+
+  it('still accepts consumerDeploy settling running_unverified after dataDeploy succeeded (N3)', async () => {
+    const f = fixture({ dataDeployOutcome: 'succeeded', consumerDeployOutcome: 'running_unverified' });
+    const result = await f.run();
+    expect(result).toMatchObject({ state: 'succeeded' });
+    expect(f.calls.map(c => [c.id, c.input.environmentId])).toEqual([
+      ['deployments.environments.update', 'env-db'],
+      ['deployments.bindings.set', 'env-app'],
+      ['deployments.deploy', 'env-db'],
+      ['deployments.deploy', 'env-app'],
+    ]);
+  });
+
+  it('refuses a cross-person requester at the source Environment with zero downstream effects (N4)', async () => {
+    const f = fixture({ withMachineSetup: true, refuseSourceRequester: true });
+    const result = await f.run();
+    expect(result.state).not.toBe('succeeded');
+    expect(f.calls.map(c => [c.id, c.input.environmentId])).toEqual([
+      ['deployments.environments.update', 'env-db'],
     ]);
   });
 });

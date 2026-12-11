@@ -60,4 +60,22 @@ describe('Cross-Machine Connect workflow authoring (P45 R26)', () => {
     expect(definition.onRunFailure).toMatchObject([{ kind: 'wait', id: 'connectRecovery' }]);
     expect(blocks.some(block => block.runWhen !== undefined)).toBe(false);
   });
+
+  it('requires dataDeploy to settle succeeded (not running_unverified) before advancing to consumerDeploy (N3)', () => {
+    const definition = createDeploymentConnectWorkflowV1({
+      hasDataUpdate: true,
+      hasMachineSetup: false,
+      hasDataDeploy: true,
+      hasConsumerDeploy: true,
+    });
+    const blocks = leaves(definition.blocks);
+    const dataDeployGuard = blocks.find(block => block.kind === 'if' && block.id === 'dataDeploySucceeded');
+    expect(dataDeployGuard?.kind).toBe('if');
+    if (dataDeployGuard?.kind !== 'if') throw new Error('missing_data_deploy_guard');
+    expect(dataDeployGuard.when).toMatchObject({
+      kind: 'compare',
+      operator: 'eq',
+      right: { kind: 'literal', value: 'succeeded' },
+    });
+  });
 });
