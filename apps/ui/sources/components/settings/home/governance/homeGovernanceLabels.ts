@@ -178,7 +178,8 @@ export function homeGovernanceFailureNotice(
             body: t('homeGovernance.person.publicProfileReclaimChangedBody'),
         });
     }
-    if (effect === 'write' && failure.code === null && failure.kind === 'outcome_unknown') {
+    if (effect === 'write' && failure.kind === 'outcome_unknown'
+        && (failure.code === null || isActionOutcomeUnknownErrorCodeV1(failure.code))) {
         return Object.freeze({
             title: t('homeGovernance.errorOutcomeUnknownTitle'),
             body: t('homeGovernance.errorOutcomeUnknown'),

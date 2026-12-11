@@ -133,11 +133,12 @@ describe('homeGovernanceFailureNotice', () => {
         });
     });
 
-    it('never introduces an unconfirmed mutation as one that did not happen', () => {
+    // The Action owner names a lost answer with its own outcome-unknown code; older paths sent none.
+    it.each([null, 'outcome_unknown'] as const)('never introduces an unconfirmed mutation as one that did not happen (code %s)', (code) => {
         const notice = homeGovernanceFailureNotice({
             kind: 'outcome_unknown',
             retryable: false,
-            code: null,
+            code,
         });
 
         // The Home received the request and its answer was lost. Both the title
