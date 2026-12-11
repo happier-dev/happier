@@ -49,17 +49,24 @@ export function SideChatDraft(props: Readonly<{
             <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={1}>{t('sideChat.new')}</Text>
             <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.onClose} />
         </View>
-        <PluginSurfaceFocusEligibilityProvider active currentUiContextActive={false}>
-            <NewSessionEmbeddedHostProvider host={host}>
-                <React.Suspense fallback={null}><NewSessionScreenEntry presentation="embedded" /></React.Suspense>
-            </NewSessionEmbeddedHostProvider>
-        </PluginSurfaceFocusEligibilityProvider>
+        {/* Nothing has been said yet: the composer stands at the foot, where the chat it becomes keeps it
+            (side-chats-anywhere-1206, every docked and sheet scene), over the empty transcript region. */}
+        <View style={styles.body}>
+            <View>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive={false}>
+                    <NewSessionEmbeddedHostProvider host={host}>
+                        <React.Suspense fallback={null}><NewSessionScreenEntry presentation="embedded" /></React.Suspense>
+                    </NewSessionEmbeddedHostProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </View>
+        </View>
     </View>;
 }
 
 const styles = StyleSheet.create(theme => ({
     title: { color: theme.colors.text.primary },
     root: { flex: 1, minHeight: 0, backgroundColor: theme.colors.surface.base },
+    body: { flex: 1, minHeight: 0, justifyContent: 'flex-end' },
     header: {
         flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
         minHeight: HAPPIER_ICON_BUTTON_SIZE + theme.space.s16,
