@@ -541,6 +541,44 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
             await vi.waitFor(() => expect(events).toEqual([{ kind: 'changed' }]));
             await handle.dispose();
 
+            // Oversized D-Bus frame (> 1 MiB) closes the monitor and degrades tailscaled cleanly to unknown/unavailable
+            const owner = createOwner();
+            const target = { serverId: 'home', machineId: 'machine-ts-overflow' };
+            try {
+                const read = await readInstalledTailscaledService(target.machineId, ac.signal, {
+                    platform: 'linux',
+                    async run(request) {
+                        if (request.command === 'systemctl') {
+                            return { exitCode: 0, stdout: 'LoadState=loaded\nActiveState=active\nSubState=running\n', stderr: '' };
+                        }
+                        return { exitCode: 1, stdout: '', stderr: '' };
+                    },
+                    openSystemdUnitMonitor: (unit, onEvent, sig) => openSystemdUnitDbusMonitor(unit, onEvent, sig, sockPath),
+                });
+                expect(read.status).toBe('ready');
+                if (read.status === 'ready') {
+                    await owner.reconcileInfrastructureServices({ ...target, sourceId: 'tailscaled' }, [read.declaration]);
+                    const [infraHandle] = owner.listInfrastructureServices();
+                    expect(owner.machineServiceRows.read(infraHandle!)).toMatchObject({ state: 'running' });
+                    // Send a 16-byte D-Bus header declaring a 2 MiB body
+                    const oversizedHeader = Buffer.alloc(16);
+                    oversizedHeader[0] = 0x6c; oversizedHeader[1] = 4; oversizedHeader[3] = 1;
+                    oversizedHeader.writeUInt32LE(2 * 1024 * 1024, 4);
+                    oversizedHeader.writeUInt32LE(100, 8);
+                    oversizedHeader.writeUInt32LE(0, 12);
+                    clientSocket?.write(oversizedHeader);
+                    await vi.waitFor(() => {
+                        expect(owner.machineServiceRows.read(infraHandle!)).toMatchObject({
+                            state: 'unknown',
+                            unavailableReason: 'unavailable',
+                            health: { status: 'unknown', freshness: 'unavailable', reason: 'unavailable' },
+                        });
+                    });
+                }
+            } finally {
+                await owner.dispose();
+            }
+
             // Verify AccessDenied rejects with EACCES
             denySubscribe = true;
             await expect(openSystemdUnitDbusMonitor('tailscaled.service', () => {}, ac.signal, sockPath))

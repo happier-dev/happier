@@ -208,6 +208,9 @@ export function systemdUnitObjectPath(unit: string): string {
     return `/org/freedesktop/systemd1/unit/${escaped}`;
 }
 
+/** Upper bound on buffered system D-Bus frames for unit PropertiesChanged/METHOD_RETURN traffic. */
+const MAX_DBUS_RECEIVE_BUFFER_BYTES = 1 * 1024 * 1024;
+
 /** Unprivileged systemd unit observer over the system D-Bus Unix socket.
  * Authenticates via AUTH EXTERNAL, calls Hello + AddMatch (unit PropertiesChanged)
  * + org.freedesktop.systemd1.Manager.Subscribe on the same connection so systemd
@@ -276,14 +279,28 @@ export async function openSystemdUnitDbusMonitor(
                 onEvent({ kind: 'closed', exitCode: null });
             }
         });
+        const closeOverflow = (message: string) => {
+            if (disposed) return;
+            if (!ready) failReady(new Error(message));
+            else {
+                disposed = true;
+                cleanup();
+                onEvent({ kind: 'closed', exitCode: null });
+            }
+        };
         socket.on('data', chunk => {
             if (disposed) return;
-            buf = Buffer.concat([buf, chunk]);
+            if (buf.length + chunk.length > MAX_DBUS_RECEIVE_BUFFER_BYTES) {
+                closeOverflow('D-Bus receive buffer limit exceeded');
+                return;
+            }
+            buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
+            let offset = 0;
             if (!authDone) {
                 const eol = buf.indexOf('\r\n');
                 if (eol < 0) return;
                 const line = buf.subarray(0, eol).toString('utf8');
-                buf = buf.subarray(eol + 2);
+                offset = eol + 2;
                 if (!line.startsWith('OK ')) {
                     const denied = /rejected|denied|auth/iu.test(line);
                     failReady(Object.assign(new Error(`D-Bus auth failed: ${line}`), denied ? { code: 'EACCES' } : {}));
@@ -295,18 +312,22 @@ export async function openSystemdUnitDbusMonitor(
                 socket.write(encodeDbusMethodCall(2, 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'AddMatch', matchRule));
                 socket.write(encodeDbusMethodCall(3, 'org.freedesktop.systemd1', '/org/freedesktop/systemd1', 'org.freedesktop.systemd1.Manager', 'Subscribe'));
             }
-            while (!disposed && buf.length >= 16) {
-                const le = buf[0] === 0x6c;
-                if (!le && buf[0] !== 0x42) {
-                    failReady(new Error('Invalid D-Bus endianness byte'));
+            while (!disposed && buf.length - offset >= 16) {
+                const le = buf[offset] === 0x6c;
+                if (!le && buf[offset] !== 0x42) {
+                    closeOverflow('Invalid D-Bus endianness byte');
                     return;
                 }
-                const bodyLen = le ? buf.readUInt32LE(4) : buf.readUInt32BE(4);
-                const fieldsLen = le ? buf.readUInt32LE(12) : buf.readUInt32BE(12);
+                const bodyLen = le ? buf.readUInt32LE(offset + 4) : buf.readUInt32BE(offset + 4);
+                const fieldsLen = le ? buf.readUInt32LE(offset + 12) : buf.readUInt32BE(offset + 12);
                 const total = 16 + fieldsLen + padAlign(16 + fieldsLen, 8) + bodyLen;
-                if (buf.length < total) break;
-                const msg = buf.subarray(0, total);
-                buf = buf.subarray(total);
+                if (total > MAX_DBUS_RECEIVE_BUFFER_BYTES) {
+                    closeOverflow('D-Bus frame exceeds receive buffer limit');
+                    return;
+                }
+                if (buf.length - offset < total) break;
+                const msg = buf.subarray(offset, offset + total);
+                offset += total;
                 const msgType = msg[1];
                 const fields = parseDbusHeaderFields(msg, fieldsLen, le);
                 if (!ready && fields.replySerial !== undefined && pendingReplies.has(fields.replySerial)) {
@@ -329,6 +350,9 @@ export async function openSystemdUnitDbusMonitor(
                     && fields.path === unitPath) {
                     onEvent({ kind: 'changed' });
                 }
+            }
+            if (!disposed && offset > 0) {
+                buf = offset === buf.length ? Buffer.alloc(0) : Buffer.from(buf.subarray(offset));
             }
         });
     });
