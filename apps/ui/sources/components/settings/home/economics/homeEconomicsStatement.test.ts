@@ -18,7 +18,7 @@ const cost = (
     storageCents: 0,
     relayCents: 0,
     resetsEstimatedCents: 0,
-    measuredMask: 3,
+    measuredMask: 9,
     ...parts,
   };
   return {
@@ -202,6 +202,19 @@ describe('Economics statement', () => {
 
     expect(statement.incomplete).toBe(true);
     expect(line(statement, 'cost-of-service')).toMatchObject({ estimated: true });
+    expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
+  });
+
+  it.each([1, 3, 8])('marks costs and profit as estimated for partial measurement mask %i', measuredMask => {
+    const statement = buildHomeEconomicsStatement({
+      revenue: [{ currency: 'usd', grossCents: 2_000, feeCents: 100, netCents: 1_900, feeEstimated: false }],
+      costs: cost({ voiceCents: 300, measuredMask }),
+      fixedCosts: [],
+    }, 'en-US');
+
+    expect(statement.incomplete).toBe(true);
+    expect(line(statement, 'cost-of-service')).toMatchObject({ estimated: true, amountSub: expect.any(String) });
+    expect(line(statement, 'gross-profit')).toMatchObject({ estimated: true });
     expect(line(statement, 'operating-profit')).toMatchObject({ estimated: true });
   });
 

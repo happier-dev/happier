@@ -1,4 +1,4 @@
-import type { HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
+import { hasCompleteCostMeasurement, type HomeEconomicsOverviewV1 } from '@happier-dev/protocol/home/economics';
 
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { getPreferredLanguage, t } from '@/text';
@@ -212,7 +212,7 @@ export function buildHomeEconomicsStatement(
   // A month with money in it and no daily cost snapshot has costs nobody has counted, not costs of zero.
   const incomplete = period.costs === null
     ? period.revenue.length > 0 || period.fixedCosts.length > 0
-    : period.costs.measuredMask === 0;
+    : !hasCompleteCostMeasurement(period.costs.measuredMask);
   const usd = revenueByCurrency.get(USD) ?? {
     gross: 0,
     fee: 0,

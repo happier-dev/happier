@@ -2,6 +2,22 @@ import { z } from 'zod/mini';
 
 const cents = z.number().check(z.int());
 
+export const measuredVoice = 1;
+export const measuredArtifactBytes = 2;
+export const measuredVaultBytes = 4;
+export const measuredStorageCost = 8;
+const measuredStorageComponents = measuredArtifactBytes | measuredVaultBytes;
+const completeCostMeasurementMask = measuredVoice | measuredStorageCost;
+
+/** Earlier snapshots prove aggregate storage only when both byte measurements are present. */
+export function normalizeCostMeasurementMask(mask: number): number {
+    return (mask & measuredStorageComponents) === measuredStorageComponents ? mask | measuredStorageCost : mask;
+}
+
+export function hasCompleteCostMeasurement(mask: number): boolean {
+    return (normalizeCostMeasurementMask(mask) & completeCostMeasurementMask) === completeCostMeasurementMask;
+}
+
 const periodDates = {
     fromDay: z.iso.date(),
     toDay: z.iso.date(),

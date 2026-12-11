@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HomeEconomicsRateCardV1Schema, type HomeEconomicsRateCardV1,
+import { HomeEconomicsRateCardV1Schema, measuredArtifactBytes, measuredStorageCost, measuredVaultBytes, measuredVoice, type HomeEconomicsRateCardV1,
     type HomeEconomicsRatesApplyInputV1, type HomeEconomicsRatesV1 } from '@happier-dev/protocol/home/economics';
 import { calculateHostedVoiceProviderCost } from '@happier-dev/protocol/voice/hostedVoiceCost';
 import { hostedVoiceProviderUsageSchema } from '@happier-dev/protocol/voice/hostedVoice';
@@ -119,17 +119,8 @@ export function isErasedEconomicsAccountId(accountId: string): boolean {
     return accountId.startsWith(erasedAccountIdPrefix);
 }
 
-export const measuredVoice = 1;
-const measuredArtifactBytes = 2;
-export const measuredVaultBytes = 4;
-export const measuredStorageCost = 8;
-const measuredStorageComponents = measuredArtifactBytes | measuredVaultBytes;
-const storageMeasurementMask = measuredStorageComponents | measuredStorageCost;
-
-/** Earlier snapshots prove aggregate storage only when both component measurements are present. */
-export function normalizeCostMeasurementMask(mask: number): number {
-    return (mask & measuredStorageComponents) === measuredStorageComponents ? mask | measuredStorageCost : mask;
-}
+export { measuredStorageCost, measuredVaultBytes, measuredVoice, normalizeCostMeasurementMask } from '@happier-dev/protocol/home/economics';
+const storageMeasurementMask = measuredArtifactBytes | measuredVaultBytes | measuredStorageCost;
 
 const scanPageSize = 900; // Beneath SQLite's 999 bind-parameter limit for follow-up keyed writes.
 
