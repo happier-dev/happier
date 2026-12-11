@@ -10,7 +10,7 @@ import { resolveSelectedActionTargets, type CurrentUiSelectedActionTarget } from
 import { openCatalogAction } from '@/components/sessions/actions/openCatalogAction';
 import type { ShellColumn } from '@happier-dev/protocol/actions/scopeActionFamily';
 import type { ShellColumnActionOwner } from '@/sync/ops/actions/scopeActionFamily';
-import { addCatalogActionTargetChoice } from './catalogActionTargets';
+import { addCatalogActionTargetChoice, isSessionScopedActionSpec } from './catalogActionTargets';
 import { readCatalogActionKeyboardCommandMetadata } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
 import type { SessionActionTarget } from '@/components/sessions/actions/sessionActionTypes';
 import { readFocusedSessionActionCommandSource } from '@/components/sessions/actions/focusedSessionActionTargets';
@@ -799,18 +799,14 @@ export function buildCommandPaletteCommands(
       }) ?? [];
   for (const spec of commandPaletteActionSpecs) {
     if (handled.has(spec.id)) continue;
-    const input = buildActionDraftInput({ actionId: spec.id, context });
-    const parsed = spec.inputSchema.safeParse(input);
-    const sessionScoped = spec.contextualDefaults?.sessionId === 'current_session'
-      || spec.inputHints?.fields.some(field => field.path === 'sessionId');
+    const sessionScoped = isSessionScopedActionSpec(spec);
     const selected = resolveSelectedActionTargets(spec, selection);
-    cmds.push({
+    const command: Command = {
       id: `action:${spec.id}`, actionSpecId: spec.id,
       // A spec's description is written for agents; the person reads and searches the title.
       title: spec.title,
       icon: 'lightning', category: t('commandPalette.commands.actionsCategory'),
       ...(sessionScoped && contextCategory ? { contextCategory } : {}),
-      ...(parsed.success && selected.length === 0 ? { invokeAction: caller => caller.executeOrdinaryChildAction!(spec.id, parsed.data) } : {}),
       action: async () => {
         if (selected.length) {
           const executions = selected.map(({ target, context: targetContext }) => ({
@@ -829,7 +825,28 @@ export function buildCommandPaletteCommands(
         execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui' }) as ActionExecuteResult,
         });
       },
-    });
+    };
+    if (selected.length === 0) {
+      // Only automation callers (`executeCommandPaletteAction` with `executeOrdinaryChildAction`)
+      // consume `invokeAction`. Defer draft seeding & Zod schema validation until demanded so
+      // opening the interactive Command Palette never compiles every catalog Action schema.
+      let resolvedInvokeAction: Command['invokeAction'] | null | undefined;
+      Object.defineProperty(command, 'invokeAction', {
+        configurable: true,
+        enumerable: true,
+        get() {
+          if (resolvedInvokeAction === undefined) {
+            const input = buildActionDraftInput({ actionId: spec.id, context });
+            const parsed = spec.inputSchema.safeParse(input);
+            resolvedInvokeAction = parsed.success
+              ? caller => caller.executeOrdinaryChildAction!(spec.id, parsed.data)
+              : null;
+          }
+          return resolvedInvokeAction ?? undefined;
+        },
+      });
+    }
+    cmds.push(command);
   }
   const shortcutActions = new Set<string>();
   const targetLabel = params.sessionActionTargets?.length
@@ -849,8 +866,7 @@ export function buildCommandPaletteCommands(
       execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
         ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
     });
-    if (contextCategory && (spec?.contextualDefaults?.sessionId === 'current_session'
-      || spec?.inputHints?.fields.some(field => field.path === 'sessionId'))) command.contextCategory = contextCategory;
+    if (contextCategory && spec && isSessionScopedActionSpec(spec)) command.contextCategory = contextCategory;
     // Derived dispatch chooses the first bespoke variant when an Action has several controls.
     if (!shortcutActions.has(command.actionSpecId)) {
       command.shortcut = params.shortcutLabels?.[command.shortcutCommandId ?? `action:${command.actionSpecId}` as KeyboardCommandId] ?? command.shortcut;
