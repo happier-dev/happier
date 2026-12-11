@@ -6,6 +6,7 @@ import {
   prepareFiniteConnectedAccountProcessEnvironment,
 } from './processConnectedAccountEnvironment';
 import { createActionPurposeBindingAdmission } from '../purposeBindings/teamDirectMaterialAdmission';
+import type { ConnectedAccountPurposeBindingOwnerDependencies } from '../purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 const consumer = { pluginId: 'acme.github', localId: 'gh' };
@@ -14,11 +15,23 @@ const purpose = { consumer, purpose: 'cli' };
 const declarations = [{ consumer, declarations: [], snapshot: { purposes: [purpose],
   authorizedPurposes: [{ purpose, serviceRefs: [service] }], fileMaterializationPurposes: [],
   environmentUses: [{ purpose, serviceRefs: [service], environmentKey: 'GH_TOKEN',
-    gitCredentialHelper: { host: 'github.com', executable: 'gh', args: ['auth', 'git-credential'] } }],
+    gitCredentialHelper: { host: 'github.com', executable: 'gh', args: ['auth', 'git-credential'] } },
+    { purpose, serviceRefs: [service], environmentKey: 'TOOL_MODE' }],
   environmentUnsetUses: [{ purpose, serviceRefs: [service], environmentKey: 'GITHUB_TOKEN' }],
 } }];
 
 describe('associated process Connected Account environment', () => {
+  const materializeProcessValues: ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount'] = async (
+    { account, request, observeMaterializationSecretValues },
+  ): ReturnType<ConnectedAccountPurposeBindingOwnerDependencies['materializeAccount']> => {
+    if (request.kind !== 'environment') throw new Error('Expected process environment materialization');
+    if (request.keys.includes('GH_TOKEN')) {
+      observeMaterializationSecretValues?.([account.accountId, 'inert-source-credential']);
+      return { kind: 'environment', env: { GH_TOKEN: account.accountId } };
+    }
+    return { kind: 'environment', env: { TOOL_MODE: 'enabled' } };
+  };
+
   it('preserves a tool-owned refusal from the next Session credential acquisition', async () => {
     const fixture = createForegroundPurposeOwnerFixture({ consumer, service, purpose: 'cli',
       // The plugin credential-materialization boundary returns its typed refusal.
@@ -49,14 +62,20 @@ describe('associated process Connected Account environment', () => {
   it('keeps one finite selection across setup steps while acquiring for each admitted process', async () => {
     let acquisitions = 0;
     const fixture = createForegroundPurposeOwnerFixture({ consumer, service, purpose: 'cli', accountId: 'setup-account',
-      materializeAccount: async ({ account }) => { acquisitions++; return { kind: 'environment', env: { GH_TOKEN: account.accountId } }; } });
+      materializeAccount: async input => {
+        if (input.request.kind === 'environment' && input.request.keys.includes('GH_TOKEN')) acquisitions++;
+        return materializeProcessValues(input);
+      } });
     const prepared = await prepareFiniteConnectedAccountProcessEnvironment({
       runtime: { ...fixture.owner, owner: fixture.owner, admitActionPurposeBindings: createActionPurposeBindingAdmission({ activatePurposeBindings: fixture.owner.activatePurposeBindings }) },
       declarations, subject: { kind: 'action_operation', operationId: 'setup', actionId: 'machines.setup.apply', pluginVersion: '0.3.0', isCurrent: () => true },
       signal: new AbortController().signal });
     await fixture.store.update(() => ({ v: 1, bindings: [] }));
     try {
-      expect((await prepared.produce({}, new AbortController().signal)).environment.GH_TOKEN).toBe('setup-account');
+      expect(await prepared.produce({}, new AbortController().signal)).toMatchObject({
+        environment: { GH_TOKEN: 'setup-account', TOOL_MODE: 'enabled' },
+        secretValues: ['setup-account', 'inert-source-credential'],
+      });
       expect((await prepared.produce({}, new AbortController().signal)).environment.GH_TOKEN).toBe('setup-account');
       expect(acquisitions).toBe(2);
     } finally { prepared.dispose(); }
@@ -64,7 +83,10 @@ describe('associated process Connected Account environment', () => {
   it('uses the admitted Session account after defaults change and acquires once per process', async () => {
     let acquisitions = 0;
     const fixture = createForegroundPurposeOwnerFixture({ consumer, service, purpose: 'cli', accountId: 'admitted',
-      materializeAccount: async ({ account }) => { acquisitions++; return { kind: 'environment', env: { GH_TOKEN: account.accountId } }; } });
+      materializeAccount: async input => {
+        if (input.request.kind === 'environment' && input.request.keys.includes('GH_TOKEN')) acquisitions++;
+        return materializeProcessValues(input);
+      } });
     const lease = fixture.owner.activateSessionPurposeBindings({ sessionId: 'session', purposes: [purpose], bindings: [fixture.binding] });
     await fixture.store.update(() => ({ v: 1, bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'new-default' } } }] }));
     try {
@@ -73,8 +95,9 @@ describe('associated process Connected Account environment', () => {
         signal: new AbortController().signal };
       const first = await materializeSessionConnectedAccountProcessEnvironment(input);
       const second = await materializeSessionConnectedAccountProcessEnvironment(input);
-      expect(first).toMatchObject({ environment: { GH_TOKEN: 'admitted', PATH: '/bin', GIT_CONFIG_COUNT: '3',
-        GIT_CONFIG_KEY_0: 'core.editor', GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '' }, secretValues: ['admitted'] });
+      expect(first).toMatchObject({ environment: { GH_TOKEN: 'admitted', TOOL_MODE: 'enabled', PATH: '/bin', GIT_CONFIG_COUNT: '3',
+        GIT_CONFIG_KEY_0: 'core.editor', GIT_CONFIG_KEY_1: 'credential.https://github.com.helper', GIT_CONFIG_VALUE_1: '' },
+        secretValues: ['admitted', 'inert-source-credential'] });
       expect(first.environment.GITHUB_TOKEN).toBeUndefined();
       expect(second.environment.GH_TOKEN).toBe('admitted');
       expect(acquisitions).toBe(2);

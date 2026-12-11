@@ -28,6 +28,23 @@ export type SessionConnectedAccountProcessEnvironmentInput = Readonly<{
 }>;
 export type SessionConnectedAccountProcessEnvironmentProducer = (input: SessionConnectedAccountProcessEnvironmentInput) => Promise<ConnectedAccountProcessEnvironmentMaterialization>;
 
+async function materializeProcessEnvironment(input: Pick<Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0],
+  'connectedAccountsOwner' | 'snapshot' | 'exactPurposeBindingSubjectId' | 'sessionId' | 'signal'> & Readonly<{
+  processEnvironment: ConnectedAccountProcessEnvironment;
+}>): Promise<ConnectedAccountProcessEnvironmentMaterialization> {
+  const secretValues = new Set<string>();
+  const materialized = await materializeQualifiedConnectedAccountLaunchUses({
+    ...input,
+    observeMaterializationSecretValues(values) {
+      for (const value of values) secretValues.add(value);
+    },
+  });
+  return {
+    environment: stripUnsetEnvironmentVariables({ ...input.processEnvironment, ...materialized.env }, materialized.unsetEnvKeys),
+    secretValues: [...secretValues],
+  };
+}
+
 /**
  * Checks whether an already-ready Connected Account purposes catalog binds any
  * declared system-tool launch purpose (either direct account/group binding or
@@ -82,11 +99,9 @@ export async function prepareFiniteConnectedAccountProcessEnvironment(input: Rea
     message: 'Process credentials require direct material', retryable: false });
   const snapshot = { ...declarations, purposes: selected.purposes, bindings: selected.bindings };
   return {
-    async produce(environment, signal) {
-      const materialized = await materializeQualifiedConnectedAccountLaunchUses({ connectedAccountsOwner: input.runtime.owner,
+    produce(environment, signal) {
+      return materializeProcessEnvironment({ connectedAccountsOwner: input.runtime.owner,
         snapshot, exactPurposeBindingSubjectId: admission.lease.subjectId, processEnvironment: environment, signal });
-      return { environment: stripUnsetEnvironmentVariables({ ...environment, ...materialized.env }, materialized.unsetEnvKeys),
-        secretValues: (snapshot.environmentUses ?? []).map(use => materialized.env[use.environmentKey]).filter((value): value is string => typeof value === 'string' && value.length > 0) };
     },
     dispose: () => admission.lease.dispose(),
   };
@@ -120,9 +135,7 @@ export async function materializeSessionConnectedAccountProcessEnvironment(input
   const snapshot = { ...declarations, purposes: admitted.purposes, bindings: admitted.bindings,
     environmentUses: declarations.environmentUses?.filter(use => covered.has(qualifiedPurposeKey(use.purpose))),
     environmentUnsetUses: declarations.environmentUnsetUses?.filter(use => covered.has(qualifiedPurposeKey(use.purpose))) };
-  const result = await materializeQualifiedConnectedAccountLaunchUses({ connectedAccountsOwner: runtime.owner,
+  return materializeProcessEnvironment({ connectedAccountsOwner: runtime.owner,
     snapshot, exactPurposeBindingSubjectId: admitted.subjectId, sessionId: input.sessionId,
     processEnvironment: input.environment, signal: input.signal });
-  return { environment: stripUnsetEnvironmentVariables({ ...input.environment, ...result.env }, result.unsetEnvKeys),
-    secretValues: (snapshot.environmentUses ?? []).map(use => result.env[use.environmentKey]).filter((value): value is string => typeof value === 'string' && value.length > 0) };
 }
