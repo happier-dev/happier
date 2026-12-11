@@ -561,8 +561,6 @@
 | `./actions` | `ContributedActionExecutionWithOriginOptions` | type | daemon |
 | `./actions` | `ContributedActionExecutionWithOriginResult` | type | daemon |
 | `./actions` | `ContributedActionReadObservationOptions` | type | any |
-| `./actions` | `CurrentUiContextActionInputById` | type | any |
-| `./actions` | `CurrentUiContextActionResultById` | type | any |
 | `./actions` | `DaemonAdminActionInputById` | type | any |
 | `./actions` | `DaemonAdminActionResultById` | type | any |
 | `./actions` | `DeploymentSuggestionsActionInputById` | type | any |

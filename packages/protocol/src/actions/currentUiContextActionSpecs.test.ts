@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
 import { ActionIdSchema } from './actionIds.js';
+import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { WORKSPACE_ACTION_IDS } from './workspaceActionFamily.js';
 import { HOME_HUB_LAYOUT_ACTION_IDS } from './specs/homeHub.js';
@@ -265,7 +266,8 @@ describe('current UI context host ActionSpecs', () => {
       bindings: { voiceClientToolName: 'readCurrentUiContext' },
     });
     expect(read.executionPlacement).toBe('client');
-    expect(read.surfaces).toEqual({ ...voiceApiPlugin, ui: true, agent: true, mcp: true });
+    expect(PluginInvocableActionIdSchema.safeParse(read.id).success).toBe(false);
+    expect(read.surfaces).toEqual({ ...voiceApiPlugin, ui: true, agent: true, mcp: true, plugin: false });
     expect(read.inputSchema.safeParse({}).success).toBe(true);
     expect(read.outputSchema?.safeParse({
       navigation: { area: 'workspace', screen: 'session', title: 'Current session' },
@@ -279,7 +281,8 @@ describe('current UI context host ActionSpecs', () => {
       bindings: { voiceClientToolName: 'invokeCurrentUiCommand' },
     });
     expect(invoke.executionPlacement).toBe('client');
-    expect(invoke.surfaces).toEqual({ ...voiceApiPlugin, ui: true, agent: true, mcp: true });
+    expect(PluginInvocableActionIdSchema.safeParse(invoke.id).success).toBe(false);
+    expect(invoke.surfaces).toEqual({ ...voiceApiPlugin, ui: true, agent: true, mcp: true, plugin: false });
     expect(invoke.inputSchema.safeParse({ commandId: 'current-ui:1:0' }).success).toBe(true);
     expect(invoke.inputSchema.safeParse({ command: { kind: 'executeAction' } }).success).toBe(false);
 

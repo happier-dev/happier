@@ -38,7 +38,6 @@ export type { CompanionControlsActionInputById, CompanionControlsActionResultByI
 export type { ComposerIngressActionInputById, ComposerIngressActionResultById } from './composerIngressActionDtos.generated.js';
 export type { ComputerControlActionInputById, ComputerControlActionResultById } from './computerControlActionDtos.generated.js';
 export type { ConnectedServicesConfigurationActionInputById, ConnectedServicesConfigurationActionResultById } from './connectedServicesConfigurationActionDtos.generated.js';
-export type { CurrentUiContextActionInputById, CurrentUiContextActionResultById } from './currentUiContextActionDtos.generated.js';
 export type { DaemonAdminActionInputById, DaemonAdminActionResultById } from './daemonAdminActionDtos.generated.js';
 export type { DeploymentsActionInputById, DeploymentsActionResultById } from './deploymentsActionDtos.generated.js';
 export type { DeploymentSuggestionsActionInputById, DeploymentSuggestionsActionResultById } from './deploymentSuggestionsActionDtos.generated.js';

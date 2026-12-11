@@ -38,6 +38,7 @@ import type {
 } from '@happier-dev/plugin-sdk/interactions';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isPluginRetainedInputActionIdV1, isScmReviewWorkspaceMaterializationActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readPluginSurfaceRefusal } from '@happier-dev/protocol/actions/pluginActionSurface';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -812,8 +813,10 @@ export function createPluginInvocationActionsService(params: Readonly<{
         }
         if (spec.surfaces.plugin !== true && !contributionRef) {
             throw new PluginError({
-                code: 'plugin_action_not_available',
-                message: 'Action is not available to plugin callers',
+                ...(readPluginSurfaceRefusal(actionId) ?? {
+                    code: 'plugin_action_not_available',
+                    message: 'Action is not available to plugin callers',
+                }),
                 ...(beforeStartDetails ? { details: beforeStartDetails } : {}),
             });
         }

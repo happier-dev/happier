@@ -67,7 +67,8 @@ export function createActionCatalogReader(readSource = path => readFileSync(path
     }
     if (ts.isCallExpression(node) && node.expression.getText(source(path)) === 'Object.freeze') return evaluate(path, node.arguments[0], bindings);
     if (ts.isCallExpression(node) && node.expression.getText(source(path)) === 'Object.values') return Object.values(evaluate(path, node.arguments[0], bindings));
-    // Canonical families partition literal ids with these predicates. Interpret
+    if (ts.isCallExpression(node) && node.expression.getText(source(path)) === 'Object.fromEntries') return Object.fromEntries(evaluate(path, node.arguments[0], bindings));
+    // Canonical families derive literal ids from these expressions. Interpret
     // only their syntax; catalog source and callback bodies never execute.
     if (ts.isBinaryExpression(node) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(node.operatorToken.kind)) {
       const equal = evaluate(path, node.left, bindings) === evaluate(path, node.right, bindings);
@@ -84,15 +85,17 @@ export function createActionCatalogReader(readSource = path => readFileSync(path
         const ids = evaluate(path, node.expression.expression, bindings);
         if (Array.isArray(ids)) return ids.includes(evaluate(path, node.arguments[0], bindings));
       }
-      if (method === 'filter') {
+      if (method === 'filter' || method === 'map') {
         const callback = node.arguments[0];
         if (ts.isArrowFunction(callback) && callback.parameters.length === 1 && !ts.isBlock(callback.body)
           && !callback.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.AsyncKeyword)) {
           const parameter = callback.parameters[0];
           const ids = evaluate(path, node.expression.expression, bindings);
           if (ts.isIdentifier(parameter.name) && !parameter.initializer && !parameter.dotDotDotToken && Array.isArray(ids)) {
+            const evaluateForId = id => evaluate(path, callback.body, new Map([...bindings, [parameter.name.text, id]]));
+            if (method === 'map') return ids.map(evaluateForId);
             return ids.filter(id => {
-              const selected = evaluate(path, callback.body, new Map([...bindings, [parameter.name.text, id]]));
+              const selected = evaluateForId(id);
               if (typeof selected !== 'boolean') throw Error('Action catalog filter must use a boolean predicate');
               return selected;
             });

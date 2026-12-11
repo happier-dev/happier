@@ -28,7 +28,7 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOSTED_DATA_VIEW_PUBLISH_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import {
@@ -181,6 +181,34 @@ function withHostActionsSettings(executor: ReturnType<typeof createActionExecuto
 }
 
 describe('plugin invocation ActionsService', () => {
+    it('preserves the mounted-Window refusal for existing plugins without dispatching', async () => {
+        const pluginId = 'example.current-window';
+        const service = createPluginInvocationActionsService({
+            seed: {
+                plugin: { id: pluginId, version: '1.0.0' },
+                contribution: { id: 'check', qualifiedId: `${pluginId}/actions/check` },
+                occurrenceId: 'compiled-window-plugin',
+                surface: 'ui',
+                sourceCustody: { kind: 'development', registeredRootId: 'window-test' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+            },
+            actionExecutor: { async execute() { throw new Error('Unexpected Window dispatch'); } },
+            async invokeContributedAction() { throw new Error('Unexpected contributed Action'); },
+        });
+        // The call models JavaScript compiled against the previous SDK catalog.
+        for (const [actionId, input] of [
+            [CURRENT_UI_CONTEXT_READ_ACTION_ID, {}],
+            [CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, { commandId: 'opaque-window-command' }],
+        ]) {
+            await expect(Reflect.apply(service.execute, service, [actionId, input])).rejects.toMatchObject({
+                code: 'unsupported_action',
+                message: 'current_ui_context_not_mounted',
+            });
+        }
+    });
+
     it('sends a reviewed Hosted Data View publication as the requester and carries the Home delivery refusal', async () => {
         const app = fastify();
         const origin = 'http://hosted-view-home.test';

@@ -28733,36 +28733,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `clientId` (text): Client id
 
-## `ui.current_context.command.invoke`
-
-**Invoke current UI command** — Invoke one currently available opaque command from the local current UI context. If the result is \`denied\`, the person declined the confirmation: report that and do not invoke it again unless they ask.
-
-- Safety: `safe`; side effect: `external`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `commandId` (text, required): Opaque command id
-- `input` (json): Command input
-- `clientId` (text): Client id
-
-## `ui.current_context.read`
-
-**Read current UI context** — Read the current local UI navigation context and its complete opaque command inventory.
-
-- Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
-- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
-- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
-- Also surfaced on: `ui`, `voice`, `agent`, `mcp`, `cli`, `api`.
-
-### Input guidance
-
-- `clientId` (text): Client id
-
 ## `ui.find`
 
 **Find in the current surface** — Read or control Find on a mounted client surface. Every operation may address a mounted surface id; omission uses the focused surface. Returns coverage/counts when available, or host-known query/options with typed engine-owned count status. Never returns corpus text.

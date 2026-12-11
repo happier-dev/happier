@@ -27,10 +27,15 @@ test('canonical Action families and exclusions resolve imported object members w
   `);
   writeFileSync(resolve(actions, 'pluginActionSurface.ts'), `
     import { IDS as IMPORTED_IDS } from './priceIds.js';
+    import { ACTION_ID_FAMILIES_V1 } from './actionIds.js';
+    const writes = Object.fromEntries(
+      ACTION_ID_FAMILIES_V1.writes.map(id => [id, 'mounted client']),
+    );
     const OTHER_EXCLUSIONS = { 'usage.private.read': 'private' } as const;
     export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
       [IMPORTED_IDS.get]: 'person',
       ...OTHER_EXCLUSIONS,
+      ...writes,
       'usage.internal.read': 'internal',
     } as const);
   `);
@@ -41,5 +46,6 @@ test('canonical Action families and exclusions resolve imported object members w
   });
   assert.deepEqual(catalog.excluded, {
     'usage.price.get': 'person', 'usage.private.read': 'private', 'usage.internal.read': 'internal',
+    'usage.price.set': 'mounted client',
   });
 });

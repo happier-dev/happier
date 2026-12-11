@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 
@@ -62,6 +62,20 @@ export function isHumanSecretApiExcludedActionId(
   return HUMAN_SECRET_API_EXCLUSION_ACTION_ID_SET.has(actionId as ActionId);
 }
 
+const currentWindowPluginExclusions = Object.fromEntries(
+  ACTION_ID_FAMILIES_V1.current_ui_context.map(actionId => [
+    actionId,
+    'Current Window Actions require admission through the mounted client. Plugins use their invocation context.',
+  ]),
+) as Readonly<Record<(typeof ACTION_ID_FAMILIES_V1.current_ui_context)[number], string>>;
+
+/** Preserve the published refusal for existing plugins that submit a Window Action. */
+export function readPluginSurfaceRefusal(actionId: ActionId) {
+  if (Object.hasOwn(currentWindowPluginExclusions, actionId)) {
+    return { code: 'unsupported_action', message: 'current_ui_context_not_mounted' } as const;
+  }
+}
+
 /**
  * The one policy owner for Actions omitted from trusted-plugin discovery and
  * invocation. It is intentionally independent of ActionSpec payload schemas so
@@ -69,6 +83,7 @@ export function isHumanSecretApiExcludedActionId(
  * initialization cycle through the full Action registry.
  */
 export const PLUGIN_SURFACE_EXCLUSION_REASONS = Object.freeze({
+  ...currentWindowPluginExclusions,
   'supporter.code.apply': 'A supporter code is a bearer credential entered by the present person.',
   'supporter.github.link': 'Linking GitHub requires interactive OAuth on the current device.',
   'github.star': 'Starring requires a direct user interaction.',

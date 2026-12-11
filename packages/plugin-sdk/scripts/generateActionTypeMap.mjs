@@ -533,7 +533,8 @@ export async function prepareActionTypeMap() {
     output,
     outputs,
     obsoleteOutputs: ['strictJsonValue.generated.ts', 'jsonSchema.generated.ts', 'sessionDiscussionActionDtos.generated.ts',
-      'sessionTargetInspectionActionDtos.generated.ts'].map((name) =>
+      'sessionTargetInspectionActionDtos.generated.ts', 'currentUiContextActionDtos.generated.ts',
+      'actionFamilyExports.generated.ts'].map((name) =>
       resolve(PACKAGE_ROOT, 'src/actions/dtos', name)),
     resultKeys,
     stale: false,
