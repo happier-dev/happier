@@ -167,7 +167,7 @@ export async function mountDesignPage(context: RenderContext) {
         async presentFailure(error: PluginError, failureSignal: AbortSignal) {
             const result = await presentFailure(error, failureSignal);
             if (!result) return undefined;
-            const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep)].filter(Boolean));
+            const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep ?? undefined)].filter(Boolean));
             return messages.size > 0 ? [...messages].join(' ') : undefined;
         },
         expressionHost, fetchPublicReviewDiscussions,

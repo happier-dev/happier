@@ -36,7 +36,7 @@ import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js'
 import { DESIGN_CODE_EXPORT_FORMATS } from '../artifacts/designExport.js';
 import { DesignLintResultV1Schema } from '../artifacts/designLint.js';
 import {
-  decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
+  createDesignPackageAssetV1, decodeDesignPackageV1, includeDesignWorkAssetIds, type DesignPackageAssetV1,
 } from '../artifacts/designPackageV1.js';
 import { importDesignSvg } from '../artifacts/designMarkup.js';
 import {
@@ -1035,7 +1035,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     await pending;
     const { artifactId, title: libraryTitle } = request.destination;
     const systemRef = artifactId ? { serverId: input.serverId, artifactId } : undefined;
-    const destination = systemRef ? {
+    const destination: Record<string, JsonValue> = systemRef ? {
       ref: systemRef,
       expectedRevision: readRevision(await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
         { ref: systemRef, includeLayerTrees: false }, options)),

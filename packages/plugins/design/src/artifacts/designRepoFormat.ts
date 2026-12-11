@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import { z } from 'zod/v4';
 
+import type { DesignRepoMarkupDiagnostic } from '../actions/designRepoContracts.js';
 import { escapeDesignMarkupText, serializeDesignAttributes, serializeDesignInlineStyles } from './designCode.js';
 import { designId, designRepoMarkup, importDesignHtml, readDesignRepoStylesheet, type DesignStylesV1 } from './designMarkup.js';
 import { DesignPackageFontFacesV1Schema } from './designPackageV1.js';
@@ -38,7 +39,6 @@ export const DesignRepoManifestSchema = z.strictObject({
 export type DesignRepoManifest = z.infer<typeof DesignRepoManifestSchema>;
 type FrameEntry = z.infer<typeof frameEntrySchema>;
 type Eol = '\n' | '\r\n';
-type DesignRepoMarkupDiagnostic = Readonly<{ code: 'unsupported_markup'; file: string; line: number; message: string }>;
 
 function invalidRepoFile(file: string, message: string): never {
     throw new PluginError({ code: 'design_repo_file_invalid', message, details: { file } });
@@ -164,7 +164,7 @@ function sourceLineAt(source: string): (offset: number) => number {
 
 export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?: Uint8Array) {
     const markup = readText(entry.file, html);
-    const diagnostics: DesignRepoMarkupDiagnostic[] = [];
+    const diagnostics: Required<DesignRepoMarkupDiagnostic>[] = [];
     let styles: DesignStylesV1 = {};
     let sourceLine: ReturnType<typeof sourceLineAt> | undefined;
     const layerTree = importDesignHtml(markup.source, { repo: {
