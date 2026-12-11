@@ -12,11 +12,13 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/man
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedResourceV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { fixture as managedFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration } from '@/configuration';
+import { createManagedMachineControllerClient, type ManagedMachineAcquisitionDriverInput } from './acquire';
 import { createEnrollmentJourneyProviderAuthority } from './enrollmentJourney.testkit';
 import { reconcileManagedMachine } from './reconcile';
 
@@ -204,6 +206,14 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
             const authorization = {
                 ...baseAuthorization,
                 requesterAccountProjection: {
+                    accountId,
+                    serverId: homeId,
+                    accountEncryptionMode: 'plain' as const,
+                    projectAccountRowCipher: createProjectAccountRowCipherV1({
+                        mode: 'plain', material: null, randomBytes: size => new Uint8Array(size),
+                    }),
+                    isCurrent: async () => true,
+                    readArtifact: async () => null,
                     [requesterActionContext]: {
                         authorization: baseAuthorization,
                         credentials: { token, encryption: null },
@@ -234,7 +244,19 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                         ? createAccountEncryptionCurrentnessFixture({ mode: 'plain', version: 1, contentKeyFingerprint: null })
                         : { mode: 'plain', updatedAt: 1 },
                 }));
-                vi.spyOn(axios, 'post').mockImplementation(async (url, _body, options) => {
+                vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, options) => {
+                    switch (url) {
+                        case target.applicationUrl + '/v1/machines/managed/controller/current':
+                            return { status: 200, data: { machine: readMachine() } };
+                        case target.applicationUrl + '/v1/machines/managed/controller/enrollment-context':
+                            return { status: 200, data: isRecord(body) && 'restrictedEnrollment' in body
+                                ? { kind: 'full' }
+                                : { machine: readMachine() } };
+                        case target.applicationUrl + '/v1/machines/managed/controller/report':
+                            return { status: 200, data: isRecord(body) && 'signInOccurrence' in body
+                                ? { observed: true }
+                                : { machine: readMachine() } };
+                    }
                     expect(url).toBe(`${target.applicationUrl}/v1/auth/response`);
                     const ceiling = options?.headers?.[AUTHORITY_CEILING_HEADER_V1];
                     headersSeen.push(typeof ceiling === 'string' ? ceiling : undefined);
@@ -245,21 +267,22 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                     return { status: 200, data: {} };
                 });
 
+                const requestId = 'acquire-request-1';
+                const input: ManagedMachineAcquisitionDriverInput = {
+                    credentials: { token, encryption: null },
+                    token,
+                    homeId,
+                    serverUrl: target.applicationUrl,
+                    homeTarget: target,
+                    controller,
+                    managedProviderOperationAuthority: createEnrollmentJourneyProviderAuthority(root),
+                    runtimeRegistry: native.runtimeRegistry,
+                };
                 const currentTaskRef: { taskId?: string } = {};
                 const run = reconcileManagedMachine({
-                    input: {
-                        credentials: { token, encryption: null },
-                        token,
-                        homeId,
-                        serverUrl: target.applicationUrl,
-                        homeTarget: target,
-                        controller,
-                        managedProviderOperationAuthority: createEnrollmentJourneyProviderAuthority(root),
-                        runtimeRegistry: native.runtimeRegistry,
-                        isPluginOccurrenceCurrent: () => true,
-                    } as Parameters<typeof reconcileManagedMachine>[0]['input'],
+                    input,
                     options: {
-                        requestId: 'acquire-request-1',
+                        requestId,
                         context: {
                             surface: authority === 'present_user' ? 'ui' : 'agent',
                             authority,
@@ -288,29 +311,7 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                             },
                         },
                     },
-                    client: {
-                        assertConnection() {},
-                        setHomeOperationRetry() {},
-                        correlation: row => ({
-                            homeId: row.homeId,
-                            managedId: row.id,
-                            requestId: 'acquire-request-1',
-                            expectedIntentRevision: row.intentRevision,
-                            controller: row.controller!,
-                        }),
-                        projectEnrollmentCorrelation: row => ({
-                            homeId: row.homeId,
-                            managedId: row.id,
-                            requestId: 'acquire-request-1',
-                            expectedIntentRevision: row.intentRevision,
-                            controller: row.controller!,
-                        }),
-                        row: async () => readMachine(),
-                        post: async (path: string) => {
-                            if (path === '/v1/machines/managed/controller/enrollment-context') return { kind: 'none' };
-                            throw new Error(`Unexpected controller post: ${path}`);
-                        },
-                    } as Parameters<typeof reconcileManagedMachine>[0]['client'],
+                    client: createManagedMachineControllerClient(input, { requestId }, MANAGED_ACQUIRE_ACTION_ID_V1),
                     machine: baseMachine,
                     action: MANAGED_ACQUIRE_ACTION_ID_V1,
                 });
