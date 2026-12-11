@@ -3733,7 +3733,7 @@ const apiTokenSettingsTranslations = { de: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "Verschlüsselungszugriff",
-                consequence: "Gewährt kontoweiten Verschlüsselungszugriff. Der Widerruf stoppt künftige API-Autorisierung; bereits erhaltene Schlüssel oder Daten können nicht zurückgerufen werden.",
+                consequence: "Dieses Token kann alle verschlüsselten Inhalte dieses Kontos lesen, auch später erstellte. Ein Widerruf kann bereits entschlüsselte Inhalte nicht zurückholen. Rotiere deinen Wiederherstellungsschlüssel, um künftige Inhalte vor einem offengelegten Schlüssel zu schützen.",
                 enabled: "Verschlüsselungszugriff aktiviert",
                 bearerOnly: "Nur API-Zugriff",
                 unknown: "Verschlüsselungszugriff unbekannt",

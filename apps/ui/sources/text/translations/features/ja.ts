@@ -3678,7 +3678,7 @@ const apiTokenSettingsTranslations = { ja: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "暗号化へのアクセス",
-                consequence: "アカウント全体の暗号化へのアクセスを許可します。失効すると今後のAPI認可は停止しますが、取得済みの鍵やデータは回収できません。",
+                consequence: "このトークンは、今後作成されるものも含め、このアカウントのすべての暗号化コンテンツを読み取れます。トークンを失効させても、すでに復号された内容は取り戻せません。鍵が漏えいした場合は、リカバリーキーを更新して今後のコンテンツを保護してください。",
                 enabled: "暗号化アクセス有効",
                 bearerOnly: "APIアクセスのみ",
                 unknown: "暗号化アクセス不明",

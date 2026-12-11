@@ -3720,7 +3720,7 @@ const apiTokenSettingsTranslations = { ca: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "Accés al xifratge",
-                consequence: "Concedeix accés al xifratge de tot el compte. La revocació atura futures autoritzacions d’API; les claus o dades ja obtingudes no es poden recuperar.",
+                consequence: "Aquest testimoni pot llegir tot el contingut xifrat del compte, inclòs el que es creï més endavant. Revocar-lo no permet recuperar el contingut que ja ha obert. Rota la clau de recuperació per protegir el contingut futur d’una clau exposada.",
                 enabled: "Accés al xifratge activat",
                 bearerOnly: "Només accés API",
                 unknown: "Accés al xifratge no disponible",

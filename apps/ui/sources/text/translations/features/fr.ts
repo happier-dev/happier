@@ -3757,7 +3757,7 @@ const apiTokenSettingsTranslations = { fr: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "Accès au chiffrement",
-                consequence: "Accorde un accès au chiffrement de tout le compte. La révocation arrête les futures autorisations API ; les clés ou données déjà obtenues ne peuvent pas être rappelées.",
+                consequence: "Ce jeton peut lire tout le contenu chiffré de ce compte, y compris le contenu créé plus tard. Le révoquer ne permet pas de reprendre le contenu déjà déchiffré. Renouvelez votre clé de récupération pour protéger le contenu futur si une clé a été exposée.",
                 enabled: "Accès au chiffrement activé",
                 bearerOnly: "Accès API uniquement",
                 unknown: "Accès au chiffrement inconnu",

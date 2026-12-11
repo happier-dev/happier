@@ -3714,7 +3714,7 @@ const apiTokenSettingsTranslations = { pt: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "Acesso à criptografia",
-                consequence: "Concede acesso à criptografia de toda a conta. A revogação interrompe futuras autorizações de API; chaves ou dados já obtidos não podem ser recuperados.",
+                consequence: "Este token pode ler todo o conteúdo criptografado desta conta, inclusive o que for criado depois. Revogá-lo não recupera o conteúdo que ele já descriptografou. Faça a rotação da chave de recuperação para proteger o conteúdo futuro se uma chave tiver sido exposta.",
                 enabled: "Acesso à criptografia ativado",
                 bearerOnly: "Somente acesso à API",
                 unknown: "Acesso à criptografia desconhecido",

@@ -3732,7 +3732,7 @@ const apiTokenSettingsTranslations = { pl: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "Dostęp do szyfrowania",
-                consequence: "Przyznaje dostęp do szyfrowania całego konta. Unieważnienie zatrzymuje przyszłą autoryzację API; uzyskanych kluczy ani danych nie można odebrać.",
+                consequence: "Ten token może odczytać wszystkie zaszyfrowane treści na tym koncie, w tym utworzone później. Unieważnienie tokenu nie pozwala odzyskać odszyfrowanych już treści. Zmień klucz odzyskiwania, aby chronić przyszłe treści w razie ujawnienia klucza.",
                 enabled: "Dostęp do szyfrowania włączony",
                 bearerOnly: "Tylko dostęp do API",
                 unknown: "Dostęp do szyfrowania nieznany",

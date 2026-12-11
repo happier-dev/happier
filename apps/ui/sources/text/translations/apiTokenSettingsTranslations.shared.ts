@@ -10,7 +10,7 @@ export const english = {
     settingsApiTokens: {
         encryption: {
             choice: "Encryption access",
-            consequence: "Grants Account-wide encryption access. Revocation stops future API authorization; keys or data already obtained cannot be recalled.",
+            consequence: "This token can read all encrypted content in this Account, including content created later. Revoking the token cannot take back content it already opened. Rotate your recovery key to protect future content from an exposed key.",
             enabled: "Encryption access enabled",
             bearerOnly: "API access only",
             unknown: "Encryption access unavailable",

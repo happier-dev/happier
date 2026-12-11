@@ -3615,7 +3615,7 @@ const apiTokenSettingsTranslations = { es: translated({
         settingsApiTokens: {
             encryption: {
                 choice: "Acceso al cifrado",
-                consequence: "Concede acceso al cifrado de toda la cuenta. La revocación detiene futuras autorizaciones de API; no se pueden recuperar las claves o los datos ya obtenidos.",
+                consequence: "Este token puede leer todo el contenido cifrado de esta cuenta, incluido el que se cree más adelante. Revocarlo no permite recuperar el contenido que ya abrió. Rota tu clave de recuperación para proteger el contenido futuro de una clave expuesta.",
                 enabled: "Acceso al cifrado activado",
                 bearerOnly: "Solo acceso a la API",
                 unknown: "Acceso al cifrado no disponible",

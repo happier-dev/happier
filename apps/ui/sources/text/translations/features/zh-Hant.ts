@@ -3644,7 +3644,7 @@ const apiTokenSettingsTranslations = { 'zh-Hant': translated({
         settingsApiTokens: {
             encryption: {
                 choice: "加密存取",
-                consequence: "授予整個帳戶的加密存取權限。撤銷將停止未來的 API 授權；已取得的金鑰或資料無法收回。",
+                consequence: "此權杖可讀取此帳戶中的所有加密內容，包括日後建立的內容。撤銷權杖無法收回它已解密的內容。如果金鑰已外洩，請輪替復原金鑰以保護日後的內容。",
                 enabled: "已啟用加密存取",
                 bearerOnly: "僅 API 存取",
                 unknown: "加密存取未知",

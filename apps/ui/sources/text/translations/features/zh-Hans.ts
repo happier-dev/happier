@@ -3623,7 +3623,7 @@ const apiTokenSettingsTranslations = { 'zh-Hans': translated({
         settingsApiTokens: {
             encryption: {
                 choice: "加密访问",
-                consequence: "授予整个帐户的加密访问权限。撤销将停止未来的 API 授权；已获取的密钥或数据无法收回。",
+                consequence: "此令牌可以读取此帐户中的所有加密内容，包括今后创建的内容。撤销令牌无法收回它已解密的内容。如果密钥已经泄露，请轮换恢复密钥以保护今后的内容。",
                 enabled: "已启用加密访问",
                 bearerOnly: "仅 API 访问",
                 unknown: "加密访问未知",
