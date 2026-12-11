@@ -113,6 +113,94 @@ describe('W87 Voice Transcript, History & Context Cost Contracts', () => {
     expect(messageIdsOldestFirst.length).toBe(countBeforeDup);
   });
 
+  it('does not drop a local note when a snapshot refresh rebinds an interior local ID', () => {
+    const appliedIds: string[] = [];
+    const createSnapshot = (midLocalId: string) => ({
+      messageIdsOldestFirst: ['edge-0', 'mid', 'edge-2'],
+      messagesById: {
+        'edge-0': {
+          kind: 'user-text',
+          id: 'edge-0',
+          localId: 'edge-0',
+          createdAt: 1_000,
+          text: 'start',
+        },
+        mid: {
+          kind: 'agent-text',
+          id: 'mid',
+          localId: midLocalId,
+          createdAt: 1_001,
+          text: 'middle',
+        },
+        'edge-2': {
+          kind: 'agent-text',
+          id: 'edge-2',
+          localId: 'edge-2',
+          createdAt: 1_002,
+          text: 'end',
+        },
+      },
+      isLoaded: true,
+    });
+
+    const state = {
+      sessionMessages: {
+        'conv-refresh': createSnapshot('old-note'),
+      },
+      applyMessagesLoaded: () => undefined,
+      applyMessages: (_sessionId: string, incoming: Array<{ id: string }>) => {
+        for (const msg of incoming) {
+          appliedIds.push(msg.id);
+        }
+      },
+    };
+
+    const projector = createVoiceTranscriptProjector({
+      getState: () => state as never,
+      nowMs: () => 60_000,
+    });
+
+    // Warm the projector against snapshot 1 (mid has localId: 'old-note').
+    projector.projectNoteText({
+      conversationSessionId: 'conv-refresh',
+      localId: 'old-note',
+      text: 'middle',
+    });
+    expect(appliedIds).toEqual([]);
+
+    // Refresh snapshot with the same edge IDs and row count, rebinding mid -> 'new-note'.
+    state.sessionMessages['conv-refresh'] = createSnapshot('new-note');
+
+    // Projecting 'new-note' must deduplicate; projecting 'old-note' must add ONLY ['old-note'].
+    projector.projectNoteText({
+      conversationSessionId: 'conv-refresh',
+      localId: 'new-note',
+      text: 'middle rebound',
+    });
+    projector.projectNoteText({
+      conversationSessionId: 'conv-refresh',
+      localId: 'old-note',
+      text: 're-emitted old note',
+    });
+
+    expect(appliedIds).toEqual(['old-note']);
+
+    // Also verify in-place interior mutation on the same messagesById & messageIdsOldestFirst objects
+    // does not falsely drop a localId whose cached row was rebound.
+    appliedIds.length = 0;
+    const liveSlice = state.sessionMessages['conv-refresh'];
+    liveSlice.messagesById.mid = {
+      ...liveSlice.messagesById.mid,
+      localId: 'rebound-in-place',
+    };
+    projector.projectNoteText({
+      conversationSessionId: 'conv-refresh',
+      localId: 'new-note',
+      text: 'after in-place rebind',
+    });
+    expect(appliedIds).toEqual(['new-note']);
+  });
+
   it('skips redundant sort on already-ordered Voice History rows and caches per-row lowercase text across search keystrokes', async () => {
     const messages: Message[] = [];
     for (let i = 0; i < 600; i += 1) {

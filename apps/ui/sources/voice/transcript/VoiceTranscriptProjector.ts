@@ -236,7 +236,7 @@ type TranscriptLocalIdIndex = {
     lastId: string | undefined;
 };
 
-const localIdIndexBySession = new Map<string, TranscriptLocalIdIndex>();
+const localIdIndexByMessagesById = new WeakMap<object, TranscriptLocalIdIndex>();
 
 function findExistingProjectedMessage(
     state: VoiceTranscriptStateLike,
@@ -270,9 +270,25 @@ function findExistingProjectedMessage(
                 }
                 const ids = slice.messageIdsOldestFirst;
                 if (Array.isArray(ids)) {
-                    let index = localIdIndexBySession.get(conversationSessionId);
                     const len = ids.length;
+                    const populateIndex = (target: TranscriptLocalIdIndex, start: number): void => {
+                        for (let i = start; i < len; i += 1) {
+                            const candidateId = ids[i]!;
+                            const candidate = messagesById[candidateId];
+                            const candidateRecord = readRecord(candidate);
+                            const candidateLocalId = typeof candidateRecord?.localId === "string" ? candidateRecord.localId : null;
+                            if (candidateLocalId && !target.byLocalId.has(candidateLocalId)) {
+                                target.byLocalId.set(candidateLocalId, candidateId);
+                            }
+                        }
+                        target.indexedIds = ids;
+                        target.indexedCount = len;
+                        target.firstId = len > 0 ? ids[0] : undefined;
+                        target.lastId = len > 0 ? ids[len - 1] : undefined;
+                    };
+                    let index = localIdIndexByMessagesById.get(messagesById);
                     const canExtend = index !== undefined
+                        && index.indexedIds === ids
                         && index.indexedCount <= len
                         && (index.indexedCount === 0 || (ids[0] === index.firstId && ids[index.indexedCount - 1] === index.lastId));
                     if (!canExtend) {
@@ -283,24 +299,26 @@ function findExistingProjectedMessage(
                             firstId: len > 0 ? ids[0] : undefined,
                             lastId: undefined,
                         };
-                        localIdIndexBySession.set(conversationSessionId, index);
+                        localIdIndexByMessagesById.set(messagesById, index);
                     }
-                    for (let i = index!.indexedCount; i < len; i += 1) {
-                        const candidateId = ids[i]!;
-                        const candidate = messagesById[candidateId];
-                        const candidateRecord = readRecord(candidate);
-                        const candidateLocalId = typeof candidateRecord?.localId === "string" ? candidateRecord.localId : null;
-                        if (candidateLocalId && !index!.byLocalId.has(candidateLocalId)) {
-                            index!.byLocalId.set(candidateLocalId, candidateId);
+                    populateIndex(index!, index!.indexedCount);
+                    let matchedId = index!.byLocalId.get(localId);
+                    if (matchedId !== undefined) {
+                        const matched = Object.prototype.hasOwnProperty.call(messagesById, matchedId)
+                            ? messagesById[matchedId]
+                            : undefined;
+                        if (readRecord(matched)?.localId === localId) {
+                            return matched;
                         }
-                    }
-                    index!.indexedIds = ids;
-                    index!.indexedCount = len;
-                    index!.firstId = len > 0 ? ids[0] : undefined;
-                    index!.lastId = len > 0 ? ids[len - 1] : undefined;
-                    const matchedId = index!.byLocalId.get(localId);
-                    if (matchedId !== undefined && Object.prototype.hasOwnProperty.call(messagesById, matchedId)) {
-                        return messagesById[matchedId];
+                        index!.byLocalId.clear();
+                        populateIndex(index!, 0);
+                        matchedId = index!.byLocalId.get(localId);
+                        if (matchedId !== undefined && Object.prototype.hasOwnProperty.call(messagesById, matchedId)) {
+                            const rebuiltMatch = messagesById[matchedId];
+                            if (readRecord(rebuiltMatch)?.localId === localId) {
+                                return rebuiltMatch;
+                            }
+                        }
                     }
                     return undefined;
                 }

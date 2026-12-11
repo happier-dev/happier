@@ -190,7 +190,7 @@ describe('W87 Mobile Navigation, Composer & Store Cost Contracts', () => {
       expect(currentDoc.composerAttachments).toBe(initialDoc.composerAttachments);
     }
 
-    // With non-empty mentions, keys on mention objects should not be traversed twice in one replaceDocument call.
+    // With non-empty mentions, a text + changed-mention replacement should compare mentions once, not twice.
     let mentionPropertyReads = 0;
     const mentionProxy = new Proxy({
       kind: 'partner.reference',
@@ -211,14 +211,14 @@ describe('W87 Mobile Navigation, Composer & Store Cost Contracts', () => {
       composerAttachments: [],
     });
     mentionPropertyReads = 0;
-    // Keystroke changing text with a fresh array wrapping an equal mention
-    const equalMentionProxy = new Proxy({
+    // Keystroke changing both text and mention value (genuinely different mention object).
+    const changedMentionProxy = new Proxy({
       kind: 'partner.reference',
-      ref: 'partner:issue-42',
-      tokenText: '@issue',
+      ref: 'partner:issue-99',
+      tokenText: '@other',
       start: 6,
       end: 12,
-      label: 'Issue #42',
+      label: 'Issue #99',
     }, {
       ownKeys(target) {
         mentionPropertyReads += 1;
@@ -226,13 +226,16 @@ describe('W87 Mobile Navigation, Composer & Store Cost Contracts', () => {
       },
     });
     owner.replaceDocument({
-      text: 'check @issue!',
-      structuredInputMentions: [equalMentionProxy as never],
+      text: 'check @other',
+      structuredInputMentions: [changedMentionProxy as never],
       composerAttachments: [],
     });
     // Old code ran pluginJsonValuesEqual inside reconcileComposerDraftDocumentTextReplacement AND AGAIN in readComposerDraftDocumentChanges.
-    // Each pluginJsonValuesEqual calls getOwnPropertySymbols + getOwnPropertyNames on both objects (4 ownKeys calls total for 1 comparison vs 8 for 2).
-    expect(mentionPropertyReads).toBeLessThanOrEqual(4);
+    // On clean HEAD jsonSchemaValues.ts, 1 pluginJsonValuesEqual pass on 2 objects performs 6 ownKeys traps (12 for 2 passes).
+    expect(mentionPropertyReads).toBeLessThanOrEqual(6);
+    expect(owner.read().document.structuredInputMentions).toEqual([
+      expect.objectContaining({ ref: 'partner:issue-99', tokenText: '@other' }),
+    ]);
 
     const changes = readComposerDraftDocumentChanges(
       { text: 'a', structuredInputMentions: [], composerAttachments: [] },
