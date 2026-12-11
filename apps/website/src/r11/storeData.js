@@ -29,7 +29,7 @@ function projectCommunitySummary(summary, extra = {}) {
 
 export function createStoreData(fetchFile = fetch) {
   const files = new Map();
-  let communityCatalogPromise = null;
+  let pendingCommunityCatalog = null;
 
   function read(path) {
     if (!files.has(path)) {
@@ -44,18 +44,27 @@ export function createStoreData(fetchFile = fetch) {
     return files.get(path);
   }
 
+  function fetchCommunityCatalog(signal) {
+    return Promise.resolve()
+      .then(() => fetchFile(HAPPIER_COMMUNITY_CATALOG_URL, { cache: 'no-cache', credentials: 'omit', signal }))
+      .then(async response => {
+        if (!response.ok) return [];
+        const parsed = parseHappierCatalogV1(await response.json());
+        return parsed.items.map(({ summary }) => projectCommunitySummary(summary));
+      })
+      .catch(() => []);
+  }
+
   function readCommunityCatalog(signal) {
-    if (!communityCatalogPromise) {
-      communityCatalogPromise = Promise.resolve()
-        .then(() => fetchFile(HAPPIER_COMMUNITY_CATALOG_URL, { cache: 'no-cache', credentials: 'omit', signal }))
-        .then(async response => {
-          if (!response.ok) return [];
-          const parsed = parseHappierCatalogV1(await response.json());
-          return parsed.items.map(({ summary }) => projectCommunitySummary(summary));
-        })
-        .catch(() => []);
+    if (signal) return fetchCommunityCatalog(signal);
+    if (!pendingCommunityCatalog) {
+      const pending = fetchCommunityCatalog();
+      pendingCommunityCatalog = pending;
+      void pending.finally(() => {
+        if (pendingCommunityCatalog === pending) pendingCommunityCatalog = null;
+      });
     }
-    return communityCatalogPromise;
+    return pendingCommunityCatalog;
   }
 
   async function readCommunityListing(slug, signal) {
@@ -86,48 +95,39 @@ export function createStoreData(fetchFile = fetch) {
     return RegistryItemV1Schema.parse(body);
   }
 
-  let mergedIndexPromise = null;
-
   return {
-    index(signal) {
-      if (!mergedIndexPromise) {
-        mergedIndexPromise = Promise.all([read('index'), readCommunityCatalog(signal)]).then(([staticIndex, liveItems]) => {
-          if (!liveItems.length) return staticIndex;
-          const existingItems = Array.isArray(staticIndex.items) ? staticIndex.items : [];
-          const existingSlugs = new Set(existingItems.map(item => item.slug));
-          const added = liveItems.filter(item => !existingSlugs.has(item.slug));
-          if (!added.length) return staticIndex;
+    async index(signal) {
+      const [staticIndex, liveItems] = await Promise.all([read('index'), readCommunityCatalog(signal)]);
+      if (!liveItems.length) return staticIndex;
+      const existingItems = Array.isArray(staticIndex.items) ? staticIndex.items : [];
+      const existingSlugs = new Set(existingItems.map(item => item.slug));
+      const added = liveItems.filter(item => !existingSlugs.has(item.slug));
+      if (!added.length) return staticIndex;
 
-          const kinds = { ...(staticIndex.kinds || {}) };
-          const communityKinds = {};
-          for (const item of added) {
-            const current = kinds[item.kind] || { count: 0, pages: 0, sources: [] };
-            kinds[item.kind] = { ...current, count: (current.count ?? 0) + 1 };
-            communityKinds[item.kind] = { count: (communityKinds[item.kind]?.count ?? 0) + 1 };
-          }
-          const sources = { ...(staticIndex.sources || {}) };
-          if (!sources[HAPPIER_COMMUNITY_SOURCE_ID]) {
-            sources[HAPPIER_COMMUNITY_SOURCE_ID] = {
-              id: HAPPIER_COMMUNITY_SOURCE_ID,
-              title: 'Happier Community',
-              format: 'happier-catalog',
-              url: HAPPIER_COMMUNITY_CATALOG_URL,
-              kinds: communityKinds,
-            };
-          }
-          return {
-            ...staticIndex,
-            total: (staticIndex.total ?? existingItems.length) + added.length,
-            kinds,
-            sources,
-            items: [...added, ...existingItems],
-          };
-        }).catch(error => {
-          mergedIndexPromise = null;
-          throw error;
-        });
+      const kinds = { ...(staticIndex.kinds || {}) };
+      const communityKinds = {};
+      for (const item of added) {
+        const current = kinds[item.kind] || { count: 0, pages: 0, sources: [] };
+        kinds[item.kind] = { ...current, count: (current.count ?? 0) + 1 };
+        communityKinds[item.kind] = { count: (communityKinds[item.kind]?.count ?? 0) + 1 };
       }
-      return mergedIndexPromise;
+      const sources = { ...(staticIndex.sources || {}) };
+      if (!sources[HAPPIER_COMMUNITY_SOURCE_ID]) {
+        sources[HAPPIER_COMMUNITY_SOURCE_ID] = {
+          id: HAPPIER_COMMUNITY_SOURCE_ID,
+          title: 'Happier Community',
+          format: 'happier-catalog',
+          url: HAPPIER_COMMUNITY_CATALOG_URL,
+          kinds: communityKinds,
+        };
+      }
+      return {
+        ...staticIndex,
+        total: (staticIndex.total ?? existingItems.length) + added.length,
+        kinds,
+        sources,
+        items: [...added, ...existingItems],
+      };
     },
     shelf: () => read('shelf'),
     page: (kind, page) => read(`pages/${encodeURIComponent(kind)}/${page}`),

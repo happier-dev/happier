@@ -4,20 +4,10 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { freezeRegistryWorkflowV1 } from '@happier-dev/protocol/registries';
 import { freezePublishedDesignTemplateV1 } from '../../../../packages/plugins/design/src/artifacts/publishedDesignContentV1';
 
-import { renderSafeMarkdown } from './storeMarkdown.js';
+import { renderCommunityListingMarkdown } from '../../../ui/sources/components/store/catalog/communityListingMarkdown.ts';
 import { mountCommunityPayloadPreview } from './storeCommunityPreview.js';
 
-vi.mock('../../../ui/sources/components/workflows/flow/readOnlyWorkflowMapBrowser', () => ({
-  mountReadOnlyWorkflowMap: (root, nodes) => {
-    const el = root.ownerDocument.createElement('div');
-    el.setAttribute('data-testid', 'workflow-preview');
-    el.textContent = nodes.map((n) => n.label || n.name || n.nodeId).join(' · ');
-    root.replaceChildren(el);
-    return () => el.remove();
-  },
-}));
-
-describe('renderSafeMarkdown', () => {
+describe('renderCommunityListingMarkdown', () => {
   it('renders rich Markdown safely while neutralizing raw HTML and unsafe URLs', () => {
     const md = [
       '## Release checklist',
@@ -31,7 +21,7 @@ describe('renderSafeMarkdown', () => {
       '[bad](javascript:alert(3))',
     ].join('\n');
 
-    const html = renderSafeMarkdown(md);
+    const html = renderCommunityListingMarkdown(md);
     expect(html).toContain('<h3>Release checklist</h3>');
     expect(html).toContain('<strong>bold</strong>');
     expect(html).toContain('<em>italic</em>');

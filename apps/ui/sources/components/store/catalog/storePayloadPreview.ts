@@ -1,5 +1,5 @@
 import { WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { decodeBase64 } from '@/encryption/base64';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import {
   isWave2CommunityArtifactKindV1,
   materializeRegistryWorkflowV1,

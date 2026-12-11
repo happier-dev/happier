@@ -35,6 +35,7 @@ describe('Store listing navigation', () => {
       { url: listing, cache: 'no-cache' },
       { url: listing, cache: 'no-cache' },
       { url: listing, cache: 'no-cache' },
+      { url: CATALOG_URL, cache: 'no-cache' },
     ]);
   });
 
@@ -84,6 +85,30 @@ describe('Store listing navigation', () => {
     const offlineIndex = await offlineStore.index();
     expect(offlineIndex.items).toHaveLength(1);
     expect(offlineIndex.items[0].title).toBe('Static App');
+  });
+
+  it('shares one fresh Community catalog read across concurrent kind searches', async () => {
+    const calls = [];
+    const liveSummary = {
+      sourceId: 'builtin:happier-community',
+      kind: 'workflow',
+      itemId: 'fresh-search-flow',
+      title: 'Fresh Search Flow',
+      description: 'Published after the static search index',
+      version: '1.0.0',
+      updatedAt: Date.UTC(2026, 11, 9),
+    };
+    const store = createStoreData(async (url, init) => {
+      calls.push({ url, cache: init?.cache });
+      if (url === CATALOG_URL) return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: liveSummary }] });
+      return Response.json({ items: [] });
+    });
+
+    const [workflows, themes] = await Promise.all([store.search('workflow'), store.search('theme')]);
+
+    expect(workflows.items.map(item => item.slug)).toContain('item-community-fresh-search-flow');
+    expect(themes.items).toEqual([]);
+    expect(calls.filter(({ url }) => url === CATALOG_URL)).toEqual([{ url: CATALOG_URL, cache: 'no-cache' }]);
   });
 
   it('fetches exact live Community version payload and surfaces restricted refusals', async () => {

@@ -7,7 +7,7 @@ import { attachDots } from '../engines/dotfield.js';
 import { SCENES } from '../engines/art.js';
 import { STORE_KINDS, storeKindAnchor } from '../storeKinds';
 import { createStoreData } from '../storeData.js';
-import { renderSafeMarkdown } from '../storeMarkdown.js';
+import { renderCommunityListingMarkdown } from '../../../../ui/sources/components/store/catalog/communityListingMarkdown.ts';
 import { ALPHA_MODE } from '../engines/alpha-shim.js';
 
 
@@ -612,7 +612,7 @@ function listingBody(it, { related = '#page-', lede = null } = {}) {
   const desc = strip(it.description, lede), more = it.about ? strip(strip(it.about, it.description), lede) : '';
   const isCommunity = typeof it.slug === 'string' && it.slug.startsWith('item-community-');
   const aboutHtml = isCommunity
-    ? [desc ? `<p>${esc(desc)}</p>` : '', more ? renderSafeMarkdown(more) : ''].filter(Boolean).join('')
+    ? [desc ? `<p>${esc(desc)}</p>` : '', more ? renderCommunityListingMarkdown(more) : ''].filter(Boolean).join('')
     : [desc, more].filter(Boolean).map((p) => `<p>${esc(p)}</p>`).join('');
   return `<div class="lp__body">
       <div class="lp__main-col">
@@ -772,12 +772,31 @@ async function route() {
     showStore(); if (j) openSheet(jobHTML(j), 'Browse by job'); else closeSheet();
   } else { closeSheet(); showStore(); }
 }
+
+function isBrowseRoute(hash) {
+  const route = hash.slice(1);
+  return !route || route === 'store' || KINDS.some((kind) => storeKindAnchor(kind.id) === route);
+}
+
+async function refreshCommunityBrowse() {
+  await load();
+  searchRows.clear();
+  paintKinds();
+  input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
+  render();
+  refreshRows();
+}
+
 addEventListener('hashchange', (e) => {
   const to = new URL(e.newURL).hash;
   if (to !== location.hash) return;
   const from = new URL(e.oldURL).hash;
   if (!/^#(item|job)-/.test(from) && /^#(item|job)-/.test(to)) pushedFromPage = true;
-  route();
+  if (isBrowseRoute(to)) {
+    void refreshCommunityBrowse().then(route, route);
+  } else {
+    route();
+  }
 });
 
 function trap(container, e) {
