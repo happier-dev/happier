@@ -2,8 +2,8 @@ import { managedServiceUnavailable } from './managedServiceUnavailable';
 import type {
     ConnectedAccountRequestAuthUseV1,
     QualifiedConnectedAccountRequestAuthUseV1,
-    QualifiedConnectedAccountPurposeV1,
 } from '@happier-dev/protocol';
+import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 import type {
     ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
@@ -91,11 +91,7 @@ export type ResolveSharedManagedProviderGatewayBinding = ((input: Readonly<{
 }>;
 
 /** Host-private admitted source observation; never populated by the wrapper. */
-export type ManagedProviderSourceModelCatalog = Readonly<{
-    purpose: QualifiedConnectedAccountPurposeV1;
-    sourceRevision: string;
-    models: readonly Readonly<{ id: string; name?: string }>[];
-}>;
+export type ManagedProviderSourceModelCatalog = ProviderManagedSourceModelCatalogV1;
 
 export type ManagedProviderRuntimeInvocationBinding = Readonly<{
     realm: 'managedProviderStart';

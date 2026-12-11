@@ -1,6 +1,8 @@
 import { z } from '../zodRuntimePolicy.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
 import type { AgentModelsProbeObservation } from '../capabilities/agentProbeObservation.js';
+import { ProviderManagedSourceModelCatalogsV1Schema } from '../providers/catalog/merge.js';
+export type { ProviderManagedSourceModelCatalogV1 } from '../providers/catalog/merge.js';
 
 import { ProviderManagedPurposeOperationRestrictionV1Schema } from '../providers/managedPurposeOperationRestrictionV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -1005,6 +1007,8 @@ export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.
   connectedAccountTarget: z.optional(QualifiedConnectedAccountPurposeBindingTargetV1Schema),
   /** Exact source observation presence; true includes a successfully observed empty catalog. */
   catalogObserved: z.optional(z.boolean()),
+  /** Private source observation carried for exact broker acquisition. */
+  managedSourceModelCatalogs: z.optional(ProviderManagedSourceModelCatalogsV1Schema),
   providerName: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   connectionName: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
   connectionRole: z.enum(['default', 'named']),

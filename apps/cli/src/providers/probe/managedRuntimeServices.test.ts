@@ -53,9 +53,10 @@ describe('managed Provider catalog runtime composition', () => {
     ['development path', 'external', { kind: 'path' }],
     ['external package', 'external', { kind: 'package' }],
     ['observed-only upstream', 'first_party', { kind: 'bundled' }, true],
+    ['observed empty upstream', 'first_party', { kind: 'bundled' }, true, true],
   ] as const)(
     'single-flights the exact public runtime for a %s declaration through the canonical scheduler and store',
-    async (_label, provenance, source, observedOnly?: true) => {
+    async (_label, provenance, source, observedOnly?: true, observedEmpty?: true) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-managed-catalog-'));
     temporaryPaths.push(happyHomeDir);
     const connectionId = ProviderConnectionIdSchema.parse('pc_cliproxyapi');
@@ -218,7 +219,7 @@ describe('managed Provider catalog runtime composition', () => {
     };
     let invalidateAuthorizationDuringStart = false;
     let switchRuntimeDuringStart = false;
-    let returnSuccessorRuntime = false;
+    let runtimeRetired = false;
     let returnSuccessorRegistry = false;
     let runtimeUnavailable = false;
     let releaseTransport!: () => void;
@@ -271,7 +272,7 @@ describe('managed Provider catalog runtime composition', () => {
           providerConnectionsCatalog: { status: 'ready', revision: currentSnapshot.providerConnectionsCatalog.revision + 1,
             catalog: splitProviderSettingsV1(currentSettings).catalog } };
       }
-      if (switchRuntimeDuringStart) returnSuccessorRuntime = true;
+      if (switchRuntimeDuringStart) runtimeRetired = true;
       return Object.freeze({
         service,
         endpoints: Object.freeze([Object.freeze({
@@ -284,7 +285,7 @@ describe('managed Provider catalog runtime composition', () => {
       runtime: Object.freeze({ start }),
       activationOccurrenceId: 'activation-7',
       sourceCustody: createManagedPluginSourceCustody('immutable-7'),
-      isCurrent: () => true,
+      isCurrent: () => !runtimeRetired,
     }) satisfies ResolvedManagedProviderRuntime;
     const successorStart = vi.fn<ManagedProviderRuntime['start']>();
     const successorRuntime = Object.freeze({
@@ -295,10 +296,6 @@ describe('managed Provider catalog runtime composition', () => {
     }) satisfies ResolvedManagedProviderRuntime;
     const acquireManagedProviderRuntime = vi.fn(async () => {
       if (runtimeUnavailable) return null;
-      if (returnSuccessorRuntime) {
-        returnSuccessorRuntime = false;
-        return successorRuntime;
-      }
       return resolvedRuntime;
     });
     const connectedAccounts = Object.freeze({
@@ -463,7 +460,8 @@ describe('managed Provider catalog runtime composition', () => {
       expect(request.url).toBe('https://api.example.test/models/user');
       expect(request.headers.authorization).toBe('Bearer fixture-upstream');
       return { status: 200, headers: { 'content-type': 'application/json' },
-        body: new TextEncoder().encode('{"object":"list","data":[{"id":"observed-model","object":"model"}]}') };
+        body: new TextEncoder().encode(JSON.stringify({ object: 'list',
+          data: observedEmpty ? [] : [{ id: 'observed-model', object: 'model' }] })) };
     });
     const observation = createAgentProviderCatalogObservationService({
       activatePurposeBindings: bindingOwner.activatePurposeBindings, readBindingObservation: bindingOwner.readBindingObservation,
@@ -503,9 +501,10 @@ describe('managed Provider catalog runtime composition', () => {
         listing.then(() => 'completed' as const),
       ])).resolves.toBe('started');
       releaseTransport();
+      const expectedModels = observedEmpty ? [] : [{ id: 'observed-model' }];
       await expect(listing).resolves.toMatchObject({ status: 'success', catalogObserved: true,
-        models: [{ id: 'observed-model' }],
-        sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: [{ id: 'observed-model' }] }] });
+        models: expectedModels,
+        sourceCatalogs: [{ purpose: 'upstream', catalogObserved: true, models: expectedModels }] });
       expect(upstreamTransport).toHaveBeenCalledTimes(1);
       return;
     }
@@ -522,7 +521,12 @@ describe('managed Provider catalog runtime composition', () => {
     ]);
     expect(start).toHaveBeenCalledTimes(1);
     expect(startupAdmissions).toEqual([{ reads: 1 }]);
-    expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(2);
+    expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(1);
+    expect(await management.models(identity)).toMatchObject({
+      status: 'success',
+      catalogObserved: true,
+      sourceCatalogs: [{ purpose: 'upstream', catalogObserved: false }],
+    });
     expect(createManagedProviderRuntimeInvocationServices).toHaveBeenCalledTimes(1);
     expect(transport).not.toHaveBeenCalled();
     expect(endpointAccessCleanup).toHaveBeenCalledTimes(1);
@@ -540,7 +544,7 @@ describe('managed Provider catalog runtime composition', () => {
     });
     returnSuccessorRegistry = false;
     successorProviderOccurrenceId = 'activation-7';
-    expect(successorRegistry.acquireManagedProviderRuntime).toHaveBeenCalledTimes(2);
+    expect(successorRegistry.acquireManagedProviderRuntime).toHaveBeenCalledTimes(1);
 
     switchRuntimeDuringStart = true;
     await expect(services.probe(identity)).resolves.toMatchObject({
@@ -548,9 +552,10 @@ describe('managed Provider catalog runtime composition', () => {
       error: { code: 'provider_authorization_changed' },
     });
     switchRuntimeDuringStart = false;
+    runtimeRetired = false;
     expect(start).toHaveBeenCalledTimes(3);
     expect(successorStart).not.toHaveBeenCalled();
-    expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(4);
+    expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(2);
     expect(createManagedProviderRuntimeInvocationServices).toHaveBeenCalledTimes(3);
     expect(endpointAccessCleanup).toHaveBeenCalledTimes(2);
     expect(invocationCleanup).toHaveBeenCalledTimes(3);
@@ -563,7 +568,7 @@ describe('managed Provider catalog runtime composition', () => {
     });
     expect(start).toHaveBeenCalledTimes(4);
     expect(successorStart).not.toHaveBeenCalled();
-    expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(6);
+    expect(acquireManagedProviderRuntime).toHaveBeenCalledTimes(3);
     expect(createManagedProviderRuntimeInvocationServices).toHaveBeenCalledTimes(4);
     expect(endpointAccessCleanup).toHaveBeenCalledTimes(3);
     expect(invocationCleanup).toHaveBeenCalledTimes(4);

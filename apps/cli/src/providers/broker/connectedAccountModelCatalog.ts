@@ -1,7 +1,7 @@
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol';
 import type { RuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 
-import { isObservedConnectedAccountCatalogRow, type ManagedConnectedAccountCatalogObservation } from '@/providers/modelManagement/connectedAccountModelObservation';
+import { projectManagedConnectedAccountModelCatalogs } from '@/providers/modelManagement/connectedAccountModelObservation';
 import type { TeamCredentialBrokerSourceOpenInput } from './teamCredentialBrokerSourceOwner';
 import { isSameTeamCredentialBrokerApplication } from './teamCredentialModelCatalog';
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
@@ -15,7 +15,7 @@ export async function readConnectedAccountBrokerModelCatalog(input: Readonly<{
   purpose: QualifiedConnectedAccountPurposeV1;
   projectModels: ReadConnectedAccountBrokerModelProjection;
   signal: AbortSignal;
-}>): Promise<ManagedConnectedAccountCatalogObservation | null> {
+}>): Promise<ReturnType<typeof projectManagedConnectedAccountModelCatalogs> | null> {
   const { request } = input;
   const admitted = request.sourceCatalog ? { status: 'success' as const, catalogs: [request.sourceCatalog] } : await input.projectModels({
     machineId: request.brokerMachineId, source: request.source, application: request.application,
@@ -30,7 +30,8 @@ export async function readConnectedAccountBrokerModelCatalog(input: Readonly<{
   const sourceRevision = rows[0]!.sourceRevision;
   if (request.sourceRevision && request.sourceRevision !== sourceRevision
     || request.modelId && !rows.some(({ row }) => row.descriptor.id === request.modelId)) return null;
-  const observed = rows.every(({ row }) => isObservedConnectedAccountCatalogRow(row));
-  if (!observed && rows.some(({ row }) => row.sources.probe)) return null;
-  return { purpose: input.purpose, sourceRevision, catalogObserved: observed, rows: rows.map(({ row }) => row) };
+  const catalogs = projectManagedConnectedAccountModelCatalogs([{
+    purpose: input.purpose, sourceRevision, rows: rows.map(({ row }) => row),
+  }]);
+  return catalogs.length === 0 && rows.some(({ row }) => row.sources.probe) ? null : catalogs;
 }

@@ -233,7 +233,7 @@ export function createConnectedServicesBrokerSourceOpen(input: Readonly<{
         purposeBindings,
         // Selection already admitted the declared CPX application above.
         sourceEnvelopeTransport: 'cpx-v1',
-        ...(catalog ? { modelObservations: [catalog] } : {}),
+        ...(catalog ? { modelCatalogs: catalog } : {}),
         // Home owns live admission. Custody follows the admitted operation's cancellation.
         isSourceCurrent: async (signal) => !signal.aborted,
         callerSignal: signal,

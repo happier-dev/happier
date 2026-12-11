@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from 'node:util';
-import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import type { SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -16,7 +15,6 @@ import { acquireBrokerSourceOperation } from './brokerSourceOperationAcquisition
 import { preserveBrokerSourceHealthFailure } from './sourceFailure';
 import { ProviderBrokerApplicationFailureError } from './providerBrokerApplicationFailure';
 import type { ProviderBrokerAccountConnectionAccess } from './daemonProviderBrokerRuntime';
-import { isObservedConnectedAccountCatalogRow, readManagedObservedCatalogPurposes } from '@/providers/modelManagement/connectedAccountModelObservation';
 
 /** An ended consumer releases only the custody already named by its signed
  * source. No catalog refresh, secret resolution or new acquisition occurs. */
@@ -107,7 +105,6 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
         securityFingerprint: sourceFingerprint.fingerprints.connectionSecurityFingerprint,
         grantFingerprint: record.authorization.grantFingerprint,
         purposeBindings,
-        observedCatalogPurposes: readManagedObservedCatalogPurposes(registry, purposeBindings).map(({ purpose }) => purpose),
         purposeBasis,
         sourceEnvelopeTransport: record.deployment.managedRuntime.sourceEnvelopeTransport,
       };
@@ -132,14 +129,6 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
         && !row.catalog.stale && row.application !== undefined
         && pluginJsonValuesEqual(row.application, payload.application)));
     if (!admittedCatalog) return null;
-    // Reuse the canonical upstream membership returned by the saved Gateway's
-    // purpose-tagged probe. The catalog belongs to the admitted Account.
-    const modelObservations = source.observedCatalogPurposes.map(purpose => ({
-      purpose,
-      sourceRevision: admittedCatalog.sourceRevision,
-      rows: admittedCatalog.rows.filter(row => !row.catalog.stale && isObservedConnectedAccountCatalogRow(row)
-        && row.gatewaySlots?.some(binding => qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(purpose))),
-    }));
     const isSourceCurrent = async (currentSignal: AbortSignal): Promise<boolean> => {
       currentSignal.throwIfAborted();
       const current = await readSource();
@@ -150,7 +139,7 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
     const opened = await acquireBrokerSourceOperation({
       custody: input.custody, identity: source.identity, contributionKey: source.contributionKey,
       endpointTemplateId: payload.application.endpointTemplateId, purposeBindings: source.purposeBindings,
-      modelObservations,
+      modelCatalogs: admittedCatalog.managedSourceModelCatalogs,
       sourceEnvelopeTransport: source.sourceEnvelopeTransport,
       operationClaim: { kind: 'providerBroker', operation: payload.consumer },
       sharedGateway: { homeId: input.homeId, accountId: input.accountId, connectionId: payload.source.connectionId,

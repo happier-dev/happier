@@ -8,7 +8,6 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import type { ResolvedProviderManagedRuntimeDeclarationV1 } from '@happier-dev/protocol';
 import { unwrapTrustedManagedBrokerResponse } from './providerBrokerApplicationFailure';
 import { withProviderBrokerGenerationHeaderDefaultsV1 } from './requestPolicyV1';
-import { projectManagedConnectedAccountModelCatalogs, type ManagedConnectedAccountCatalogObservation } from '@/providers/modelManagement/connectedAccountModelObservation';
 
 type AcquiredBrokerSourceOperation = Readonly<{
   projection: NonNullable<Awaited<ReturnType<ManagedProviderExplicitStartCustody['acquire']>>>;
@@ -34,7 +33,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
   operationClaim: ManagedProviderExplicitStartCustodyRequest['operationClaim'];
   purposeBindings: ManagedProviderExplicitStartCustodyRequest['purposeBindings'];
   sourceEnvelopeTransport?: ResolvedProviderManagedRuntimeDeclarationV1['sourceEnvelopeTransport'];
-  modelObservations?: readonly ManagedConnectedAccountCatalogObservation[];
+  modelCatalogs?: ManagedProviderExplicitStartCustodyRequest['modelCatalogs'];
   /** Source authority at this opening's admission boundary. */
   isSourceCurrent(signal: AbortSignal): Promise<boolean>;
   callerSignal: AbortSignal;
@@ -95,7 +94,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
   // The CPX bound-purpose SDK drops upstream headers and stamps request-auth
   // refusals itself. Its zero-binding source passthrough forwards vendor headers.
   const hasBrokerFailureHeaders = input.sourceEnvelopeTransport === 'cpx-v1' && input.purposeBindings.bindings.length > 0;
-  const modelCatalogs = projectManagedConnectedAccountModelCatalogs(input.modelObservations ?? []);
+  const { modelCatalogs } = input;
   const acquireProjection = async (signal: AbortSignal) => {
     const projection = await input.custody.acquire({
       ...(input.sharedGateway ? { sharedGateway: input.sharedGateway } : {}),
@@ -107,7 +106,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
         endpointTemplateIds: [input.endpointTemplateId],
       },
       purposeBindings: input.purposeBindings,
-      ...(modelCatalogs.length ? { modelCatalogs } : {}),
+      ...(modelCatalogs?.length ? { modelCatalogs } : {}),
       isAuthorizationCurrent,
       revalidateAuthorization,
       operationClaim: input.operationClaim,

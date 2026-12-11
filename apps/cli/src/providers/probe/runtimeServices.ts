@@ -1725,6 +1725,9 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         visibility: visibility(row.descriptor.id),
       })),
     ];
+    const snapshot = context.catalogRuntimeRecord?.state.snapshot;
+    const observations = snapshot?.stale === false ? snapshot.managedSourceModelCatalogs : undefined;
+    const modelById = observations?.length ? new Map(models.map(model => [model.id, model])) : undefined;
     return {
       status: 'success' as const,
       connectionId: identity.connectionId,
@@ -1733,12 +1736,21 @@ export function composeRuntimeProviderServices(input: RuntimeProviderServicesInp
         ? { catalogObserved: context.catalogRuntimeRecord?.state.snapshot != null } : {}),
       ...(context.connection.deployment.kind === 'managedLocal' ? {
         sourceCatalogs: context.connection.deployment.purposeBindingIntents.bindings.map(binding => {
+          const purposeKey = qualifiedPurposeKey(binding.purpose);
+          const observation = observations?.find(catalog => qualifiedPurposeKey(catalog.purpose) === purposeKey);
+          if (observation) {
+            return { purpose: binding.purpose.purpose, catalogObserved: true,
+              models: observation.models.map(({ id, name }) => modelById?.get(id) ?? ({
+                id, ...(name === undefined ? {} : { name }), source: 'probe' as const, stale: false,
+                loadState: 'unknown' as const, visibility: visibility(id),
+              })) };
+          }
           const ids = new Set(projected.rows.filter(({ row }) =>
             projectProviderCatalogGatewaySlots(context.connection, row).some(slot =>
-              qualifiedPurposeKey(slot.purpose) === qualifiedPurposeKey(binding.purpose)),
+              qualifiedPurposeKey(slot.purpose) === purposeKey),
           ).map(({ row }) => row.descriptor.id));
           return { purpose: binding.purpose.purpose,
-            catalogObserved: context.catalogRuntimeRecord?.state.snapshot != null,
+            catalogObserved: false,
             models: models.filter(model => ids.has(model.id)) };
         }),
       } : {}),

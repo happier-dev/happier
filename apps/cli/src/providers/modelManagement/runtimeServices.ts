@@ -17,6 +17,7 @@ import { matchesProviderExperimentalConfirmationScopeV1 } from '@happier-dev/pro
 import { parseBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { selectProviderRuntimeCredentialTransportV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { resolveProviderCurrentSelectionRecoveryV1 } from '@happier-dev/protocol/providers/catalog/currentSelectionRecoveryV1';
+import type { ProviderManagedSourceModelCatalogV1 } from '@happier-dev/protocol/rpc/providers';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import type { ProviderCatalogDeclarationV1, ProviderBoundModelRef, ProviderConnectionId, ProviderCredentialTransportV1, ProviderBrokerApplicationBindingV1, ProviderModelDescriptorV1, ProviderWireProtocol, PersistedBackendTargetRefV2, ProviderRuntimeStateFileV1, ProviderSettingsV1 } from '@happier-dev/protocol';
 import { projectProviderConnectionBrokerApplication, readProviderConnectionBrokerImplementation } from '@/providers/broker/providerConnectionBrokerApplication';
@@ -1020,6 +1021,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           }];
         });
         const catalogs: ProviderConnectionCatalog[] = [];
+        const managedSourceCatalogsByConnectionId = new Map<string, readonly ProviderManagedSourceModelCatalogV1[]>();
         const modelLoadProjectionByConnectionId = new Map<string, Readonly<{
           action: 'available' | 'descriptor_absent' | 'feature_disabled' | 'machine_required';
           preflightPolicy: 'advisory' | 'required' | null;
@@ -1036,6 +1038,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         }>> = [];
         for (const { connection, connectionRuntimeState, context } of resolvedContexts) {
           if (context.status === 'error') continue;
+          const snapshot = context.catalogRuntimeRecord?.state.snapshot;
+          if (snapshot?.stale === false && snapshot.managedSourceModelCatalogs) {
+            managedSourceCatalogsByConnectionId.set(connection.id, snapshot.managedSourceModelCatalogs);
+          }
           resolvedConnectionById.set(connection.id, context.connection);
           const authorizedForDemand = context.connection.authorization.authorized && hasPickerDemand(connection.id,
             context.connection.source.kind === 'custom' ? 'custom' : context.connection.source.definition.kind);
@@ -1114,6 +1120,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         for (const placed of placedProjections.values()) {
           const group = placed.groups[0];
           if (!group) continue;
+          if (group.managedSourceModelCatalogs) managedSourceCatalogsByConnectionId.set(group.connectionId, group.managedSourceModelCatalogs);
           const connection = connectionsById.get(group.connectionId)!;
           const resolved = resolveProviderConnectionForMachine({ connectionId: group.connectionId,
             machineId: request.machineId, providerSettings: settingsRead.settings, registry,
@@ -1159,7 +1166,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           modelLoadProjectionByConnectionId.set(group.connectionId, { action: group.modelLoadAction,
             preflightPolicy: group.modelLoadPreflightPolicy ?? null });
         }
-        return { catalogs, modelLoadProjectionByConnectionId, confirmedByRef, resolvedConnectionById, pickerDemand, coldDemand };
+        return { catalogs, managedSourceCatalogsByConnectionId, modelLoadProjectionByConnectionId, confirmedByRef, resolvedConnectionById, pickerDemand, coldDemand };
       };
 
       let assembly = assemble(initialRuntimeState);
@@ -1188,7 +1195,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         }
         assembly = assemble(await sharedRuntime.runtimeStore.read());
       }
-      const { catalogs, modelLoadProjectionByConnectionId, confirmedByRef, resolvedConnectionById, pickerDemand } = assembly;
+      const { catalogs, managedSourceCatalogsByConnectionId, modelLoadProjectionByConnectionId, confirmedByRef, resolvedConnectionById, pickerDemand } = assembly;
       const awaitedConnectionIds = new Set(awaitedDemand.map((identity) => identity.connectionId));
       const projection = projectProviderCatalogForPicker({
         catalogs,
@@ -1244,6 +1251,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                   : row.presentation.compatibility?.result.selectedProtocol ?? null,
               })),
           });
+          const managedSourceModelCatalogs = request.providerConnection && group.authorization.authorized
+            ? managedSourceCatalogsByConnectionId.get(group.connectionId) : undefined;
           return {
             connectionId: group.connectionId,
             providerName: group.providerName,
@@ -1253,6 +1262,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
             connectionRevision: connection.revision,
             ...(sourceAuthority ? { sourceAuthority } : {}),
             sourceRevision,
+            ...(managedSourceModelCatalogs === undefined ? {} : { managedSourceModelCatalogs }),
             modelLoadAction:
               modelLoadProjectionByConnectionId.get(group.connectionId)?.action
               ?? 'descriptor_absent',

@@ -13,6 +13,20 @@ import { QualifiedConnectedAccountPurposeV1Schema, type QualifiedConnectedAccoun
 import { qualifiedPurposeKey } from '../../connect/connectedAccountPurposeBindings.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, buildProviderReasoningModelOptions } from './reasoningEffort.js';
 import type { AgentModelOption } from '../../models/descriptor.js';
+import { ProviderModelIdSchema } from '../ids.js';
+
+export const ProviderManagedSourceModelCatalogsV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+  purpose: QualifiedConnectedAccountPurposeV1Schema,
+  sourceRevision: z.string().check(z.trim(), z.minLength(1)),
+  models: z.array(z.strictObject({
+    id: ProviderModelIdSchema,
+    name: z.optional(ProviderModelDescriptorV1Schema.shape.name),
+  })),
+})));
+type ManagedSourceModelCatalog = z.infer<typeof ProviderManagedSourceModelCatalogsV1Schema>[number];
+export type ProviderManagedSourceModelCatalogV1 = Readonly<Omit<ManagedSourceModelCatalog, 'models'> & {
+  models: readonly Readonly<ManagedSourceModelCatalog['models'][number]>[];
+}>;
 
 const ConnectedAccountPurposesSchema = z.array(QualifiedConnectedAccountPurposeV1Schema).check(z.superRefine((purposes, ctx) => {
   const keys = purposes.map(qualifiedPurposeKey);
@@ -49,12 +63,14 @@ export const ProviderCatalogSnapshotV1Schema = lazyZodSchema(() => z.discriminat
     models: ProviderCatalogProbeModelsV1Schema,
     observedAt: ProviderRuntimeTimestampV1Schema,
     stale: z.literal(false),
+    managedSourceModelCatalogs: z.optional(ProviderManagedSourceModelCatalogsV1Schema),
   }),
   z.strictObject({
     models: ProviderCatalogProbeModelsV1Schema,
     observedAt: ProviderRuntimeTimestampV1Schema,
     stale: z.literal(true),
     staleAt: ProviderRuntimeTimestampV1Schema,
+    managedSourceModelCatalogs: z.optional(ProviderManagedSourceModelCatalogsV1Schema),
   }).check(z.superRefine((value, ctx) => {
     if (value.staleAt < value.observedAt) {
       ctx.addIssue({ code: 'custom', path: ['staleAt'], message: 'Catalog stale time cannot precede observation time' });
@@ -85,7 +101,8 @@ export const ProviderCatalogTransitionStateV1Schema = lazyZodSchema(() => z.stri
 export type ProviderCatalogTransitionStateV1 = z.infer<typeof ProviderCatalogTransitionStateV1Schema>;
 
 export type ProviderCatalogRefreshV1 =
-  | Readonly<{ status: 'success'; observedAt: number; models: readonly ProviderCatalogProbeModelV1[] }>
+  | Readonly<{ status: 'success'; observedAt: number; models: readonly ProviderCatalogProbeModelV1[];
+      managedSourceModelCatalogs?: readonly ProviderManagedSourceModelCatalogV1[] }>
   | Readonly<{ status: 'failed'; failedAt: number }>;
 
 export type ProviderMergedCatalogRowV1 = Readonly<{
@@ -133,8 +150,7 @@ export function applyProviderCatalogRefreshV1(
     return {
       snapshot: normalizedPrevious.snapshot
         ? {
-          models: normalizedPrevious.snapshot.models,
-          observedAt: normalizedPrevious.snapshot.observedAt,
+          ...normalizedPrevious.snapshot,
           stale: true,
           staleAt: refresh.failedAt,
         }
@@ -146,7 +162,10 @@ export function applyProviderCatalogRefreshV1(
   const models = ProviderCatalogProbeModelsV1Schema.parse(refresh.models);
   const ids = new Set(models.map((model) => model.id));
   return {
-    snapshot: { models, observedAt: refresh.observedAt, stale: false },
+    snapshot: { models, observedAt: refresh.observedAt, stale: false,
+      ...(refresh.managedSourceModelCatalogs === undefined ? {} : {
+        managedSourceModelCatalogs: ProviderManagedSourceModelCatalogsV1Schema.parse(refresh.managedSourceModelCatalogs),
+      }) },
     staleProbeModels: normalizedPrevious.snapshot?.models.filter((model) => !ids.has(model.id)) ?? [],
   };
 }

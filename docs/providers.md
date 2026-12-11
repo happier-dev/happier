@@ -2378,8 +2378,12 @@ observations without credential acquisition. A successful observed empty catalog
 stays empty; only an absent dynamic observation uses the purpose's static models.
 
 Saved Gateway model reads consume the Gateway probe's persisted catalog.
-Their `catalogObserved` records that aggregate observation. `sourceCatalogs`
-groups its rows by the observed qualified purposes and configured bindings.
+Their top-level `catalogObserved` records that aggregate observation.
+Each `sourceCatalogs` entry distinguishes a qualified purpose's exact upstream
+observation (including an empty list) from Gateway rows shown as fallback.
+The Gateway wrapper and the broker consume the same admitted upstream membership.
+Retained snapshots without purpose observations show fallback until a successful
+refresh. The private Machine projection uses matching 0.3 daemon readers.
 Native Connected Account browsing retains its own observation owner and exact
 Account requester context.
 

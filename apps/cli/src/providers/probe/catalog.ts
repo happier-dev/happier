@@ -467,13 +467,13 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             machineId, source: sources.first, scope: operationScope, signal: input.signal,
           });
           if (observation?.ok === false) return observation;
-          const modelCatalogs = observation?.modelCatalogs;
+          const modelCatalogs = observation?.modelCatalogs ?? [];
           input.signal?.throwIfAborted();
-          return await dependencies.managedCatalogRuntime!.launch({
+          const launch = await dependencies.managedCatalogRuntime!.launch({
             source: sources.first,
             request: firstAuthorization.request,
             ticket: firstAuthorization.ticket,
-            ...(modelCatalogs?.length ? { modelCatalogs } : {}),
+            ...(modelCatalogs.length ? { modelCatalogs } : {}),
             ...(operationScope ? { operationScope } : {}),
             ...(expectedActivationOccurrenceId === undefined
               ? {}
@@ -481,6 +481,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
             ...(input.signal ? { signal: input.signal } : {}),
             revalidateBeforeEffect: revalidateAll,
           });
+          return launch.ok ? { ...launch, modelCatalogs } : launch;
         });
         let launched: Awaited<typeof launchPromise>;
         try {
@@ -556,7 +557,7 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
                         staleProbeModels: previous.state.staleProbeModels,
                       }
                     : { snapshot: null, staleProbeModels: [] },
-                  { status: 'success', observedAt, models },
+                  { status: 'success', observedAt, models, managedSourceModelCatalogs: launched.modelCatalogs },
                 );
                 return {
                   ...state,

@@ -32,7 +32,7 @@ import { resolveProviderCompatibilityConfirmation } from '@/providers/catalog/co
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderLaunchResourceScope, type ProviderLaunchCleanup, type ProviderLaunchResourceScope } from './resourceScope';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
-import { createConnectedAccountModelObserver, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
+import { createConnectedAccountModelObserver, projectManagedConnectedAccountModelCatalogs, type ObserveConnectedAccountSourceModels } from '@/providers/modelManagement/connectedAccountModelObservation';
 import { logger } from '@/ui/logger';
 
 export type ManagedPurposeLaunchContext = Readonly<{
@@ -227,7 +227,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         const acquired = await acquireBrokerSourceOperation({ custody, identity: provider.identity,
           contributionKey: buildQualifiedPluginContributionKey(provider.identity), endpointTemplateId: carrierEndpointTemplateId,
           operationClaim: { kind: 'providerBroker', operation: scope }, purposeBindings,
-          modelObservations: [{ purpose, sourceRevision: group.sourceRevision, catalogObserved: group.catalogObserved, rows: group.rows }],
+          modelCatalogs: projectManagedConnectedAccountModelCatalogs([
+            { purpose, sourceRevision: group.sourceRevision, catalogObserved: group.catalogObserved, rows: group.rows },
+          ]),
           sourceEnvelopeTransport: runtime.sourceEnvelopeTransport,
           isSourceCurrent: async currentSignal => !currentSignal.aborted && await catalog.isCurrent(),
           callerSignal: signal });
