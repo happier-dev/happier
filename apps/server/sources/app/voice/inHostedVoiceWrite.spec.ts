@@ -5,7 +5,13 @@ import { applyEnvValues, restoreEnv, snapshotEnv } from "@/testkit/env";
 
 type BoundaryTx = typeof inTxPostgresControlStatementMock;
 const transaction = vi.fn(async (write: (tx: BoundaryTx) => Promise<unknown>) =>
-    write({ ...inTxPostgresControlStatementMock }));
+    write({
+        ...inTxPostgresControlStatementMock,
+        async $queryRaw(query, ...values) {
+            if (query.join("?").endsWith("FOR NO KEY UPDATE")) return [];
+            return inTxPostgresControlStatementMock.$queryRaw(query, ...values);
+        },
+    }));
 installDbModuleMock({ db: { $transaction: transaction } });
 
 const { inHostedVoiceWrite } = await import("./inHostedVoiceWrite");
@@ -37,4 +43,33 @@ it("admits another Account's transaction while keeping the same Account's transa
         expect(await Promise.all([first, sameAccount, otherAccount])).toEqual(["first", "same", "other"]);
     }
     expect(transaction).toHaveBeenCalledTimes(2);
+});
+
+it("admits an Account's lease writes while its capped mint waits for another Account's mint", async () => {
+    applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres" });
+    const accountA = { accountId: "account-a", globalMintCap: true };
+    const accountB = { accountId: "account-b", globalMintCap: true };
+    const firstStarted = Promise.withResolvers<void>();
+    const releaseFirst = Promise.withResolvers<void>();
+    const first = inHostedVoiceWrite(async () => {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+        return "first mint";
+    }, accountA);
+    await firstStarted.promise;
+    transaction.mockClear();
+    const second = inHostedVoiceWrite(async () => "second mint", accountB);
+    const lease = { accountId: accountB.accountId, leaseId: "lease-b" };
+    const heartbeat = inHostedVoiceWrite(async () => "heartbeat", lease);
+    const settlement = inHostedVoiceWrite(async () => "settlement", lease);
+    try {
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(transaction, "lease writes admitted while the global mint lock is held").toHaveBeenCalledTimes(2);
+        await expect(Promise.all([heartbeat, settlement])).resolves.toEqual(["heartbeat", "settlement"]);
+    } finally {
+        releaseFirst.resolve();
+        await Promise.all([first, second, heartbeat, settlement]);
+    }
+    await expect(second).resolves.toBe("second mint");
+    expect(transaction).toHaveBeenCalledTimes(3);
 });

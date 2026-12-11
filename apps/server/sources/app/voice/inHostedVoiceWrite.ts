@@ -28,18 +28,22 @@ export async function inHostedVoiceWrite<T>(
         : inTx(write, { isolationLevel: "Serializable" });
     if (accountId === null || !postgres) return transact();
 
-    let active = accountWrites.get(accountId);
-    if (!active) {
-        active = { lock: new AsyncLock(), pending: 0 };
-        accountWrites.set(accountId, active);
-    }
-    active.pending++;
-    try {
-        // Only capped mint attempts compete for the same global admission budget.
-        return await active.lock.inLock(globalMintCap ? () => cappedMints.inLock(transact) : transact);
-    } finally {
-        if (--active.pending === 0) accountWrites.delete(accountId);
-    }
+    const writeForAccount = async () => {
+        let active = accountWrites.get(accountId);
+        if (!active) {
+            active = { lock: new AsyncLock(), pending: 0 };
+            accountWrites.set(accountId, active);
+        }
+        active.pending++;
+        try {
+            return await active.lock.inLock(transact);
+        } finally {
+            if (--active.pending === 0) accountWrites.delete(accountId);
+        }
+    };
+
+    // Queue for global admission before taking the Account lock, which lease writes also use.
+    return globalMintCap ? cappedMints.inLock(writeForAccount) : writeForAccount();
 }
 
 /** Callbacks carry a lease ID. Resolve its immutable Account before opening the write transaction. */
