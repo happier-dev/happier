@@ -110,6 +110,7 @@ vi.mock('@/components/appShell/panes/details/detailsPaneAvailability', () => ({
 
 const { MarketplaceIndexSourceSnapshotV1Schema, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
 const { HAPPIER_PICKS_SOURCE_ID } = await import('@happier-dev/protocol/registries');
+const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
 const { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 } =
   await import('@happier-dev/protocol/providers/connections/connectionRowsV1');
 const { getProviderCatalogSnapshot } = await import('@/sync/store/settings/providerCatalogSnapshot');
@@ -171,7 +172,7 @@ const press = async (screen: Awaited<ReturnType<typeof renderScreen>>, testID: s
 };
 
 let fixtureSequence = 0;
-async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean }, withFailures = false, allHealthy = false) {
+async function renderDiscoverWithOneJob(options?: { view: string; focused: boolean; visible: boolean; distinctJobChoices?: boolean; curatedUnavailable?: boolean; unusedApp?: boolean; communityFollowing?: boolean }, withFailures = false, allHealthy = false) {
   // A skill choice from another admitted Registry: the curated catalog only points at it.
   const reference = {
     type: 'registryItem' as const,
@@ -214,9 +215,18 @@ async function renderDiscoverWithOneJob(options?: { view: string; focused: boole
     ] : [], disabledSourceIds: [] } },
     'updated',
     {
-      handleRequest: async path => path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1
-        ? Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } })
-        : null,
+      serverFeatures: options?.communityFollowing
+        ? createRootLayoutFeaturesResponse({ features: { communityIndex: { enabled: true } } })
+        : undefined,
+      handleRequest: async path => {
+        if (path === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)
+          return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+        if (options?.communityFollowing && path === '/v1/community-index/following') return Response.json({ listings: [{
+          sourceId: 'community-following', kind: 'asset', itemId: 'nightly-triage', title: 'Nightly Triage', version: '2',
+          publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' }, assetPackMetadata: { itemType: 'sticker', itemCount: 1 },
+        }] });
+        return null;
+      },
       handleExternalRequest: async (url) => {
         if (url !== DEFAULT_CURATED_MARKETPLACE_SOURCE_URL && !withFailures) {
           // Mark resolution now follows the reference into its native Registry. This fixture keeps that item unavailable.
@@ -309,6 +319,18 @@ it('puts Installed, Updates and every kind on the phone chip row, each one press
   expect((await opens('store.discover.chips.updates')).params.view).toBe('updates');
   expect((await opens('store.discover.chips.kind.software')).params).toMatchObject({ view: 'kind', kind: 'software' });
   expect((await opens('store.discover.chips.kind.bot')).pathname).toBe('/plugins/bots');
+});
+
+it('mounts Following on Discover and opens its canonical registry listing', async () => {
+  const { screen } = await renderDiscoverWithOneJob({ view: 'discover', focused: true, visible: true, communityFollowing: true });
+  await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.following.row.nightly-triage').length).toBeGreaterThan(0));
+  await press(screen, 'store.following.row.nightly-triage');
+  expect(nav.top()).toMatchObject({
+    pathname: '/plugins',
+    params: { selection: JSON.stringify({
+      type: 'registryItem', kind: 'asset', sourceId: 'community-following', itemId: 'nightly-triage', version: '2',
+    }) },
+  });
 });
 
 it('counts Updates on its chip only after a completed check found some', async () => {

@@ -53,12 +53,14 @@ export async function createPlainPromptLibraryCatalogHomeFixture(serverUrl: stri
     outcome: 'updated' | 'conflict' = 'updated', options?: Readonly<{
         handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>;
         handleExternalRequest?: (url: string, init?: RequestInit) => Promise<Response | null>;
+        serverFeatures?: unknown;
     }>) {
     const tombstoneKeys = PromptLibraryCatalogKeyV1Schema.options.filter(key => key !== initial.key);
     const catalog = createPromptLibraryCatalogBoundary({ records: [initial], revision: 4,
         tombstones: tombstoneKeys, mutationOutcome: outcome, settingsVersion: 7 });
     let settingsWrites = 0;
-    const fixture = await createPlainArtifactHomeFixture(serverUrl, { handleExternalRequest: options?.handleExternalRequest, handleRequest: async (path, init) => {
+    const fixture = await createPlainArtifactHomeFixture(serverUrl, { handleExternalRequest: options?.handleExternalRequest,
+        ...(options?.serverFeatures === undefined ? {} : { serverFeatures: options.serverFeatures }), handleRequest: async (path, init) => {
         if (path === '/v2/account/settings' && init?.method === 'POST') {
             settingsWrites += 1;
             return Response.json({ success: true, version: 8 });

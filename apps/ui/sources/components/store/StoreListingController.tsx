@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { COMMUNITY_INDEX_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import { isWave2CommunityArtifactKindV1, type RegistryItemV1, type Wave2CommunityArtifactKindV1 } from '@happier-dev/protocol/registries';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CapabilityAddDetailAction, type CapabilityListingConfig } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { useRegistryItem } from '@/registries/useRegistryItem';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
 import { PluginListingFacts } from '@/components/settings/plugins/listing/PluginListingFacts';
@@ -32,6 +35,8 @@ import { storeCommunityFacts } from './catalog/storeCommunityFacts';
 import { presentBrowserExtensionInstallForm } from './submitBrowserExtensionMutation';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
+import { presentActionExecutionResult } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { Modal } from '@/modal';
 import { StoreThemeListingController } from './StoreThemeListingController';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
 
@@ -54,6 +59,52 @@ function isAdoptableStoreArtifact(payload: RegistryItemV1['payload']) {
 function storeListingFacts(summary: RegistryItemV1['summary'], kindWord: string): string[] {
     const { creator, counts } = storeCommunityFacts(summary);
     return [...creator, kindWord, ...counts];
+}
+
+/**
+ * Store detail invokes the Index's typed actions only through the Account whose
+ * Home actually serves this listing. The public summary has no viewer state, so
+ * these are deliberate one-way admissions rather than an invented checked toggle.
+ */
+function useStoreListingEngagementMenu(
+    scope: ReturnType<typeof useCommunityReportScope>,
+    summary: RegistryItemV1['summary'] | null | undefined,
+): readonly PageHeaderMenuAction[] {
+    const { executeForPresentation, ready } = useMountedActionExecution(scope);
+    const [busy, setBusy] = React.useState<'like' | 'follow' | null>(null);
+    const likeId = COMMUNITY_INDEX_ACTION_IDS_V1.like;
+    const followId = COMMUNITY_INDEX_ACTION_IDS_V1.follow;
+    const run = React.useCallback(async (
+        kind: NonNullable<typeof busy>,
+        actionId: typeof likeId | typeof followId,
+        input: unknown,
+    ) => {
+        if (!ready) return;
+        setBusy(kind);
+        try {
+            const result = await executeForPresentation(actionId, input);
+            if (result) presentActionExecutionResult(result);
+        } catch (error) {
+            Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.unknown'));
+        } finally {
+            setBusy(null);
+        }
+    }, [executeForPresentation, ready]);
+    return React.useMemo(() => {
+        if (!scope || !summary) return [];
+        const menu: PageHeaderMenuAction[] = [{
+            id: 'like', title: getActionSpec(likeId).title, testID: 'store.listing.like',
+            disabled: !ready, loading: busy === 'like',
+            onSelect: () => run('like', likeId, { slug: summary.itemId, liked: true }),
+        }];
+        const creatorAccountId = summary.publisher?.accountId;
+        if (creatorAccountId && creatorAccountId !== scope.accountId) menu.push({
+            id: 'follow', title: getActionSpec(followId).title, testID: 'store.listing.follow',
+            disabled: !ready, loading: busy === 'follow',
+            onSelect: () => run('follow', followId, { accountId: creatorAccountId, following: true }),
+        });
+        return menu;
+    }, [busy, followId, likeId, ready, run, scope, summary]);
 }
 
 /** Catalog selection and presentation only; the existing browser Action owns acquisition, review and restart. */
@@ -111,6 +162,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
         ...(reference.version ? { version: reference.version } : {}) });
     const reportScope = useCommunityReportScope(reference.sourceId);
     const recipient = useActiveServerAccountScope();
+    const engagementMenu = useStoreListingEngagementMenu(reportScope, read.item?.summary);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -118,9 +170,12 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
             <CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
                 mark={<StoreItemMark facts={{ kind, title: item.summary.title }} size={40} />}
                 facts={{ extra: storeListingFacts(item.summary, storeKindWord(kind)) }} testID={`store.${kind}.header`}
-                {...(reportScope ? { menuItems: [{ id: 'report', title: t('capabilities.store.community.report.entry'),
-                    icon: 'flag', testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
-                        scope: reportScope, slug: item.summary.itemId, name: item.summary.title }) }] } : {})} />
+                {...(engagementMenu.length > 0 || reportScope ? { menuItems: [
+                    ...engagementMenu,
+                    ...(reportScope ? [{ id: 'report', title: t('capabilities.store.community.report.entry'),
+                        icon: 'flag' as const, testID: 'store.listing.report', onSelect: () => showStoreReportSheet({
+                            scope: reportScope, slug: item.summary.itemId, name: item.summary.title }) }] : []),
+                ] } : {})} />
             {item.payload.kind === 'asset' || isStoreArtifactPayload(item.payload)
                 ? <StorePayloadPreview payload={item.payload} title={item.summary.title} /> : null}
             {recipient && isAdoptableStoreArtifact(item.payload) ? <CapabilityAddDetailAction /> : null}
@@ -147,7 +202,7 @@ function StoreArtifactListing({ kind, reference, children }: Readonly<{
                 return { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [kind, recipient, reportScope]);
+    }), [engagementMenu, kind, recipient, reportScope]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

@@ -233,6 +233,52 @@ it('reports a live Community listing to its own Home from the listing’s menu',
     } finally { restorePopover(); }
 });
 
+it('sends Like and Follow through the listing source’s typed Community Actions', async () => {
+    const { answer, serve, sourceId } = await setup('asset-engagement', 'asset');
+    const requests: Array<Readonly<{ path: string; body: unknown }>> = [];
+    serve(async (path, init) => {
+        if (path !== '/v1/community-index/listings/hello/like'
+            && path !== '/v1/community-index/creators/creator-ana/follow') return null;
+        requests.push({ path, body: JSON.parse(String(init?.body ?? 'null')) });
+        return Response.json({ recorded: true });
+    });
+    answer('/v1/community-index/listings/hello/versions/2', { body: { fetchedAt: 1,
+        summary: { sourceId, kind: 'asset', itemId: 'hello', title: 'Hello', version: '2',
+            publisher: { name: 'Ana Ruiz', accountId: 'creator-ana' },
+            assetPackMetadata: { itemType: 'sticker', itemCount: 1 } },
+        payload: { kind: 'asset', itemType: 'sticker', version: '2', items: [{ id: 'wave', label: 'Wave', mediaType: 'image/png',
+            contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aMBsAAAAASUVORK5CYII=' }] } } });
+    const reference = { type: 'registryItem', kind: 'asset', sourceId, itemId: 'hello', version: '2' } as const;
+    const screen = await renderScreen(<StoreListingBody reference={reference} presentation="pane" onClose={() => {}} />);
+    const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+    const restorePopover = withPopoverWebGlobals();
+    try {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.like')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.listing.like');
+        await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/listings/hello/like', body: { liked: true } }));
+        await screen.pressByTestIdAsync('store.asset.header.menu.trigger');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.listing.follow')).not.toBeNull());
+        await screen.pressByTestIdAsync('store.listing.follow');
+        await waitForHomeGovernance(() => expect(requests).toContainEqual({ path: '/v1/community-index/creators/creator-ana/follow', body: { following: true } }));
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { applyPromptLibraryCatalogAcknowledgedRecord, getPromptLibraryCatalogValue } =
+            await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
+        const scope = storage.getState().settingsScope;
+        const snapshot = getPromptLibraryCatalogValue(scope, 'registry-sources');
+        if (!scope || !snapshot.value || typeof snapshot.revision !== 'number') throw new Error('Expected the live registry-source setting');
+        await act(async () => applyPromptLibraryCatalogAcknowledgedRecord(scope, { key: 'registry-sources', value: {
+            ...snapshot.value,
+            sources: snapshot.value.sources.map(source => source.id === sourceId
+                ? { ...source, url: 'https://another-home.example.test/v1/community-index/catalog.json' }
+                : source),
+        } }, snapshot.revision + 1, true));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.asset.header.menu.trigger')).toBeNull());
+        expect(requests).toHaveLength(2);
+    } finally { restorePopover(); }
+});
+
 it('opens a Community Workflow detail on its frozen copy with the byline and factual counts', async () => {
     const { answer, sourceId } = await setup('workflow-detail', 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
+import type { RegistryItemSummaryV1 } from '@happier-dev/protocol/registries';
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { RegistrySourcesUnavailable } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -51,6 +52,7 @@ import { StoreProjectScopeChip } from '../StoreProjectScopeChip';
 import { useStoreDirectoryState } from '@/components/settings/plugins/model/usePluginsOpenItem';
 import { useStoreUpdatesCount } from '../updates/storeUpdatesSummary';
 import { useStorePublishDestinations } from '../publish/useStorePublishDestinations';
+import { StoreFollowingSection } from '../community/StoreFollowingSection';
 import { STORE_KIND_ORDER, type StoreKind } from '../catalog/storeKinds';
 import { kindCopy, storeKindWord } from '../catalog/storeKindCopy';
 import { BOT_STORE_KIND } from '../catalog/storeKindContributions';
@@ -115,6 +117,11 @@ function useStoreNavigation() {
         item.reference.type === 'registryItem'
           ? openListing(item.reference)
           : openReference(item.reference),
+      // Following returns the Registry summary itself, so it reuses the same listing reference owner as every Discover row.
+      openFollowingListing: (listing: RegistryItemSummaryV1) => openListing({
+        type: 'registryItem', kind: listing.kind, sourceId: listing.sourceId, itemId: listing.itemId,
+        ...(listing.version === undefined ? {} : { version: listing.version }),
+      }),
       // The + is its own target: the kind's Add owner at this exact reference.
       addItem: (item: StoreDiscoverItem) => openReference(item.reference),
       openJob: (jobId: string, catalogSourceId: string) =>
@@ -439,6 +446,7 @@ export const StoreDiscoverView = React.memo(function StoreDiscoverView(props: Re
           })}
         />
         <DiscoverBody curation={props.curation} page={page} nav={nav} presented={props.presented === true} />
+        <StoreFollowingSection onOpenListing={nav.openFollowingListing} />
     </DiscoverFrame>
     </View>
   );
