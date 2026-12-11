@@ -29,6 +29,7 @@ import { executeCurrentUiContextAction, registerCurrentUiContextActionPort } fro
 import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands, useCurrentUiContextLocalCommands, useCurrentUiContextCommandBridge, useCurrentUiContextFocusedCommands, useCurrentUiContextLocalCommandDefinitions } from './CurrentUiContextCommands';
 import { ModalProvider, Modal } from '@/modal';
 import { t } from '@/text';
+import { readSessionNameIfNamed } from '@/utils/sessions/sessionUtils';
 import { useCollectionRequestPeek } from '@/components/ui/lists/collection/useCollectionRequestPeek';
 import { CollectionSessionRequestPeekData } from '@/components/ui/lists/collection/CollectionSessionRequestPeekData';
 import type { CollectionSessionRequestRef } from '@/components/ui/lists/collection/collectionRequestRef';
@@ -1245,8 +1246,10 @@ describe('mounted current-context descendant commands', () => {
     it('retries an opened request through its mounted hydration command and retires it on close', async () => {
         let servedSession: ReturnType<typeof createSessionFixture> | null = null;
         const boundary = createSessionMetadataHttpBoundary(() => servedSession ? { [servedSession.id]: servedSession } : {});
+        // The opened request hydrates the Session's transcript with its detail; this Home has no messages yet.
         const sessionReads = createSessionReadBatchHttpBoundary(request => boundary.handle(request.url)
-            ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined));
+            ?? (request.path === '/v1/kv/bulk' ? Response.json({ values: [] })
+                : request.path === '/v1/sessions/request-retry-session/messages' ? Response.json({ messages: [], hasMore: false }) : undefined));
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://collection-request-retry.test', accountId: 'account-a', currentAccount: true }],
             route: sessionReads.handle });
         const server = home.homes.a!;
@@ -1277,7 +1280,7 @@ describe('mounted current-context descendant commands', () => {
             metadataVersion: session.metadataVersion + 1 });
         const command = reader!.readCurrentUiContext()!.commands.find(command => command.title === t('common.retry'))!;
         await act(async () => { expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: true }); });
-        await vi.waitFor(() => expect(getStorage().getState().sessions[session.id]?.metadata?.name).toBe('Current request context'));
+        await vi.waitFor(() => expect(readSessionNameIfNamed(getStorage().getState().sessions[session.id]!)).toBe('Current request context'));
         expect(sessionReads.componentRequests.filter(request => request.path === `/v2/sessions/${session.id}`)).toHaveLength(1);
         await screen.update(tree(false));
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: command.id }, { surface: 'agent' })).toMatchObject({ ok: false });
