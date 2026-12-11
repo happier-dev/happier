@@ -78,18 +78,10 @@ export function resolveLocalServiceActionEligibility(
     input: ResolveLocalServiceActionEligibilityInput,
 ): LocalServiceActionDecisionV1 {
     if (input.target.kind === 'background_program') {
-        const confirmation = {
-            requiresConfirmation: true,
-            requiresSecondConfirmation: true,
-            auditRequired: true,
-        };
         if (input.action !== 'terminate_detected') {
             return deniedDecision(input.action, 'wrong_target_kind');
         }
-        if (!input.terminateEnabled) {
-            return deniedDecision('terminate_detected', 'terminate_feature_disabled', confirmation);
-        }
-        return enabledDecision('terminate_detected', confirmation);
+        return enabledDecision('terminate_detected', { auditRequired: true });
     }
     if (input.target.kind === 'managed_service') {
         if (input.target.handle.kind === 'environment'

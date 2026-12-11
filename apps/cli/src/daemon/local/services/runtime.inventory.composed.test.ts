@@ -211,7 +211,7 @@ describe('Services inventory admission', () => {
         }
     });
 
-    it('projects non-listening Session PTY descendants into inventory snapshots on demand, skips when 0 PTYs exist, and stops them through custody-verified actionRoutes', async () => {
+    it('stops Session PTY descendants directly while operator termination is disabled', async () => {
         const machineId = 'machine-bg';
         const cwd = '/tmp/bg-session-workspace';
         const terminalRegistry = createTerminalProcessRegistry();
@@ -228,7 +228,7 @@ describe('Services inventory admission', () => {
                         localServices: {
                             enabled: true,
                             inventory: { enabled: true },
-                            actions: { enabled: true, terminate: { enabled: true } },
+                            actions: { enabled: true, terminate: { enabled: false } },
                         },
                     },
                     capabilities: {},
@@ -292,7 +292,6 @@ describe('Services inventory admission', () => {
             expect(clientState.backgroundPrograms[0]?.pid).toBe(1002);
 
             // Custody-verified stop through existing LocalServiceActionRoutes
-            const { createLocalServiceActionConfirmationNonceV1 } = await import('@happier-dev/protocol/local/services/actions/v1');
             const bgId = wireSnap.backgroundPrograms![0]!.id;
             const stopRequest = {
                 requestId: 'req-stop-bg-1',
@@ -305,11 +304,11 @@ describe('Services inventory admission', () => {
                 },
                 force: false,
             };
-            const stopResult = await runtime.actionRoutes.execute({
-                ...stopRequest,
-                confirmationNonce: createLocalServiceActionConfirmationNonceV1(stopRequest),
-            });
-            expect(stopResult.status).toBe('succeeded');
+            await expect(runtime.actionRoutes.execute({
+                ...stopRequest, target: { ...stopRequest.target, sessionId: 'other-session' },
+            })).resolves.toMatchObject({ status: 'denied', reasonCode: 'unknown_inventory_entry' });
+            expect(stoppedPids).toEqual([]);
+            await expect(runtime.actionRoutes.execute(stopRequest)).resolves.toMatchObject({ status: 'succeeded' });
             expect(stoppedPids).toEqual([1002]);
         } finally {
             await runtime.stop();

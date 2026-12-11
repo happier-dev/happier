@@ -1037,9 +1037,7 @@ describe('daemon local-services runtime action executor', () => {
 
     it('refuses terminateDetected when localServices.actions.terminate is disabled', async () => {
         const mod = await import('./runtimeActionExecutor');
-        const actionRoutes: Pick<LocalServiceActionRoutes, 'execute'> = {
-            execute: vi.fn(async () => actionResult),
-        };
+        const { routes: actionRoutes } = createObservedActionRoutes();
         const execute = mod.createLocalServicesDaemonRuntimeActionExecutor({
             routes: { actionRoutes },
             featureGate: await gateWith({ 'localServices.actions': true, 'localServices.actions.terminate': false }),
@@ -1054,12 +1052,10 @@ describe('daemon local-services runtime action executor', () => {
                 confirmationNonce: 'confirm_terminate',
                 force: false,
             },
-        }))).resolves.toEqual({
-            ok: false,
-            errorCode: 'runtime_action_disabled',
-            error: 'runtime_action_disabled:localServices:feature_disabled:localServices.actions.terminate',
+        }))).resolves.toMatchObject({
+            status: 'denied',
+            reasonCode: 'terminate_feature_disabled',
         });
-        expect(actionRoutes.execute).not.toHaveBeenCalled();
     });
 
     it('refuses preview.status when localServices.preview is disabled', async () => {

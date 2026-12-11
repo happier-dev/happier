@@ -118,8 +118,8 @@ function featureDisabledResult(featureId: LocalServicesDaemonFeatureGateId) {
 
 /**
  * The server feature(s) that must be enabled for an action to execute. All listed features must
- * be enabled; the first disabled one fails the action closed. Managed/terminate dangerous actions
- * additionally require their narrower gate beyond the base `localServices.actions` gate.
+ * be enabled; the first disabled one fails the action closed. Detected termination's
+ * narrower feature applies after the action route has resolved actual process custody.
  */
 function requiredFeatureGateIds(
     actionId: RuntimeActionExecuteArgs['actionId'],
@@ -139,9 +139,6 @@ function requiredFeatureGateIds(
     if (actionId.startsWith('localServices.actions.')) {
         if (actionId === 'localServices.actions.openPreview') {
             return ['localServices.actions', 'localServices.preview'];
-        }
-        if (actionId === 'localServices.actions.terminateDetected') {
-            return ['localServices.actions', 'localServices.actions.terminate'];
         }
         if (actionId === 'localServices.actions.stopManaged' || actionId === 'localServices.actions.restartManaged') {
             return ['localServices.actions', 'localServices.managed'];
