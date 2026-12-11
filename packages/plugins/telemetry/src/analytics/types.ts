@@ -39,7 +39,7 @@ export interface AnalyticsStore {
     queryReferralChannels(input: AnalyticsWindow): Promise<{ rows: ReferralChannelRow[] }>;
     queryBreakdown(input: AnalyticsWindow & Page & { dimension: AnalyticsBreakdownDimensionV1 }): Promise<Result<'breakdown'>>;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
-    queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[] }): Promise<Pick<Result<'funnelRead'>, 'steps'>>;
+    queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[] }): Promise<Pick<Result<'funnelRead'>, 'steps'> & { medianSecondsToConvert: number | null }>;
     queryLive(input: { partition: string; until: number }): Promise<Result<'live'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<Result<'properties'>>;

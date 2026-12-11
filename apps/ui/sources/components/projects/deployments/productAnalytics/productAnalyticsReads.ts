@@ -114,13 +114,7 @@ function funnelOf(
   const definition = result.funnels?.find((funnel) => funnel.id === result.activeFunnelId)?.steps
     ?? result.definition.steps;
   return {
-    medianSecondsToConvert: result.steps
-      .slice(1)
-      .every((step) => step.medianSecondsFromPrevious !== null)
-      ? result.steps
-          .slice(1)
-          .reduce((sum, step) => sum + (step.medianSecondsFromPrevious ?? 0), 0)
-      : null,
+    medianSecondsToConvert: result.medianSecondsToConvert ?? null,
     steps: result.steps.map((step, index) => {
       const filter = definition[index]?.propertyFilter;
       const path = step.event === PAGEVIEW ? getProductFunnelStepPath(definition[index]) : null;

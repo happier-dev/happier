@@ -125,6 +125,7 @@ const funnelStep = z.strictObject({ index: integer, event: text, actors: integer
 const funnelReadResult = z.strictObject({
     definition: z.nullable(DeploymentTelemetryFunnelV1Schema),
     steps: z.array(funnelStep),
+    medianSecondsToConvert: z.optional(z.nullable(z.number())),
     activeFunnelId: z.optional(text),
     funnels: z.optional(z.array(DeploymentTelemetryNamedFunnelV1Schema)),
 });

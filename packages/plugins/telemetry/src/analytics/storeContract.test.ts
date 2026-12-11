@@ -213,6 +213,19 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(wrongType.steps[1]?.actors).toBe(0);
     });
 
+    it('takes the median of each converter’s first-to-final duration', async () => {
+        const { store } = fixture;
+        const steps = ['checkout', 'payment', 'purchase'];
+        await store.ingest(partition, [[1, 100], [1, 1], [100, 1]].flatMap(([first, second], actor) =>
+            [0, first!, first! + second!].map((seconds, step) => ({
+                id: `${actor}-${step}`, actorId: String(actor), at: start + seconds * 1_000, name: steps[step]!,
+            }))));
+        const result = await store.queryFunnel({ ...window(), until: start + 120_000,
+            steps: steps.map(event => ({ event })) });
+        expect(result.steps.map(step => step.medianSecondsFromPrevious)).toEqual([null, 1, 1]);
+        expect(result).toHaveProperty('medianSecondsToConvert', 101);
+    });
+
     it('breaks equal timestamps by ingestion order and consumes each funnel event once', async () => {
         const { store } = fixture;
         await store.ingest(partition, [

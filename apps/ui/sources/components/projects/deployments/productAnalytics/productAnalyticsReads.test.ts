@@ -103,6 +103,7 @@ describe('named funnels', () => {
         funnels: [SIGNUP, CHECKOUT],
       },
       activeFunnelId: 'checkout',
+      medianSecondsToConvert: 101,
       funnels: [SIGNUP, CHECKOUT],
       steps: CHECKOUT.steps.map((step, index) => funnelStep(step.event, index)),
     }));
@@ -117,6 +118,7 @@ describe('named funnels', () => {
     ]);
     expect(result.activeFunnelId).toBe('checkout');
     expect(result.revision).toBe(4);
+    expect(result.funnel?.medianSecondsToConvert).toBe(101);
     expect(result.funnels).toEqual([SIGNUP, CHECKOUT]);
     // Step 1 of Checkout is `cart`, not Signup's `/pricing` pageview: conditions come from the active funnel.
     expect(result.funnel?.steps.map((step) => [step.event, step.path])).toEqual(

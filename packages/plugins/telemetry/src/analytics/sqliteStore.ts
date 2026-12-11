@@ -231,10 +231,10 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 ),
                 origins AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
                     FROM matches WHERE step = 0),
-                progress(actorId, step, at, rowid, elapsed) AS (
-                    SELECT actorId, 0, at, rowid, NULL FROM origins WHERE position = 1
+                progress(actorId, step, at, rowid, elapsed, startedAt) AS (
+                    SELECT actorId, 0, at, rowid, NULL, at FROM origins WHERE position = 1
                     UNION ALL
-                    SELECT next.actorId, next.step, next.at, next.rowid, next.at - progress.at
+                    SELECT next.actorId, next.step, next.at, next.rowid, next.at - progress.at, progress.startedAt
                     FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.step = progress.step + 1
                     AND next.rowid = (
                         SELECT rowid FROM matches WHERE actorId = progress.actorId AND step = progress.step + 1
@@ -242,14 +242,21 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     )
                 ),
                 ranked AS (SELECT step, elapsed, COUNT(*) OVER (PARTITION BY step) AS actors,
-                    ROW_NUMBER() OVER (PARTITION BY step ORDER BY elapsed) AS position FROM progress)
+                    ROW_NUMBER() OVER (PARTITION BY step ORDER BY elapsed) AS position FROM progress),
+                converters AS (SELECT at - startedAt AS elapsed, COUNT(*) OVER () AS actors,
+                    ROW_NUMBER() OVER (ORDER BY at - startedAt) AS position FROM progress
+                    WHERE step = (SELECT MAX(step) FROM steps) AND step > 0),
+                conversion AS (SELECT AVG(elapsed) / 1000.0 AS median FROM converters
+                    WHERE position BETWEEN (actors + 1) / 2 AND (actors + 2) / 2)
                 SELECT step, MAX(actors) AS actors, AVG(CASE WHEN position BETWEEN (actors + 1) / 2 AND (actors + 2) / 2
-                    THEN elapsed END) / 1000.0 AS median FROM ranked
-                GROUP BY step ORDER BY step LIMIT ? OFFSET ?`;
+                    THEN elapsed END) / 1000.0 AS median,
+                    CASE WHEN step = (SELECT MAX(step) FROM steps) THEN (SELECT median FROM conversion) END AS conversionMedian
+                FROM ranked GROUP BY step ORDER BY step LIMIT ? OFFSET ?`;
             const queryParams = [JSON.stringify(input.steps), ...params, limits.maximumResultRows];
-            const byStep = new Map<number, { actors: number; median: number | null }>();
+            type FunnelRow = { step: number; actors: number; median: number | null; conversionMedian: number | null };
+            const byStep = new Map<number, FunnelRow>();
             for (let offset = 0; offset < input.steps.length; offset += limits.maximumResultRows) {
-                const rows = await database.query<{ step: number; actors: number; median: number | null }>(sql, [...queryParams, offset]);
+                const rows = await database.query<FunnelRow>(sql, [...queryParams, offset]);
                 for (const row of rows) byStep.set(row.step, row);
                 if (rows.length < limits.maximumResultRows) break;
             }
@@ -260,7 +267,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                 return { index, event, actors, conversionFromStart: start ? actors / start : 0,
                     dropoffFromPrevious: previous ? (previous - actors) / previous : 0,
                     medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
-            }) };
+            }), medianSecondsToConvert: byStep.get(input.steps.length - 1)?.conversionMedian ?? null };
         },
         async queryLive({ partition, until }) {
             const end = Math.ceil(until / minute) * minute;

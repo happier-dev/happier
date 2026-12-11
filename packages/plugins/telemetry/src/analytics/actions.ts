@@ -128,7 +128,7 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                     const active = selectFunnel(funnels, input.funnelId);
                     if (!active && input.funnelId !== undefined) throw new PluginError({ code: 'funnel_not_found' });
                     return active
-                        ? { definition, activeFunnelId: active.id, funnels, steps: (await store.queryFunnel({ ...input, partition, steps: active.steps })).steps }
+                        ? { definition, activeFunnelId: active.id, funnels, ...await store.queryFunnel({ ...input, partition, steps: active.steps }) }
                         : { definition, funnels, steps: [] };
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1)]:

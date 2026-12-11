@@ -404,7 +404,7 @@ export function createClickHouseAnalyticsStore(options: {
             return projectRetention(rows, dayOffsets, lastDay);
         },
         async queryFunnel(input) {
-            if (!input.steps.length) return { steps: [] };
+            if (!input.steps.length) return { steps: [], medianSecondsToConvert: null };
             const { where, params } = selection(input);
             const eventNames = input.steps.map(({ event }, index) => {
                 params[`step${index}_event`] = event;
@@ -426,9 +426,11 @@ export function createClickHouseAnalyticsStore(options: {
             // windowFunnel can find possible conversions, but cannot distinguish ingest order
             // within a millisecond or ensure that overlapping step rules consume distinct events.
             // Use its first two steps to skip the ordered scan for actors who cannot convert.
-            const rows = await query<{ step: number; actors: number; median: number | null }>(`
+            const rows = await query<{ step: number; actors: number; median: number | null; conversionMedian: number | null }>(`
                 SELECT step, count() AS actors,
-                    if(step = 1, NULL, quantileExactInclusive(0.5)(elapsed) / 1000.) AS median
+                    if(step = 1, NULL, quantileExactInclusive(0.5)(elapsed) / 1000.) AS median,
+                    if(step = {finalStep:UInt64} AND step > 1,
+                        quantileExactInclusive(0.5)(elapsedFromStart) / 1000., NULL) AS conversionMedian
                 FROM (
                     SELECT if(prefix = 1, [toUInt64(0)], arrayFold(
                         (progress, event) -> if(event.4[length(progress) + 1], arrayPushBack(progress, event.1), progress),
@@ -445,9 +447,10 @@ export function createClickHouseAnalyticsStore(options: {
                         GROUP BY actor_id HAVING prefix > 0
                     )
                 )
-                ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed
+                ARRAY JOIN arrayEnumerate(times) AS step, arrayDifference(times) AS elapsed,
+                    arrayMap(time -> time - times[1], times) AS elapsedFromStart
                 GROUP BY step
-                SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since }, input.signal);
+                SETTINGS max_threads = 1, max_block_size = 8192`, { ...params, duration: input.until - input.since, finalStep: input.steps.length }, input.signal);
             const byStep = new Map(rows.map(row => [row.step - 1, row]));
             const start = byStep.get(0)?.actors ?? 0;
             return { steps: input.steps.map(({ event }, index) => {
@@ -456,7 +459,7 @@ export function createClickHouseAnalyticsStore(options: {
                 return { index, event, actors, conversionFromStart: start ? actors / start : 0,
                     dropoffFromPrevious: previous ? (previous - actors) / previous : 0,
                     medianSecondsFromPrevious: byStep.get(index)?.median ?? null };
-            }) };
+            }), medianSecondsToConvert: byStep.get(input.steps.length - 1)?.conversionMedian ?? null };
         },
         async queryLive({ partition, until }) {
             const end = Math.ceil(until / minute) * minute;
