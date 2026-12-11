@@ -8,9 +8,9 @@ import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import { PluginContributionLocalIdSchema, qualifyPluginContributionReferenceV1 } from '../contributionIdentity.js';
 import { PluginClientExecutionPlatformsV1Schema, PluginClientExecutionReferenceV1Schema } from './clientExecution.js';
 import { PluginContributionReferenceV2Schema, PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema } from './publicTypes.js';
-import { isEntityDragKindV1, type EntityDragKindV1 } from '../ui/entityDragDrop.js';
+import { EntityDragKindV1Schema } from '../ui/entityDragDrop.js';
 
-export const PluginEntityDragKindV1Schema = lazyZodSchema(() => z.custom<EntityDragKindV1>(isEntityDragKindV1));
+export const PluginEntityDragKindV1Schema = EntityDragKindV1Schema;
 
 const clientFields = { client: PluginClientExecutionReferenceV1Schema, platforms: PluginClientExecutionPlatformsV1Schema };
 export const PluginDragSourceContributionV1Schema = lazyZodSchema(() => z.strictObject({

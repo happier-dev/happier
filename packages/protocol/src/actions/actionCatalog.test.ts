@@ -29,6 +29,7 @@ import type { ActionsSettingsV1 } from './actionSettings.js';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from './notificationConfigurationActionIds.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID } from './pluginAccountAdministrationActionIds.js';
 import {
   DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1,
   DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_ROWS_EXPORT_DOWNLOAD_ACTION_ID_V1,
@@ -480,6 +481,24 @@ describe('actionCatalog action-definition adapter', () => {
     expect(definition.inputSchema).toMatchObject({ type: 'object' });
     expect(definition).not.toHaveProperty('outputSchema');
     expect(() => actionSpecToActionDefinitionV1({ ...spec, inputSchema: spec.outputSchema })).toThrow();
+  });
+
+  it('publishes the Account Availability intent output when requested in Action discovery', () => {
+    const definition = projectActionDefinitionForExternalDiscovery(actionSpecToActionDefinitionV1(
+      getActionSpec(PLUGIN_AVAILABILITY_INTENT_READ_ACTION_ID), { surface: 'cli', includeOutputSchema: true },
+    ));
+
+    expect(definition.outputSchema).toMatchObject({
+      type: 'object',
+      properties: { intent: expect.any(Object), release: expect.any(Object) },
+      required: expect.arrayContaining(['availabilityCursor', 'intent', 'release']),
+      additionalProperties: false,
+    });
+    expect(prepareExternalActionResponseEnvelopeV1({
+      v: 1,
+      actionId: 'action.spec.get',
+      execution: { ok: true, result: { actionSpec: definition } },
+    }).response.execution).toMatchObject({ ok: true, result: { actionSpec: { outputSchema: definition.outputSchema } } });
   });
 
   it('builds a serialized action definition with a JSON-schema input contract', () => {

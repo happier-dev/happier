@@ -79,11 +79,20 @@ export const EntityDragItemV1Schema = lazyZodSchema(() => z.discriminatedUnion('
 export type EntityDragItemV1 = Readonly<z.infer<typeof EntityDragItemV1Schema>>;
 export type EntityDragKindV1 = Exclude<EntityDragItemV1['kind'], 'plugin'> | `plugin:${string}/${string}`;
 
-/** Kind membership comes from the same item grammar, including qualified plugin identity. */
+/** Projects the item vocabulary while the qualified contribution parser owns exact identity. */
+export const EntityDragKindV1Schema: z.ZodMiniType<EntityDragKindV1> = lazyZodSchema(() => {
+    const nativeKinds = EntityDragItemV1Schema._zod.def.options
+        .map(option => option.shape.kind._zod.def.values[0]!)
+        .filter(kind => kind !== 'plugin');
+    return z.union([
+        z.enum(nativeKinds),
+        z.templateLiteral(['plugin:', z.string(), '/', z.string()])
+            .check(z.refine(kind => parseQualifiedPluginContributionKey(kind.slice('plugin:'.length)) !== null)),
+    ]);
+});
+
 export function isEntityDragKindV1(kind: unknown): kind is EntityDragKindV1 {
-    return typeof kind === 'string' && (kind.startsWith('plugin:')
-        ? parseQualifiedPluginContributionKey(kind.slice(7)) !== null
-        : kind !== 'plugin' && EntityDragItemV1Schema._zod.def.options.some(option => option.shape.kind._zod.def.values[0] === kind));
+    return EntityDragKindV1Schema.safeParse(kind).success;
 }
 
 export function entityDragKindV1(item: EntityDragItemV1): EntityDragKindV1 {
