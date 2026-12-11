@@ -11,6 +11,7 @@ import { createDeferred, renderHook as renderBareHook, renderScreen as renderBar
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { createMountedCurrentUiContextWrapper } from '@/dev/testkit/harness/mountedCurrentUiContext';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { executeCurrentUiContextAction } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
@@ -95,7 +96,15 @@ beforeEach(async () => {
   publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
   const sync = (await import('@/sync/runtime/getSyncSingleton')).getSyncSingleton();
   await sync.awaitBootstrapForegroundAcquisition();
-  await sync.refreshProjectAccountRows();
+  const releaseProjectRows = sync.acquireAccountInventories(['projectRows']);
+  try {
+    await waitForHomeGovernance(() => expect(storage.getState().projectAccountRows).toMatchObject({
+      scope: { serverId: server.id, accountId: 'work-account' },
+      status: 'ready',
+    }));
+  } finally {
+    releaseProjectRows();
+  }
   CommandWrapper = await createMountedCurrentUiContextWrapper();
 });
 afterEach(async () => { standardCleanup(); await actionHome?.dispose(); actionHome = undefined; });
