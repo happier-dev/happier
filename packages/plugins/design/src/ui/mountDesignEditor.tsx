@@ -145,6 +145,7 @@ export type DesignEditorMountInput = Readonly<{
   chrome: DesignEditorChrome;
   mountedRender?: NonNullable<ReturnType<typeof connectMountedDesignRender>>;
   onStatus: (message: string) => void;
+  presentFailure?(error: PluginError, signal: AbortSignal): Promise<string | undefined>;
   openShare?(artifactId: string): Promise<void>;
   /** Open another Work in this Studio (the copy Duplicate Work made). */
   openWork?(artifactId: string): Promise<void>;
@@ -1873,11 +1874,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     bgRemovalState = { frameId, nodeId, busy: true, progressLabel: 'Removing background…', error: null };
     render();
     let disposeOperationWatch: (() => void | Promise<void>) | undefined;
+    const runSignal = AbortSignal.any([input.signal, controller.signal]);
     try {
       // Flush any in-flight dirty layer edits through the existing save owner first.
       await pending;
       if (!root || input.signal.aborted || controller.signal.aborted) return;
-      const runSignal = AbortSignal.any([input.signal, controller.signal]);
       const requestId = globalThis.crypto.randomUUID();
       if (input.watchOperation) {
         try {
@@ -1921,7 +1922,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (controller.signal.aborted || (isPluginError(error) && error.code === 'plugin_operation_aborted')) {
         bgRemovalState = null;
       } else {
-        bgRemovalState = { frameId, nodeId, busy: false, progressLabel: null, error: formatBackgroundRemovalError(error) };
+        const presented = isPluginError(error)
+          ? await input.presentFailure?.(error, runSignal).catch(() => undefined)
+          : undefined;
+        if (!root || input.signal.aborted) return;
+        bgRemovalState = controller.signal.aborted ? null : {
+          frameId, nodeId, busy: false, progressLabel: null, error: presented ?? formatBackgroundRemovalError(error),
+        };
       }
       render();
     } finally {

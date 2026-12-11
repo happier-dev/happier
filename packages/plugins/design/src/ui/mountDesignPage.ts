@@ -75,23 +75,29 @@ export async function mountDesignPage(context: RenderContext) {
         retry.hidden = !recovery;
     }
 
-    function unavailable(error: unknown, recovery = retryOpen, fallback = 'Design work could not be opened.') {
-        if (signal.aborted) return;
-        const cause = isPluginError(error) ? error : undefined;
-        const message = readableDesignMessage(cause?.data.message ?? (typeof error === 'string' ? error : undefined));
-        showStatus(message ?? fallback, recovery);
-        if (!cause || typeof hostApi.presentActionFailure !== 'function') return;
-        const current = new AbortController();
-        presentation = current;
+    function presentFailure(cause: PluginError, failureSignal: AbortSignal) {
+        if (typeof hostApi.presentActionFailure !== 'function') return;
+        const message = readableDesignMessage(cause.data.message);
         const requestId = readPluginErrorRequestIdV1(cause);
-        void presentActionFailure(hostApi, {
+        return presentActionFailure(hostApi, {
             ok: false, errorCode: cause.code,
             ...(message === undefined ? {} : { message }),
             ...(requestId === undefined ? {} : { requestId }),
             ...(cause.details === undefined ? {} : { details: cause.details }),
             ...(cause.data.remediation === undefined ? {} : { remediation: cause.data.remediation }),
             ...(cause.data.failureCause === undefined ? {} : { failureCause: cause.data.failureCause }),
-        }, { signal: AbortSignal.any([signal, current.signal]) }).then(result => {
+        }, { signal: failureSignal });
+    }
+
+    function unavailable(error: unknown, recovery = retryOpen, fallback = 'Design work could not be opened.') {
+        if (signal.aborted) return;
+        const cause = isPluginError(error) ? error : undefined;
+        const message = readableDesignMessage(cause?.data.message ?? (typeof error === 'string' ? error : undefined));
+        showStatus(message ?? fallback, recovery);
+        if (!cause) return;
+        const current = new AbortController();
+        presentation = current;
+        void presentFailure(cause, AbortSignal.any([signal, current.signal]))?.then(result => {
             if (!signal.aborted && !current.signal.aborted) status.textContent = readableDesignMessage(result.reason) ?? message ?? fallback;
         }, () => {});
     }
@@ -158,6 +164,12 @@ export async function mountDesignPage(context: RenderContext) {
     };
     const baseEditor = {
         executeAction, watchDiscussion, watchOperation, appearanceSource: appearance, signal, serverId, chrome: editorChrome, sessionId, hostApi,
+        async presentFailure(error: PluginError, failureSignal: AbortSignal) {
+            const result = await presentFailure(error, failureSignal);
+            if (!result) return undefined;
+            const messages = new Set([readableDesignMessage(result.reason), readableDesignMessage(result.nextStep)].filter(Boolean));
+            return messages.size > 0 ? [...messages].join(' ') : undefined;
+        },
         expressionHost, fetchPublicReviewDiscussions,
         socialDraftText: readDesignSocialDraft(launchInput)?.text,
         ...(binary ? { binary } : {}),

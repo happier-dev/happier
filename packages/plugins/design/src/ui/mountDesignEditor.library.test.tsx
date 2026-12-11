@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { ArtifactActionInputSchemasV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import {
@@ -381,7 +382,7 @@ describe('Studio component library', () => {
     expect(undo.disabled).toBe(true);
   });
 
-  it('DESIGN-C5: updates inline background removal progress label from operation progress phases', async () => {
+  it.each(['progress', 'offline'] as const)('presents background removal %s inline', async (scenario) => {
     const base = createPricingWork();
     const frame = base.frames[frameId]!;
     const imgId = 'img-hero';
@@ -407,11 +408,14 @@ describe('Studio component library', () => {
     };
     let emitProgress: ((progress: { phase?: string; current?: number; total?: number }) => void) | undefined;
     let resolveRemove!: (value: unknown) => void;
+    const refusal = new PluginError({ code: 'machine_offline' });
+    const presentFailure = vi.fn(async () => 'Choose an online Machine to remove the background.');
     const { host } = await mount(
       workWithImg,
       async (id) => {
         if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
         if (id === DESIGN_ACTION_IDS.assetsRemoveBackground) {
+          if (scenario === 'offline') throw refusal;
           return await new Promise((resolve) => { resolveRemove = resolve; });
         }
         if (id === DESIGN_ACTION_IDS.read) {
@@ -420,6 +424,7 @@ describe('Studio component library', () => {
         throw new Error(id);
       },
       {
+        presentFailure,
         editorOptions: { initialSelection: { frameId, layerId: imgId } },
         watchOperation: vi.fn(async (_operationId, listener) => {
           emitProgress = listener;
@@ -431,6 +436,12 @@ describe('Studio component library', () => {
     const removeBtn = button(host, 'Remove background');
     expect(removeBtn).toBeDefined();
     await act(async () => removeBtn!.click());
+    if (scenario === 'offline') {
+      expect(presentFailure).toHaveBeenCalledWith(refusal, expect.any(AbortSignal));
+      expect(host.textContent).toContain('Choose an online Machine to remove the background.');
+      expect(button(host, 'Remove background')?.disabled).toBe(false);
+      return;
+    }
     expect(host.textContent).toContain('Removing background');
 
     // Emit runtime install phase then download progress phase
