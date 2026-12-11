@@ -579,25 +579,52 @@ function rejectionFromCause(cause: unknown, signal: AbortSignal | undefined): Pl
   return Object.freeze({ code: 'archive_rejected', message: 'Candidate staging failed before validation completed' });
 }
 
-export async function stageNpmCompatiblePluginArchive(
-  params: StageNpmCompatiblePluginArchiveParams,
-): Promise<StageNpmCompatiblePluginArchiveResult> {
-  let extracted: Awaited<ReturnType<typeof extractPortableTarGzipArchive>> | undefined;
+export type ValidatedStagedNpmCompatiblePluginTree = Readonly<{
+  package: Readonly<{ name: string; version: string }>;
+  manifest: Readonly<{
+    id: string;
+    version: string;
+    digest: string;
+    value: CanonicalPluginManifest;
+  }>;
+  generatedUiArtifacts: StagedNpmCompatiblePluginArchive['generatedUiArtifacts'];
+  packageAssetArchive: PackageAssetArchiveV1;
+  compatibilityProjection: PluginCompatibilityProjectionV1;
+}>;
+
+export type ValidateStagedNpmCompatiblePluginTreeParams = Readonly<{
+  rootPath: string;
+  inventory: readonly PortableArchiveFile[];
+  expectedPackage?: Readonly<{ name: string; version: string }>;
+  manifestAuthority?: 'external' | 'bundled_first_party';
+  signal?: AbortSignal;
+}>;
+
+export type ValidateStagedNpmCompatiblePluginTreeResult =
+  | Readonly<{ ok: true; validated: ValidatedStagedNpmCompatiblePluginTree }>
+  | Readonly<{ ok: false; rejection: PluginArchiveStagingRejection }>;
+
+export function rejectPortableArchiveCause(
+  cause: unknown,
+  signal?: AbortSignal,
+): PluginArchiveStagingRejection {
+  return rejectionFromCause(cause, signal);
+}
+
+/**
+ * Canonical validator for an already-staged npm-compatible plugin tree.
+ * Consumed by both archive extraction staging (stageNpmCompatiblePluginArchive)
+ * and local packaging (packLocalPlugin) so both paths enforce the exact same
+ * package contract, manifest ingestion, entrypoint, UI artifact, and asset checks.
+ */
+export async function validateStagedNpmCompatiblePluginTree(
+  params: ValidateStagedNpmCompatiblePluginTreeParams,
+): Promise<ValidateStagedNpmCompatiblePluginTreeResult> {
   try {
-    const archiveDigestSha256 = PluginUiArtifactDigestV1Schema.parse(params.archiveDigestSha256);
-    extracted = await extractPortableTarGzipArchive({
-      archivePath: params.archivePath,
-      expectedArchiveBytes: params.byteLength,
-      expectedIntegrity: params.integrity,
-      stagingParentPath: params.stagingParentPath,
-      stripRootDirectory: 'package',
-      limits: params.archiveLimits,
-      signal: params.signal,
-    });
     assertStagingNotAborted(params.signal);
-    const inventoryByPath = new Map(extracted.inventory.map((file) => [file.path, file] as const));
+    const inventoryByPath = new Map(params.inventory.map((file) => [file.path, file] as const));
     const packageJson = await readJson({
-      rootPath: extracted.rootPath,
+      rootPath: params.rootPath,
       path: 'package.json',
       inventoryByPath,
       missingCode: 'package_json_missing',
@@ -605,7 +632,7 @@ export async function stageNpmCompatiblePluginArchive(
       signal: params.signal,
     });
     const packageContract = readPackageContract(packageJson.value, params.expectedPackage, params.manifestAuthority);
-    validatePortablePackageInventory(extracted.inventory, packageContract.files, params.manifestAuthority);
+    validatePortablePackageInventory(params.inventory, packageContract.files, params.manifestAuthority);
     const packageIdentity = Object.freeze({
       name: packageContract.name,
       version: packageContract.version,
@@ -615,11 +642,11 @@ export async function stageNpmCompatiblePluginArchive(
     // guard belong to manifest ingestion below; per-file and aggregate
     // expansion bounds belong to the archive limits already applied above.
     // First-party manifests are legitimately large (Channels publishes ~1.5 MiB
-    // of declarative `contributes` and localized strings), so a generic
+    // of declarative contributes and localized strings), so a generic
     // metadata cap here only rejected valid products.
     const manifestFile = findInventoryFile(inventoryByPath, PACKAGE_MANIFEST_PATH, 'manifest_invalid');
     const manifestResult = await readPluginManifest({
-      manifestPath: join(extracted.rootPath, PACKAGE_MANIFEST_PATH),
+      manifestPath: join(params.rootPath, PACKAGE_MANIFEST_PATH),
       ...(params.manifestAuthority ? { manifestAuthority: params.manifestAuthority } : {}),
       // Staging only ever expands a published package or archive, which is
       // exactly what the registry-lifecycle rules describe.
@@ -640,13 +667,13 @@ export async function stageNpmCompatiblePluginArchive(
     }
     validatePublishedEntrypoints(manifestResult.manifest, inventoryByPath);
     const generatedUiArtifacts = await validateUiArtifacts({
-      rootPath: extracted.rootPath,
+      rootPath: params.rootPath,
       manifest: manifestResult.manifest,
       inventoryByPath,
       signal: params.signal,
     });
     const packageAssetArchive = await createStagedPackageAssetArchive({
-      rootPath: extracted.rootPath,
+      rootPath: params.rootPath,
       manifest: manifestResult.manifest,
       inventoryByPath,
       signal: params.signal,
@@ -655,20 +682,62 @@ export async function stageNpmCompatiblePluginArchive(
       manifest: manifestResult.manifest,
       uiArtifacts: generatedUiArtifacts.manifest,
     });
+    return Object.freeze({
+      ok: true,
+      validated: Object.freeze({
+        package: packageIdentity,
+        manifest: Object.freeze({
+          id: manifestResult.manifest.id,
+          version: manifestResult.manifest.version,
+          digest: manifestFile.digest,
+          value: manifestResult.manifest,
+        }),
+        generatedUiArtifacts,
+        packageAssetArchive,
+        compatibilityProjection,
+      }),
+    });
+  } catch (cause) {
+    return Object.freeze({ ok: false, rejection: rejectionFromCause(cause, params.signal) });
+  }
+}
+
+export async function stageNpmCompatiblePluginArchive(
+  params: StageNpmCompatiblePluginArchiveParams,
+): Promise<StageNpmCompatiblePluginArchiveResult> {
+  let extracted: Awaited<ReturnType<typeof extractPortableTarGzipArchive>> | undefined;
+  try {
+    const archiveDigestSha256 = PluginUiArtifactDigestV1Schema.parse(params.archiveDigestSha256);
+    extracted = await extractPortableTarGzipArchive({
+      archivePath: params.archivePath,
+      expectedArchiveBytes: params.byteLength,
+      expectedIntegrity: params.integrity,
+      stagingParentPath: params.stagingParentPath,
+      stripRootDirectory: 'package',
+      limits: params.archiveLimits,
+      signal: params.signal,
+    });
+    const validatedResult = await validateStagedNpmCompatiblePluginTree({
+      rootPath: extracted.rootPath,
+      inventory: extracted.inventory,
+      expectedPackage: params.expectedPackage,
+      ...(params.manifestAuthority ? { manifestAuthority: params.manifestAuthority } : {}),
+      signal: params.signal,
+    });
+    if (!validatedResult.ok) {
+      await cleanupExtractedPortableArchive(extracted);
+      return validatedResult;
+    }
+    const { validated } = validatedResult;
     const staged: StagedNpmCompatiblePluginArchive = Object.freeze({
       rootPath: extracted.rootPath,
       inventory: extracted.inventory,
       archiveDigestSha256,
-      package: Object.freeze(packageIdentity),
-      manifest: Object.freeze({
-        id: manifestResult.manifest.id,
-        version: manifestResult.manifest.version,
-        digest: manifestFile.digest,
-        value: manifestResult.manifest,
-      }),
-      generatedUiArtifacts,
-      packageAssetArchive,
-      compatibilityProjection,
+      package: validated.package,
+      manifest: validated.manifest,
+      generatedUiArtifacts: validated.generatedUiArtifacts,
+      packageAssetArchive: validated.packageAssetArchive,
+      compatibilityProjection: validated.compatibilityProjection,
     });
     ownedStagedCandidates.set(staged, { extracted, cleanupPromise: null });
     return Object.freeze({ ok: true, candidate: staged });

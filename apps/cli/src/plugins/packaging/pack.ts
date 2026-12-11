@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
 import { access, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -26,9 +28,18 @@ import {
 import { normalizeNpmPackageName } from '../distribution/npm/normalize';
 import { readPortableNpmPackageFiles } from '../distribution/npm/packageFiles';
 import {
-  cleanupStagedNpmArtifactCandidate,
-  stageDownloadedNpmArtifactCandidate,
-} from '../distribution/npm/stage';
+  createPortablePathRegistry,
+  readPortableArchiveEntryPath,
+} from '../distribution/archive/path';
+import {
+  rejectPortableArchiveCause,
+  validateStagedNpmCompatiblePluginTree,
+} from '../distribution/archive/stage';
+import {
+  DEFAULT_PORTABLE_ARCHIVE_LIMITS,
+  PortableArchiveError,
+  type PortableArchiveFile,
+} from '../distribution/archive/types';
 import { readGeneratedPluginUiArtifactsManifest } from '../install/ui/generatedArtifacts';
 import { archiveSha256IntegrityFromDigest } from '../distribution/archive/integrity';
 import { PLUGIN_SDK_PACKAGE_NAME } from '../authoring/hostSdkResolution';
@@ -238,30 +249,48 @@ async function copyPackOperationSourceTree(params: Readonly<{
   sourceRootPath: string;
   destinationRootPath: string;
 }>): Promise<void> {
-  const pending = [{ sourcePath: params.sourceRootPath, destinationPath: params.destinationRootPath }];
-  while (pending.length > 0) {
-    const directory = pending.pop()!;
-    const entries = await readdir(directory.sourcePath, { withFileTypes: true });
+  async function copyDirectory(sourceDir: string, destinationDir: string): Promise<void> {
+    const entries = await readdir(sourceDir, { withFileTypes: true });
     entries.sort((left, right) => compareCodeUnits(left.name, right.name));
+    const subdirs: Array<readonly [string, string]> = [];
+    const files: Array<readonly [string, string]> = [];
     for (const entry of entries) {
       if (isPackOperationExcludedSourceEntry(entry.name)) continue;
-      const sourcePath = join(directory.sourcePath, entry.name);
-      const destinationPath = join(directory.destinationPath, entry.name);
+      const sourcePath = join(sourceDir, entry.name);
+      const destinationPath = join(destinationDir, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Plugin pack source contains an unsupported symbolic link: ${sourcePath}`);
+      }
+      if (entry.isDirectory()) {
+        subdirs.push([sourcePath, destinationPath] as const);
+        continue;
+      }
+      if (entry.isFile()) {
+        files.push([sourcePath, destinationPath] as const);
+        continue;
+      }
       const stats = await lstat(sourcePath);
       if (stats.isSymbolicLink()) {
         throw new Error(`Plugin pack source contains an unsupported symbolic link: ${sourcePath}`);
       }
       if (stats.isDirectory()) {
-        await mkdir(destinationPath);
-        pending.push({ sourcePath, destinationPath });
-        continue;
-      }
-      if (!stats.isFile()) {
+        subdirs.push([sourcePath, destinationPath] as const);
+      } else if (stats.isFile()) {
+        files.push([sourcePath, destinationPath] as const);
+      } else {
         throw new Error(`Plugin pack source contains an unsupported filesystem entry: ${sourcePath}`);
       }
-      await copyFile(sourcePath, destinationPath);
     }
+    await Promise.all([
+      ...files.map(([sourcePath, destinationPath]) => copyFile(sourcePath, destinationPath)),
+      ...subdirs.map(async ([sourcePath, destinationPath]) => {
+        await mkdir(destinationPath);
+        await copyDirectory(sourcePath, destinationPath);
+      }),
+    ]);
   }
+
+  await copyDirectory(params.sourceRootPath, params.destinationRootPath);
 }
 
 type PackOperationSource = Readonly<{
@@ -395,14 +424,6 @@ async function resolvePhysicalDestinationPath(destinationPath: string): Promise<
       existingParentPath = parentPath;
     }
   }
-}
-
-function hashArchive(bytes: Buffer): `sha256:${string}` {
-  return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
-}
-
-function sriSha512(bytes: Buffer): string {
-  return `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 }
 
 type PackPackageContract = Readonly<{
@@ -582,25 +603,45 @@ function filterInternalPluginPackFiles(params: Readonly<{
   });
 }
 
-async function collectStagedArchiveEntries(stagingDir: string): Promise<readonly string[]> {
-  const entries: string[] = [];
+type StagedTreeEntry = Readonly<{
+  archivePath: string;
+  absolutePath: string;
+  kind: 'directory' | 'file' | 'symlink' | 'other';
+}>;
+
+async function collectStagedArchiveEntriesAndInventory(
+  stagingDir: string,
+  signal?: AbortSignal,
+): Promise<Readonly<{
+  archiveEntries: readonly string[];
+  inventory: readonly PortableArchiveFile[];
+  expandedBytes: number;
+}>> {
+  const rawEntries: StagedTreeEntry[] = [];
 
   async function visitDirectory(relativePath: string, absolutePath: string): Promise<void> {
-    entries.push(relativePath);
+    rawEntries.push({ archivePath: relativePath, absolutePath, kind: 'directory' });
     const children = await readdir(absolutePath, { withFileTypes: true });
     const subdirs: Array<readonly [string, string]> = [];
     for (const child of children) {
       const childRelative = `${relativePath}/${child.name}`;
-      if (child.isDirectory()) {
-        subdirs.push([childRelative, join(absolutePath, child.name)] as const);
-      } else if (child.isFile() || child.isSymbolicLink()) {
-        entries.push(childRelative);
+      const childAbsolute = join(absolutePath, child.name);
+      if (child.isSymbolicLink()) {
+        rawEntries.push({ archivePath: childRelative, absolutePath: childAbsolute, kind: 'symlink' });
+      } else if (child.isDirectory()) {
+        subdirs.push([childRelative, childAbsolute] as const);
+      } else if (child.isFile()) {
+        rawEntries.push({ archivePath: childRelative, absolutePath: childAbsolute, kind: 'file' });
       } else {
-        const childAbsolute = join(absolutePath, child.name);
-        if ((await lstat(childAbsolute)).isDirectory()) {
+        const stat = await lstat(childAbsolute);
+        if (stat.isSymbolicLink()) {
+          rawEntries.push({ archivePath: childRelative, absolutePath: childAbsolute, kind: 'symlink' });
+        } else if (stat.isDirectory()) {
           subdirs.push([childRelative, childAbsolute] as const);
+        } else if (stat.isFile()) {
+          rawEntries.push({ archivePath: childRelative, absolutePath: childAbsolute, kind: 'file' });
         } else {
-          entries.push(childRelative);
+          rawEntries.push({ archivePath: childRelative, absolutePath: childAbsolute, kind: 'other' });
         }
       }
     }
@@ -610,12 +651,81 @@ async function collectStagedArchiveEntries(stagingDir: string): Promise<readonly
   }
 
   const rootAbsolute = join(stagingDir, 'package');
-  if ((await lstat(rootAbsolute)).isDirectory()) {
+  const rootStat = await lstat(rootAbsolute);
+  if (rootStat.isSymbolicLink()) {
+    rawEntries.push({ archivePath: 'package', absolutePath: rootAbsolute, kind: 'symlink' });
+  } else if (rootStat.isDirectory()) {
     await visitDirectory('package', rootAbsolute);
+  } else if (rootStat.isFile()) {
+    rawEntries.push({ archivePath: 'package', absolutePath: rootAbsolute, kind: 'file' });
   } else {
-    entries.push('package');
+    rawEntries.push({ archivePath: 'package', absolutePath: rootAbsolute, kind: 'other' });
   }
-  return Object.freeze(entries.sort(compareCodeUnits));
+
+  rawEntries.sort((left, right) => compareCodeUnits(left.archivePath, right.archivePath));
+
+  const limits = DEFAULT_PORTABLE_ARCHIVE_LIMITS;
+  const pathRegistry = createPortablePathRegistry();
+  const filesToHash: Array<Readonly<{ relativePath: string; absolutePath: string }>> = [];
+  let entryCount = 0;
+  let fileCount = 0;
+
+  for (const entry of rawEntries) {
+    signal?.throwIfAborted();
+    entryCount += 1;
+    if (limits.maxEntries !== null && entryCount > limits.maxEntries) {
+      throw new PortableArchiveError('archive_limit_entries', 'Archive contains too many entries');
+    }
+    if (entry.kind !== 'file' && entry.kind !== 'directory') {
+      const entryType = entry.kind === 'symlink' ? 'SymbolicLink' : 'Unsupported';
+      throw new PortableArchiveError('archive_entry_type_unsupported', `Archive entry type is unsupported: ${entryType}`);
+    }
+    const portable = readPortableArchiveEntryPath({
+      rawPath: entry.archivePath,
+      expectedRootDirectory: 'package',
+      entry: { type: entry.kind === 'directory' ? 'Directory' : 'File' },
+      maxPathBytes: limits.maxPathBytes,
+      maxPathDepth: limits.maxPathDepth,
+    });
+    if (portable.isRootDirectory) continue;
+    pathRegistry.add(portable.relativePath, portable.kind);
+    if (portable.kind === 'file') {
+      fileCount += 1;
+      if (limits.maxFiles !== null && fileCount > limits.maxFiles) {
+        throw new PortableArchiveError('archive_limit_files', 'Archive contains too many files');
+      }
+      filesToHash.push({ relativePath: portable.relativePath, absolutePath: entry.absolutePath });
+    }
+  }
+
+  const inventory = await Promise.all(
+    filesToHash.map(async ({ relativePath, absolutePath }): Promise<PortableArchiveFile> => {
+      const bytes = await readFile(absolutePath, { signal });
+      if (!Number.isSafeInteger(bytes.byteLength) || (limits.maxFileBytes !== null && bytes.byteLength > limits.maxFileBytes)) {
+        throw new PortableArchiveError('archive_limit_file_bytes', `Archive file exceeds its byte limit: ${relativePath}`);
+      }
+      return {
+        path: relativePath,
+        byteLength: bytes.byteLength,
+        digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
+      };
+    }),
+  );
+
+  let expandedBytes = 0;
+  for (const file of inventory) {
+    expandedBytes += file.byteLength;
+    if (limits.maxExpandedBytes !== null && expandedBytes > limits.maxExpandedBytes) {
+      throw new PortableArchiveError('archive_limit_expanded_bytes', 'Archive exceeds expanded-byte limit');
+    }
+  }
+  inventory.sort((left, right) => left.path.localeCompare(right.path));
+
+  return Object.freeze({
+    archiveEntries: Object.freeze(rawEntries.map((entry) => entry.archivePath)),
+    inventory: Object.freeze(inventory),
+    expandedBytes,
+  });
 }
 
 async function writeStagedCanonicalManifest(params: Readonly<{
@@ -992,6 +1102,8 @@ export async function packLocalPlugin(params: Readonly<{
     const stagingDir = await mkdtemp(join(outputDir, '.happier-plugin-pack-'));
     const stagedRoot = join(stagingDir, 'package');
     let publicationChecks: Pick<PackPluginPublicationChecks, 'tests' | 'sdkVersion'> | undefined;
+    let archiveDigest: `sha256:${string}`;
+    let archiveSizeBytes = 0;
     try {
       if (resolvedSource.authorEntryPath !== null) {
         // Pack reruns the same canonical projection against the already
@@ -1087,46 +1199,63 @@ export async function packLocalPlugin(params: Readonly<{
         }
         publicationChecks = { tests: { status: testStatus }, sdkVersion };
       }
-      const archiveEntries = await collectStagedArchiveEntries(stagingDir);
+      let stagedEntries: Awaited<ReturnType<typeof collectStagedArchiveEntriesAndInventory>>;
+      try {
+        stagedEntries = await collectStagedArchiveEntriesAndInventory(stagingDir, params.signal);
+      } catch (cause) {
+        const rejection = rejectPortableArchiveCause(cause, params.signal);
+        throw new Error(`Packed npm candidate rejected (${rejection.code}): ${rejection.message}`);
+      }
+      const validated = await validateStagedNpmCompatiblePluginTree({
+        rootPath: stagedRoot,
+        inventory: stagedEntries.inventory,
+        expectedPackage: {
+          name: packageContract.name,
+          version: packageContract.version,
+        },
+        signal: params.signal,
+      });
+      if (!validated.ok) {
+        throw new Error(`Packed npm candidate rejected (${validated.rejection.code}): ${validated.rejection.message}`);
+      }
       params.signal?.throwIfAborted();
       const tar = await import('tar');
-      await tar.c({
-        gzip: true,
-        file: resolvedArchivePath,
-        cwd: stagingDir,
-        portable: true,
-        noDirRecurse: true,
-        // Publication prepares the reviewed input again at the point of effect.
-        // Filesystem timestamps must not change that candidate's integrity.
-        ...(params.publication ? { mtime: new Date(0) } : {}),
-      }, [...archiveEntries]);
-      params.signal?.throwIfAborted();
-
-      const archiveBytes = await readFile(resolvedArchivePath);
-      const validationParentPath = join(stagingDir, 'validation');
-      await mkdir(validationParentPath);
-      const staged = await stageDownloadedNpmArtifactCandidate({
-        candidate: Object.freeze({
-          source: Object.freeze({
-            kind: 'npm',
-            registryOrigin: 'https://local-pack.invalid',
-            packageName: packageContract.name,
-            version: packageContract.version,
-            integrity: sriSha512(archiveBytes),
-            tarballUrl: pathToFileURL(resolvedArchivePath).href,
-          }),
-          artifactPath: resolvedArchivePath,
-          byteLength: archiveBytes.byteLength,
-          archiveDigestSha256: hashArchive(archiveBytes),
-          registrySignature: Object.freeze({ status: 'absent' }),
-          provenance: Object.freeze({ status: 'absent' }),
-        }),
-        stagingParentPath: validationParentPath,
+      const archiveHash = createHash('sha256');
+      archiveSizeBytes = 0;
+      const hashTransform = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          archiveSizeBytes += chunk.byteLength;
+          archiveHash.update(chunk);
+          callback(null, chunk);
+        },
       });
-      if (!staged.ok) {
-        throw new Error(`Packed npm candidate rejected (${staged.rejection.code}): ${staged.rejection.message}`);
+      await pipeline(
+        tar.c({
+          gzip: true,
+          cwd: stagingDir,
+          portable: true,
+          noDirRecurse: true,
+          // Publication prepares the reviewed input again at the point of effect.
+          // Filesystem timestamps must not change that candidate's integrity.
+          ...(params.publication ? { mtime: new Date(0) } : {}),
+        }, [...stagedEntries.archiveEntries]),
+        hashTransform,
+        createWriteStream(resolvedArchivePath),
+        ...(params.signal ? [{ signal: params.signal }] : []),
+      );
+      params.signal?.throwIfAborted();
+      if (
+        DEFAULT_PORTABLE_ARCHIVE_LIMITS.maxCompressionRatio !== null
+        && archiveSizeBytes > 0
+        && stagedEntries.expandedBytes / archiveSizeBytes > DEFAULT_PORTABLE_ARCHIVE_LIMITS.maxCompressionRatio
+      ) {
+        const rejection = rejectPortableArchiveCause(
+          new PortableArchiveError('archive_limit_compression_ratio', 'Archive exceeds compression-ratio limit'),
+          params.signal,
+        );
+        throw new Error(`Packed npm candidate rejected (${rejection.code}): ${rejection.message}`);
       }
-      await cleanupStagedNpmArtifactCandidate(staged.candidate);
+      archiveDigest = `sha256:${archiveHash.digest('hex')}`;
     } catch (error) {
       await rm(resolvedArchivePath, { force: true }).catch(() => undefined);
       return {
@@ -1139,8 +1268,6 @@ export async function packLocalPlugin(params: Readonly<{
       await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
     }
 
-    const archiveBytes = await readFile(resolvedArchivePath);
-    const archiveDigest = hashArchive(archiveBytes);
     await writeFile(digestPath, `${archiveDigest}  ${basename(resolvedArchivePath)}\n`, 'utf8');
     const manifestPath = join(
       operation.originalRootPath,
@@ -1159,7 +1286,7 @@ export async function packLocalPlugin(params: Readonly<{
       archiveDigest,
       archiveIntegrity: archiveSha256IntegrityFromDigest(archiveDigest),
       digestPath,
-      archiveSizeBytes: archiveBytes.byteLength,
+      archiveSizeBytes,
       ...(publicationChecks ? { publicationChecks: {
         ...publicationChecks,
         validation: { status: 'passed' as const },
