@@ -189,8 +189,12 @@ export const DaemonTerminalCloseResponseSchema = lazyZodSchema(() => z.union([
 ]));
 export type DaemonTerminalCloseResponse = z.infer<typeof DaemonTerminalCloseResponseSchema>;
 
-export const DaemonTerminalRestartRequestSchema = DaemonTerminalEnsureRequestSchema;
-export type DaemonTerminalRestartRequest = DaemonTerminalEnsureRequest;
+export const DaemonTerminalRestartRequestSchema = lazyZodSchema(() => z.safeExtend(DaemonTerminalEnsureRequestSchema, {
+  recordedTerminalId: z.optional(z.string().check(z.minLength(1))),
+}).check(z.refine(request => request.recordedTerminalId === undefined
+  || request.sessionId !== undefined && request.cwd === undefined && request.workspace === undefined && request.launch === undefined,
+{ path: ['recordedTerminalId'], message: 'A recorded launch takes its command and directory from the Session terminal' })));
+export type DaemonTerminalRestartRequest = Omit<z.infer<typeof DaemonTerminalRestartRequestSchema>, 'initialCommand'>;
 
 export const DaemonTerminalRestartResponseSchema = DaemonTerminalEnsureResponseSchema;
 export type DaemonTerminalRestartResponse = z.infer<typeof DaemonTerminalRestartResponseSchema>;

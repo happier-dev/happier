@@ -85,6 +85,12 @@ When a terminal prints a local address, the strip shows it as a pill — for exa
 `localhost:5173 · Open`. **Local services** lists the same address. Package scripts from Local
 services run in a new terminal tab.
 
+In 0.3 development builds, use **Stop** on a program row in the Session header to stop a
+process owned by one of that Session's terminals. **Restart** is available when the terminal
+has a recorded launch command. It runs that command again in the same Session terminal with
+the original working directory and environment. Commands typed into an ordinary shell have
+**Stop** only.
+
 ### Find in terminal output
 
 In the unreleased development build, use **Find…** from the focused terminal's tab menu,

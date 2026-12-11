@@ -1130,6 +1130,18 @@ export type ActionDtoShape_04a3452216bb6056 = [
         maxRows: number;
     }
 ][0];
+export type ActionDtoShape_04a66bb27d1dc819 = [
+    {
+        v: 1;
+        machineId: string;
+        generatedAt: number;
+        refreshState: 'error' | 'idle' | 'refreshing';
+        entries: ActionDtoShape_a0ccff357e94b1a7[];
+        diagnostics: ActionDtoShape_720985b81d56dab8[];
+        previewChangedAt?: number | undefined;
+        backgroundPrograms?: ActionDtoShape_922288dcdc8221b7;
+    }
+][0];
 export type ActionDtoShape_04a6e019e60018d7 = [
     {
         requestKeyframe: boolean;
@@ -34246,6 +34258,9 @@ export type ActionDtoShape_921c9b4dbbe8150c = [
 export type ActionDtoShape_921fe64195134709 = [
     ActionDtoShape_9b452c8c04f069f2 | ActionDtoShape_027a55100a6677ba
 ][0];
+export type ActionDtoShape_922288dcdc8221b7 = [
+    undefined | ActionDtoShape_e5f57b33f432a6d3[]
+][0];
 export type ActionDtoShape_922ade80ad6933ef = [
     {
         provider: ActionDtoShape_c4fb1b691b6a369a;
@@ -35317,18 +35332,6 @@ export type ActionDtoShape_9735df3bc571a6a4 = [
 ][0];
 export type ActionDtoShape_973b3fcc46a3707a = [
     ActionDtoShape_d580a81d5bfa9a0b | ActionDtoShape_b1bee608bbcf98fb | ActionDtoShape_d7325d54d18acf5b | ActionDtoShape_ca0b313c896a0fec | ActionDtoShape_95db00421a7fa48b
-][0];
-export type ActionDtoShape_974660eb7e7f276a = [
-    {
-        v: 1;
-        machineId: string;
-        generatedAt: number;
-        refreshState: 'error' | 'idle' | 'refreshing';
-        entries: ActionDtoShape_a0ccff357e94b1a7[];
-        diagnostics: ActionDtoShape_720985b81d56dab8[];
-        previewChangedAt?: number | undefined;
-        backgroundPrograms?: ActionDtoShape_d523fe6613d02203;
-    }
 ][0];
 export type ActionDtoShape_9746ff7bc400a325 = [
     {
@@ -47360,23 +47363,6 @@ export type ActionDtoShape_cb79307c5b1337a7 = [
 export type ActionDtoShape_cb819f908e717afe = [
     ActionDtoShape_545816dc7a256239 | ActionDtoShape_07cf7febdec961ca
 ][0];
-export type ActionDtoShape_cb92d6300c6cf677 = [
-    {
-        id: string;
-        sessionId: string;
-        terminalId: string;
-        workspacePath: string;
-        pid: number;
-        command: string;
-        label: string;
-        status: 'running';
-        ports: ActionDtoShape_0204f73fda4e67e0[];
-        ppid?: number | undefined;
-        startedAt?: number | undefined;
-        uptimeMs?: number | undefined;
-        previewUrl?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_cb952a8da8cc484d = [
     undefined | ActionDtoShape_f51c191c8d709c53
 ][0];
@@ -49535,9 +49521,6 @@ export type ActionDtoShape_d52160ce8001715a = [
     {
         kind: 'resource_corrupt';
     }
-][0];
-export type ActionDtoShape_d523fe6613d02203 = [
-    undefined | ActionDtoShape_cb92d6300c6cf677[]
 ][0];
 export type ActionDtoShape_d52a3ad02377c2be = [
     {
@@ -52407,20 +52390,6 @@ export type ActionDtoShape_e2fdb1732fc363f6 = [
 export type ActionDtoShape_e2fea80dac427a58 = [
     undefined | ActionDtoShape_58923060484088e1 | ActionDtoShape_02af484df5483cc6
 ][0];
-export type ActionDtoShape_e300c55ad38f6703 = [
-    {
-        terminalKey: string;
-        serverId: string;
-        machineId: string;
-        cwd?: string | undefined;
-        workspace?: ActionDtoShape_10fab732fb908174;
-        cols?: number | undefined;
-        rows?: number | undefined;
-        launch?: ActionDtoShape_ad706cffa5fda518;
-        initialCommand?: string | undefined;
-        sessionId?: string | undefined;
-    }
-][0];
 export type ActionDtoShape_e31a129fbad52878 = [
     undefined | ActionDtoShape_d58cb5789a50f34a[]
 ][0];
@@ -53001,6 +52970,24 @@ export type ActionDtoShape_e5f1ed98586ccb99 = [
     {
         kind: 'githubSharedInstallationV1';
         installationId: string;
+    }
+][0];
+export type ActionDtoShape_e5f57b33f432a6d3 = [
+    {
+        id: string;
+        sessionId: string;
+        terminalId: string;
+        workspacePath: string;
+        pid: number;
+        command: string;
+        label: string;
+        status: 'running';
+        ports: ActionDtoShape_0204f73fda4e67e0[];
+        restartTerminalKey?: string | undefined;
+        ppid?: number | undefined;
+        startedAt?: number | undefined;
+        uptimeMs?: number | undefined;
+        previewUrl?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_e5fe8f8fa98d9852 = [

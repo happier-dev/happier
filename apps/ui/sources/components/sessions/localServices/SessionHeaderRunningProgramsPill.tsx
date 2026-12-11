@@ -21,6 +21,7 @@ export type SessionHeaderBackgroundProgram = Readonly<{
     id: string;
     sessionId: string;
     terminalId?: string;
+    restartTerminalKey?: string;
     workspacePath?: string;
     pid: number;
     command: string;
@@ -117,6 +118,7 @@ function toBackgroundProgramItem(program: SessionHeaderBackgroundProgram): Sessi
         pid: program.pid,
         ...(program.uptimeMs !== undefined ? { uptimeMs: program.uptimeMs } : {}),
         status: program.status,
+        ...(program.terminalId && program.restartTerminalKey ? { canRestart: true } : {}),
         ...(typeof primaryPort === 'number' && Number.isInteger(primaryPort) && primaryPort > 0
             ? { port: primaryPort }
             : {}),
@@ -236,7 +238,11 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
                 programs.push(toBackgroundProgramItem(bg));
             }
         }
-        return { programs, backgroundProgramsByRowId };
+        return { programs: programs.map(program => {
+            const background = backgroundProgramsByRowId.get(program.id);
+            return background?.terminalId && background.restartTerminalKey
+                ? { ...program, canRestart: true } : program;
+        }), backgroundProgramsByRowId };
     }, [effectiveBackgroundPrograms, rows]);
 
     const openServiceInBrowser = useServicesOpenInBrowser({
@@ -281,6 +287,10 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     }, [backgroundProgramsById, backgroundProgramsByRowId, entryActions.handlers, onStopBackgroundProgram, rowsById]);
 
     const handleRestart = React.useCallback((program: SessionRunningProgramItem) => {
+        const bg = backgroundProgramsByRowId.get(program.id) ?? backgroundProgramsById.get(program.id);
+        if (bg?.terminalId && bg.restartTerminalKey) {
+            return entryActions.onRestartBackgroundProgram({ terminalId: bg.terminalId, terminalKey: bg.restartTerminalKey });
+        }
         const row = rowsById.get(program.id);
         if (!row) return;
         if (row.target.source === 'managed_service') {
@@ -290,7 +300,7 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
             return entryActions.handlers.onStartLauncherTarget?.(row.target);
         }
         return undefined;
-    }, [entryActions.handlers, rowsById]);
+    }, [backgroundProgramsByRowId, backgroundProgramsById, entryActions.handlers, entryActions.onRestartBackgroundProgram, rowsById]);
 
     const handleStopAll = React.useCallback(async () => {
         const targets = new Map<string, SessionRunningProgramItem>();

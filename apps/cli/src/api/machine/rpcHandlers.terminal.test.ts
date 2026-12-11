@@ -78,6 +78,7 @@ import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountR
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { readDaemonTerminalPtyConfig } from '@/terminal/pty/config';
+import { resolveDaemonTerminalLaunch } from '@/terminal/pty/launch';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { DaemonTerminalListResponseV1Schema } from '@happier-dev/protocol/daemon/terminal';
@@ -210,6 +211,53 @@ class FakeInteractivePtyProvider implements PtyProvider {
 }
 
 describe('registerMachineTerminalRpcHandlers', () => {
+  it('restarts the recorded launch in its Session terminal and refuses a raw or foreign PTY', async () => {
+    const provider = new FakeInteractivePtyProvider();
+    const env = { SHELL: '/bin/sh', HAPPIER_TEST_RESTART_ENV: 'at-launch' };
+    const manager = createTerminalPtySessionManager({
+      ptyProvider: provider, config: readDaemonTerminalPtyConfig({}).sessionManager, env, platform: 'linux',
+      probeProcessGroup: pid => provider.spawned.some(entry => entry.pty.pid === pid && !entry.pty.exited) ? 'alive' : 'absent',
+      stopProcessTree: async ({ pid }) => { provider.spawned.find(entry => entry.pty.pid === pid)!.pty.exit(0); },
+    });
+    const handlers = new Map<string, RpcHandler>();
+    const registration = registerMachineTerminalRpcHandlers({
+      rpcHandlerManager: { registerHandler(method, handler) { handlers.set(method, handler); } },
+      deps: { sessionManager: manager, env: {}, serverId: 'home', requiredSessionId: 'session' },
+    });
+    const write = vi.spyOn(FakeInteractivePty.prototype, 'write');
+    try {
+      const cwd = tmpdir();
+      const command = 'echo recorded-program\n';
+      const launchProcess = await resolveDaemonTerminalLaunch({ kind: 'shell_command', command }, { env, platform: 'linux' });
+      const program = await manager.ensure({ terminalKey: 'program', sessionId: 'session', cwd,
+        launchProcess });
+      const raw = await manager.ensure({ terminalKey: 'raw', sessionId: 'session', cwd });
+      const foreign = await manager.ensure({ terminalKey: 'foreign', sessionId: 'another-session', cwd,
+        launchProcess });
+      if (!program.ok || !raw.ok || !foreign.ok) throw new Error('Fixture terminals did not start');
+      const restart = handlers.get(RPC_METHODS.DAEMON_TERMINAL_RESTART)!;
+      const restartRecorded = (terminalKey: string, recordedTerminalId: string) =>
+        restart({ terminalKey, recordedTerminalId, sessionId: 'session' }, ownerIngress('session'));
+      await expect(restartRecorded('raw', raw.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+      await expect(restartRecorded('foreign', foreign.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_forbidden' });
+      await expect(restartRecorded('wrong-key', program.terminalId)).resolves.toMatchObject({ ok: false, errorCode: 'terminal_not_found' });
+      expect(provider.spawned).toHaveLength(3);
+
+      env.HAPPIER_TEST_RESTART_ENV = 'changed-after-launch';
+      const restarted = DaemonTerminalEnsureResponseSchema.parse(await restartRecorded('program', program.terminalId));
+      expect(restarted).toMatchObject({ ok: true, reused: false });
+      if (!restarted.ok) throw new Error('Recorded program did not restart');
+      expect(manager.get(restarted.terminalId)).toMatchObject({ terminalKey: 'program', sessionId: 'session', cwd });
+      expect(manager.get(program.terminalId)).toBeUndefined();
+      expect(provider.spawned.at(-1)?.params.options).toMatchObject({ cwd, env: { HAPPIER_TEST_RESTART_ENV: 'at-launch' } });
+      expect(write.mock.calls.filter(([data]) => data === command)).toHaveLength(3);
+    } finally {
+      write.mockRestore();
+      registration.dispose();
+      manager.dispose();
+    }
+  });
+
   it('withdraws every requester shell without waiting for the first process to exit, leaving other people untouched', async () => {
     const { registerMachineAccessLossReceiver } = await import('@/daemon/externalActions/registerMachineAccessLossReceiver');
     const { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } = await import('@happier-dev/protocol/socketRpc');

@@ -21,6 +21,7 @@ import type {
   LocalServiceEffectReview,
   LocalServiceSetupConsentReview,
 } from './localServiceActionAdmission';
+import { useLocalServiceActionExecutor } from './localServiceActionAdmission';
 import type { LocalServiceEntryHandlers } from './localServiceEntryActions';
 import type { LocalServiceLogOccurrence } from './localServiceOccurrenceActions';
 import { LocalServiceEffectReviewCard } from './LocalServiceEffectReviewCard';
@@ -58,6 +59,7 @@ export type LocalServiceEntryActionsWiring = Readonly<{
   review: React.ReactElement;
   /** The Account the surface acts as: its own services carry no "Started by". */
   viewerAccountId: string | null;
+  onRestartBackgroundProgram: (target: Readonly<{ terminalId: string; terminalKey: string }>) => Promise<unknown>;
   /** The selected retained occurrence; the surface mounts the canonical service log viewer. */
   logOccurrence: LocalServiceLogOccurrence | null;
   dismissServiceLogs: () => void;
@@ -149,6 +151,17 @@ export function useLocalServiceEntryActions(
     serverId,
     sessionId,
   };
+  const executeLocalServiceAction = useLocalServiceActionExecutor(bound);
+  const onRestartBackgroundProgram = React.useCallback(async (target: Readonly<{ terminalId: string; terminalKey: string }>) => {
+    if (!machineId || !serverId || !sessionId || !executeLocalServiceAction) return undefined;
+    const outcome = await executeLocalServiceAction({
+      actionId: 'machines.terminal.restart',
+      input: { machineId, serverId, sessionId, terminalKey: target.terminalKey, recordedTerminalId: target.terminalId },
+      context: { serverId, defaultSessionId: sessionId, surface: 'ui' },
+    });
+    void onRefresh?.();
+    return outcome;
+  }, [executeLocalServiceAction, machineId, onRefresh, serverId, sessionId]);
   const onTerminateDetectedService =
     useDetectedLocalServiceTerminateAction(bound);
   const onForgetDetectedService = useDetectedLocalServiceForgetAction(bound);
@@ -242,6 +255,7 @@ export function useLocalServiceEntryActions(
     handlers,
     review,
     viewerAccountId: credentialBinding?.accountId ?? null,
+    onRestartBackgroundProgram,
     logOccurrence: selectedLogs?.scope === cancellation && isActionScopeCurrent() ? selectedLogs.occurrence : null,
     dismissServiceLogs,
   };

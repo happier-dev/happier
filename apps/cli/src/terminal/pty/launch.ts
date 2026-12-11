@@ -16,6 +16,8 @@ export type TerminalLaunchProcess = Readonly<{
   /** Final host-rendered Windows argv; the PTY must not quote it again. */
   windowsVerbatimArguments?: boolean;
   initialInput?: string;
+  /** Initial input is a user-supplied shell command, rather than a login prompt response. */
+  recordedShellCommand?: true;
 }>;
 
 export type MemberTerminalLaunchContext = MemberAgentCliLaunchContext & Readonly<{ homeApplicationUrl?: string }>;
@@ -64,7 +66,7 @@ export async function resolveDaemonTerminalLaunch(
         ...resolveTerminalShell(deps.env ?? process.env, deps.platform ?? process.platform),
         // Preserve 0.2's blank/no-op and existing-newline behavior. The shared
         // PTY owner writes this once; there is no legacy launch path.
-        ...(command.trim() ? { initialInput: command.endsWith('\n') ? command : `${command}\n` } : {}),
+        ...(command.trim() ? { recordedShellCommand: true, initialInput: command.endsWith('\n') ? command : `${command}\n` } : {}),
       };
     }
     case 'package_script':

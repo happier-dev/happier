@@ -113,6 +113,8 @@ export type TerminalPtyEnsureInput = Readonly<{
   cols?: number;
   rows?: number;
   launchProcess?: TerminalLaunchProcess;
+  /** Launch environment retained by this owner for a Session restart. */
+  recordedEnvironment?: NodeJS.ProcessEnv;
   /** Actual B4 final tuple, supplied only by the host Project preparation owner. */
   authorizedProjectLaunch?: HostAuthorizedPluginExecLaunch;
   /** Output custody borrowed from an admitted service generation until the shell exits. */
@@ -233,6 +235,7 @@ export type TerminalPtySessionManager = Readonly<{
   isFiniteRun: (terminalId: string) => boolean;
   isServiceOwned: (terminalId: string) => boolean;
   ensure: (input: TerminalPtyEnsureInput) => Promise<EnsureResult>;
+  getRecordedRestartInput: (terminalId: string) => TerminalPtyEnsureInput | undefined;
   spawnManagedService(input: Readonly<{ terminalKey: string; custody: TerminalPtyProjectCustody;
     launch: HostAuthorizedPluginExecLaunch; signal?: AbortSignal }>): Promise<ReturnType<typeof createTerminalServiceProcess> & Readonly<{ terminalId: string; cwd: string; windowsJobName?: string }>>;
   waitForExit: (input: Readonly<{ terminalId: string; signal?: AbortSignal; onOutcomeUncertain?: () => void }>) => Promise<TerminalProcessExitObservation>;
@@ -296,6 +299,7 @@ type SequencedTerminalControlFrame = Readonly<{
 }>;
 
 type PtySession = {
+  recordedRestart?: TerminalPtyEnsureInput;
   terminalId: string;
   terminalKey: string;
   storageKey: string;
@@ -631,10 +635,14 @@ export function createTerminalPtySessionManager(params: Readonly<{
         legacy.storageKey = storageKey;
         legacy.requesterAccountId = requesterAccountId;
         legacy.custody = Object.freeze({ ...input.custody });
+        if (legacy.recordedRestart) {
+          legacy.recordedRestart = { ...legacy.recordedRestart, custody: legacy.custody, requesterAccountId };
+        }
         terminalIdByKey.set(storageKey, legacy.terminalId);
         if (terminalRegistry && legacy.pid && !legacy.ended) terminalRegistry.registerTerminalProcesses({
           terminalKey: storageKey, workspacePath: legacy.cwd, pids: [legacy.pid], terminalId: legacy.terminalId,
           sessionId: legacy.sessionId,
+          ...(legacy.recordedRestart ? { restartTerminalKey: legacy.terminalKey } : {}),
         });
         notifyLiveWorkChanged();
       }
@@ -684,6 +692,17 @@ export function createTerminalPtySessionManager(params: Readonly<{
         env: authorizedProjectLaunch.env, windowsVerbatimArguments: authorizedProjectLaunch.windowsVerbatimArguments }
       : input.launchProcess ?? { file: shell.file, args: shell.args.slice() };
     const cwd = authorizedProjectLaunch?.cwd ?? input.cwd;
+    // Login input and native operation material belong to their original launch owner.
+    const recordedRestart = input.sessionId && input.launchProcess?.recordedShellCommand
+      && !authorizedProjectLaunch && !input.agent && !input.auxiliaryAgent && !input.holdUntilExit
+      && !input.serviceProcess && !input.outputRedaction
+      ? {
+          terminalKey: input.terminalKey, sessionId: input.sessionId, cwd,
+          launchProcess: { ...process, args: [...process.args], env: process.env && { ...process.env } },
+          recordedEnvironment: input.recordedEnvironment ?? { ...env, ...process.env },
+          custody: input.custody, requesterAccountId,
+        } satisfies TerminalPtyEnsureInput
+      : undefined;
 
     let pty: PtyProcess;
     let held: HeldAgentPtyProcess | undefined;
@@ -736,7 +755,8 @@ export function createTerminalPtySessionManager(params: Readonly<{
               : input.agent ? { ...process.env }
               : withProcessOwnerEnvironment(input.holdUntilExit
               ? stripCliApiTokenEnvironment(process.env ?? env)
-              : resolveTerminalSpawnEnv(authorizedProjectLaunch ? authorizedProjectLaunch.env : { ...env, ...process.env }),
+              : resolveTerminalSpawnEnv(authorizedProjectLaunch ? authorizedProjectLaunch.env
+                : recordedRestart?.recordedEnvironment ?? { ...env, ...process.env }),
               { kind: 'terminal', terminalId }, env.HAPPIER_HOME_DIR),
             encoding: byteCapablePlatform ? null : 'utf8',
           },
@@ -779,6 +799,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
       )
       : undefined;
     const session: PtySession = {
+      ...(recordedRestart ? { recordedRestart } : {}),
       ...(nativeLaunch ? { nativeLaunch } : {}),
       ...(onSelfRetired ? { onOperationRuntimeSelfRetired: onSelfRetired } : {}),
       ...(input.nativeExecutionIdentity ? { nativeExecutionIdentity: input.nativeExecutionIdentity } : {}),
@@ -987,6 +1008,7 @@ export function createTerminalPtySessionManager(params: Readonly<{
         workspacePath: input.cwd,
         pids: [pty.pid],
         terminalId,
+        ...(recordedRestart ? { restartTerminalKey: input.terminalKey } : {}),
         ...(input.sessionId ? { sessionId: input.sessionId } : {}),
       });
       if (params.ownerRemainder) {
@@ -1611,6 +1633,10 @@ export function createTerminalPtySessionManager(params: Readonly<{
       return session && projectListEntry(session);
     },
     ensure,
+    getRecordedRestartInput: terminalId => {
+      const terminal = sessionsById.get(terminalId);
+      return terminal?.recordedRestart && { ...terminal.recordedRestart, cols: terminal.cols, rows: terminal.rows };
+    },
     async spawnManagedService(input) {
       const opened = await ensure({ terminalKey: input.terminalKey, cwd: input.launch.cwd ?? input.custody.rootPath,
         custody: input.custody, serviceProcess: true, authorizedProjectLaunch: input.launch, signal: input.signal });

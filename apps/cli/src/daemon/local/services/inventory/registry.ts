@@ -517,6 +517,7 @@ export function projectSessionBackgroundPrograms(
             id: `bg:${record.sessionId}:${record.terminalId}:${proc.pid}`,
             sessionId: record.sessionId,
             terminalId: record.terminalId,
+            ...(record.restartTerminalKey ? { restartTerminalKey: record.restartTerminalKey } : {}),
             workspacePath: record.workspacePath,
             pid: proc.pid,
             ...(typeof proc.ppid === 'number' ? { ppid: proc.ppid } : {}),

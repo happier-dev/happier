@@ -24,6 +24,7 @@ export type SessionRunningProgramItem = Readonly<{
     /** Elapsed uptime in milliseconds. */
     uptimeMs?: number;
     status: SessionRunningProgramStatus;
+    canRestart?: boolean;
     exitCode?: number | null;
     /** Listening localhost TCP port, if any. */
     port?: number;
@@ -48,7 +49,7 @@ export type SessionRunningProgramsPillProps = Readonly<{
     onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     /** Direct one-click Stop with NO confirmation modal (approved r2 default). */
     onStop?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
-    /** Restart, offered on a row whose program exited with an error. */
+    /** Restart is available for failed launches and running rows with a recorded command. */
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     /** Show output action for exited-error rows. */
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -443,8 +444,7 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                                     </Pressable>
                                 ) : null}
 
-                                {/* A healthy running row stays on one line: Restart is the recovery of a program that exited. */}
-                                {isError && props.onRestart ? (
+                                {(isError || program.status === 'running' && program.canRestart) && props.onRestart ? (
                                     <Pressable
                                         accessibilityRole="button"
                                         disabled={actionsDisabled}

@@ -21,6 +21,7 @@ const buildRowsMock = vi.fn(() => []);
 const onStopManagedServiceMock = vi.fn();
 const onTerminateDetectedServiceMock = vi.fn();
 const onRestartManagedServiceMock = vi.fn();
+const onRestartBackgroundProgramMock = vi.fn();
 const onStartLauncherTargetMock = vi.fn();
 const openInBrowserMock = vi.fn();
 let mockReviewElement: React.ReactElement | null = null;
@@ -59,6 +60,7 @@ vi.mock('./useLocalServiceEntryActions', () => ({
             onStartLauncherTarget: onStartLauncherTargetMock,
         },
         review: mockReviewElement,
+        onRestartBackgroundProgram: onRestartBackgroundProgramMock,
         viewerAccountId: 'acct-1',
         logOccurrence: null,
         dismissServiceLogs: vi.fn(),
@@ -100,6 +102,7 @@ describe('SessionHeaderRunningProgramsPill', () => {
         onStopManagedServiceMock.mockReset();
         onTerminateDetectedServiceMock.mockReset();
         onRestartManagedServiceMock.mockReset();
+        onRestartBackgroundProgramMock.mockReset();
         onStartLauncherTargetMock.mockReset();
         openInBrowserMock.mockReset();
         mockReviewElement = null;
@@ -326,13 +329,20 @@ describe('SessionHeaderRunningProgramsPill', () => {
         }]);
         const screen = await renderScreen(<SessionHeaderRunningProgramsPill
             sessionId="sess-1" serverId="server-1" machineId="machine-1"
-            backgroundPrograms={[{ id: backgroundId, sessionId: 'sess-1', pid: 7711, command: 'node server.js',
-                label: 'HTTP worker', status: 'running', ports: [{ port: 8080, inventoryId, previewUrl: 'http://127.0.0.1:8080' }] }]}
+            backgroundPrograms={[{ id: backgroundId, sessionId: 'sess-1', terminalId: 'term-1', restartTerminalKey: 'web',
+                pid: 7711, command: 'node server.js', label: 'HTTP worker', status: 'running',
+                ports: [{ port: 8080, inventoryId, previewUrl: 'http://127.0.0.1:8080' }] },
+            { id: 'bg:raw', sessionId: 'sess-1', terminalId: 'raw', pid: 7722, command: 'node raw.js',
+                label: 'Raw worker', status: 'running' }]}
         />);
 
         await screen.pressByTestIdAsync('session-running-programs-pill');
         await screen.pressByTestIdAsync(`session-program-open-preview-${target.id}`);
         expect(openInBrowserMock).toHaveBeenCalledWith(target);
+        await screen.pressByTestIdAsync(`session-program-restart-${target.id}`);
+        expect(onRestartBackgroundProgramMock).toHaveBeenCalledExactlyOnceWith({ terminalId: 'term-1', terminalKey: 'web' });
+        expect(screen.findByTestId('session-program-restart-bg:raw')).toBeNull();
+        expect(screen.findByTestId('session-program-stop-bg:raw')).not.toBeNull();
         await screen.pressByTestIdAsync(`session-program-stop-${target.id}`);
         expect(onTerminateDetectedServiceMock).toHaveBeenCalledWith({ kind: 'background_program', id: backgroundId, sessionId: 'sess-1' });
     });

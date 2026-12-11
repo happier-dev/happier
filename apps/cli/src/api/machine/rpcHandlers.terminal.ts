@@ -1052,6 +1052,19 @@ export function registerMachineTerminalRpcHandlers(params: Readonly<{
     if (!config.enabled) return err('terminal_disabled');
     const parsed = DaemonTerminalRestartRequestSchema.safeParse(raw);
     if (!parsed.success) return err('terminal_invalid_request');
+    if (parsed.data.recordedTerminalId !== undefined) {
+      const { recordedTerminalId, terminalKey, sessionId } = parsed.data;
+      if (!context || !await authorizeTerminal(recordedTerminalId, context)) return err('terminal_forbidden');
+      const manager = getSessionManager();
+      const recorded = manager.getRecordedRestartInput(recordedTerminalId);
+      if (!recorded || recorded.terminalKey !== terminalKey || recorded.sessionId !== sessionId) return err('terminal_not_found');
+      const drain = params.deps?.admissionDrain;
+      if (drain?.isQuiescing()) return err('terminal_busy');
+      const settled = await settleTerminalClose(recordedTerminalId, context.signal);
+      if (!settled.ok) return settled;
+      if (context.signal.aborted) return err('terminal_forbidden');
+      return manager.ensure({ ...recorded, signal: context.signal, admissionDrain: drain });
+    }
     if (parsed.data.workspace && isManagedWorkspaceRefV2(parsed.data.workspace)) {
       return openManagedProjectShell({ ...parsed.data, workspace: parsed.data.workspace }, context, true);
     }
