@@ -269,6 +269,11 @@ export function readRequesterTokenAccountKvCredentials(authorization: ExternalAc
   return (authorization.requesterAccountProjection as TokenProjection | undefined)?.[requesterTokenStorage];
 }
 
+/** Whether an admitted API-token requester projection carries live Account content custody. */
+export function hasAdmittedRequesterApiTokenContentCustody(authorization?: ExternalActionExecutionAuthorizationV1): boolean {
+  return authorization !== undefined && readRequesterTokenAccountKvCredentials(authorization) !== undefined;
+}
+
 /** Only an admitted requester projection publishes its captured Account store. */
 export function readRequesterDeploymentArtifactStore(authorization?: ExternalActionExecutionAuthorizationV1) {
   return (authorization?.requesterAccountProjection as TokenProjection | undefined)?.[requesterDeploymentArtifacts] ?? null;

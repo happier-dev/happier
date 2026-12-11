@@ -28,7 +28,7 @@ import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/run
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { hasAdmittedRequesterApiTokenContentCustody } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -282,7 +282,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       && httpProjection.accountId === bindingAccountId
       && httpProjection.serverIdentityId === bindingServerIdentityId
       && authorization?.requesterAccountProjection?.accountId === bindingAccountId
-      && readRequesterDeploymentArtifactStore(authorization) !== null
+      && hasAdmittedRequesterApiTokenContentCustody(authorization)
       && (!params.context?.externalActionCredential || params.context.externalActionCredential.accountId === bindingAccountId)
       && !params.context?.rpcSessionAuthorization,
     );
