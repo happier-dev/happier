@@ -88,7 +88,7 @@ export function createMachineShareAdapter(input: Readonly<{
                 {t('machines.sharing.incompatibleHelp', { person: row.principal.displayName })}
             </Text> : null}
             {row.viewer ? <OwnAccessClassDetails controller={controller} machine={machine} idPrefix={context.idPrefix} /> : null}
-            {!row.viewer && row.accessClass && controller.model.editable ? <TeamAccessClassDetails row={row} accessClass={row.accessClass}
+            {!row.viewer && row.accessClass && controller.model.editable ? <GrantAccessClassDetails row={row} accessClass={row.accessClass}
                 controller={controller} machine={machine} idPrefix={context.idPrefix} /> : null}
             {row.viewer && row.removal.kind !== 'blocked' ? controller.inherited.map(source => <Text style={styles.detail} key={JSON.stringify(source.principal)}>
                 {t('machines.sharing.inherited', { audience: source.displayName
@@ -203,25 +203,24 @@ function OwnAccessClassDetails(props: Readonly<{ controller: ReturnType<typeof u
     </>;
 }
 
-/** The sharer's default for a Team grant (Teammates' Account access), beside its Use/Manage level. */
-function TeamAccessClassDetails(props: Readonly<{ row: MachineShareGrantRow; accessClass: 'full' | 'restricted';
+/** The grant's Account access class, beside its Use/Manage level. */
+function GrantAccessClassDetails(props: Readonly<{ row: MachineShareGrantRow; accessClass: 'full' | 'restricted';
     controller: ReturnType<typeof useMachineShareController>; machine: string; idPrefix: string }>) {
     const { row, controller } = props;
     const [open, setOpen] = React.useState(false);
-    const testID = `${props.idPrefix}machine-share-team-access-class:${row.principal.key}`;
+    const testID = `${props.idPrefix}machine-share-grant-access-class:${row.principal.key}`;
     if (controller.accessClass.machineRestricted) return <Text style={styles.detail} testID={testID}>
         {t('machines.sharing.accessClass.reasonMachine', { machine: props.machine })}
     </Text>;
     return <DropdownMenu testID={`${testID}-field`} open={open} onOpenChange={setOpen} selectedId={props.accessClass}
         items={[
             { id: 'full', testID: `${testID}:full`, title: t('machines.sharing.accessClass.full'),
-                subtitle: t('machines.sharing.accessClass.teamFullDetail', { machine: props.machine }), checked: props.accessClass === 'full' },
+                subtitle: t('machines.sharing.accessClass.fullDetail', { machine: props.machine }), checked: props.accessClass === 'full' },
             { id: 'restricted', testID: `${testID}:restricted`, title: t('machines.sharing.accessClass.restricted'),
-                subtitle: t('machines.sharing.accessClass.teamRestrictedDetail'), checked: props.accessClass === 'restricted' },
+                subtitle: t('machines.sharing.accessClass.restrictedDetail'), checked: props.accessClass === 'restricted' },
         ]}
-        footerNote={{ icon: 'info', text: t('machines.sharing.accessClass.teamExistingFull') }}
-        onSelect={id => { if (id === 'full' || id === 'restricted') controller.accessClass.setTeamDefault(row.grant, id); }}
-        itemTrigger={{ title: t('machines.sharing.accessClass.teamLabel'),
+        onSelect={id => { if (id === 'full' || id === 'restricted') controller.accessClass.setGrantAccessClass(row.grant, id); }}
+        itemTrigger={{ title: t('machines.sharing.accessClass.grantLabel'),
             itemProps: { testID, disabled: row.operation.kind === 'saving' || row.operation.kind === 'removing' } }} />;
 }
 

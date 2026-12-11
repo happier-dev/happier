@@ -35,7 +35,15 @@ Share a Machine only with people you trust, such as friends or coworkers. Machin
 
 Removing Machine access refuses the next request, scheduled occurrence, or reconnect. Finite work already admitted can finish unless stopped; open-ended interactive access (such as a live terminal) closes. A clean final exit retires the requester's local credential on that Machine; a temporary network failure does not.
 
-Starting work can send your Account-wide sign-in credential to the shared Machine. Its OS administrator can inspect material delivered there even with separate users. Removing access cannot take back material already copied. Happier shows the first-use notice once per Account and Machine without pausing work, in the app or CLI where you start it, or in the app when an agent starts it. If the work summary is unavailable, recheck before assuming the Machine is idle. See [Automations](/extras/automations) for how scheduled work resumes after sign-in or access changes.
+### Full and Restricted Account access
+
+Open a person, Team, or Group grant and choose **Account access**. Starting work can send your Account-wide sign-in credential to a **Full** Machine. **Restricted** keeps that credential off the Machine and allows supported work with scoped Session material and secrets the recipient chooses. Some Actions require Full access. Existing grants without a class start as Full.
+
+On a shared Machine, open **Your access** and turn on **Restricted for me** to narrow your own access. Turning it off returns to the grant defaults. A Restricted Machine or any applicable Restricted grant takes precedence, including when a separate Full grant gives you a stronger Machine role. In the app, the first Full Session launch asks whether to continue with Full access and offers **Restrict for me** when the Home supports that choice for your grants.
+
+Happier shows the first-use notice once per Account and Machine. It appears in the app or CLI where you start work, or in the app when an agent starts it.
+
+The OS administrator can inspect material delivered to the Machine even with separate users. Restricting or removing access cannot take back material already copied. If the work summary is unavailable, recheck before assuming the Machine is idle. See [Automations](/extras/automations) for how scheduled work resumes after sign-in or access changes.
 
 ### Guest execution placement
 

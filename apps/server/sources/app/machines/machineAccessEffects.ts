@@ -60,8 +60,8 @@ function projectMachineAccessProjections(
                 }
                 accountSources.add({
                     principal: source.principal,
-                    ...(source.teamClass ? { accessClass: source.teamClass.accessClass,
-                        selfRestricted: source.teamClass.selfRestrictedAccounts.has(accountId) } : {}),
+                    accessClass: source.accessClass,
+                    selfRestricted: source.selfRestrictedAccounts?.has(accountId) ?? false,
                 });
             }
         }

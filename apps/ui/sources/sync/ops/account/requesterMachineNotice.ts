@@ -47,7 +47,7 @@ export function tellRequesterMachineUseOnce(
  * widening back to Full still asks first. An unreadable row asks rather than skipping.
  */
 export async function askBeforeFirstFullUse(account: NoticeAccount, params: Readonly<{
-    serverId: string; machineId: string; owner: string;
+    serverId: string; machineId: string; owner: string; canRestrict: boolean;
 }>): Promise<'told' | 'continue' | 'restrict' | 'dismissed'> {
     const { encryption } = await account.resolveAccountEncryption();
     const transport = createAccountKvJsonTransport({ credentials: account.credentials, request: account.request,
@@ -63,7 +63,7 @@ export async function askBeforeFirstFullUse(account: NoticeAccount, params: Read
         t('machines.sharing.accessClass.firstUseBody', { owner: params.owner, machine }),
         [
             { text: t('common.cancel'), style: 'cancel' },
-            { text: t('machines.sharing.accessClass.firstUseRestrict'), onPress: () => { answer = 'restrict'; } },
+            ...(params.canRestrict ? [{ text: t('machines.sharing.accessClass.firstUseRestrict'), onPress: () => { answer = 'restrict'; } }] : []),
             { text: t('machines.sharing.accessClass.firstUseContinue'), onPress: () => { answer = 'continue'; } },
         ],
     );

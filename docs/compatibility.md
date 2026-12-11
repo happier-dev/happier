@@ -1,5 +1,23 @@
 # Compatibility and version skew
 
+## Machine grant access classes (unreleased 0.3)
+
+The existing grant read accepts `includeGrantAccessClass=1` for direct,
+Team and Group defaults and the caller's own preferences. Updated clients
+also send `includeAccessClass=1` so a Team-only development Home still returns
+the classes it supports. A Team-only client gets the new effective class
+with its existing Team-only grant details. Clients that omit both selectors
+receive the legacy projection. A Team-only Home rejects direct and Group
+class or preference writes at its request validator. Role-only updates on a
+current Home preserve the class and the recipient's preference.
+
+Apply `20261211061500_machine_direct_grant_self_restriction` before loading
+the updated Home. Existing direct preferences start cleared. Team and Group
+preferences are scoped to a grant and a Team membership. Rolling Home back
+to Team-only code after writing a direct or Group restriction would widen the
+effective class. Keep a Home that understands those restrictions on the
+authorization path once they are written.
+
 ## Capture endpoint requests (unreleased 0.3)
 
 The closed Capture Trace-list input accepts an optional `endpoint` with the existing service, method and route key. The selected collector filters before paging; omission keeps the existing all-requests list. This selector is not safely ignorable: matching 0.3 SDK, collector and UI readers load together under the unpublished direct cut. Earlier development readers reject it rather than show unrelated requests. Source admission, stored capture formats and wire epoch V1 are unchanged. The inspected `../0.2` basis `6b38678be9e0c65582054006fde3a65144d63ee2` has no Capture operand module.

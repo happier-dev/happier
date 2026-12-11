@@ -38,10 +38,10 @@ export type MachineShareGrantRow = ShareGrantRowModel & Readonly<{
     audience: MachineAccessGrantRowV1['audience'];
     canPrepareKeys: boolean;
     viewer?: boolean;
-    /** The sharer's default for a Team grant; absent when the Home does not project it. */
+    /** The sharer's default for this grant, when projected by Home. */
     accessClass?: MachineAccessClassV1;
 }>;
-/** A grant write; `accessClass` is the sharer's default for a Team, and a member's `restrictSelf` only narrows their own access. */
+/** A grant write sets the sharer's default or changes the recipient's own preference. */
 type Mutation = Readonly<{ actionId: 'machines.access.grant.set'; principal: PrincipalRefV1; level: MachineAccessLevelV1; accessClass?: MachineAccessClassV1 }>
     | Readonly<{ actionId: 'machines.access.grant.set'; principal: PrincipalRefV1; restrictSelf: boolean }>
     | Readonly<{ actionId: 'machines.access.grant.remove' | 'machines.access.leave' | 'machines.access.prepareKeys'; principal: PrincipalRefV1 }>;
@@ -166,7 +166,7 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         else if (grant?.success && grant.data.level) {
             const trust = describeMachineShareTrust(guestExecutionRef.current.placement, false, machineName, guestExecutionRef.current.isolation);
             message = [[names.current.get(sessionAccessSubjectKey(grant.data.principal)) ?? t('shareSheet.person'), levelLabel(grant.data.level),
-                ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.teamLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
+                ...(grant.data.accessClass ? [`${t('machines.sharing.accessClass.grantLabel')}: ${accessClassLabel(grant.data.accessClass)}`] : [])].join(' · '),
                 trust.lead, trust.detail].join('\n\n');
         }
         const { confirmActionReview } = await import('@/components/approvals/ActionConfirmationReview');
@@ -201,7 +201,8 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
         pending.current = request;
         return (async (): Promise<boolean> => {
             // The access class projection is opt-in; a Home without it answers without it, and its controls stay hidden.
-            const result = await execute('machines.access.grants.list', { ...target, includeAccessClass: true }, { ...context, signal: request.signal }).catch(() => null);
+            const result = await execute('machines.access.grants.list', { ...target, includeAccessClass: true, includeGrantAccessClass: true },
+                { ...context, signal: request.signal }).catch(() => null);
             if (request.signal.aborted || lifetime.signal.aborted) return false;
             const parsed = result?.ok ? MachineAccessGrantsListResponseV1Schema.safeParse(result.result) : null;
             if (parsed?.success && parsed.data.machineId === machineId) {
@@ -499,41 +500,46 @@ export function useMachineShareController(input: Readonly<{ machineId: string; m
     // Full or Restricted is its own fact beside Use/Manage; a Home that does not project it offers no access class control.
     const physicalAccessClass = useServerScopedMachine(scope?.serverId, machineId, machine => machine?.accessClass ?? null);
     const ownAccessClass = isCustodian ? null : response?.access.effectiveAccessClass ?? null;
-    const teamSources = ownAccessClass ? (response?.ownAccessSources ?? [])
-        .filter(source => source.principal.kind === 'team' && source.accessClass !== undefined) : [];
-    const selfRestricted = teamSources.some(source => source.selfRestricted === true);
+    const grantSources = ownAccessClass ? (response?.ownAccessSources ?? [])
+        .filter(source => source.accessClass !== undefined) : [];
+    const selfRestricted = grantSources.some(source => source.selfRestricted === true);
     const machineRestricted = physicalAccessClass === 'restricted';
-    const sourceName = (source: MachineAccessGrantsListResponseV1['ownAccessSources'][number]) =>
-        principal(source.principal, sourceDisplayName(source)).displayName;
-    // Why a member is Restricted: the Machine, their own choice (the toggle says so), or a Team share's default.
-    const restrictedBy = teamSources.find(source => source.accessClass === 'restricted');
-    const reason = ownAccessClass !== 'restricted' ? null
-        : machineRestricted ? t('machines.sharing.accessClass.reasonMachine', { machine: machineName })
-            : selfRestricted || !restrictedBy ? null
-                : (response?.ownAccessSources.length ?? 0) > 1
-                    ? t('machines.sharing.accessClass.reasonThrough', { audience: sourceName(restrictedBy) })
-                    : t('machines.sharing.accessClass.reasonTeam', { team: sourceName(restrictedBy) });
-    const toggleOperation = teamSources.map(source => state.operations[sessionAccessSubjectKey(source.principal)]).find(Boolean);
+    const restrictedBy = grantSources.find(source => source.accessClass === 'restricted');
+    let reason: string | null = null;
+    if (ownAccessClass === 'restricted') {
+        if (machineRestricted) {
+            reason = t('machines.sharing.accessClass.reasonMachine', { machine: machineName });
+        } else if (!selfRestricted && restrictedBy) {
+            if (restrictedBy.principal.kind === 'account') {
+                const owner = response?.custodian.displayName.trim();
+                reason = owner ? t('machines.sharing.accessClass.reasonDirect', { owner }) : t('machines.sharing.accessClass.reasonRestricted');
+            } else {
+                const audience = principal(restrictedBy.principal, sourceDisplayName(restrictedBy)).displayName;
+                reason = (response?.ownAccessSources.length ?? 0) > 1
+                    ? t('machines.sharing.accessClass.reasonThrough', { audience })
+                    : t('machines.sharing.accessClass.reasonSource', { audience });
+            }
+        }
+    }
+    const toggleOperation = grantSources.map(source => state.operations[sessionAccessSubjectKey(source.principal)]).find(Boolean);
     const accessClass = {
         own: ownAccessClass,
         reason,
-        /** A member's own "Restricted for me": only their Team shares carry it, and a Restricted Machine leaves nothing to choose. */
-        canChooseRestrictedForMe: teamSources.length > 0 && !machineRestricted && state.phase === 'ready',
+        canChooseRestrictedForMe: grantSources.length > 0 && !machineRestricted && state.phase === 'ready',
         restrictedForMe: selfRestricted,
         toggleOperation: toggleOperation ?? IDLE,
-        /** Writes every Team share that reaches the member: the stricter contribution wins, so one share alone would not undo it. */
+        /** Write every applicable grant: the stricter contribution wins, so clearing only one may leave access Restricted. */
         setRestrictedForMe: (next: boolean) => {
             if (state.phase !== 'ready' || machineRestricted) return;
-            const changed = teamSources.filter(source => (source.selfRestricted === true) !== next);
+            const changed = grantSources.filter(source => (source.selfRestricted === true) !== next);
             void (async () => {
                 for (const source of changed) await mutate({ actionId: 'machines.access.grant.set', principal: source.principal, restrictSelf: next });
             })();
         },
-        /** A physical Restricted Machine forces Restricted for everyone, so no Team default can change it. */
         machineRestricted,
-        setTeamDefault: (ref: PrincipalRefV1, next: MachineAccessClassV1) => {
+        setGrantAccessClass: (ref: PrincipalRefV1, next: MachineAccessClassV1) => {
             const row = response?.grants.find(candidate => sessionAccessSubjectKey(candidate.principal) === sessionAccessSubjectKey(ref));
-            if (!canWrite || machineRestricted || ref.kind !== 'team' || !row || row.accessClass === undefined || row.accessClass === next) return;
+            if (!canWrite || machineRestricted || !row || row.accessClass === undefined || row.accessClass === next) return;
             void mutate({ actionId: 'machines.access.grant.set', principal: ref, level: row.level, accessClass: next });
         },
     };

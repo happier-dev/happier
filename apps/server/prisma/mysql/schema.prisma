@@ -3446,6 +3446,7 @@ model MachineGrant {
     teamGroupId        String?
     accessLevel        MachineShareAccessLevel
     accessClass        MachineAccessClass @default(full)
+    accountSelfRestricted Boolean @default(false)
     memberRestrictions MachineGrantMemberRestriction[]
     createdByAccountId String
     createdAt          DateTime @default(now())
@@ -3467,7 +3468,7 @@ model MachineGrant {
 
 
 
-/// Per-member narrowing of an existing Team Machine grant.
+/// Per-member narrowing of an existing Team or Group Machine grant.
 model MachineGrantMemberRestriction {
     machineGrantId   String
     teamMembershipId String

@@ -1055,7 +1055,10 @@ export function isMachineAdmissionDenialAfterAccess(denial: Extract<MachineAdmis
     return denial.code === 'access_denied' ? denial.requiredRole === 'manage' : denial.code !== 'machine_unavailable';
 }
 
-export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & Readonly<{ includeAccessClass?: boolean }>): Promise<MachineAccessGrantsListResultV1> {
+export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & Readonly<{
+    includeAccessClass?: boolean;
+    includeGrantAccessClass?: boolean;
+}>): Promise<MachineAccessGrantsListResultV1> {
     const row = await readFactsInTx(tx, input.machineId);
     if (!row) return refusal('access_denied');
     const graph = await readMachineRoleGraphInTx(tx, [row], []);
@@ -1063,7 +1066,8 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     const candidates = [...new Set([input.actorAccountId, ...[...graph.values()].flatMap(machine =>
         [machine.accountId, ...(graphSources.get(machine.id) ?? []).flatMap(source => source.accountIds)])])];
     const roles = projectMachineRoles(graph, candidates, graphSources);
-    const classes = input.includeAccessClass ? projectEffectiveMachineAccessClasses(graph, roles, graphSources).get(row.id) : undefined;
+    const classes = input.includeAccessClass || input.includeGrantAccessClass
+        ? projectEffectiveMachineAccessClasses(graph, roles, graphSources).get(row.id) : undefined;
     const actorRole = roles.get(row.id)?.get(input.actorAccountId) ?? null;
     if (!actorRole) return refusal('access_denied');
     const owned = row.accountId === input.actorAccountId;
@@ -1071,6 +1075,9 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
     const encryptionMode = resourceMode(row);
     if (encryptionMode === null) return refusal('access_denied');
     const sources = graphSources.get(row.id) ?? [];
+    // Older class-aware clients only have editing controls for Team grants.
+    const includeSourceClass = (source: typeof sources[number]) =>
+        input.includeGrantAccessClass || (input.includeAccessClass && source.principal.kind === 'team');
     const canManage = actorRole === 'manage';
     const custodian = { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) ?? '' };
     // The existing effective audience owns identity disclosure. This is only a
@@ -1161,7 +1168,7 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
         const afterRemoval = projectMachineRoles(graph, source.accountIds, new Map([[row.id, sources.filter(candidate => candidate !== source)]]));
         const groupName = projectGroupName(source);
         grants.push({ machineId: row.id, principal: source.principal, level: source.level,
-            ...(input.includeAccessClass && source.teamClass ? { accessClass: source.teamClass.accessClass } : {}), display: {
+            ...(includeSourceClass(source) ? { accessClass: source.accessClass } : {}), display: {
             name: source.displayName, ...(groupName ? { groupName } : {}),
         },
             readiness: grantReadiness(states).readiness,
@@ -1179,8 +1186,8 @@ export async function listMachineAccessGrantsInTx(tx: Tx, input: MachineActor & 
         ownAccessSources: sources.filter(source => source.accountIds.includes(input.actorAccountId)).map(source => {
             const groupName = projectGroupName(source);
             return { principal: source.principal, displayName: source.displayName, ...(groupName ? { groupName } : {}),
-                ...(input.includeAccessClass && source.teamClass ? { accessClass: source.teamClass.accessClass,
-                    selfRestricted: source.teamClass.selfRestrictedAccounts.has(input.actorAccountId) } : {}) };
+                ...(includeSourceClass(source) ? { accessClass: source.accessClass,
+                    selfRestricted: source.selfRestrictedAccounts?.has(input.actorAccountId) ?? false } : {}) };
         }) };
 }
 
@@ -1267,34 +1274,41 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Ma
     const locked = await acquireMachineAccessPublicationLocksInTx(tx, input.machineId, input.principal);
     if (input.restrictSelf !== undefined) {
         const { principal, actorAccountId, machineId, restrictSelf } = input;
-        if (principal.kind !== 'team' || input.level !== undefined || input.accessClass !== undefined) return refusal('access_denied');
+        if (input.level !== undefined || input.accessClass !== undefined) return refusal('access_denied');
         const row = await readFactsInTx(tx, machineId, actorAccountId);
         if (!row || row.kind !== 'persistent' || row.accountId === actorAccountId
             || classifyMachineAvailabilityState(row) !== 'available') return refusal('access_denied');
-        const grant = row.teamGrants.find(candidate => candidate.teamId === principal.teamId);
         const source = contributions(row).find(candidate => isDeepStrictEqual(candidate.principal, principal));
-        const member = grant?.team.memberships.find(candidate => candidate.accountId === actorAccountId);
-        if (!grant || !member || !source?.accountIds.includes(actorAccountId)) return refusal('access_denied');
-        const selfRestricted = source.teamClass?.selfRestrictedAccounts.has(actorAccountId) ?? false;
+        if (!source?.accountIds.includes(actorAccountId)) return refusal('access_denied');
+        const selfRestricted = source.selfRestrictedAccounts?.has(actorAccountId) ?? false;
         if (selfRestricted !== restrictSelf) {
+            const member = principal.kind === 'team'
+                ? row.teamGrants.find(grant => grant.id === source.grantId)?.team.memberships.find(member => member.accountId === actorAccountId)
+                : row.groupGrants.find(grant => grant.id === source.grantId)?.teamGroup.memberships
+                    .find(({ teamMembership }) => teamMembership.accountId === actorAccountId)?.teamMembership;
+            if (principal.kind !== 'account' && !member) return refusal('access_denied');
             const impacts = await mutationImpactInTx(tx, machineId, [actorAccountId], locked?.expandedMachineIds);
-            const restriction = { machineGrantId: grant.id, teamMembershipId: member.id };
-            if (restrictSelf) await tx.machineGrantMemberRestriction.create({ data: restriction });
-            else await tx.machineGrantMemberRestriction.deleteMany({ where: restriction });
+            if (member) {
+                const restriction = { machineGrantId: source.grantId, teamMembershipId: member.id };
+                if (restrictSelf) await tx.machineGrantMemberRestriction.create({ data: restriction });
+                else await tx.machineGrantMemberRestriction.deleteMany({ where: restriction });
+            } else {
+                await tx.machineGrant.update({ where: { id: source.grantId }, data: { accountSelfRestricted: restrictSelf } });
+            }
             await publishMutationInTx(tx, impacts);
         }
         const access = await accessFromFactsInTx(tx, row, actorAccountId);
-        return { kind: 'saved', grant: { machineId, principal, level: grant.accessLevel, accessClass: grant.accessClass },
+        return { kind: 'saved', grant: { machineId, principal, level: source.level, accessClass: source.accessClass },
             readiness: access?.accessState ?? 'refused', canPrepareKeys: false };
     }
     const { level, accessClass } = input;
-    if (level === undefined || (accessClass !== undefined && input.principal.kind !== 'team')) return refusal('unsupported_operation');
+    if (level === undefined) return refusal('unsupported_operation');
     const row = await managerInTx(tx, input);
     if (!row) return refusal('access_denied');
     if (row.kind !== 'persistent') return refusal('unsupported_operation');
     const principal = input.principal;
     if (principal.kind === 'account' && principal.accountId === row.accountId) return refusal('custodian_protected');
-    const data = { accessLevel: level, createdByAccountId: input.actorAccountId };
+    const data = { accessLevel: level, createdByAccountId: input.actorAccountId, ...(accessClass === undefined ? {} : { accessClass }) };
     let previous: Readonly<{ accessLevel: string; accessClass: MachineAccessClassV1 }> | null;
     let upsert: () => Promise<unknown>;
     if (principal.kind === 'account') {
@@ -1304,9 +1318,8 @@ export async function setMachineAccessGrantInTx(tx: Tx, input: MachineActor & Ma
     } else if (principal.kind === 'team') {
         const where = { machineId_teamId: { machineId: row.id, teamId: principal.teamId } };
         previous = row.teamGrants.find(grant => grant.teamId === principal.teamId) ?? null;
-        const teamData = { ...data, ...(accessClass === undefined ? {} : { accessClass }) };
         upsert = () => tx.machineGrant.upsert({ where: { ...where, principalKind: 'team' },
-            create: { principalKind: 'team', machineId: row.id, teamId: principal.teamId, ...teamData }, update: teamData });
+            create: { principalKind: 'team', machineId: row.id, teamId: principal.teamId, ...data }, update: data });
     } else {
         const where = { machineId_teamGroupId: { machineId: row.id, teamGroupId: principal.groupId } };
         previous = row.groupGrants.find(grant => grant.teamGroupId === principal.groupId) ?? null;

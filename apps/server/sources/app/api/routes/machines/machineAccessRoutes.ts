@@ -32,11 +32,13 @@ export function registerMachineAccessRoutes(app: Fastify) {
     app.get('/v1/machines/:id/access', {
         onSend: httpEntityTagOnSend,
         preHandler: app.authenticate,
-        schema: { params, querystring: z.object({ includeAccessClass: z.optional(z.literal('1')) }),
+        schema: { params, querystring: z.object({ includeAccessClass: z.optional(z.literal('1')),
+            includeGrantAccessClass: z.optional(z.literal('1')) }),
             response: { 200: MachineAccessGrantsListResultV1Schema, 304: z.undefined() } },
     }, async (request) => inReadSnapshot((tx) => listMachineAccessGrantsInTx(tx, {
         actorAccountId: request.userId, machineId: request.params.id,
         includeAccessClass: request.query.includeAccessClass === '1',
+        includeGrantAccessClass: request.query.includeGrantAccessClass === '1',
     })));
 
     app.put('/v1/machines/:id/access', {

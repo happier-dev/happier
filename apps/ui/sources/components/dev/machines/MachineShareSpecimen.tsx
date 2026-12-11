@@ -109,6 +109,7 @@ const grant = (
   ref: PrincipalRefV1,
   name: string,
   level: 'view' | 'admin',
+  accessClass: NonNullable<MachineShareGrantRow['accessClass']>,
 ): MachineShareGrantRow => ({
   grant: ref,
   principal: presentSharePrincipal({ ref, name, viewerAccountId: 'me' }),
@@ -116,6 +117,7 @@ const grant = (
   removal: { kind: 'allowed' },
   operation: { kind: 'idle' },
   readiness: 'ready',
+  accessClass,
   audience: [],
   canPrepareKeys: false,
 });
@@ -135,8 +137,9 @@ function readController(id: StateId): Controller {
         }),
       },
       grants: [
-        grant({ kind: 'account', accountId: 'maya' }, 'Maya Chen', 'view'),
-        grant({ kind: 'team', teamId: 'core' }, 'Core', 'view'),
+        grant({ kind: 'account', accountId: 'maya' }, 'Maya Chen', 'view', 'full'),
+        grant({ kind: 'team', teamId: 'core' }, 'Core', 'view', 'full'),
+        grant({ kind: 'group', teamId: 'core', groupId: 'on-call' }, 'On-call', 'view', 'restricted'),
       ],
       directory: { query: '', sections: [] },
     },
@@ -146,6 +149,10 @@ function readController(id: StateId): Controller {
     viewerRow: null,
     inherited: [],
     canLeave: false,
+    accessClass: {
+      own: null, reason: null, canChooseRestrictedForMe: false, restrictedForMe: false,
+      toggleOperation: { kind: 'idle' }, setRestrictedForMe: noop, machineRestricted: false, setGrantAccessClass: noop,
+    },
     loading: false,
     issue: undefined,
     audience: undefined,

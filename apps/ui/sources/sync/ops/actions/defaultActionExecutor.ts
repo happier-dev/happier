@@ -1139,16 +1139,18 @@ function deferActionPort<T>(create: () => T): () => T {
       const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
         machineId: executionTarget.machineId, publishedAccess: machine?.access,
         readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
-          input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true }, context: context ?? {}, ...(signal ? { signal } : {}) }) });
+          input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true, includeGrantAccessClass: true },
+          context: context ?? {}, ...(signal ? { signal } : {}) }) });
       accountContext.assertCurrent();
       if (disposition?.kind === 'refused') return disposition.result;
       // The first Full use of a teammate's Machine is asked about in the app; Restrict narrows the person's own share first.
       if (disposition?.kind === 'requester' && disposition.accessClass?.effective === 'full' && context.surface === 'ui') {
         const answer = await askBeforeFirstFullUse(accountContext, { serverId, machineId: executionTarget.machineId,
-          owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId });
+          owner: disposition.disclosure.custodian.displayName || disposition.disclosure.custodian.accountId,
+          canRestrict: disposition.accessClass.restrictableSources.length > 0 });
         accountContext.assertCurrent();
         if (answer === 'dismissed') return { type: 'error' as const, code: 'cancelled' as const, retryable: false as const };
-        if (answer === 'restrict') for (const principal of disposition.accessClass.restrictableTeamSources) {
+        if (answer === 'restrict') for (const principal of disposition.accessClass.restrictableSources) {
           const restricted = await machineAccessAction!({ actionId: 'machines.access.grant.set',
             input: { serverId, machineId: executionTarget.machineId, principal, restrictSelf: true }, context: context ?? {}, ...(signal ? { signal } : {}) });
           accountContext.assertCurrent();

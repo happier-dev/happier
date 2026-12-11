@@ -565,7 +565,7 @@ describe('requester credential disclosure at the human Action front door', () =>
         expect(machineDispatch).not.toHaveBeenCalled();
     });
 
-    it.each(['restricted', 'full', 'dismissed', 'told'] as const)('discloses Full before the first use of a teammate Machine and offers Restricted (%s)', async choice => {
+    it.each(['restricted', 'restricted-direct', 'full', 'dismissed', 'told'] as const)('discloses Full before the first use of a shared Machine and offers Restricted (%s)', async choice => {
         const homeId = 'srv_teammate_full_use';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Team Home', serverUrl: 'https://teammate-full-use.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
@@ -575,7 +575,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         } }, version: 1 } });
         harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
         const custodian = { accountId: 'alice', displayName: 'Alice' };
-        const team = { kind: 'team' as const, teamId: 'team' };
+        const principal = choice === 'restricted-direct' ? { kind: 'account' as const, accountId: 'bob' }
+            : { kind: 'team' as const, teamId: 'team' };
+        const restrict = choice === 'restricted' || choice === 'restricted-direct';
         const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
         const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
             installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
@@ -584,15 +586,15 @@ describe('requester credential disclosure at the human Action front door', () =>
         let selfRestricted = false;
         answerMachineAccessClass(serverId, machine, () => selfRestricted ? 'restricted' : 'full');
         harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { select: () => ({ body: {
-            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
+            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: principal.kind === 'account',
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: selfRestricted ? 'restricted' : 'full' },
-            ownAccessSources: [{ principal: team, displayName: 'Teammates', accessClass: 'full', selfRestricted }],
+            ownAccessSources: [{ principal, displayName: 'Shared with Bob', accessClass: 'full', selfRestricted }],
         } }) });
         const restrictWrites: unknown[] = [];
         harness.answer(serverId, 'PUT /v1/machines/alice-machine/access', { select: body => {
             restrictWrites.push(body);
             selfRestricted = true;
-            return { body: { kind: 'saved', grant: { machineId: 'alice-machine', principal: team, level: 'view', accessClass: 'full' },
+            return { body: { kind: 'saved', grant: { machineId: 'alice-machine', principal, level: 'view', accessClass: 'full' },
                 readiness: 'ready', canPrepareKeys: false } };
         } });
         // The told-once row is Account KV, so a first use on another device already counts.
@@ -616,7 +618,7 @@ describe('requester credential disclosure at the human Action front door', () =>
                 execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
         } });
         const { t } = await import('@/text');
-        choiceAnswer.text = choice === 'restricted' ? t('machines.sharing.accessClass.firstUseRestrict')
+        choiceAnswer.text = restrict ? t('machines.sharing.accessClass.firstUseRestrict')
             : choice === 'full' ? t('machines.sharing.accessClass.firstUseContinue') : null;
         const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
             executionTarget: { serverId: homeId, machineId: 'alice-machine' },
@@ -625,9 +627,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         }), { surface: 'ui', serverId, actionRequestId: `teammate-full-${choice}` });
         // Told once already on any device: no second disclosure. Otherwise it leads the first use.
         expect(choiceAnswer.titles).toHaveLength(choice === 'told' ? 0 : 1);
-        expect(restrictWrites).toEqual(choice === 'restricted' ? [{ principal: team, restrictSelf: true }] : []);
+        expect(restrictWrites).toEqual(restrict ? [{ principal, restrictSelf: true }] : []);
         // A Restricted birth carries only scoped Session material; that sealing is covered at the Account transport.
-        if (choice !== 'restricted') expect(spawned, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
+        if (!restrict) expect(spawned, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
         if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
         expect(machineDispatch).not.toHaveBeenCalled();
     });

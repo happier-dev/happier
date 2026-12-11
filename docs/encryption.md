@@ -6395,10 +6395,16 @@ without an installation key requires re-pairing.
   or `restricted`) when the reader sends `X-Happier-Machine-Access-Class: 1`.
   Clients send the header when that Home reports `machines.accessClassRead`
   enabled. Older Homes continue to return their ordinary Machine rows.
-- A sharer sets the default class for members of a Team Machine grant. Existing
-  grants default to Full. A member can restrict their own Team grant or return
-  to the sharer's default.
-  A Restricted Machine or an applicable Restricted grant takes precedence.
+- A sharer sets the default class for a direct, Team, or Group Machine grant.
+  Existing grants without a class default to Full. A recipient can restrict
+  their own access through a grant or return to its default. Any applicable
+  Restricted grant, recipient preference, or Restricted Machine takes
+  precedence over Full.
+  Full allows the requester's Account credentials to be sealed to the receiving
+  installation. Restricted uses the scoped Session birth path where available.
+  An Action that needs Account material on a Restricted installation returns
+  `requester_account_material_unavailable` before sending it. A daemon with
+  retained Automation custody rechecks the class at Home before using it again.
 - In unreleased 0.3 source, approving an Account, Terminal, or Home device pairing
   requires an interactive sign-in with present-user authority. A sign-in bound to
   a current Full Machine can approve. A Restricted Machine receives the typed

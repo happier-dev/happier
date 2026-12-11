@@ -13,9 +13,9 @@ export type MachineSharingCopy = Readonly<{
     effectiveLoss: string; removalWork: string; leaveLoss: string; overlap: string; custodianProtected: string; revoked: string;
     unpublished: string; custodianOnly: string; upgradeRequired: string; unpublishedTag: string; unpublishedMember: string;
     destinations: Readonly<{ yours: string; created: string; shared: string; sharedWithoutOwner: string; owner: string; ownerOnly: string; pendingKey: string; sharedPurposeUnsupported: string }>;
-    /** Team Machine access class: Full lets whoever controls the Machine read a teammate's Account; Restricted never sends it. */
-    accessClass: Readonly<{ full: string; restricted: string; teamLabel: string; teamFullDetail: string; teamRestrictedDetail: string;
-        teamExistingFull: string; restrictedForMe: string; restrictedForMeDetail: string; reasonMachine: string; reasonTeam: string;
+    /** Machine grant access class: Full lets whoever controls the Machine read a recipient's Account; Restricted never sends it. */
+    accessClass: Readonly<{ full: string; restricted: string; grantLabel: string; fullDetail: string; restrictedDetail: string;
+        restrictedForMe: string; restrictedForMeDetail: string; reasonMachine: string; reasonSource: string; reasonDirect: string; reasonRestricted: string;
         reasonThrough: string; firstUseTitle: string; firstUseBody: string; firstUseContinue: string; firstUseRestrict: string; thisMachine: string }>;
     /** Guest execution without separate users: the people added run as the owner. */
     fallback: Readonly<{ lead: string;
@@ -61,11 +61,13 @@ export function createMachineSharingTranslations(copy: MachineSharingCopy) {
         unpublishedTag: copy.unpublishedTag,
         unpublishedMember: (parameters: Readonly<{ machine: string; person: string }>) => format(copy.unpublishedMember, parameters),
         accessClass: {
-            full: copy.accessClass.full, restricted: copy.accessClass.restricted, teamLabel: copy.accessClass.teamLabel,
-            teamFullDetail: machine(copy.accessClass.teamFullDetail), teamRestrictedDetail: copy.accessClass.teamRestrictedDetail,
-            teamExistingFull: copy.accessClass.teamExistingFull, restrictedForMe: copy.accessClass.restrictedForMe,
+            full: copy.accessClass.full, restricted: copy.accessClass.restricted, grantLabel: copy.accessClass.grantLabel,
+            fullDetail: machine(copy.accessClass.fullDetail), restrictedDetail: copy.accessClass.restrictedDetail,
+            restrictedForMe: copy.accessClass.restrictedForMe,
             restrictedForMeDetail: machine(copy.accessClass.restrictedForMeDetail), reasonMachine: machine(copy.accessClass.reasonMachine),
-            reasonTeam: (parameters: Readonly<{ team: string }>) => format(copy.accessClass.reasonTeam, parameters),
+            reasonSource: (parameters: Readonly<{ audience: string }>) => format(copy.accessClass.reasonSource, parameters),
+            reasonDirect: (parameters: Readonly<{ owner: string }>) => format(copy.accessClass.reasonDirect, parameters),
+            reasonRestricted: copy.accessClass.reasonRestricted,
             reasonThrough: (parameters: Readonly<{ audience: string }>) => format(copy.accessClass.reasonThrough, parameters),
             firstUseTitle: (parameters: Readonly<{ owner: string }>) => format(copy.accessClass.firstUseTitle, parameters),
             firstUseBody: (parameters: Readonly<{ owner: string; machine: string }>) => format(copy.accessClass.firstUseBody, parameters),

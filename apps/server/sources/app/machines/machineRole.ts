@@ -43,45 +43,59 @@ export async function readMachineRoleGraphForMachinesInTx(tx: Tx, machineIds: re
 }
 
 export type Contribution = Readonly<{
+    grantId: string;
     principal: PrincipalRefV1;
     level: 'view' | 'admin';
+    accessClass: MachineAccessClassV1;
     /** Team and Account names remain server-readable; Group names do not. */
     displayName: string | null;
     /** Opaque stored Group label, projected only by the recipient-facing roster. */
     groupNameSerialized?: string;
-    teamClass?: Readonly<{ accessClass: MachineAccessClassV1; selfRestrictedAccounts: ReadonlySet<string> }>;
+    selfRestrictedAccounts?: ReadonlySet<string>;
     accountIds: readonly string[];
 }>;
 
+function projectMemberRestrictions(
+    restrictions: readonly Readonly<{ teamMembershipId: string }>[],
+    members: readonly Readonly<{ id: string; accountId: string }>[],
+): ReadonlySet<string> | undefined {
+    if (restrictions.length === 0) return undefined;
+    const restrictedIds = new Set(restrictions.map(restriction => restriction.teamMembershipId));
+    return new Set(members.filter(member => restrictedIds.has(member.id)).map(member => member.accountId));
+}
+
 export function contributions(row: MachinePermissionFacts | MachineAdmissionFacts): Contribution[] {
     return [
-        ...row.accountGrants.map(grant => ({ principal: { kind: 'account' as const, accountId: grant.accountId }, level: grant.accessLevel,
+        ...row.accountGrants.map(grant => ({ grantId: grant.id, principal: { kind: 'account' as const, accountId: grant.accountId },
+            level: grant.accessLevel, accessClass: grant.accessClass,
+            selfRestrictedAccounts: grant.accountSelfRestricted ? new Set([grant.accountId]) : undefined,
             displayName: resolveAccountDisplayLabelV1('name' in grant.account ? grant.account : {}),
             accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'account', accountId: grant.accountId,
                 active: grant.account.status === 'active' })] })),
-        ...row.teamGrants.map(grant => {
-            const restrictedMembershipIds = new Set(grant.memberRestrictions.map(restriction => restriction.teamMembershipId));
-            return { principal: { kind: 'team' as const, teamId: grant.teamId }, level: grant.accessLevel,
-                displayName: 'name' in grant.team ? grant.team.name : null,
-                teamClass: {
-                    accessClass: grant.accessClass,
-                    selfRestrictedAccounts: new Set(grant.team.memberships.filter(member => restrictedMembershipIds.has(member.id))
-                        .map(member => member.accountId)),
-                },
-                accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'team', memberships: grant.team.memberships.map(member => ({
-                    accountId: member.accountId, role: member.role, effective: isEffectiveTeamMembership({
-                        accountStatus: member.account.status, membershipStatus: member.status, teamArchivedAt: grant.team.archivedAt,
-                    }),
-                })) })] };
-        }),
-        ...row.groupGrants.map(grant => ({ principal: { kind: 'group' as const, teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId }, level: grant.accessLevel,
-            displayName: null, groupNameSerialized: 'name' in grant.teamGroup ? grant.teamGroup.name : undefined,
-            accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'group', memberships: grant.teamGroup.memberships.map(({ teamMembership: member }) => ({
-                accountId: member.accountId, effective: isEffectiveTeamGroupMembership({
-                    accountStatus: member.account.status, membershipStatus: member.status,
-                    teamArchivedAt: grant.teamGroup.team.archivedAt, groupArchivedAt: grant.teamGroup.archivedAt,
+        ...row.teamGrants.map(grant => ({
+            grantId: grant.id, principal: { kind: 'team' as const, teamId: grant.teamId }, level: grant.accessLevel, accessClass: grant.accessClass,
+            displayName: 'name' in grant.team ? grant.team.name : null,
+            selfRestrictedAccounts: projectMemberRestrictions(grant.memberRestrictions, grant.team.memberships),
+            accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'team', memberships: grant.team.memberships.map(member => ({
+                accountId: member.accountId, role: member.role, effective: isEffectiveTeamMembership({
+                    accountStatus: member.account.status, membershipStatus: member.status, teamArchivedAt: grant.team.archivedAt,
                 }),
-            })) })] })),
+            })) })],
+        })),
+        ...row.groupGrants.map(grant => {
+            const members = grant.teamGroup.memberships.map(({ teamMembership }) => teamMembership);
+            return { grantId: grant.id, principal: { kind: 'group' as const, teamId: grant.teamGroup.teamId, groupId: grant.teamGroupId },
+                level: grant.accessLevel, accessClass: grant.accessClass,
+                displayName: null, groupNameSerialized: 'name' in grant.teamGroup ? grant.teamGroup.name : undefined,
+                selfRestrictedAccounts: projectMemberRestrictions(grant.memberRestrictions, members),
+                accountIds: [...iterateResourceGrantPrincipalAccountIdsFromFacts({ kind: 'group', memberships: members.map(member => ({
+                    accountId: member.accountId, effective: isEffectiveTeamGroupMembership({
+                        accountStatus: member.account.status, membershipStatus: member.status,
+                        teamArchivedAt: grant.teamGroup.team.archivedAt, groupArchivedAt: grant.teamGroup.archivedAt,
+                    }),
+                })) })],
+            };
+        }),
     ];
 }
 export function readMachineCustodianRole(row: Pick<MachinePermissionFacts, 'accountId' | 'account'>,
@@ -162,8 +176,8 @@ export function projectEffectiveMachineAccessClasses(
             while (scope && !visited.has(scope.id)) {
                 visited.add(scope.id);
                 if (scope.accessClass === 'restricted' || (scope.accountId !== accountId
-                    && (sources.get(scope.id) ?? []).some(source => source.teamClass && source.accountIds.includes(accountId)
-                        && (source.teamClass.accessClass === 'restricted' || source.teamClass.selfRestrictedAccounts.has(accountId))))) {
+                    && (sources.get(scope.id) ?? []).some(source => (source.accessClass === 'restricted'
+                        || source.selfRestrictedAccounts?.has(accountId)) && source.accountIds.includes(accountId)))) {
                     effective = 'restricted';
                     break;
                 }

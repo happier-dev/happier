@@ -107,19 +107,24 @@ describe('Machine access Action front door', () => {
     }
   });
 
-  it('binds Team class writes and a member’s own setting without accepting role edits', () => {
+  it('binds grant class writes and a recipient’s own setting without accepting role edits', () => {
     const team = { kind: 'team', teamId: 'team' };
     const grant = { principal: team, level: 'view', accessClass: 'restricted' };
     const narrow = { principal: team, restrictSelf: true };
     expect(bindMachineAccessActionHttpRequestV1('machines.access.grants.list', { ...target, includeAccessClass: true }))
       .toEqual({ method: 'GET', path: '/v1/machines/machine/access?includeAccessClass=1' });
-    expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...grant })).toMatchObject({ body: grant });
-    expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...narrow })).toMatchObject({ body: narrow });
-    const clear = { principal: team, restrictSelf: false };
-    expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...clear })).toMatchObject({ body: clear });
+    const allClasses = bindMachineAccessActionHttpRequestV1('machines.access.grants.list',
+      { ...target, includeAccessClass: true, includeGrantAccessClass: true });
+    const query = new URL(allClasses.path, 'https://home.test').searchParams;
+    expect(Object.fromEntries(query)).toEqual({ includeAccessClass: '1', includeGrantAccessClass: '1' });
+    for (const recipient of [team, principal, { kind: 'group', teamId: 'team', groupId: 'group' }]) {
+      for (const write of [{ ...grant, principal: recipient }, { ...narrow, principal: recipient }, { principal: recipient, restrictSelf: false }]) {
+        expect(bindMachineAccessActionHttpRequestV1('machines.access.grant.set', { ...target, ...write })).toMatchObject({ body: write });
+      }
+    }
     const spec = getActionSpec(ActionIdSchema.parse('machines.access.grant.set'));
-    for (const invalid of [{ ...grant, principal }, { ...narrow, level: 'admin' }, { ...clear, level: 'admin' },
-      { ...narrow, accessClass: 'full' }, { ...narrow, principal }]) {
+    for (const invalid of [{ principal }, { ...narrow, level: 'admin' }, { ...narrow, restrictSelf: false, level: 'admin' },
+      { ...narrow, principal, accessClass: 'full' }]) {
       expect(spec.inputSchema.safeParse({ ...target, ...invalid }).success).toBe(false);
     }
   });
@@ -173,13 +178,14 @@ describe('Machine access Action front door', () => {
       actionRequestId: 'share-request', actionCaller: { kind: 'host' } } as const;
     const executor = createActionExecutor(deps as unknown as ActionExecutorDeps);
     expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'approval' } });
-    expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'reject' }, { surface: 'ui', authority: 'present_user', serverId: 'home' }))
-      .toMatchObject({ ok: true, result: { status: 'rejected' } });
-    expect(savedCount).toBe(0);
     expect(approval?.preview).toMatchObject({ machineAccessDisclosure: { machineId: 'machine',
       ownerCanInspectDeliveredMaterial: true, sharedAgentUidExposesSelectedMaterial: true,
       isolationRequiresObservedReadiness: true, trustedAdministrationCanDefeatIsolation: true,
       dedicatedMachineRecommended: true } });
+    expect(await executor.execute('approval.request.decide', { artifactId: 'approval', decision: 'reject' }, { surface: 'ui', authority: 'present_user', serverId: 'home' }))
+      .toMatchObject({ ok: true, result: { status: 'rejected' } });
+    expect(savedCount).toBe(0);
+    expect(approval?.preview).toBeUndefined();
     const waived = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['voice'] } });
     const waivedExecutor = createActionExecutor({ ...deps,
       readActionsSettings: () => (waived),

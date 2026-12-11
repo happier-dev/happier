@@ -9,8 +9,9 @@ export function bindMachineAccessActionHttpRequestV1(actionId: Exclude<MachineAc
   const spec = getActionSpec(actionId);
   if (!spec.serverTransport) throw new TypeError(`Machine access Action declares no transport: ${actionId}`);
   return bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: z.pipe(spec.inputSchema, z.transform((value: z.output<typeof spec.inputSchema>) => {
-    const { serverId: _serverId, includeAccessClass, ...body } = value as Record<string, unknown>;
-    return { ...body, ...(includeAccessClass === true ? { includeAccessClass: '1' } : {}) };
+    const { serverId: _serverId, includeAccessClass, includeGrantAccessClass, ...body } = value as Record<string, unknown>;
+    return { ...body, ...(includeAccessClass === true ? { includeAccessClass: '1' } : {}),
+      ...(includeGrantAccessClass === true ? { includeGrantAccessClass: '1' } : {}) };
   })), input });
 }
 

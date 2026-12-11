@@ -78,25 +78,25 @@ export type MachineAccessGrantV1 = z.infer<typeof MachineAccessGrantV1Schema>;
 export const MachineAccessGrantsListInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineTargetV1Schema.shape,
   includeAccessClass: z.optional(z.literal(true)),
+  includeGrantAccessClass: z.optional(z.literal(true)),
 }));
 
-const grantSetShape = { principal: PrincipalRefV1Schema, level: MachineAccessLevelV1Schema };
-const teamGrantSetShape = {
-  ...grantSetShape,
-  level: z.optional(grantSetShape.level),
+const grantSetShape = {
+  principal: PrincipalRefV1Schema,
+  level: z.optional(MachineAccessLevelV1Schema),
   accessClass: z.optional(MachineAccessClassV1Schema),
   restrictSelf: z.optional(z.boolean()),
 };
-const grantSetFields = z.refine<z.infer<z.ZodMiniObject<typeof teamGrantSetShape>>>(value =>
+const grantSetFields = z.refine<z.infer<z.ZodMiniObject<typeof grantSetShape>>>(value =>
   value.restrictSelf !== undefined
-    ? value.principal.kind === 'team' && value.level === undefined && value.accessClass === undefined
-    : value.level !== undefined && (value.accessClass === undefined || value.principal.kind === 'team'),
-  { message: 'A Team member can change only their own restriction without editing the grant role or default.' });
-export const MachineAccessGrantSetBodyV1Schema = lazyZodSchema(() => z.strictObject(teamGrantSetShape).check(grantSetFields));
+    ? value.level === undefined && value.accessClass === undefined
+    : value.level !== undefined,
+  { message: 'A recipient can change only their own restriction in a preference update.' });
+export const MachineAccessGrantSetBodyV1Schema = lazyZodSchema(() => z.strictObject(grantSetShape).check(grantSetFields));
 export type MachineAccessGrantSetBodyV1 = z.infer<typeof MachineAccessGrantSetBodyV1Schema>;
 export const MachineAccessGrantSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...MachineTargetV1Schema.shape,
-  ...teamGrantSetShape,
+  ...grantSetShape,
 }).check(grantSetFields));
 export const MachineAccessGrantRemoveInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(MachineTargetV1Schema, { principal: PrincipalRefV1Schema })));
 export const MachineAccessLeaveInputV1Schema = MachineTargetV1Schema;

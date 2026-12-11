@@ -2121,6 +2121,54 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('refuses to seal an Account content root to a Machine reached by a Restricted direct grant', async () => {
+        const { createSignedAccountContentBinding } = await import('@/testkit/accountEncryption');
+        const fixture = await createFixture({ qualifiedPat: false });
+        const keys = tweetnacl.box.keyPair();
+        const requester = await db.account.create({ data: {
+            encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey),
+        } });
+        const grant = await db.machineGrant.create({ data: { principalKind: 'account', machineId: fixture.machine.id,
+            accountId: requester.id, accessLevel: 'view', createdByAccountId: fixture.account.id } });
+        const homeId = await getOrCreateServerIdentityId();
+        const actionId = 'projects.inspect';
+        const workspace = { serverId: homeId, workspaceId: 'accepted', machineId: fixture.machine.id, rootPath: '/workspace/project' };
+        const token = await auth.createToken(requester.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const { app } = await createApp(fixture.team.id, false);
+        const mint = async () => {
+            const response = await app.inject({
+                method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, machineId: fixture.machine.id, envelope: sealExternalActionRequestV2({
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, randomBytes,
+                    material: { type: 'dataKey', machineKey: keys.secretKey },
+                    binding: { serverIdentityId: homeId, accountId: requester.id,
+                        authentication: { kind: 'account', tokenEpoch: requester.tokenEpoch }, actionId,
+                        requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: fixture.machine.id } },
+                    input: { workspace, read: { kind: 'editor' } },
+                }) },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return ExternalActionExecutionAuthorizationV1Schema.parse(response.json());
+        };
+        const seal = (authorization: ExternalActionExecutionAuthorizationV1, credentials: Parameters<typeof sealExternalActionRequesterAccountContextV1>[0]['credentials']) =>
+            sealExternalActionRequesterAccountContextV1({ authorization, credentials, purpose: { kind: 'external_action' },
+                installationPublicKey: fixture.keyPair.publicKey, randomBytes });
+        try {
+            const full = await mint();
+            expect(seal(full, { token, encryption: { publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) } })
+                .requesterAccountContext).toBeDefined();
+            await db.machineGrant.update({ where: { id: grant.id }, data: { accessClass: 'restricted' } });
+            const restricted = await mint();
+            expect(restricted.binding).toMatchObject({ accountId: requester.id, restrictedTarget: true });
+            expect(() => seal(restricted, { token, rotatedContent: {
+                contentRoot: encodeBase64(randomBytes(32)), recoveryLocator: encodeBase64(randomBytes(32)),
+            } })).toThrow(expect.objectContaining({ errorCode: 'requester_account_material_unavailable', effectAttempted: false }));
+        } finally { await app.close(); }
+    });
+
     it('applies the strictest reach rule to Machine-driving automation without a credential-bound Machine', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         await db.machine.update({ where: { id: fixture.machine.id }, data: { signInId: null, installationKeyIsPredecessor: true } });

@@ -10,9 +10,9 @@ type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own' }>
     | Readonly<{ kind: 'requester'; disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure> & Readonly<{ custodian: Readonly<{ accountId: string; displayName?: string | null }> }>;
         /**
          * Full lets whoever controls the Machine read the requester's Account; present only when the Home projects it.
-         * `restrictableTeamSources` are the Team shares whose "Restricted for me" the requester can still turn on.
+         * `restrictableSources` are the grants whose "Restricted for me" the requester can still turn on.
          */
-        accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableTeamSources: readonly PrincipalRefV1[] }> }>
+        accessClass?: Readonly<{ effective: MachineAccessClassV1; restrictableSources: readonly PrincipalRefV1[] }> }>
     | Readonly<{ kind: 'refused'; result: Extract<SessionSpawnNewResultV1, { type: 'error' }> }>;
 
 /** The inventory owner already classifies a known own Machine; uncertain custody still needs access. */
@@ -48,8 +48,8 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
     return access.custodian.accountId === params.accountId ? { kind: 'own' } : { kind: 'requester', disclosure: {
         ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: params.accountId, machineId: params.machineId }),
         custodian: access.custodian,
-    }, ...(effective ? { accessClass: { effective, restrictableTeamSources: access.ownAccessSources
-        .filter(source => source.principal.kind === 'team' && source.accessClass !== undefined && source.selfRestricted !== true)
+    }, ...(effective ? { accessClass: { effective, restrictableSources: access.ownAccessSources
+        .filter(source => source.accessClass !== undefined && source.selfRestricted !== true)
         .map(source => source.principal) } } : {}) };
 }
 

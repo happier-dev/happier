@@ -41,7 +41,7 @@ import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { machinesRoutes } from './machinesRoutes';
 import { invalidateManagedMachineInTx } from '@/app/machines/managed/managedRows';
-import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 
 vi.mock('axios', async importOriginal => {
     const actual = await importOriginal<typeof import('axios')>();
@@ -595,6 +595,71 @@ describe('Machine accessible discovery and access HTTP (SQLite)', () => {
             const legacy = await app.inject({ method: 'GET', url, headers: actionHeaders(owner.id) });
             expect(legacy.json().access).not.toHaveProperty('effectiveAccessClass');
             expect(legacy.json().grants[0]).not.toHaveProperty('accessClass');
+        }, { authentication: 'real' });
+    });
+
+    it('resolves Group and direct Machine grant classes and keeps member choices scoped to their grants', async () => {
+        const { owner, recipient, other, machine } = await fixture();
+        const team = await db.team.create({ data: { name: 'Machine sharing Team' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const member = await db.teamMembership.create({ data: { teamId: team.id, accountId: recipient.id, role: 'member' } });
+        const peer = await db.teamMembership.create({ data: { teamId: team.id, accountId: other.id, role: 'member' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Developers') } });
+        await db.teamGroupMembership.createMany({ data: [member, peer].map(({ id }) =>
+            ({ teamId: team.id, teamGroupId: group.id, teamMembershipId: id, nativeContribution: true })) });
+        const groupPrincipal = { kind: 'group', teamId: team.id, groupId: group.id };
+        const accountPrincipal = { kind: 'account', accountId: recipient.id };
+        const url = `/v1/machines/${machine.id}/access`;
+        const bearers = new Map(await Promise.all([owner, recipient, other].map(async ({ id }) =>
+            [id, await auth.createToken(id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })] as const,
+        )));
+        const actionHeaders = (id: string) => ({ ...headers(id), authorization: `Bearer ${bearers.get(id)}` });
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            const write = (id: string, principal: typeof accountPrincipal | typeof groupPrincipal, change: Record<string, unknown>) =>
+                app.inject({ method: 'PUT', url, headers: actionHeaders(id), payload: { principal, ...change } });
+            const save = async (...args: Parameters<typeof write>) => {
+                const response = await write(...args);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.json()).toMatchObject({ kind: 'saved' });
+            };
+            const read = async (id: string, query = '?includeAccessClass=1&includeGrantAccessClass=1') => {
+                const response = await app.inject({ method: 'GET', url: url + query, headers: actionHeaders(id) });
+                expect(response.statusCode, response.body).toBe(200);
+                return MachineAccessGrantsListResponseV1Schema.parse(response.json());
+            };
+
+            await save(owner.id, accountPrincipal, { level: 'admin' });
+            await save(owner.id, groupPrincipal, { level: 'view' });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'full' });
+            await db.machineGrant.update({ where: { machineId_teamGroupId: { machineId: machine.id, teamGroupId: group.id } },
+                data: { accessClass: 'restricted' } });
+            expect((await read(recipient.id)).access).toMatchObject({ role: 'manage', effectiveAccessClass: 'restricted' });
+            expect((await read(other.id)).access.effectiveAccessClass).toBe('restricted');
+            await save(owner.id, groupPrincipal, { level: 'view', accessClass: 'full' });
+            await save(owner.id, accountPrincipal, { level: 'admin', accessClass: 'restricted' });
+            await save(owner.id, accountPrincipal, { level: 'view' });
+            const legacy = await read(recipient.id, '?includeAccessClass=1');
+            expect(legacy.access).toMatchObject({ role: 'use', effectiveAccessClass: 'restricted' });
+            for (const source of legacy.ownAccessSources) expect(source).not.toHaveProperty('accessClass');
+            expect((await read(recipient.id)).ownAccessSources).toContainEqual(expect.objectContaining({
+                principal: accountPrincipal, accessClass: 'restricted', selfRestricted: false,
+            }));
+            expect((await write(other.id, accountPrincipal, { restrictSelf: true })).json()).toEqual({ kind: 'refused', code: 'access_denied' });
+            expect((await write(other.id, { ...groupPrincipal, teamId: 'other-team' }, { restrictSelf: true })).json())
+                .toEqual({ kind: 'refused', code: 'access_denied' });
+            await save(recipient.id, accountPrincipal, { restrictSelf: true });
+            await save(owner.id, accountPrincipal, { level: 'view', accessClass: 'full' });
+            expect((await read(recipient.id)).access.effectiveAccessClass).toBe('restricted');
+            expect((await read(owner.id)).grants).toEqual(expect.arrayContaining([
+                expect.objectContaining({ principal: accountPrincipal, accessClass: 'full' }),
+                expect.objectContaining({ principal: groupPrincipal, accessClass: 'full' }),
+            ]));
+            await save(recipient.id, groupPrincipal, { restrictSelf: true });
+            await save(recipient.id, accountPrincipal, { restrictSelf: false });
+            expect((await read(recipient.id)).access.effectiveAccessClass).toBe('restricted');
+            expect((await read(other.id)).access.effectiveAccessClass).toBe('full');
+            await save(recipient.id, groupPrincipal, { restrictSelf: false });
+            expect((await read(recipient.id)).access.effectiveAccessClass).toBe('full');
         }, { authentication: 'real' });
     });
 
