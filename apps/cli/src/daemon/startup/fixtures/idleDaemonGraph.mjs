@@ -70,11 +70,8 @@ const security = projectMachineSecurity({
 assert.equal(security.grade.kind, 'incomplete');
 assert(machineSecurityLoaded, 'Security demand did not reach the daemon projection');
 const { createRailpackArchiveEffects } = await import('../../../machines/setup/railpackArchiveEffects.ts');
-const { RAILPACK_RECIPE_REF_V1 } = await import(
-    '../../../../../../packages/protocol/src/machines/setup/machineRecipeReferenceV1.ts'
-);
 const railpack = await createRailpackArchiveEffects({ platform: 'darwin' }).observe({
-    id: 'install-railpack', kind: 'railpackArchive', version: RAILPACK_RECIPE_REF_V1.revision,
+    id: 'install-railpack', kind: 'railpackArchive', version: 'latest',
 });
 assert.equal(railpack.status, 'unsupported');
 assert(railpackArchiveLoaded, 'Railpack Setup demand did not reach the archive adapter');
