@@ -345,7 +345,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',
-    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false },
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false, api: false },
     bindings: { mcpToolName: 'billing_checkout_open' },
     cli: { acceptsServerId: true, commands: [{ path: ['billing', 'checkout', 'open'], visibility: 'canonical' }] },
     outputSchema: OpenedSchema,

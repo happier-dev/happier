@@ -1505,6 +1505,13 @@ describe('Action Spec Registry', () => {
     }
   });
 
+  it('keeps interactive billing checkout available and excludes API-token checkout', () => {
+    expect(getActionSpec('billing.checkout.open').surfaces).toMatchObject({
+      ui: true, agent: true, mcp: true, cli: true, api: false,
+    });
+    expect(PublicActionIdSchema.safeParse('billing.checkout.open').success).toBe(false);
+  });
+
   it('classifies every current ActionSpec explicitly for API and plugin invocation', () => {
     expect(SignedRootActionIdSchema.safeParse('account.apiTokens.list').success).toBe(true);
     for (const spec of listActionSpecs()) {
@@ -1515,6 +1522,7 @@ describe('Action Spec Registry', () => {
           && !PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1.some(hook => hook.id === spec.id && hook.sideEffectClass !== 'read')
           && !isPluginProvenanceOnlyActionId(spec.id)
           && !isHumanSecretApiExcludedActionId(spec.id)
+          && spec.id !== 'billing.checkout.open'
           && (!isRuntimeActionIdV1(spec.id) || isRuntimeActionExecutorReal(spec.id))
           && !['computer.secret.fill', 'plugins.settings.secret.bind', 'plugins.settings.secret.unbind', 'plugins.settings.secret.delete',
             'plugin.webhook.delivery.movePending', 'account.apiTokens.list', 'account.signIns.list', 'account.signIns.revoke',
