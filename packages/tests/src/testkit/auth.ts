@@ -31,8 +31,10 @@ export async function createTestTerminalAuth<T extends TestSigningAuth>(
 }
 
 /** Obtain an unbound, present-user credential for an existing test Account. */
-export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(baseUrl: string, auth: T): Promise<T> {
-  return signInTestRecoveryKey(baseUrl, auth, 'account');
+export async function createTestAccountRecoveryAuth<T extends TestSigningAuth>(
+  baseUrl: string, auth: T, proofSuite: KeyChallengeProofSuite = 'ed25519',
+): Promise<T> {
+  return signInTestRecoveryKey(baseUrl, auth, 'account', proofSuite);
 }
 
 async function signInTestRecoveryKey<T extends TestSigningAuth>(
