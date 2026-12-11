@@ -256,6 +256,11 @@ export function resolveNativeHostManifestTargets(options?: Readonly<{
   });
 }
 
+export function hasNativeHostManifest(options?: Readonly<{ platform?: NativeHostPlatform; homeDir?: string }>): boolean {
+  return resolveNativeHostManifestTargets({ ...options, browsers: SUPPORTED_NATIVE_HOST_BROWSERS })
+    .some((target) => existsSync(target.manifestPath));
+}
+
 function isFirefoxAddonId(id: string): boolean {
   return id.includes('@') || (id.startsWith('{') && id.endsWith('}'));
 }

@@ -2,7 +2,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { readBrowserActionInputHintFields, readComputerActionInputHintFields } from './remoteControlInputHints.js';
 import { z } from '../../zodRuntimePolicy.js';
 
-import { RuntimeActionIdV1Schema, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1, type RuntimeActionIdV1 } from '../actionIds.js';
+import { RuntimeActionIdV1Schema, isBrowserBridgeActionIdV1, isBrowserExtensionActionIdV1, isBrowserProfileActionIdV1, type RuntimeActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec, PreNormalizedActionSurfaces } from '../actionSpecs.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '../../browser/automation/reverseDispatchV1.js';
@@ -17,6 +17,7 @@ import {
   BROWSER_ANNOTATION_HOST_ACTION_IDS,
 } from './browser.js';
 import type { RuntimeActionSpecFamily, RuntimeActionSpecTextMap } from './common.js';
+import type { BrowserBridgeActionIdV1 } from '../actionIdsBrowser.js';
 import {
   COMPUTER_RUNTIME_ACTION_INPUT_SCHEMAS,
   COMPUTER_RUNTIME_ACTION_OUTPUT_SCHEMAS,
@@ -133,6 +134,14 @@ type RuntimeActionSpecFor<
   surfaces: PreNormalizedActionSurfaces;
 }>;
 
+const BROWSER_BRIDGE_CLI_VERBS: Readonly<Record<BrowserBridgeActionIdV1, string>> = {
+  'browser.bridge.status': 'status',
+  'browser.bridge.installHost': 'install',
+  'browser.bridge.attachTab': 'attach',
+  'browser.bridge.detachAll': 'detach-all',
+  'browser.bridge.captureToTarget': 'capture',
+};
+
 function createRuntimeActionSpecFor<
   const TActionId extends RuntimeActionIdV1,
   const TInputSchema extends z.ZodMiniType,
@@ -169,6 +178,7 @@ function createRuntimeActionSpecFor<
       // These use admitted Action dispatch, not a dedicated public RPC method.
       ...(actionId === 'browser.profile.logins.import' ? { cli: true } : {}),
       ...(isBrowserExtensionActionIdV1(actionId) ? { cli: true } : {}),
+      ...(isBrowserBridgeActionIdV1(actionId) ? { cli: true } : {}),
       ...(isBrowserProfileActionIdV1(actionId) ? { cli: true } : {}),
       ...(actionId === 'localServices.launcher.start' || controlRpcMethod ? { rpc: true, cli: true, voice: !requiresAnsweringClient } : {}),
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
@@ -179,6 +189,11 @@ function createRuntimeActionSpecFor<
     ...(actionId === 'browser.profile.logins.import' ? {
       bindings: { mcpToolName: 'browser_profile_logins_import' } } : {}),
     ...(isBrowserExtensionActionIdV1(actionId) ? { bindings: { mcpToolName: actionId.replaceAll('.', '_') } } : {}),
+    ...(isBrowserBridgeActionIdV1(actionId) ? {
+      bindings: { mcpToolName: actionId.replaceAll('.', '_') },
+      cli: { acceptsServerId: true as const,
+        commands: [{ path: ['browser', 'bridge', BROWSER_BRIDGE_CLI_VERBS[actionId]], visibility: 'canonical' as const }] },
+    } : {}),
     ...(isBrowserProfileActionIdV1(actionId) ? { bindings: { mcpToolName: actionId.replaceAll('.', '_') } } : {}),
     ...((BROWSER_ANNOTATION_HOST_ACTION_IDS as readonly string[]).includes(actionId)
       ? { executionPlacement: 'client' as const } : {}),

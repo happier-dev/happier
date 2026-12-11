@@ -26,6 +26,7 @@ import {
   type ExtensionCdpControlTransport,
 } from './extensionCdpControlTransport';
 import {
+  hasNativeHostManifest,
   installNativeHostManifests,
   resolveDefaultNativeHostExecutablePath,
   resolveDefaultNativeHostExtensionIds,
@@ -150,8 +151,10 @@ export function createExtensionBridgeActionHandler(
         }
         const connected = options.bridge.isConnected();
         const policy = resolveExtensionPolicy(scope);
+        const status = policy === 'deny' ? 'policy_disabled' : connected ? 'connected'
+          : hasNativeHostManifest({ platform: options.platform, homeDir: options.homeDir }) ? 'disconnected' : 'not_installed';
         return BrowserBridgeStatusResultV1Schema.parse({
-          status: policy === 'deny' ? 'policy_disabled' : connected ? 'connected' : 'disconnected',
+          status,
           attachedTabCount: connected ? attachedTargetIds.size : 0,
         });
       }

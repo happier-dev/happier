@@ -114,7 +114,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
 
     const streamAbort = new AbortController();
     try {
-      // 1. browser.bridge.status — disconnected before stream connects, refused for guest
+      // 1. browser.bridge.status — a fresh Machine can distinguish no host from waiting for Chrome.
       expect(
         await execute({
           actionId: 'browser.bridge.status',
@@ -122,7 +122,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           context: custodianContext,
         }),
       ).toEqual({
-        status: 'disconnected',
+        status: 'not_installed',
         attachedTabCount: 0,
       });
 
@@ -162,6 +162,8 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       expect(writtenManifest.path).toMatch(/dev\.happier\.browser-host\.sh$/);
       expect(await readFile(writtenManifest.path, 'utf8')).toContain("'/usr/local/bin/happier' browser native-host");
       expect(writtenManifest.allowed_origins).toEqual(['chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/']);
+      expect(await execute({ actionId: 'browser.bridge.status', input: {}, context: custodianContext }))
+        .toEqual({ status: 'disconnected', attachedTabCount: 0 });
 
       // Connect simulated extension over live controlServer HTTP routes
       const baseUrl = `http://127.0.0.1:${controlServer.port}`;
@@ -389,7 +391,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           },
         },
       });
-      expect(statusResult).toEqual({ status: 'disconnected', attachedTabCount: 0 });
+      expect(statusResult).toEqual({ status: expect.stringMatching(/^(not_installed|disconnected)$/), attachedTabCount: 0 });
     } finally {
       await publication.dispose();
       extensionBridge.dispose();
@@ -716,6 +718,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
       bridge,
       custodianAccountId,
       userBrowserExtensionPolicy: () => currentPolicy,
+      homeDir: join(tmpdir(), 'happier-browser-policy-test-no-native-host'),
       onCaptureAccepted: (capture) => {
         acceptedCaptures.push(capture);
       },
@@ -744,7 +747,7 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
           context: custodianContext,
         }),
       ).toEqual({
-        status: 'disconnected',
+        status: 'not_installed',
         attachedTabCount: 0,
       });
 

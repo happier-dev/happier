@@ -2349,6 +2349,12 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
       "apply"
     ]
   },
+  "browser": {
+    "hasRootCommand": false,
+    "secondWords": [
+      "bridge"
+    ]
+  },
   "clipboard": {
     "hasRootCommand": false,
     "secondWords": [
