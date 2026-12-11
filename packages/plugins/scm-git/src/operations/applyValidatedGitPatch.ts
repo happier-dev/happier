@@ -1,11 +1,12 @@
 import type { ScmChangeApplyResponse } from '@happier-dev/plugin-sdk/scm';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
-import { runScmCommand } from '../runtime.js';
+import { runScmCommand, type ScmExecResult } from '../runtime.js';
 
 type GitPatchTarget = 'index' | 'worktree';
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
+const NUMSTAT_RECORD = /^\d+\t\d+\t([\s\S]+)$/;
 
 function splitPatchFiles(lines: string[]): string[][] {
     const gitBoundaries = lines.flatMap((line, index) => line.startsWith('diff --git ') ? [index] : []);
@@ -33,6 +34,31 @@ function splitPatchFiles(lines: string[]): string[][] {
     return boundaries.map((start, index) => lines.slice(start, boundaries[index + 1]));
 }
 
+function parseBatchedIndexBlobs(stdout: string, specs: readonly string[]): Map<string, string> | null {
+    const output = Buffer.from(stdout, 'utf8');
+    const blobs = new Map<string, string>();
+    let offset = 0;
+    for (const spec of specs) {
+        const newline = output.indexOf(10, offset);
+        if (newline < 0) return null;
+        const header = output.toString('utf8', offset, newline);
+        offset = newline + 1;
+        if (header.endsWith(' missing')) return null;
+        const lastSpace = header.lastIndexOf(' ');
+        const prevSpace = lastSpace > 0 ? header.lastIndexOf(' ', lastSpace - 1) : -1;
+        if (prevSpace < 0) return null;
+        const objectType = header.slice(prevSpace + 1, lastSpace);
+        const size = Number(header.slice(lastSpace + 1));
+        if (objectType !== 'blob' || !Number.isSafeInteger(size) || size < 0
+            || size > output.length - offset - 1 || output[offset + size] !== 10) {
+            return null;
+        }
+        blobs.set(spec, output.subarray(offset, offset + size).toString('utf8'));
+        offset += size + 1;
+    }
+    return offset === output.length ? blobs : null;
+}
+
 /** Validate against the source coordinates; Git normally searches from the other side's coordinates. */
 async function bindExactPatchLocations(input: {
     cwd: string;
@@ -40,26 +66,118 @@ async function bindExactPatchLocations(input: {
     reverse?: boolean;
     env?: Record<string, string | undefined>;
 }): Promise<{ success: true; patch: string } | { success: false; error: string }> {
-    const run = (args: string[], stdin?: string) => runScmCommand({ bin: 'git', cwd: input.cwd, args, stdin, env: input.env, timeoutMs: 15_000 });
+    const run = (args: string[], stdin?: string): Promise<ScmExecResult> =>
+        runScmCommand({ bin: 'git', cwd: input.cwd, args, stdin, env: input.env, timeoutMs: 15_000 });
     const blocks = splitPatchFiles(input.patch.split('\n'));
+    const sourceHeader = input.reverse ? '+++ /dev/null' : '--- /dev/null';
+    const textualBlocks: Array<{
+        lines: string[];
+        hunkIndices: number[];
+        filePatch: string;
+        isNewFile: boolean;
+    }> = [];
     for (const lines of blocks) {
         const hunkIndices = lines.flatMap((line, index) => HUNK_HEADER.test(line) ? [index] : []);
         // Binary and metadata-only patches have no textual occurrence to relocate; Git validates them.
         if (!hunkIndices.length) continue;
-        // Git owns quoted/escaped filenames and rename paths. Invert the patch to ask for its source path.
         const filePatch = lines.join('\n');
-        const paths = await run(['apply', '--numstat', '-z', '--unidiff-zero', '--recount', ...(input.reverse ? [] : ['--reverse']), '-'], filePatch.endsWith('\n') ? filePatch : filePatch + '\n');
-        if (!paths.success) return { success: false, error: paths.stderr || 'Could not resolve patch source path' };
-        const records = paths.stdout.split('\0').filter(Boolean);
-        const path = records.length === 1 ? /^\d+\t\d+\t([\s\S]+)$/.exec(records[0]!)?.[1] : undefined;
-        if (!path) return { success: false, error: 'Could not resolve one exact patch source path' };
-        const sourceHeader = input.reverse ? '+++ /dev/null' : '--- /dev/null';
-        let content = '';
-        if (!lines.some((line) => line === sourceHeader || line === `${sourceHeader}\r`)) {
-            const source = await run(['show', `:0:${path}`]);
-            if (!source.success) return { success: false, error: source.stderr || 'Could not read patch source from the index' };
-            content = source.stdout;
+        const isNewFile = lines.some((line) => line === sourceHeader || line === `${sourceHeader}\r`);
+        textualBlocks.push({
+            lines,
+            hunkIndices,
+            filePatch: filePatch.endsWith('\n') ? filePatch : `${filePatch}\n`,
+            isNewFile,
+        });
+    }
+    if (!textualBlocks.length) return { success: true, patch: input.patch };
+
+    // Resolve all textual blocks' source paths in one batched `git apply --numstat -z` invocation,
+    // falling back to per-block resolution only if Git's combined output does not pair 1:1.
+    const numstatArgs = ['apply', '--numstat', '-z', '--unidiff-zero', '--recount', ...(input.reverse ? [] : ['--reverse']), '-'];
+    const resolvedPaths = new Array<string>(textualBlocks.length);
+    let batchedPathsResolved = false;
+    const batchedNumstat = await run(numstatArgs, textualBlocks.map((block) => block.filePatch).join(''));
+    if (batchedNumstat.success) {
+        const records = batchedNumstat.stdout.split('\0').filter(Boolean);
+        if (records.length === textualBlocks.length) {
+            let allMatched = true;
+            // `git apply --reverse` reverses the patch list internally (`reverse_patches`), so
+            // `--numstat --reverse` emits records in reverse order of the input blocks.
+            const reversedOrder = !input.reverse;
+            for (let i = 0; i < records.length; i += 1) {
+                const path = NUMSTAT_RECORD.exec(records[i]!)?.[1];
+                if (!path) { allMatched = false; break; }
+                resolvedPaths[reversedOrder ? records.length - 1 - i : i] = path;
+            }
+            batchedPathsResolved = allMatched;
         }
+    }
+    if (!batchedPathsResolved) {
+        if (textualBlocks.length === 1) {
+            return {
+                success: false,
+                error: !batchedNumstat.success
+                    ? (batchedNumstat.stderr || 'Could not resolve patch source path')
+                    : 'Could not resolve one exact patch source path',
+            };
+        }
+        const perBlock = await Promise.all(textualBlocks.map((block) => run(numstatArgs, block.filePatch)));
+        for (let i = 0; i < perBlock.length; i += 1) {
+            const paths = perBlock[i]!;
+            if (!paths.success) return { success: false, error: paths.stderr || 'Could not resolve patch source path' };
+            const records = paths.stdout.split('\0').filter(Boolean);
+            const path = records.length === 1 ? NUMSTAT_RECORD.exec(records[0]!)?.[1] : undefined;
+            if (!path) return { success: false, error: 'Could not resolve one exact patch source path' };
+            resolvedPaths[i] = path;
+        }
+    }
+
+    // Batch-read all needed `:0:<path>` index blobs in one `git cat-file --batch` invocation.
+    const batchablePaths: string[] = [];
+    const seenBatchable = new Set<string>();
+    const nonBatchablePaths: string[] = [];
+    const seenNonBatchable = new Set<string>();
+    for (let i = 0; i < textualBlocks.length; i += 1) {
+        if (textualBlocks[i]!.isNewFile) continue;
+        const path = resolvedPaths[i]!;
+        if (/[\s\r\n]/.test(path)) {
+            if (!seenNonBatchable.has(path)) {
+                seenNonBatchable.add(path);
+                nonBatchablePaths.push(path);
+            }
+        } else if (!seenBatchable.has(path)) {
+            seenBatchable.add(path);
+            batchablePaths.push(path);
+        }
+    }
+
+    const indexContentByPath = new Map<string, string>();
+    if (batchablePaths.length > 0) {
+        const specs = batchablePaths.map((path) => `:0:${path}`);
+        const batchResult = await run(['cat-file', '--batch'], `${specs.join('\n')}\n`);
+        const parsedBlobs = batchResult.success ? parseBatchedIndexBlobs(batchResult.stdout, specs) : null;
+        if (parsedBlobs) {
+            for (let i = 0; i < batchablePaths.length; i += 1) {
+                indexContentByPath.set(batchablePaths[i]!, parsedBlobs.get(specs[i]!)!);
+            }
+        } else {
+            // Fall back to per-path `git show` to surface Git's exact error or handle unusual objects.
+            for (const path of batchablePaths) {
+                const source = await run(['show', `:0:${path}`]);
+                if (!source.success) return { success: false, error: source.stderr || 'Could not read patch source from the index' };
+                indexContentByPath.set(path, source.stdout);
+            }
+        }
+    }
+    for (const path of nonBatchablePaths) {
+        const source = await run(['show', `:0:${path}`]);
+        if (!source.success) return { success: false, error: source.stderr || 'Could not read patch source from the index' };
+        indexContentByPath.set(path, source.stdout);
+    }
+
+    for (let blockIdx = 0; blockIdx < textualBlocks.length; blockIdx += 1) {
+        const { lines, hunkIndices, isNewFile } = textualBlocks[blockIdx]!;
+        const content = isNewFile ? '' : (indexContentByPath.get(resolvedPaths[blockIdx]!) ?? '');
         const sourceLines = content.match(/[^\n]*\n|[^\n]+$/g) ?? [];
         let previousEnd = 0;
         let delta = 0;
@@ -179,17 +297,24 @@ export async function applyValidatedGitPatch(input: {
         args: buildGitApplyArgs({
             target: input.target,
             reverse: input.reverse,
+            check: false,
         }),
         stdin: exact.patch,
         timeoutMs: 15_000,
         env: input.env,
     });
-    return apply.success
-        ? { success: true, stdout: apply.stdout, stderr: apply.stderr }
-        : {
+    if (!apply.success) {
+        return {
             success: false,
             errorCode: SCM_OPERATION_ERROR_CODES.CHANGE_APPLY_FAILED,
-            error: apply.stderr || input.applyError || 'Patch apply failed',
+            error: apply.stderr || input.applyError || 'Failed to apply patch',
             stderr: apply.stderr,
         };
+    }
+
+    return {
+        success: true,
+        stdout: apply.stdout,
+        stderr: apply.stderr,
+    };
 }

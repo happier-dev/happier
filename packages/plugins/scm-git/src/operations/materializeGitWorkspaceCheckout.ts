@@ -201,28 +201,36 @@ async function resolveSourceTipRemote(input: Readonly<{
     sourceTip: Pick<ScmReviewWorkspaceSourceTip, 'cloneUrl'>;
     signal?: AbortSignal;
 }>): Promise<string> {
-    const remoteOutput = await runGitOrThrow({
+    const result = await runScmCommand({
+        bin: 'git',
         cwd: input.repoRoot,
-        args: ['remote'],
+        args: ['config', '--null', '--get-regexp', '^remote\..+\.url$'],
+        env: buildScmNonInteractiveEnv(),
         signal: input.signal,
     });
-    for (const remoteName of remoteOutput.split(/\r?\n/).map((name) => name.trim()).filter(Boolean)) {
-        let configuredUrls: string;
-        try {
-            configuredUrls = await runGitOrThrow({
-                cwd: input.repoRoot,
-                args: ['config', '--get-all', `remote.${remoteName}.url`],
-                signal: input.signal,
-            });
-        } catch {
-            continue;
+    if (result.success) {
+        const seenRemotes = new Set<string>();
+        for (const record of result.stdout.split('\0')) {
+            if (!record) continue;
+            const sepIndex = record.indexOf('\n');
+            if (sepIndex < 0) continue;
+            const key = record.slice(0, sepIndex);
+            if (!key.startsWith('remote.') || !key.endsWith('.url')) continue;
+            const remoteName = key.slice('remote.'.length, -'.url'.length);
+            if (!remoteName || seenRemotes.has(remoteName)) continue;
+            // Git fetch uses the first URL; later URLs must not authorize another
+            // repository reached through that configured remote name.
+            seenRemotes.add(remoteName);
+            const fetchUrl = record.slice(sepIndex + 1).trim();
+            if (fetchUrl && sameGitRemoteTarget(fetchUrl, input.sourceTip.cloneUrl)) {
+                return remoteName;
+            }
         }
-        // Git fetch uses the first URL; later URLs must not authorize another
-        // repository reached through that configured remote name.
-        const [fetchUrl] = configuredUrls.split(/\r?\n/);
-        if (fetchUrl && sameGitRemoteTarget(fetchUrl, input.sourceTip.cloneUrl)) {
-            return remoteName;
-        }
+    } else if (result.exitCode !== 1 || result.timedOut || result.outputLimitExceeded || input.signal?.aborted) {
+        throw reviewWorkspaceOperationError(
+            result.stderr || 'Git command failed',
+            SCM_OPERATION_ERROR_CODES.COMMAND_FAILED,
+        );
     }
     throw reviewWorkspaceOperationError(
         'The selected workspace has no remote for the provider-authorized source repository',

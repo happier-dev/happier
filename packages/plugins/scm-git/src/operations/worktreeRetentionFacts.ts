@@ -23,8 +23,11 @@ export async function resolveGitRetainedWorktreeRepository(path: string): Promis
         const common = dirname(dirname(admin));
         const orphan = await inspectGitOrphanWorktreeWithList(path, common);
         if (orphan === null) return null;
-        for (const worktree of orphan.worktrees) {
-            const identity = await inspectGitCheckoutIdentity({ cwd: worktree.path });
+        const identities = await mapBounded(orphan.worktrees, RETENTION_INSPECT_CONCURRENCY,
+            (worktree) => inspectGitCheckoutIdentity({ cwd: worktree.path }));
+        for (let index = 0; index < orphan.worktrees.length; index += 1) {
+            const worktree = orphan.worktrees[index]!;
+            const identity = identities[index];
             if (identity && canonicalAbsolutePathsEqual(identity.gitDirPath, common)
                 && canonicalAbsolutePathsEqual(identity.commonDirPath, common)
                 && canonicalAbsolutePathsEqual(identity.worktreePath, worktree.path)) return worktree.path;
@@ -150,41 +153,83 @@ export async function readGitRetentionFacts(
         || !canonicalAbsolutePathsEqual(identity.commonDirPath, repository.commonDirPath)
         || !canonicalAbsolutePathsEqual(identity.worktreePath, path)) return undefined;
     const command = (cwd: string, args: string[]) => runScmCommand({ bin: 'git', cwd, args, env: buildScmNonInteractiveEnv() });
-    const [branches, refs, stashes, listed, remoteHeads] = await Promise.all([
-        command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)', 'refs/heads']),
-        command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)']),
+    const [branches, refs, stashes, listed] = await Promise.all([
+        command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:track,nobracket)', 'refs/heads']),
+        command(path, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref:short)']),
         command(path, ['stash', 'list', '--format=%gd%x00%H']),
         command(path, ['worktree', 'list', '--porcelain', '-z']),
-        command(path, ['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']),
     ]);
     if (![branches, refs, stashes, listed].every(result => result.success)) return undefined;
-    const defaultRemoteRef = remoteHeads.success
-        ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: null })
-        : null;
     const knownRefs = new Set<string>();
+    const remoteOids = new Set<string>();
+    const remoteHeadLines: string[] = [];
     for (const line of refs.stdout.split('\n')) {
         if (!line) continue;
-        const separator = line.indexOf('\0');
-        if (separator > 0) knownRefs.add(line.slice(0, separator));
+        const parts = line.split('\0');
+        const refName = parts[0] ?? '';
+        const oid = parts[1] ?? '';
+        const symref = parts[2] ?? '';
+        if (refName) knownRefs.add(refName);
+        if (refName.startsWith('refs/remotes/')) {
+            if (oid) remoteOids.add(oid);
+            if (symref && refName.endsWith('/HEAD')) {
+                const shortRef = refName.slice('refs/remotes/'.length);
+                if (shortRef.indexOf('/') === shortRef.lastIndexOf('/')) {
+                    remoteHeadLines.push(`${shortRef}\t${symref}`);
+                }
+            }
+        }
     }
-    const parsedBranches: { ref: string; oid: string; upstream: string }[] = [];
+    const defaultRemoteRef = remoteHeadLines.length > 0
+        ? resolveGitDefaultRef({ remoteHeadRefsOutput: remoteHeadLines.join('\n'), remotes: [], upstreamRef: null })
+        : null;
+    const parsedBranches: { ref: string; oid: string; upstream: string; track?: string }[] = [];
     for (const line of branches.stdout.split('\n')) {
         if (!line) continue;
-        const [ref, oid, upstream = ''] = line.split('\0');
+        const parts = line.split('\0');
+        const ref = parts[0] ?? '';
+        const oid = parts[1] ?? '';
+        const upstream = parts[2] ?? '';
+        const track = parts.length >= 4 ? parts[3] : undefined;
         if (!ref || !oid) return undefined;
-        parsedBranches.push({ ref, oid, upstream });
+        parsedBranches.push({ ref, oid, upstream, track });
     }
     const losses: NonNullable<Retention['losses']> = { unpushedBranches: [], stashes: [], changes: [], dependentWorktrees: [] };
-    const aheadResults = await mapBounded(parsedBranches, RETENTION_INSPECT_CONCURRENCY, ({ oid, upstream }) => {
+    const resolvedAhead = new Array<number | null>(parsedBranches.length).fill(null);
+    const pendingRevListIndices: number[] = [];
+    for (let index = 0; index < parsedBranches.length; index += 1) {
+        const branch = parsedBranches[index]!;
+        const upstreamExists = branch.upstream.length > 0 && knownRefs.has(branch.upstream);
+        if (upstreamExists && branch.track !== undefined && !branch.track.includes('gone')) {
+            const aheadMatch = /\bahead (\d+)\b/u.exec(branch.track);
+            if (aheadMatch) {
+                resolvedAhead[index] = Number(aheadMatch[1]);
+                continue;
+            }
+            if (branch.track === '' || /^behind \d+$/u.test(branch.track)) {
+                resolvedAhead[index] = 0;
+                continue;
+            }
+        } else if (!upstreamExists && remoteOids.has(branch.oid)) {
+            resolvedAhead[index] = 0;
+            continue;
+        }
+        pendingRevListIndices.push(index);
+    }
+    const aheadResults = await mapBounded(pendingRevListIndices, RETENTION_INSPECT_CONCURRENCY, (branchIndex) => {
+        const { oid, upstream } = parsedBranches[branchIndex]!;
         const upstreamExists = upstream.length > 0 && knownRefs.has(upstream);
         return command(path, upstreamExists
             ? ['rev-list', '--count', `${upstream}..${oid}`] : ['rev-list', '--count', oid, '--not', '--remotes']);
     });
+    for (let i = 0; i < pendingRevListIndices.length; i += 1) {
+        const ahead = aheadResults[i]!;
+        if (!ahead.success || !/^\d+$/u.test(ahead.stdout.trim())) return undefined;
+        resolvedAhead[pendingRevListIndices[i]!] = Number(ahead.stdout.trim());
+    }
     const unpushedCandidates: { name: string; oid: string; ahead: number }[] = [];
     for (let index = 0; index < parsedBranches.length; index += 1) {
-        const ahead = aheadResults[index]!;
-        if (!ahead.success || !/^\d+$/u.test(ahead.stdout.trim())) return undefined;
-        const count = Number(ahead.stdout.trim());
+        const count = resolvedAhead[index]!;
         if (count) {
             const branch = parsedBranches[index]!;
             unpushedCandidates.push({ name: branch.ref.slice('refs/heads/'.length), oid: branch.oid, ahead: count });

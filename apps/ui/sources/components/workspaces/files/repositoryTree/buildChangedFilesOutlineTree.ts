@@ -70,7 +70,21 @@ export function countChangedFilesOutlineRootFolders(files: readonly Pick<ScmFile
     return roots.size;
 }
 
+const outlineTreeCache = new WeakMap<readonly Pick<ScmFileStatus, 'fullPath'>[], readonly ChangedFilesOutlineNode[]>();
+
+function getCachedChangedFilesOutlineTree(files: readonly Pick<ScmFileStatus, 'fullPath'>[]): readonly ChangedFilesOutlineNode[] {
+    const cached = outlineTreeCache.get(files);
+    if (cached) return cached;
+    const built = buildChangedFilesOutlineTreeUncached(files);
+    outlineTreeCache.set(files, built);
+    return built;
+}
+
 export function buildChangedFilesOutlineTree(files: readonly Pick<ScmFileStatus, 'fullPath'>[]): ChangedFilesOutlineNode[] {
+    return [...getCachedChangedFilesOutlineTree(files)];
+}
+
+function buildChangedFilesOutlineTreeUncached(files: readonly Pick<ScmFileStatus, 'fullPath'>[]): ChangedFilesOutlineNode[] {
     const root = createDir('', '');
 
     for (const file of files) {
@@ -133,11 +147,12 @@ export function buildChangedOnlyTreeNodes(
             if (isExpanded) emit(folder.children, depth + 1, folder.fullPath);
         }
     };
-    const roots = buildChangedFilesOutlineTree(files);
+    const cachedRoots = getCachedChangedFilesOutlineTree(files);
+    const roots = preferredPaths?.size ? [...cachedRoots] : cachedRoots;
     if (preferredPaths?.size) {
         const preferredRoots = new Set(Array.from(preferredPaths, (path) => path.replace(/\\/g, '/').split('/')[0]));
         // Stable partition: only roots containing this session's work move; descendants retain their order.
-        roots.sort((a, b) => Number(preferredRoots.has(b.name)) - Number(preferredRoots.has(a.name)));
+        (roots as ChangedFilesOutlineNode[]).sort((a, b) => Number(preferredRoots.has(b.name)) - Number(preferredRoots.has(a.name)));
     }
     emit(roots, 0, '');
     return rows;
@@ -169,7 +184,7 @@ export function resolveChangedOnlyTreeInitiallyClosedPaths(
     files: readonly Pick<ScmFileStatus, 'fullPath'>[],
     rowBudget: number,
 ): ReadonlySet<string> {
-    const outline = buildChangedFilesOutlineTree(files);
+    const outline = getCachedChangedFilesOutlineTree(files);
     const topLevel = mergeChangedFolders(outline);
     const closed = new Set<string>();
     const collect = (folders: readonly MergedChangedFolder[]) => {

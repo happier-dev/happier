@@ -47,6 +47,8 @@ export function createFileViewerFindModel(read: () => FileViewerFindContent, ini
         status: { kind: 'idle' }, lineTarget: null, markdownLineTarget: null,
         lineRanges: new Map(), markdownRanges: [], revealRevision: 0 };
     let matches: readonly FileViewerFindMatch[] = [];
+    let matchIndicesByLineId = new Map<string, number[]>();
+    let baseLineRanges: ReadonlyMap<string, readonly FindTextRange[]> = new Map();
     let current = -1;
     // A page rebuilt with Find open keeps the reader's place: no match is current until they step or edit.
     let settled = !initial.open;
@@ -59,21 +61,105 @@ export function createFileViewerFindModel(read: () => FileViewerFindContent, ini
         snapshot = { ...snapshot, ...update };
         for (const listener of listeners) listener();
     };
+    const buildLineRangesForLineId = (lineId: string): FindTextRange[] => {
+        const indices = matchIndicesByLineId.get(lineId);
+        if (!indices) return [];
+        const out: FindTextRange[] = [];
+        for (let i = 0; i < indices.length; i += 1) {
+            const matchIndex = indices[i]!;
+            const isCurrent = matchIndex === current;
+            const matchRanges = matches[matchIndex]!.ranges;
+            for (let r = 0; r < matchRanges.length; r += 1) {
+                const range = matchRanges[r]!;
+                out.push({ start: range.start, end: range.end, current: isCurrent });
+            }
+        }
+        return out;
+    };
+    const createOverlayLineRanges = (
+        base: ReadonlyMap<string, readonly FindTextRange[]>,
+        overrideKey: string | null,
+        overrideVal: readonly FindTextRange[] | undefined,
+    ): ReadonlyMap<string, readonly FindTextRange[]> => {
+        if (overrideKey === null || overrideVal === undefined) return base;
+        const resolve = (key: string): readonly FindTextRange[] | undefined => (
+            key === overrideKey ? overrideVal : base.get(key)
+        );
+        function* entries(): MapIterator<[string, readonly FindTextRange[]]> {
+            for (const [key, value] of base) {
+                yield key === overrideKey ? [key, overrideVal!] : [key, value];
+            }
+        }
+        function* values(): MapIterator<readonly FindTextRange[]> {
+            for (const [key, value] of base) {
+                yield key === overrideKey ? overrideVal! : value;
+            }
+        }
+        return {
+            get size() { return base.size; },
+            get: resolve,
+            has: (key: string) => base.has(key),
+            keys: () => base.keys(),
+            values,
+            entries,
+            [Symbol.iterator]: entries,
+            forEach(callbackfn, thisArg) {
+                for (const [key, value] of entries()) callbackfn.call(thisArg, value, key, this);
+            },
+        };
+    };
     const decorate = (status: FindStatus) => {
-        const lineRanges = new Map<string, readonly FindTextRange[]>();
+        const lineRanges = new Map<string, FindTextRange[]>();
         const markdownRanges: FindTextRange[] = [];
-        matches.forEach((match, index) => {
-            const ranges = match.ranges.map((range) => ({ ...range, current: index === current }));
-            if (match.lineId) lineRanges.set(match.lineId, [...(lineRanges.get(match.lineId) ?? []), ...ranges]);
-            else markdownRanges.push(...ranges);
-        });
+        for (let index = 0; index < matches.length; index += 1) {
+            const match = matches[index]!;
+            if (match.lineId) {
+                let bucket = lineRanges.get(match.lineId);
+                if (!bucket) {
+                    bucket = [];
+                    lineRanges.set(match.lineId, bucket);
+                }
+                for (let r = 0; r < match.ranges.length; r += 1) {
+                    const range = match.ranges[r]!;
+                    bucket.push({ start: range.start, end: range.end, current: false });
+                }
+            } else {
+                const isCurrent = index === current;
+                for (let r = 0; r < match.ranges.length; r += 1) {
+                    const range = match.ranges[r]!;
+                    markdownRanges.push({ start: range.start, end: range.end, current: isCurrent });
+                }
+            }
+        }
         const target = matches[current];
-        publish({ status, lineRanges: reconcileCodeLineFindRanges(snapshot.lineRanges, lineRanges), markdownRanges, lineTarget: target?.lineId ?? null,
+        const nextBase = reconcileCodeLineFindRanges(baseLineRanges, lineRanges);
+        baseLineRanges = nextBase;
+        const activeLineId = target?.lineId ?? null;
+        const nextLineRanges = activeLineId
+            ? createOverlayLineRanges(nextBase, activeLineId, buildLineRangesForLineId(activeLineId))
+            : nextBase;
+        publish({ status, lineRanges: nextLineRanges, markdownRanges, lineTarget: activeLineId,
             markdownLineTarget: target && !target.lineId ? target.line : null,
             revealRevision: snapshot.revealRevision + 1 });
     };
     const results = () => decorate({ kind: 'results', current: current < 0 ? null : current + 1,
         total: matches.length, coverage: markdown?.incomplete ? 'partialErrors' : 'complete' });
+    const stepLineRanges = () => {
+        const status: FindStatus = { kind: 'results', current: current < 0 ? null : current + 1,
+            total: matches.length, coverage: 'complete' };
+        const nextLineId = current >= 0 ? matches[current]?.lineId ?? null : null;
+        const nextMap = nextLineId
+            ? createOverlayLineRanges(baseLineRanges, nextLineId, buildLineRangesForLineId(nextLineId))
+            : baseLineRanges;
+        publish({
+            status,
+            lineRanges: nextMap,
+            markdownRanges: snapshot.markdownRanges,
+            lineTarget: nextLineId,
+            markdownLineTarget: null,
+            revealRevision: snapshot.revealRevision + 1,
+        });
+    };
     const refresh = (targetLine?: number, reset = false) => {
         if (!snapshot.open) return;
         const next = read();
@@ -91,7 +177,7 @@ export function createFileViewerFindModel(read: () => FileViewerFindContent, ini
                 }
             }
         }
-        matches = []; current = -1;
+        matches = []; matchIndicesByLineId = new Map(); current = -1;
         if (next.text === null) { decorate({ kind: 'unavailable', reason: 'unsupportedEngine' }); return; }
         if (!snapshot.query) { decorate({ kind: 'idle' }); return; }
         const validation = matchFindText('', snapshot.query, snapshot.options);
@@ -112,11 +198,22 @@ export function createFileViewerFindModel(read: () => FileViewerFindContent, ini
                     ranges: sourceRanges(markdown!, start, end) };
             });
         } else {
-            matches = lines.filter((line) => !line.renderIsHeaderLine).flatMap((line) => {
+            const nextMatches: FileViewerFindMatch[] = [];
+            for (let l = 0; l < lines.length; l += 1) {
+                const line = lines[l]!;
+                if (line.renderIsHeaderLine) continue;
                 const result = matchFindText(line.renderCodeText, snapshot.query, snapshot.options);
-                return 'ranges' in result ? result.ranges.map(([start, end]) => ({ lineId: line.id,
-                    line: line.newLine ?? line.oldLine ?? 1, ranges: [{ start, end, current: false }] })) : [];
-            });
+                if (!('ranges' in result) || result.ranges.length === 0) continue;
+                const lineNum = line.newLine ?? line.oldLine ?? 1;
+                const bucket: number[] = [];
+                for (let r = 0; r < result.ranges.length; r += 1) {
+                    const [start, end] = result.ranges[r]!;
+                    bucket.push(nextMatches.length);
+                    nextMatches.push({ lineId: line.id, line: lineNum, ranges: [{ start, end, current: false }] });
+                }
+                matchIndicesByLineId.set(line.id, bucket);
+            }
+            matches = nextMatches;
         }
         if (targetLine !== undefined) current = matches.findIndex((match) => match.line >= targetLine);
         else if (!reset && previous) current = matches.findIndex((match) => match.lineId === previous.lineId
@@ -134,11 +231,15 @@ export function createFileViewerFindModel(read: () => FileViewerFindContent, ini
         get status() { return snapshot.status; }, capabilities: { regex: true, stop: false },
         setQuery(query) { settled = true; publish({ query }); refresh(undefined, true); },
         setOptions(options) { settled = true; publish({ options }); refresh(undefined, true); },
-        step(direction) { if (!snapshot.open || !matches.length) return;
+        step(direction) {
+            if (!snapshot.open || !matches.length) return;
             settled = true;
-            current = current < 0 ? (direction > 0 ? 0 : matches.length - 1) : (current + direction + matches.length) % matches.length; results(); },
+            current = current < 0 ? (direction > 0 ? 0 : matches.length - 1) : (current + direction + matches.length) % matches.length;
+            if (!markdown) stepLineRanges();
+            else results();
+        },
         stop() {},
-        close() { matches = []; current = -1; publish({ open: false, status: { kind: 'idle' },
+        close() { matches = []; matchIndicesByLineId = new Map(); baseLineRanges = new Map(); current = -1; publish({ open: false, status: { kind: 'idle' },
             lineRanges: new Map(), markdownRanges: [], lineTarget: null, markdownLineTarget: null }); },
         open() { if (!snapshot.open) { publish({ open: true }); refresh(); } },
         refresh,

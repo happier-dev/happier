@@ -171,7 +171,28 @@ function createEntryHistoryReader(demanded: readonly { path: string; historyPath
     const decoder = new StringDecoder('utf8');
     const pending: string[] = [];
     const settled = new Map<string, ScmEntryHistoryV1>();
-    const demandedCount = new Set(demanded.map(entry => entry.path)).size;
+    const unsettledFiles = new Map<string, string[]>();
+    const unsettledDirs = new Map<string, string[]>();
+    const unsettledRootPaths: string[] = [];
+    const seenDemandedPaths = new Set<string>();
+    for (const entry of demanded) {
+        if (seenDemandedPaths.has(entry.path)) continue;
+        seenDemandedPaths.add(entry.path);
+        if (entry.directory) {
+            if (entry.historyPath === '') {
+                unsettledRootPaths.push(entry.path);
+            } else {
+                const bucket = unsettledDirs.get(entry.historyPath);
+                if (bucket) bucket.push(entry.path);
+                else unsettledDirs.set(entry.historyPath, [entry.path]);
+            }
+        } else {
+            const bucket = unsettledFiles.get(entry.historyPath);
+            if (bucket) bucket.push(entry.path);
+            else unsettledFiles.set(entry.historyPath, [entry.path]);
+        }
+    }
+    const demandedCount = seenDemandedPaths.size;
     let commit: Extract<ScmEntryHistoryV1, { kind: 'commit' }>['commit'] | undefined;
     let phase: 'frame' | 'author' | 'timestamp' | 'subject' | 'path' = 'frame';
     let oid = '';
@@ -195,11 +216,36 @@ function createEntryHistoryReader(demanded: readonly { path: string; historyPath
             phase = 'frame';
             // Shallow root inventories cannot establish actual touches.
             if (shallow.has(commit.oid)) return;
-            for (const entry of demanded) {
-                const matches = entry.directory
-                    ? entry.historyPath === '' || token.startsWith(`${entry.historyPath}/`)
-                    : token === entry.historyPath;
-                if (matches && !settled.has(entry.path)) settled.set(entry.path, { path: entry.path, kind: 'commit', commit });
+            if (unsettledRootPaths.length > 0) {
+                for (let i = 0; i < unsettledRootPaths.length; i += 1) {
+                    const p = unsettledRootPaths[i]!;
+                    settled.set(p, { path: p, kind: 'commit', commit });
+                }
+                unsettledRootPaths.length = 0;
+            }
+            const exactPaths = unsettledFiles.get(token);
+            if (exactPaths !== undefined) {
+                unsettledFiles.delete(token);
+                for (let i = 0; i < exactPaths.length; i += 1) {
+                    const p = exactPaths[i]!;
+                    settled.set(p, { path: p, kind: 'commit', commit });
+                }
+            }
+            if (unsettledDirs.size > 0) {
+                let slash = token.indexOf('/');
+                while (slash > 0) {
+                    const prefix = token.slice(0, slash);
+                    const dirPaths = unsettledDirs.get(prefix);
+                    if (dirPaths !== undefined) {
+                        unsettledDirs.delete(prefix);
+                        for (let i = 0; i < dirPaths.length; i += 1) {
+                            const p = dirPaths[i]!;
+                            settled.set(p, { path: p, kind: 'commit', commit });
+                        }
+                        if (unsettledDirs.size === 0) break;
+                    }
+                    slash = token.indexOf('/', slash + 1);
+                }
             }
             return;
         }

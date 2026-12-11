@@ -22,6 +22,28 @@ function resolveEntryType(entry: Pick<WorkspaceDirent, 'isDirectory' | 'isFile'>
   return 'other'
 }
 
+async function resolveGitIgnoredNames(input: Readonly<{
+  directoryPath: string
+  entries: readonly Readonly<{ name: string; type: DirectoryListingEntryType }>[]
+  scmRegistry?: ScmBackendRegistry
+}>): Promise<ReadonlySet<string> | null> {
+  try {
+    const classifyWith = async (registry: ScmBackendRegistry): Promise<ReadonlySet<string> | null> => {
+      const selected = await registry.selectBackend({ cwd: input.directoryPath, workingDirectory: input.directoryPath })
+      const classify = selected?.backend.workspaceIntegration?.classifyDirectoryIgnores
+      return classify ? await classify({ cwd: input.directoryPath, entries: input.entries }) : null
+    }
+    if (input.scmRegistry) {
+      return await classifyWith(input.scmRegistry)
+    }
+    const { runWithScmBackendRegistryLease } = await import('@/scm/scmBackendCatalog')
+    return await runWithScmBackendRegistryLease(undefined, classifyWith)
+  } catch {
+    // Availability is observable in the response; callers retain the complete raw listing.
+    return null
+  }
+}
+
 export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Promise<DirectoryListingResult> {
   const source = currentWorkspaceSource()
   const dirents = await source.readdir(input.directoryPath)
@@ -49,7 +71,7 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
   const truncated = normalizedMaxEntries != null && sortedEntries.length > normalizedMaxEntries
   const visibleEntries = truncated ? sortedEntries.slice(0, normalizedMaxEntries) : sortedEntries
 
-  const entries = await mapWithConcurrency(visibleEntries, input.statConcurrency, async ({ stats: listedStats, ...entry }) => {
+  const statPromise = mapWithConcurrency(visibleEntries, input.statConcurrency, async ({ stats: listedStats, ...entry }) => {
     if (listedStats === null) return entry
     try {
       const stats = listedStats ?? await source.stat(entry.absolutePath)
@@ -64,24 +86,24 @@ export async function listDirectoryEntries(input: ListDirectoryEntriesInput): Pr
   })
 
   if (input.includeGitIgnore === true) {
-    try {
-      const { runWithScmBackendRegistryLease } = await import('@/scm/scmBackendCatalog')
-      const ignored = await runWithScmBackendRegistryLease(input.scmRegistry, async (registry) => {
-        const selected = await registry.selectBackend({ cwd: input.directoryPath, workingDirectory: input.directoryPath })
-        const classify = selected?.backend.workspaceIntegration?.classifyDirectoryIgnores
-        return classify ? await classify({ cwd: input.directoryPath, entries }) : null
-      })
-      if (ignored !== null) {
-        return {
-          entries: entries.map((entry) => ({ ...entry, gitIgnored: ignored.has(entry.name) })),
-          truncated,
-          gitIgnoreAvailable: true,
-        }
+    const [entries, ignored] = await Promise.all([
+      statPromise,
+      resolveGitIgnoredNames({
+        directoryPath: input.directoryPath,
+        entries: visibleEntries,
+        scmRegistry: input.scmRegistry,
+      }),
+    ])
+    if (ignored !== null) {
+      return {
+        entries: entries.map((entry) => ({ ...entry, gitIgnored: ignored.has(entry.name) })),
+        truncated,
+        gitIgnoreAvailable: true,
       }
-    } catch {
-      // Availability is observable in the response; callers retain the complete raw listing.
     }
     return { entries, truncated, gitIgnoreAvailable: false }
   }
+
+  const entries = await statPromise
   return { entries, truncated }
 }

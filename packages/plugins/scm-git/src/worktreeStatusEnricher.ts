@@ -1,7 +1,7 @@
 import { readRepositoryFileSystem } from './repositoryFileSystem.js';
 import { join } from 'node:path';
 import type { ScmWorktree, ScmWorktreeEnrichmentEntry } from '@happier-dev/plugin-sdk/scm';
-import { runScmCommand } from './runtime.js';
+import { runScmCommand, type ScmExecResult } from './runtime.js';
 import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
 import { parseGitStatusPorcelainShortZ } from './statusParser.js';
 import { resolveGitDefaultRef } from './statusSnapshot.js';
@@ -35,23 +35,50 @@ export async function enrichGitWorktreesWithStatus(input: EnrichGitWorktreesWith
     });
 }
 export type ReadWorktreeStatusEnrichmentForPathsInput = EnrichmentOptions & Readonly<{ worktreePaths: ReadonlyArray<string> }>;
+
+type SharedRepoEnrichmentCache = {
+    remoteHeads?: Promise<ScmExecResult>;
+    localDefaultRef?: Promise<string | null>;
+    readonly basePatchIdsCache: Map<string, Set<string>>;
+};
+
+function parseAheadFromUpstreamTrack(track: string): number | null {
+    const aheadMatch = /\bahead (\d+)\b/u.exec(track);
+    if (aheadMatch) return Number(aheadMatch[1]);
+    if (track === '' || /^\[behind \d+\]$/u.test(track)) return 0;
+    return null;
+}
+
 export async function readWorktreeStatusEnrichmentForPaths(input: ReadWorktreeStatusEnrichmentForPathsInput): Promise<GitWorktreeEnrichmentEntry[]> {
     const result: GitWorktreeEnrichmentEntry[] = new Array(input.worktreePaths.length);
     let next = 0;
     const timeoutMs = Math.max(1, Math.floor(input.perCallTimeoutMs ?? DEFAULT_WORKTREE_STATUS_PER_CALL_TIMEOUT_MS));
     const count = Math.min(input.worktreePaths.length, Math.max(1, Math.floor(input.concurrency ?? DEFAULT_WORKTREE_STATUS_CONCURRENCY)));
+    const repoCacheByCommonDir = new Map<string, SharedRepoEnrichmentCache>();
+    const getRepoCache = (commonDirPath: string): SharedRepoEnrichmentCache => {
+        let entry = repoCacheByCommonDir.get(commonDirPath);
+        if (!entry) {
+            entry = { basePatchIdsCache: new Map<string, Set<string>>() };
+            repoCacheByCommonDir.set(commonDirPath, entry);
+        }
+        return entry;
+    };
     await Promise.all(Array.from({ length: count }, async () => {
         while (next < input.worktreePaths.length) {
             const index = next++;
             const path = input.worktreePaths[index]!;
             input.onPerWorktreeStart?.(path);
-            try { result[index] = await readFacts(path, timeoutMs); }
+            try { result[index] = await readFacts(path, timeoutMs, getRepoCache); }
             finally { input.onPerWorktreeFinish?.(path); }
         }
     }));
     return result;
 }
-async function readFacts(path: string, timeoutMs: number): Promise<GitWorktreeEnrichmentEntry> {
+async function readFacts(
+    path: string,
+    timeoutMs: number,
+    getRepoCache: (commonDirPath: string) => SharedRepoEnrichmentCache,
+): Promise<GitWorktreeEnrichmentEntry> {
     const facts: GitWorktreeEnrichmentEntry = { path };
     const command = (args: string[]) => runScmCommand({ bin: 'git', cwd: path, args, timeoutMs, env: buildScmNonInteractiveEnv() });
     const [status, identity, submodules] = await Promise.all([
@@ -63,6 +90,8 @@ async function readFacts(path: string, timeoutMs: number): Promise<GitWorktreeEn
     if (identity.headRevision) facts.headOid = identity.headRevision;
     const files = readRepositoryFileSystem();
     const addressedGitDirPath = files.commandPaths?.fromCommandPath(identity.gitDirPath) ?? identity.gitDirPath;
+    const repoCache = getRepoCache(identity.commonDirPath);
+    const remoteHeadsPromise = repoCache.remoteHeads ??= command(['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']);
     const [lockState, times, reflog, upstream, remoteHeads] = await Promise.all([
         files.readFile(join(addressedGitDirPath, 'locked')).then(
             (raw) => ({ isLocked: true as const, lockReason: Buffer.from(raw).toString('utf8').trim() }),
@@ -77,7 +106,7 @@ async function readFacts(path: string, timeoutMs: number): Promise<GitWorktreeEn
             } catch { return undefined; }
         })), command(['reflog', '-1', '--date=unix', '--format=%gD']),
         identity.branchName ? command(['for-each-ref', '--format=%(upstream:short)%00%(upstream:track)', `refs/heads/${identity.branchName}`]) : Promise.resolve(null),
-        command(['for-each-ref', '--format=%(refname:short)%09%(symref:short)', 'refs/remotes/*/HEAD']),
+        remoteHeadsPromise,
     ]);
     if (lockState) {
         facts.isLocked = lockState.isLocked;
@@ -89,45 +118,64 @@ async function readFacts(path: string, timeoutMs: number): Promise<GitWorktreeEn
     }
     const knownTimes = times.filter((value): value is number => value !== undefined && Number.isFinite(value));
     if (knownTimes.length) facts.lastActivityAt = Math.max(...knownTimes);
+
+    let aheadPromise: Promise<void> = Promise.resolve();
     if (upstream?.success || identity.branchName === null) {
         const [ref, track] = upstream?.stdout.trim().split('\0') ?? ['', ''];
         facts.upstream = ref || null;
         facts.upstreamGone = track?.includes('[gone]') ?? false;
-        const ahead = await command(facts.upstream && !facts.upstreamGone
-            ? ['rev-list', '--count', '@{upstream}..HEAD'] : ['rev-list', '--count', 'HEAD', '--not', '--remotes']);
-        if (ahead.success && /^\d+$/u.test(ahead.stdout.trim())) facts.ahead = Number(ahead.stdout.trim());
-    }
-    const defaultInput = { remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: facts.upstream };
-    let defaultRef = remoteHeads.success ? resolveGitDefaultRef(defaultInput) : null;
-    if (remoteHeads.success && !defaultRef) {
-        // A repository-local choice is evidence; ambient init defaults or the main
-        // checkout's current branch do not establish this repository's default.
-        const configured = await command(['config', '--local', '--get', 'init.defaultBranch']);
-        const branch = configured.success ? configured.stdout.trim() : '';
-        if (branch) {
-            const localDefaultRef = `refs/heads/${branch}`;
-            const verified = await command(['show-ref', '--verify', '--quiet', localDefaultRef]);
-            if (verified.success) defaultRef = resolveGitDefaultRef({ ...defaultInput, localDefaultRef });
+        const trackedAhead = facts.upstream && !facts.upstreamGone && track !== undefined
+            ? parseAheadFromUpstreamTrack(track)
+            : null;
+        if (trackedAhead !== null) {
+            facts.ahead = trackedAhead;
+        } else {
+            aheadPromise = command(facts.upstream && !facts.upstreamGone
+                ? ['rev-list', '--count', '@{upstream}..HEAD'] : ['rev-list', '--count', 'HEAD', '--not', '--remotes'])
+                .then((ahead) => {
+                    if (ahead.success && /^\d+$/u.test(ahead.stdout.trim())) facts.ahead = Number(ahead.stdout.trim());
+                });
         }
     }
-    if (defaultRef) {
-        const merged = await command(['merge-base', '--is-ancestor', 'HEAD', defaultRef]);
-        if (!merged.timedOut && !merged.outputLimitExceeded && (merged.exitCode === 0 || merged.exitCode === 1)) {
-            if (merged.exitCode === 0) {
-                facts.mergedIntoDefault = true;
-                facts.mergedByPatchId = false;
-                facts.mergeStatus = 'merged_ancestry';
-            } else {
-                const patchIdMerged = await detectPatchIdMergedInBase({
-                    cwd: path,
-                    baseRef: defaultRef,
-                    timeoutMs,
-                });
-                facts.mergedIntoDefault = patchIdMerged.mergedByPatchId;
-                facts.mergedByPatchId = patchIdMerged.mergedByPatchId;
-                facts.mergeStatus = patchIdMerged.mergeStatus;
+
+    const resolveMergeStatus = async (): Promise<void> => {
+        const defaultInput = { remoteHeadRefsOutput: remoteHeads.stdout, remotes: [], upstreamRef: facts.upstream };
+        let defaultRef = remoteHeads.success ? resolveGitDefaultRef(defaultInput) : null;
+        if (remoteHeads.success && !defaultRef) {
+            // A repository-local choice is evidence; ambient init defaults or the main
+            // checkout's current branch do not establish this repository's default.
+            const localDefaultRef = await (repoCache.localDefaultRef ??= (async () => {
+                const configured = await command(['config', '--local', '--get', 'init.defaultBranch']);
+                const branch = configured.success ? configured.stdout.trim() : '';
+                if (!branch) return null;
+                const candidateRef = `refs/heads/${branch}`;
+                const verified = await command(['show-ref', '--verify', '--quiet', candidateRef]);
+                return verified.success ? candidateRef : null;
+            })());
+            if (localDefaultRef) defaultRef = resolveGitDefaultRef({ ...defaultInput, localDefaultRef });
+        }
+        if (defaultRef) {
+            const merged = await command(['merge-base', '--is-ancestor', 'HEAD', defaultRef]);
+            if (!merged.timedOut && !merged.outputLimitExceeded && (merged.exitCode === 0 || merged.exitCode === 1)) {
+                if (merged.exitCode === 0) {
+                    facts.mergedIntoDefault = true;
+                    facts.mergedByPatchId = false;
+                    facts.mergeStatus = 'merged_ancestry';
+                } else {
+                    const patchIdMerged = await detectPatchIdMergedInBase({
+                        cwd: path,
+                        baseRef: defaultRef,
+                        timeoutMs,
+                        basePatchIdsCache: repoCache.basePatchIdsCache,
+                    });
+                    facts.mergedIntoDefault = patchIdMerged.mergedByPatchId;
+                    facts.mergedByPatchId = patchIdMerged.mergedByPatchId;
+                    facts.mergeStatus = patchIdMerged.mergeStatus;
+                }
             }
         }
-    }
+    };
+
+    await Promise.all([aheadPromise, resolveMergeStatus()]);
     return facts;
 }

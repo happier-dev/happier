@@ -12,10 +12,11 @@ type CodeLineAnchorResolution = Readonly<{
     lines: readonly CodeLine[];
 }>;
 
-type CodeLineAnchorSideIndex = Readonly<{
-    candidates: readonly CodeLine[];
-    lineByNumber: ReadonlyMap<number | null, CodeLine>;
-}>;
+type CodeLineAnchorSideIndex = {
+    readonly candidates: readonly CodeLine[];
+    readonly lineByNumber: ReadonlyMap<number | null, CodeLine>;
+    linesByHash?: Map<string, CodeLine[]>;
+};
 
 type CodeLineAnchorCacheEntry = {
     file?: CodeLineAnchorSideIndex;
@@ -65,6 +66,35 @@ function getCodeLineAnchorSideIndex(
     return index;
 }
 
+function addHashBucket(map: Map<string, CodeLine[]>, hash: string, line: CodeLine): void {
+    const bucket = map.get(hash);
+    if (!bucket) {
+        map.set(hash, [line]);
+    } else if (bucket[bucket.length - 1] !== line) {
+        bucket.push(line);
+    }
+}
+
+/** Built lazily on first relocated-anchor hash lookup so exact-coordinate hits pay zero hashing cost. */
+function getLinesByHash(index: CodeLineAnchorSideIndex, source: ReviewCommentSource): ReadonlyMap<string, readonly CodeLine[]> {
+    if (index.linesByHash) return index.linesByHash;
+    const map = new Map<string, CodeLine[]>();
+    for (const line of index.candidates) {
+        const content = formatReviewCommentCodeLineContent({ source, line });
+        addHashBucket(map, computeLineContentHash(content), line);
+        if (source === 'diff') {
+            const legacyContent = `${line.renderPrefixText}${content}`;
+            addHashBucket(map, computeLineContentHash(legacyContent), line);
+            const trimmedLegacy = legacyContent.trimEnd();
+            if (trimmedLegacy !== legacyContent) {
+                addHashBucket(map, computeLineContentHash(trimmedLegacy), line);
+            }
+        }
+    }
+    index.linesByHash = map;
+    return map;
+}
+
 /** Resolves navigation against the displayed source. Never establishes change authority. */
 export function resolveCodeLineAnchor(params: Readonly<{
     filePath: string;
@@ -80,7 +110,8 @@ export function resolveCodeLineAnchor(params: Readonly<{
     if (params.source === 'file' && (side || anchor.kind === 'diffLine')) return unresolved('unsupported');
     if (params.source === 'diff' && (!side || anchor.kind === 'fileLine')) return unresolved('unsupported');
 
-    const { candidates, lineByNumber } = getCodeLineAnchorSideIndex(params.lines, params.source, side);
+    const sideIndex = getCodeLineAnchorSideIndex(params.lines, params.source, side);
+    const { candidates, lineByNumber } = sideIndex;
     const lineNumber = (line: CodeLine) => params.source === 'diff' && side === 'before'
         ? line.oldLine : line.newLine ?? line.sourceIndex + 1;
     const matchesHash = (line: CodeLine, hash?: string) => !hash || reviewCommentCodeLineMatchesHash({ source: params.source, line, lineHash: hash });
@@ -89,9 +120,9 @@ export function resolveCodeLineAnchor(params: Readonly<{
             : anchor.kind === 'range' ? anchor.endLine : anchor.line;
     const hash = anchor.kind === 'range' ? anchor.selectedTextHash ?? anchor.endLineHash : anchor.lineHash;
 
-    const matchSelection = (endLine: CodeLine): readonly CodeLine[] | null => {
-        if (anchor.kind !== 'range') return matchesHash(endLine, anchor.lineHash) ? [endLine] : null;
-        if (!matchesHash(endLine, anchor.endLineHash)) return null;
+    const matchSelection = (endLine: CodeLine, endLineHashVerified = false): readonly CodeLine[] | null => {
+        if (anchor.kind !== 'range') return endLineHashVerified || matchesHash(endLine, anchor.lineHash) ? [endLine] : null;
+        if (!endLineHashVerified && !matchesHash(endLine, anchor.endLineHash)) return null;
         const end = lineNumber(endLine);
         if (end === null) return null;
         const start = end - (anchor.endLine - anchor.startLine);
@@ -126,9 +157,19 @@ export function resolveCodeLineAnchor(params: Readonly<{
         }
     }
     if (hash) {
-        const selections = candidates.map(matchSelection).filter((selection) => selection !== null);
-        if (selections.length === 1) return { status: 'hash', lines: selections[0]! };
-        if (selections.length > 1) return unresolved('ambiguous');
+        const endLineHash = anchor.kind === 'range' ? anchor.endLineHash : anchor.lineHash;
+        const searchList = endLineHash
+            ? (getLinesByHash(sideIndex, params.source).get(endLineHash) ?? [])
+            : candidates;
+        const endLineVerified = Boolean(endLineHash);
+        let found: readonly CodeLine[] | null = null;
+        for (const candidate of searchList) {
+            const selection = matchSelection(candidate, endLineVerified);
+            if (selection === null) continue;
+            if (found !== null) return unresolved('ambiguous');
+            found = selection;
+        }
+        if (found !== null) return { status: 'hash', lines: found };
     }
     return unresolved(exact ? 'stale' : 'missing');
 }

@@ -25,9 +25,14 @@ const MAX_TEXT_STATS_BYTES = 120_000;
 
 function countLines(value: string): number {
     if (value.length === 0) return 0;
-    const parts = value.split('\n');
-    if (parts.length > 0 && parts[parts.length - 1] === '') parts.pop();
-    return parts.length;
+    let count = 1;
+    let index = 0;
+    while ((index = value.indexOf('\n', index)) !== -1) {
+        count += 1;
+        index += 1;
+    }
+    if (value.charCodeAt(value.length - 1) === 10) count -= 1;
+    return count;
 }
 
 function computeTextDiffStats(oldText: string, newText: string): { added: number; removed: number } {
@@ -53,35 +58,89 @@ function computeTextDiffStats(oldText: string, newText: string): { added: number
     return { added, removed };
 }
 
-function computeUnifiedDiffStats(unifiedDiff: string): { added: number; removed: number } {
+function analyzeUnifiedDiff(
+    unifiedDiff: string,
+    needFileName: boolean,
+): Readonly<{
+    added: number;
+    removed: number;
+    filePath: string | undefined;
+    kind: 'new' | 'deleted' | 'renamed' | undefined;
+}> {
     let added = 0;
     let removed = 0;
+    let filePath: string | undefined;
+    let scanningHeaderForName = needFileName;
+    let scannedHeaderLines = 0;
+    let kind: 'new' | 'deleted' | 'renamed' | undefined;
+
     let cursor = 0;
-    while (cursor <= unifiedDiff.length) {
+    const len = unifiedDiff.length;
+    while (cursor <= len) {
         const nextNewline = unifiedDiff.indexOf('\n', cursor);
-        const lineEnd = nextNewline === -1 ? unifiedDiff.length : nextNewline;
+        const lineEnd = nextNewline === -1 ? len : nextNewline;
         const lineLen = lineEnd - cursor;
         if (lineLen > 0) {
             const first = unifiedDiff.charCodeAt(cursor);
-            const isPlus = first === 43; // +
-            const isMinus = first === 45; // -
-            const isAt = first === 64; // @
-
-            const startsWith = (needle: string) => unifiedDiff.startsWith(needle, cursor);
-            const skip =
-                startsWith('+++ ')
-                || startsWith('--- ')
-                || startsWith('diff --git ')
-                || (isAt && startsWith('@@'));
-            if (!skip) {
-                if (isPlus) added += 1;
-                else if (isMinus) removed += 1;
+            if (first === 43) { // '+'
+                if (unifiedDiff.startsWith('+++ ', cursor)) {
+                    if (kind === undefined && unifiedDiff.startsWith('+++ /dev/null', cursor)) {
+                        kind = 'deleted';
+                    }
+                    if (scanningHeaderForName) {
+                        if (unifiedDiff.startsWith('+++ b/', cursor)) {
+                            filePath = unifiedDiff.slice(cursor + 6, lineEnd);
+                        } else {
+                            filePath = unifiedDiff.slice(cursor + 4, lineEnd);
+                        }
+                        scanningHeaderForName = false;
+                    }
+                } else {
+                    added += 1;
+                }
+            } else if (first === 45) { // '-'
+                if (unifiedDiff.startsWith('--- ', cursor)) {
+                    if (kind === undefined && unifiedDiff.startsWith('--- /dev/null', cursor)) {
+                        kind = 'new';
+                    }
+                } else {
+                    removed += 1;
+                }
+            } else if (first === 64) { // '@'
+                if (scanningHeaderForName && unifiedDiff.startsWith('@@', cursor)) {
+                    scanningHeaderForName = false;
+                }
+            } else if (first === 100) { // 'd'
+                if (kind === undefined && unifiedDiff.startsWith('deleted file mode', cursor)) {
+                    kind = 'deleted';
+                } else if (scanningHeaderForName && unifiedDiff.startsWith('diff --git ', cursor)) {
+                    const line = unifiedDiff.slice(cursor, lineEnd);
+                    const parts = line.split(' ');
+                    if (parts.length >= 4) {
+                        const bPath = parts[3];
+                        if (typeof bPath === 'string') {
+                            filePath = bPath.replace(/^b\//, '');
+                            scanningHeaderForName = false;
+                        }
+                    }
+                }
+            } else if (kind === undefined) {
+                if (first === 110 && unifiedDiff.startsWith('new file mode', cursor)) { // 'n'
+                    kind = 'new';
+                } else if (first === 114 && (unifiedDiff.startsWith('rename from', cursor) || unifiedDiff.startsWith('rename to', cursor))) { // 'r'
+                    kind = 'renamed';
+                }
             }
+        }
+        if (scanningHeaderForName) {
+            scannedHeaderLines += 1;
+            if (scannedHeaderLines >= 80) scanningHeaderForName = false;
         }
         if (nextNewline === -1) break;
         cursor = lineEnd + 1;
     }
-    return { added, removed };
+
+    return { added, removed, filePath, kind };
 }
 
 function inferTextDiffKind(oldText: string, newText: string): 'new' | 'deleted' | undefined {
@@ -89,46 +148,6 @@ function inferTextDiffKind(oldText: string, newText: string): 'new' | 'deleted' 
     const newEmpty = newText.trim().length === 0;
     if (oldEmpty && !newEmpty) return 'new';
     if (!oldEmpty && newEmpty) return 'deleted';
-    return undefined;
-}
-
-function inferUnifiedDiffKind(unifiedDiff: string): 'new' | 'deleted' | 'renamed' | undefined {
-    const lines = unifiedDiff.split('\n');
-    for (const line of lines) {
-        if (line.startsWith('new file mode')) return 'new';
-        if (line.startsWith('deleted file mode')) return 'deleted';
-        if (line.startsWith('rename from') || line.startsWith('rename to')) return 'renamed';
-        if (line.startsWith('--- /dev/null')) return 'new';
-        if (line.startsWith('+++ /dev/null')) return 'deleted';
-    }
-    return undefined;
-}
-
-function extractUnifiedDiffFileName(unifiedDiff: string): string | undefined {
-    let cursor = 0;
-    let scannedLines = 0;
-    while (cursor <= unifiedDiff.length && scannedLines < 80) {
-        const nextNewline = unifiedDiff.indexOf('\n', cursor);
-        const lineEnd = nextNewline === -1 ? unifiedDiff.length : nextNewline;
-        const line = unifiedDiff.slice(cursor, lineEnd);
-
-        if (line.startsWith('+++ b/')) return line.slice('+++ b/'.length);
-        if (line.startsWith('+++ ')) return line.slice('+++ '.length);
-
-        if (line.startsWith('diff --git ')) {
-            // diff --git a/path b/path
-            const parts = line.split(' ');
-            if (parts.length >= 4) {
-                const bPath = parts[3];
-                if (typeof bPath === 'string') return bPath.replace(/^b\//, '');
-            }
-        }
-
-        if (line.startsWith('@@')) break;
-        scannedLines += 1;
-        if (nextNewline === -1) break;
-        cursor = lineEnd + 1;
-    }
     return undefined;
 }
 
@@ -191,19 +210,22 @@ export function buildDiffFileEntries(blocks: DiffBlockInput[]): DiffFileEntry[] 
             const oldText = typeof entry.oldText === 'string' ? String(entry.oldText) : undefined;
             const newText = typeof entry.newText === 'string' ? String(entry.newText) : undefined;
 
+            const hasUnified = unified.trim().length > 0;
+            const unifiedAnalysis = hasUnified ? analyzeUnifiedDiff(unified, entry.filePath === undefined) : null;
+
             const fileStats =
-                unified.trim().length > 0
-                    ? computeUnifiedDiffStats(unified)
+                unifiedAnalysis !== null
+                    ? { added: unifiedAnalysis.added, removed: unifiedAnalysis.removed }
                     : (typeof oldText === 'string' && typeof newText === 'string')
                         ? computeTextDiffStats(oldText, newText)
                         : { added: 0, removed: 0 };
 
-            const filePath = entry.filePath ?? (unified ? extractUnifiedDiffFileName(unified) : undefined);
-            const kind = unified ? inferUnifiedDiffKind(unified) : inferTextDiffKind(oldText ?? '', newText ?? '');
+            const filePath = entry.filePath ?? unifiedAnalysis?.filePath;
+            const kind = unifiedAnalysis !== null ? unifiedAnalysis.kind : inferTextDiffKind(oldText ?? '', newText ?? '');
             return {
                 key: `${filePath ?? 'unknown'}::${idx}`,
                 filePath,
-                unifiedDiff: unified.trim().length > 0 ? unified : undefined,
+                unifiedDiff: hasUnified ? unified : undefined,
                 oldText,
                 newText,
                 added: fileStats.added,

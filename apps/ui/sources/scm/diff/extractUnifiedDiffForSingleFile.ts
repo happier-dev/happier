@@ -24,34 +24,50 @@ function containsDiffHeaderForPath(headerLine: string, normalizedPath: string): 
     return headerLine.includes(aNeedle) || headerLine.includes(bNeedle);
 }
 
+const DIFF_HEADER_PREFIX = 'diff --git ';
+const DIFF_HEADER_NEWLINE_PREFIX = '\ndiff --git ';
+
+function findNextDiffHeaderOffset(patch: string, fromIndex: number): number {
+    if (fromIndex === 0 && patch.startsWith(DIFF_HEADER_PREFIX)) {
+        return 0;
+    }
+    const found = patch.indexOf(DIFF_HEADER_NEWLINE_PREFIX, fromIndex);
+    return found === -1 ? -1 : found + 1;
+}
+
 export function extractUnifiedDiffForSingleFile(input: ExtractUnifiedDiffForSingleFileInput): string {
     const patch = typeof input.patch === 'string' ? input.patch : '';
     const normalizedPath = normalizePath(String(input.path ?? ''));
     if (!patch || !normalizedPath) return patch;
 
-    const normalizedPatch = patch.replace(/\r\n/g, '\n');
+    const firstStart = findNextDiffHeaderOffset(patch, 0);
+    if (firstStart === -1) return patch;
+    const secondStart = findNextDiffHeaderOffset(patch, firstStart + DIFF_HEADER_PREFIX.length);
+    if (secondStart === -1) return patch;
 
-    const diffHeaderMatches = normalizedPatch.match(/^diff --git /gm) ?? [];
-    if (diffHeaderMatches.length <= 1) return patch;
+    let currentStart = firstStart;
+    let nextStart = secondStart;
+    while (currentStart !== -1) {
+        const lineEndRaw = patch.indexOf('\n', currentStart);
+        const lineEnd = lineEndRaw === -1
+            ? patch.length
+            : (lineEndRaw > currentStart && patch.charCodeAt(lineEndRaw - 1) === 13 ? lineEndRaw - 1 : lineEndRaw);
+        const headerLine = patch.slice(currentStart, lineEnd);
 
-    const lines = normalizedPatch.split('\n');
-    const headerIndices: number[] = [];
-    for (let i = 0; i < lines.length; i += 1) {
-        const line = lines[i] ?? '';
-        if (line.startsWith('diff --git ')) headerIndices.push(i);
-    }
-    if (headerIndices.length <= 1) return patch;
+        if (containsDiffHeaderForPath(headerLine, normalizedPath)) {
+            if (nextStart === -1) {
+                return patch.slice(currentStart);
+            }
+            const segmentEnd = nextStart >= 2 && patch.charCodeAt(nextStart - 2) === 13
+                ? nextStart - 2
+                : nextStart - 1;
+            return patch.slice(currentStart, segmentEnd);
+        }
 
-    for (let i = 0; i < headerIndices.length; i += 1) {
-        const start = headerIndices[i]!;
-        const end = headerIndices[i + 1] ?? lines.length;
-        const headerLine = lines[start] ?? '';
-
-        if (!containsDiffHeaderForPath(headerLine, normalizedPath)) continue;
-
-        const segment = lines.slice(start, end).join('\n');
-        // Preserve the original patch's line ending convention at the edges.
-        return patch.includes('\r\n') ? segment.replace(/\n/g, '\r\n') : segment;
+        currentStart = nextStart;
+        nextStart = currentStart === -1
+            ? -1
+            : findNextDiffHeaderOffset(patch, currentStart + DIFF_HEADER_PREFIX.length);
     }
 
     return patch;
