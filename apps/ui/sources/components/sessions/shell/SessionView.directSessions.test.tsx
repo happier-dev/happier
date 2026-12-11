@@ -8105,7 +8105,7 @@ describe('SessionView (direct sessions)', () => {
     await act(async () => { await findAgentInput(screen).props.onSend(); });
     expect(syncSubmitMessageSpy).not.toHaveBeenCalled();
     expect(readComposerText(findAgentInput(screen))).toBe('use the selected mode');
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.disabled', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
     storage.setState({ settings: permittedSettings });
     syncSubmitMessageSpy.mockImplementationOnce(async () => { throw new Error('Injected Send refusal'); });
     await act(async () => { await findAgentInput(screen).props.onSend(); });
@@ -8683,7 +8683,7 @@ describe('SessionView (direct sessions)', () => {
       v: 1, actions: { 'session.permission_mode.set': { disabledSurfaces: ['ui'] } },
     } }) });
     await act(async () => { findAgentInput(screen).props.onPermissionModeChange('read-only'); });
-    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.disabled', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
+    await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]));
     expect(storage.getState().sessions.s1.permissionMode).toBe(committed);
   });
 
@@ -8705,7 +8705,7 @@ describe('SessionView (direct sessions)', () => {
       else input.props.onAcpConfigOptionChange('thinking', 'high');
     });
     await waitForHomeGovernance(() => expect(modalAlertSpy).toHaveBeenCalled());
-    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'common.disabled', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]);
+    expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'actionConfirmations.turnedOffUnnamedMessage', [expect.objectContaining({ text: 'approvals.technicalDetails' }), expect.objectContaining({ text: 'common.ok' })]);
   });
 
   it('holds an Agent-mode change for the person\u2019s confirmation and does not apply it when declined', async () => {
