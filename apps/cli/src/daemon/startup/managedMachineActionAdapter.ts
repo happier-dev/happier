@@ -43,6 +43,7 @@ import type { ManagedGuestLocalStop } from '@/machines/managed/managedRetentionP
 import type { AcquireSessionIsolationSandbox } from '@/session/actions/cliActionDeps/types';
 import { ManagedAcceptedV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_MANAGED_TARGET_BUSY_CODE } from '@happier-dev/protocol/spawnSession';
 import { invokeHostReviewedChildV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { managedCreationAcquisition, readManagedCreationContinuationResultPort,
@@ -467,7 +468,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                 // Admitting the cold acquisition operation lets opted-in Session
                 // callers receive the pending operation receipt without holding
                 // the HTTP invocation open across guest boot and continuation.
-                if (operation?.actionId === 'session.spawn_new') {
+                if (enrolledSession && operation?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) {
                     operation.accept({ type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' });
                 }
                 const completed = await waitForCompletion({ accountId, machineId: params.machineId }, accepted.operation.operationId,
