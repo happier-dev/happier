@@ -725,7 +725,7 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                     expect(unsigned.statusCode).toBe(401);
                     const retry = await post();
                     expect(retry.statusCode, retry.body).toBe(200);
-                    expect(retry.json().webhookSaves).toEqual(save.json().webhookSaves);
+                    expect(retry.json().managedSep3415Webhooks).toEqual(save.json().managedSep3415Webhooks);
                     expect(subscribeCount).toBe(2);
                     expect(await db.pluginWebhookEndpoint.count()).toBe(1);
                     expect(await db.pluginWebhookCredential.count()).toBe(1);
