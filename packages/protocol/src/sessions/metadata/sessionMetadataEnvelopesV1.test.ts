@@ -45,6 +45,7 @@ import {
   SessionOwnerMetadataV1Schema,
   SessionOwnerModeCatalogV1Schema,
   SessionOwnerModeCatalogV2Schema,
+  readSessionModelCatalogV1,
   readSessionModesMetadata,
   projectSessionModesV1Compatibility,
   SessionSharedMetadataV1Schema,
@@ -4074,6 +4075,23 @@ describe('producer-declared option override rules survive owner metadata project
         'runtime.sessionConfigOptionsV1.configOptions.0.overridesWhenOn.optionIds',
       ],
     });
+  });
+});
+
+describe('retained Session model catalogs', () => {
+  it('keeps the catalog when a stored active selection is malformed', () => {
+    const model = { id: 'vendor/retained', name: 'Retained model', searchRank: 42 };
+    const catalog = {
+      v: 1,
+      agentId: 'happier.agent.opencode/opencode',
+      updatedAt: 11,
+      currentModelId: model.id,
+      availableModels: [model],
+    };
+
+    expect(readSessionModelCatalogV1({
+      sessionModelsV1: { ...catalog, activeSelectionV1: { v: 1, selection: null } },
+    })).toStrictEqual(catalog);
   });
 });
 

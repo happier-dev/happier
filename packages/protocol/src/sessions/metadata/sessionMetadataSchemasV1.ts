@@ -1004,12 +1004,15 @@ export function parseSessionModelCatalogV1(value: unknown): SessionOwnerModelCat
   const record = readRecord(value);
   if (!record) return null;
   const { provider, ...fields } = record;
-  const input = { ...fields, agentId: fields.agentId ?? provider, availableModels: fields.availableModels ?? [] };
+  const input: Record<string, unknown> = { ...fields, agentId: fields.agentId ?? provider, availableModels: fields.availableModels ?? [] };
   const schema = createStoredReadSchema(SessionOwnerModelCatalogV1Schema);
   const parsed = schema.safeParse(input);
   if (parsed.success) return parsed.data;
   if (!Array.isArray(input.availableModels)) return null;
 
+  // The runner observation is optional. A damaged observation does not invalidate the retained catalog.
+  const { activeSelectionV1: rawSelection, ...catalogFields } = input;
+  const activeSelectionV1 = createStoredReadSchema(SessionActiveModelSelectionSchema).safeParse(rawSelection).data;
   const rowSchema = createStoredReadSchema(SessionOwnerModelCatalogItemV1Schema);
   const optionSchema = createStoredReadSchema(SessionOwnerModelOptionV1Schema);
   const availableModels = input.availableModels.flatMap((candidate: unknown) => {
@@ -1025,7 +1028,7 @@ export function parseSessionModelCatalogV1(value: unknown): SessionOwnerModelCat
     const repaired = rowSchema.safeParse({ ...model, modelOptions: modelOptions.length ? modelOptions : undefined });
     return repaired.success ? [repaired.data] : [];
   });
-  return schema.safeParse({ ...input, availableModels }).data ?? null;
+  return schema.safeParse({ ...catalogFields, availableModels, ...(activeSelectionV1 === undefined ? {} : { activeSelectionV1 }) }).data ?? null;
 }
 
 export function readSessionModelCatalogV1(metadata: Readonly<Record<string, unknown>> | null | undefined): SessionOwnerModelCatalogV1 | null {
