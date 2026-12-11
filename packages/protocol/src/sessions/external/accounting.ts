@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { UsageObservationCostSchema, UsageObservationScopeSchema, UsageObservationTokensSchema } from '../../usage/usageAnalyticsContracts.js';
 import { ExternalAgentObservationResourceKeyV1Schema, isCanonicalAbsoluteObservationFilePath, isCanonicalAbsoluteObservationTopologyDirectoryPath } from './externalAgentObservationV1.js';
+import { PluginAgentExternalSessionLinkDataSchema } from '../../plugins/contributions/agentExternalSessions.js';
 
 /** Optional source-local invalidation evidence; absent means a coarse read. */
 export const AgentExternalSessionAccountingChangedNativeSessionIdsSchema = lazyZodSchema(() => z.array(z.string().check(z.minLength(1))));
@@ -35,6 +36,7 @@ export const AgentExternalSessionAccountingObservationSchema = lazyZodSchema(() 
     observedAt: z.number().check(z.int(), z.nonnegative()),
     inferenceId: z.optional(z.string().check(z.minLength(1))),
     parentNativeSessionId: z.optional(z.string().check(z.minLength(1))),
+    sessionSourceFields: z.optional(PluginAgentExternalSessionLinkDataSchema),
     project: z.optional(z.strictObject({
         rootPath: z.string().check(z.refine(isCanonicalAbsoluteObservationFilePath)),
         label: z.optional(z.string().check(z.trim(), z.minLength(1))),

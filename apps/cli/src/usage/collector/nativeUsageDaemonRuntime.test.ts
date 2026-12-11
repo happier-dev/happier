@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AccountProfileResponseSchema } from '@happier-dev/protocol/account/profile';
 import { FeaturesResponseSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
+import { resolveExternalSessionsSourceKey } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuration } from '@/configuration';
@@ -22,7 +23,8 @@ import { createNativeUsageCaptureStore } from './nativeUsageCaptureState';
 import { deriveNativeUsageAccountingIdentity } from './nativeUsageAccountingIdentity';
 import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccountRows.testkit';
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
-import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
@@ -341,6 +343,77 @@ describe('native usage daemon lifetime', () => {
             expect(defaultOverride.root.kind).toBe('override');
             const restored = await runtime.owner.service.setRoot(defaultOverride.sourceId, null);
             expect(restored).toMatchObject({ consent: 'disabled', root: { kind: 'default', path: directory } });
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('attributes only the Claude thread claimed at its project-qualified Browse source', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-claude-claim-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', directory);
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.claude'] } });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
+            watchFile: () => () => {}, watchTopologyDirectory: () => {} });
+        const profile = vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) });
+        const features = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { server: { usageAnalytics: { version: 1, eventsIngest: { path: '/v2/usage-events' }, query: { path: '/v2/usage/query' },
+                legacy: { usageReportsPath: '/v2/usage-reports', usageQueryPath: '/v1/usage/query' } } } } })));
+        const root = join(directory, 'owned-root');
+        const projectId = 'owned-project';
+        const [linked, outside] = ['owned-native-linked', 'owned-native-outside'];
+        const machineId = 'machine';
+        const sessionId = 'linked-happier-session';
+        const sourceKey = resolveExternalSessionsSourceKey({ kind: 'claudeConfig', configDir: root, projectId });
+        const externalIdentityTag = resolveExternalSessionIdentityTag({ machineId, agentId: 'claude', remoteSessionId: linked }, sourceKey);
+        const published: UsageEventIngestRequest[] = [];
+        let lookups = 0;
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            const path = new URL(url).pathname;
+            if (path === '/v2/sessions/lookup-by-tags') {
+                lookups++;
+                const found = body.matchExternalIdentity === true && body.tags.includes(externalIdentityTag);
+                return { status: 200, data: {
+                    sessions: found ? [createSessionRecordFixture({ id: sessionId })] : [],
+                    externalIdentities: found ? [{ sessionId, externalIdentityTag, tagMatched: false }] : [],
+                } };
+            }
+            if (path !== USAGE_NATIVE_EVENT_INGEST_BATCH_PATH) throw new Error('Unexpected capture HTTP request');
+            const { events } = body as { events: UsageEventIngestRequest[] };
+            published.push(...events);
+            return { status: 200, data: { acknowledgedCount: events.length } };
+        });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            for (const [project, nativeSessionId, total] of [[projectId, linked, 12], [projectId, outside, 27], ['other-project', linked, 8]] as const) {
+                const directory = join(root, 'projects', project);
+                await mkdir(directory, { recursive: true });
+                await writeFile(join(directory, `${nativeSessionId}.jsonl`), JSON.stringify({
+                    type: 'assistant', sessionId: nativeSessionId, uuid: `${project}-${nativeSessionId}-record`,
+                    timestamp: '2026-12-11T09:00:00.000Z', message: { id: `${project}-${nativeSessionId}-inference`, model: 'claude-sonnet-4-20250514',
+                        usage: { input_tokens: total - 2, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } },
+                }) + '\n');
+            }
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+            runtime = createNativeUsageDaemonRuntime({ authority: { serverId: configuration.activeServerId, accountId: 'account', machineId },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-claude-claim.test', token,
+                storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                readCredentials: async () => ({ token, encryption: null }), budgetRegistry: new ExecutionBudgetRegistry(),
+                waitForExternalSessionIdentityBackfill: async () => true });
+            const service = runtime.owner.service;
+            const initial = (await service.discover()).find(source => source.agent.pluginId === 'happier.agent.claude');
+            if (!initial) throw new Error('Claude default must be discoverable');
+            const selected = await service.setRoot(initial.sourceId, root);
+            await service.setConsent(selected.sourceId, true);
+            await vi.waitFor(async () => {
+                expect(published).toHaveLength(3);
+                expect((await service.get(selected.sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+            });
+            expect(published.find(event => event.tokens.total === 12)?.nativeSessionLink).toEqual({ sessionId, externalIdentityTag });
+            expect(published.find(event => event.tokens.total === 27)?.nativeSessionLink).toBeUndefined();
+            expect(published.find(event => event.tokens.total === 8)?.nativeSessionLink).toBeUndefined();
+            expect(lookups).toBe(1);
         } finally {
             await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
             profile.mockRestore(); features.mockRestore(); post.mockRestore(); vi.unstubAllEnvs();

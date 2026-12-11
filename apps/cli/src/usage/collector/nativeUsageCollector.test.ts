@@ -279,7 +279,7 @@ describe('consented native accounting collector', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
-            nativeSessionLinks: { waitForBackfill: () => readiness, async resolve(_source, ids) { lookups++; return new Map(ids.map(id => [id, null])); } },
+            nativeSessionLinks: { waitForBackfill: () => readiness, async resolve(_source, threads) { lookups++; return new Map([...threads.keys()].map(key => [key, null])); } },
             onSourceChanged: () => { settledSources++; },
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,
@@ -377,7 +377,7 @@ describe('consented native accounting collector', () => {
             readAccounting: async () => ({ ok: true, value: { outcome: 'unchanged' } }),
             subscribeSource: async () => ({ dispose() {} }),
             beginProjectResolution: () => async () => ({ projectKey: 'project' }),
-            nativeSessionLinks: { waitForBackfill: async () => true, resolve: async () => new Map([[nativeSessionId, linked]]) },
+            nativeSessionLinks: { waitForBackfill: async () => true, resolve: async (_source, threads) => new Map([...threads.keys()].map(key => [key, linked])) },
             deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid', emitUsageEvent: () => null,
                 async postJson({ body }) {
@@ -490,7 +490,7 @@ describe('consented native accounting collector', () => {
             },
             ...(codex ? { nativeSessionLinks: {
                 waitForBackfill: async () => true,
-                resolve: async (_source, ids) => new Map(ids.map(id => [id, null])),
+                resolve: async (_source, threads) => new Map([...threads.keys()].map(key => [key, null])),
             } } : {}),
             publishNativeBatch: createUsageObservationPublisher({ token: 'token', apiServerUrl: 'https://usage.invalid',
                 emitUsageEvent: () => null,

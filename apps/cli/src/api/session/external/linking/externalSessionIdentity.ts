@@ -132,28 +132,23 @@ export async function resolveHostedExternalSessionIdentityTag(params: Readonly<{
 /** Read only the indexed claim, including a proven absence. The creation tag is not a witness. */
 export async function lookupClaimedExternalSessionIdentities(params: Readonly<{
   token: string;
-  machineId: string;
-  agentId: ExternalSessionsAgentId;
-  remoteSessionIds: readonly string[];
-  sourceKey: string;
+  tags: readonly string[];
   signal: AbortSignal;
 }>): Promise<ReadonlyMap<string, { sessionId: string; externalIdentityTag: string } | null>> {
-  const ids = [...new Set(params.remoteSessionIds)];
+  const tags = [...new Set(params.tags)];
   const claims = new Map<string, { sessionId: string; externalIdentityTag: string } | null>();
-  for (let offset = 0; offset < ids.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
+  for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
     if (params.signal.aborted) break;
-    const batch = ids.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2);
-    const tags = batch.map(remoteSessionId => resolveExternalSessionIdentityTag({ ...params, remoteSessionId }, params.sourceKey));
-    const lookup = await lookupSessionsByTags({ token: params.token, tags, matchExternalIdentity: true, signal: params.signal })
+    const batch = tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2);
+    const lookup = await lookupSessionsByTags({ token: params.token, tags: batch, matchExternalIdentity: true, signal: params.signal })
       .catch(() => null);
     // A missing claim proves absence only when the server returned the indexed claims field.
     if (lookup?.state !== 'available' || !lookup.externalIdentities) break;
     const byTag = new Map(lookup.externalIdentities.map(identity => [identity.externalIdentityTag, identity]));
-    batch.forEach((id, index) => {
-      const tag = tags[index];
+    for (const tag of batch) {
       const identity = byTag.get(tag);
-      claims.set(id, identity ? { sessionId: identity.sessionId, externalIdentityTag: tag } : null);
-    });
+      claims.set(tag, identity ? { sessionId: identity.sessionId, externalIdentityTag: tag } : null);
+    }
   }
   return claims;
 }

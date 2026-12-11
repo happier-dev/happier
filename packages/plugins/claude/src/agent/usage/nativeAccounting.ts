@@ -3,6 +3,7 @@ import { isRecord, parseTimestampMs, readString } from '@happier-dev/plugin-sdk'
 import { readAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { AgentExternalSessionsReadAccountingRequest } from '@happier-dev/plugin-sdk/sessions/external';
 import { resolveClaudeConfigDir, type ClaudeExternalSessionSource } from '../surfaces/sessions/external/source.js';
+import { readClaudeProjectTranscriptPath } from '../surfaces/sessions/external/files.js';
 import { buildClaudeAssistantUsageObservation } from './buildAssistantObservation.js';
 import { buildClaudeSdkResultUsageObservation, isClaudeSdkUsageResult } from './buildSdkResultObservation.js';
 import { readClaudeTranscriptProviderSessionId } from '../../protocol/providerIdentity.js';
@@ -11,7 +12,7 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
   const root = join(resolveClaudeConfigDir({ source, env }), 'projects');
   return readAgentAccountingJsonlSource({ roots: [root], sourceKey: root, invocation: request,
     ...(request.cursor ? { cursor: request.cursor } : {}),
-    projectRecord(record, state) {
+    projectRecord(record, state, filePath) {
       if (!isRecord(record)) return { state, observations: [], incomplete: true };
       const nativeSessionId = readClaudeTranscriptProviderSessionId(record) ?? state.sessionId;
       const cwd = readString(record.cwd) ?? (nativeSessionId === state.sessionId ? state.cwd : undefined);
@@ -29,7 +30,12 @@ export function readClaudeNativeAccounting(request: AgentExternalSessionsReadAcc
         ...(isClaudeSdkUsageResult(record) ? { incomplete: true } : {}) };
       if (!nativeSessionId || observedAt === null || !nativeRecordId) return { state: nextState, observations: [], incomplete: true };
       const modelId = readString(observation.modelId) ?? null;
+      const transcript = readClaudeProjectTranscriptPath(root, filePath);
+      const sessionSourceFields = transcript?.length === 2 && transcript[1] === `${nativeSessionId}.jsonl`
+        && (!source.projectId || source.projectId === transcript[0])
+        ? { projectId: transcript[0] } : undefined;
       return { state: nextState, observations: [{ nativeSessionId, observedAt, ...(observation.inferenceId ? { inferenceId: observation.inferenceId } : {}),
+        ...(sessionSourceFields ? { sessionSourceFields } : {}),
         ...(cwd ? { project: { rootPath: cwd } } : {}),
         accounting: { inputIncludesCache: false, outputIncludesReasoning: false },
         observation: { provider: observation.provider, source: observation.source, scope: observation.scope,

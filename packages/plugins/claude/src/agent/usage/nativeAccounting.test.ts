@@ -56,6 +56,7 @@ it('reads Claude assistant accounting through its existing live codec without tr
     source: { kind: 'claudeConfig', configDir }, signal: new AbortController().signal, deadlineAtMs: Date.now() + 30_000, maxSerializedBytes: 100_000,
   });
   expect(result).toMatchObject({ ok: true, value: { outcome: 'advanced', observations: [{ nativeSessionId: 'native-session', inferenceId: 'native-inference',
+    sessionSourceFields: { projectId: 'project' },
     accounting: { inputIncludesCache: false, outputIncludesReasoning: false },
     project: { rootPath: '/native/claude-project' },
     observation: { provider: 'claude', tokens: { total: 20, input: 10, output: 5, cacheRead: 3, cacheWrite: 2 } } }] } });

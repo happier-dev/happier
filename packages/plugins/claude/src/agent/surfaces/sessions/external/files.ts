@@ -2,7 +2,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { createHash } from 'node:crypto';
 import type { Stats } from 'node:fs';
 import { lstat, opendir, readdir, realpath, stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { compareExternalSessionCandidatePrecedence } from '@happier-dev/plugin-sdk/sessions/external';
@@ -94,6 +94,13 @@ export function isSafeClaudeJsonlPathSegment(value: string): boolean {
     if (!value) return false;
     if (value.includes('/') || value.includes('\\') || value.includes('\0')) return false;
     return value !== '.' && value !== '..';
+}
+
+export function readClaudeProjectTranscriptPath(projectsRoot: string, filePath: string): readonly [string, string, ...string[]] | null {
+    if (!isCanonicalAbsolutePathInsideRoot(projectsRoot, filePath)) return null;
+    const [projectId, leaf, ...descendants] = relative(projectsRoot, filePath).split(sep);
+    if (!projectId || !leaf || !isSafeClaudeJsonlPathSegment(projectId) || !isSafeClaudeJsonlPathSegment(leaf)) return null;
+    return [projectId, leaf, ...descendants];
 }
 
 /** A session's auxiliary data belongs beside its primary JSONL file. */

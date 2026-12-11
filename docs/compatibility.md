@@ -12249,6 +12249,16 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, a native accounting observation can carry `sessionSourceFields`
+when its plugin knows the exact Session source within the admitted capture
+source. The daemon combines those fields with the original capture source,
+checks that the witness preserves the admitted identity
+and resolves its key through the Agent source declaration before using the
+existing signed claim lookup. The observation stays closed, and the witness
+is machine-local. Earlier sealed observations may omit it and retain their
+root-scope lookup. Bundled plugins and the strict daemon reader need matching
+0.3 builds. The Home ingest contract and retained Usage keys keep their shapes.
+
 In unreleased 0.3, the private Design repository Actions return the frame ID
 alongside each markup diagnostic. Studio sends confirmed operand paths in
 `confirmUnsupportedMarkup`. Existing callers can still use the boolean form.

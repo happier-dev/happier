@@ -26,10 +26,10 @@ import { CLAUDE_SDK_RESULT_USAGE_SOURCE } from '../../../usage/buildSdkResultObs
 import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
-import { join, relative, sep } from 'node:path';
+import { join, relative } from 'node:path';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, listAuthorizedClaudeProjectIds, lookupClaudeJsonlSessionFileWithStats, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
+import { inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, listAuthorizedClaudeProjectIds, lookupClaudeJsonlSessionFileWithStats, readClaudeProjectTranscriptPath, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
 import { resolveClaudeManagedConfigDir } from '../../../environment.js';
 import {
     projectClaudeExternalSessionSource,
@@ -458,10 +458,10 @@ function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalH
                     CLAUDE_LOCAL_HISTORY_IO_CONCURRENCY,
                     async (path): Promise<AgentExternalSessionsResult<Readonly<{ key: string; candidate: AgentExternalSessionCandidate }> | null>> => {
                         request.signal.throwIfAborted();
-                        if (!isCanonicalAbsolutePathInsideRoot(root.projectsRoot, path)) return ok(null);
-                        const [projectId, leaf, ...descendant] = relative(root.projectsRoot, path).split(sep);
-                        if (!projectId || !leaf || !isSafeClaudeJsonlPathSegment(projectId) || !isSafeClaudeJsonlPathSegment(leaf)
-                            || (source.projectId && source.projectId !== projectId)) return ok(null);
+                        const transcript = readClaudeProjectTranscriptPath(root.projectsRoot, path);
+                        if (!transcript) return ok(null);
+                        const [projectId, leaf, ...descendant] = transcript;
+                        if (source.projectId && source.projectId !== projectId) return ok(null);
                         const projectPath = join(root.projectsRoot, projectId);
                         if (!(await readCachedProjectStats(projectPath))?.isDirectory()) return ok(null);
                         const leafStats = await readLocalHistoryPathStats(join(projectPath, leaf));

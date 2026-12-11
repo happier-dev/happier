@@ -10,10 +10,12 @@ import { fetchAccountProfile } from '@/api/accountProfile';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createExternalSessionSourceKeyOwnerFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { readConfiguredExternalSessionSettings, subscribeConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { configuredExternalSessionSourcesUseConnectedProfiles, type ConfiguredExternalSessionSourceAgentContribution } from '@/session/external/configuredSourceMaterializer';
+import { preservesExternalSessionSourceIdentity } from '@/session/external/sourceIdentity';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
@@ -25,6 +27,7 @@ import { createNativeUsageCollector, type NativeUsageCollectorDependencies } fro
 import { discoverNativeUsageSourceMetadata, resolveNativeUsageSourceMetadata, type NativeUsageSourceBoundary } from './nativeUsageSourceDiscovery';
 import { logger } from '@/ui/logger';
 import { lookupClaimedExternalSessionIdentities } from '@/api/session/external/linking/externalSessionIdentity';
+import { resolveExternalSessionIdentityTag } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
 import { createNativeUsageProjectResolver } from './nativeUsageProjectResolver';
 
 export type NativeUsageDaemonRuntimeInput = Readonly<{
@@ -131,14 +134,36 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         ...(input.waitForExternalSessionIdentityBackfill ? {
             nativeSessionLinks: {
                 waitForBackfill: input.waitForExternalSessionIdentityBackfill,
-                resolve: (source, nativeSessionIds, signal) => {
+                resolve: async (source, threads, signal) => {
+                    const hasQualifiedSources = [...threads.values()].some(thread => thread.sessionSourceFields);
+                    if (hasQualifiedSources && !sourceAgents.length) await acquireBoundary(source.agent);
                     const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(sourceAgents), source.agent)
                         ?? resolveBundledAgentIdFromContributionIdentity(source.agent);
-                    if (!agentId) return Promise.resolve(new Map());
-                    return lookupClaimedExternalSessionIdentities({
-                        token: input.token, machineId: input.authority.machineId, agentId,
-                        remoteSessionIds: nativeSessionIds, sourceKey: source.sourceKey, signal,
-                    });
+                    if (!agentId) return new Map();
+                    const sourceKeyOwner = hasQualifiedSources
+                        ? createExternalSessionSourceKeyOwnerFromAgentProjection({ agents: sourceAgents }, agentId, source.source)
+                        : null;
+                    const tags = new Map<string, string>();
+                    const claims = new Map<string, { sessionId: string; externalIdentityTag: string } | null>();
+                    for (const [key, { nativeSessionId, sessionSourceFields }] of threads) {
+                        let sourceKey: string | null = source.sourceKey;
+                        if (sessionSourceFields) {
+                            if (!sourceKeyOwner) continue;
+                            const sessionSource = { ...source.source, ...sessionSourceFields };
+                            sourceKey = preservesExternalSessionSourceIdentity(source.source, sessionSource)
+                                ? sourceKeyOwner.resolveSourceKey(sessionSource) : null;
+                        }
+                        if (sourceKey === null) claims.set(key, null);
+                        else tags.set(key, resolveExternalSessionIdentityTag({
+                            machineId: input.authority.machineId, agentId, remoteSessionId: nativeSessionId,
+                        }, sourceKey));
+                    }
+                    const indexed = await lookupClaimedExternalSessionIdentities({ token: input.token, tags: [...tags.values()], signal });
+                    for (const [key, tag] of tags) {
+                        const claim = indexed.get(tag);
+                        if (claim !== undefined) claims.set(key, claim);
+                    }
+                    return claims;
                 },
             },
         } : {}),

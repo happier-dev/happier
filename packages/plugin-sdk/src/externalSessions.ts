@@ -348,6 +348,8 @@ export type AgentExternalSessionAccountingObservation = Readonly<{
     observedAt: number;
     inferenceId?: string;
     parentNativeSessionId?: string;
+    /** Additional source identity fields identifying this native Session within the admitted source. Machine-local. */
+    sessionSourceFields?: AgentExternalSessionLinkData;
     /** Exact native cwd/project evidence; machine-local and never an ingest field. */
     project?: Readonly<{ rootPath: string; label?: string }>;
     /** Native counter semantics; omission leaves inclusivity unknown. */
