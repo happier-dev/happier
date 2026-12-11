@@ -101,6 +101,7 @@ export type Sep3415ClientTransport = Readonly<{
       arguments?: Record<string, unknown>;
       callbackUrl: string;
       signingSecret: string;
+      cursor?: string;
       ttlMs?: number;
     }>,
     signal?: AbortSignal,
@@ -480,6 +481,7 @@ export function createMcpClientSep3415Transport(client: Client, outputRedaction?
               url: params.callbackUrl,
               secret: params.signingSecret,
             },
+            ...(params.cursor !== undefined ? { cursor: params.cursor } : {}),
             ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
           },
         },

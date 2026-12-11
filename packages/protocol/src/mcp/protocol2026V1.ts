@@ -350,6 +350,7 @@ export const McpEventsSubscribeRequestSchema = z.object({
     name: z.optional(z.string().check(z.minLength(1))),
     arguments: z.optional(z.record(z.string(), z.unknown())),
     delivery: z.optional(McpEventsWebhookDeliveryConfigSchema),
+    cursor: z.optional(z.nullable(z.string())),
     ttlMs: z.optional(z.number()),
     // Transitional fields retained for existing callers
     event: z.optional(z.string().check(z.minLength(1))),

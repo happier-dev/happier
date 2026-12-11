@@ -612,11 +612,16 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
         }
     });
 
-    it.each(["accepted", "refused"] as const)("settles a %s SEP-3415 subscribe through Automation Save and Home ingress", async (outcome) => {
+    it.each([
+        ["accepted", "watcher"], ["refused", "watcher"], ["accepted", "webhook-only"], ["refused", "webhook-only"],
+    ] as const)("settles a %s SEP-3415 subscribe through Automation Save and Home ingress for a %s source", async (outcome, transport) => {
         const pluginId = "happier.mcp.events";
         const localId = "mcp/linear/issues-opened";
-        const source = { serverId: "linear", eventName: "issues.opened", input: { team: "ENG" }, delivery: "webhook" };
+        const source = { serverId: "linear", eventName: "issues.opened", input: { team: "ENG" },
+            ...(transport === "watcher" ? { delivery: "webhook" as const } : {}) };
         const sourceIdentity = buildSep3415EventSourceIdentityV1(source);
+        const sourceInstanceId = buildSep3415EventSourceInstanceIdV1(source);
+        const materialization = { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId };
         const sourceConfigSchema = { type: "object", additionalProperties: true } as const;
         const manifest = definePlugin({
             id: pluginId, version: "1.0.0",
@@ -628,12 +633,16 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
             webhooks: { "sep3415-standard-webhook": { title: "MCP webhook", verifier: { kind: "standard_webhooks_v1", routing: "accountEndpoint" }, handlerAction: { localId: "ingest" } } },
             events: { [localId]: { declaration: { kind: "event", title: "Issue opened", payloadSchema: { type: "object" },
                 automation: { v: 1, eligible: true, source: { sourceContractVersion: 1,
-                    supportedObservationTransports: ["checkpointedPull", "durablePush"], sourceConfigSchema,
+                    supportedObservationTransports: transport === "watcher" ? ["checkpointedPull", "durablePush"] : ["durablePush"], sourceConfigSchema,
                     webhookContributionRef: { pluginId, localId: "sep3415-standard-webhook" }, setupActionRef: { pluginId, localId: "setup" },
                 } },
             } } },
         }).manifest;
         const accountId = await seedAccount(manifest);
+        const directEndpoint = transport === "webhook-only" ? await createPluginWebhookEndpointActionsV1().ensure({
+            accountId, input: { webhookContribution: { pluginId, localId: "sep3415-standard-webhook" },
+                targetMaterialization: materialization, sourceInstanceId, setup: { kind: "accountEndpointV1", credential: "serverGenerated" }, idempotencyKey: randomUUID() },
+        }) : null;
         const triggerId = randomUUID();
         const automationId = randomUUID();
         const app = createAuthenticatedTestApp();
@@ -686,10 +695,13 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                     assignments: [{ machineId: MACHINE_ID }],
                     executionRecipe: createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: "/workspace/app", prompt: "Triage" }),
                     triggers: [{ triggerId, trigger: {
-                        kind: "pluginEvent", enabled: true, sourceInstanceId: buildSep3415EventSourceInstanceIdV1(source), sourceContractVersion: 1,
+                        kind: "pluginEvent", enabled: true, sourceInstanceId, sourceContractVersion: 1,
                         displayLabel: "MCP issue opened", eventRef: { pluginId, localId }, sourceConfig: source,
                         filter: null, maximumObservationAgeMs: null,
-                        observationTransport: { kind: "checkpointedPull", watcherMaterializationRef: { machineId: MACHINE_ID, materializationId: watcherMaterializationId, pluginId } },
+                        observationTransport: directEndpoint ? { kind: "durablePush", webhookEndpointId: directEndpoint.webhookEndpointId,
+                            endpointMaterializationRef: materialization, webhookRoutingSourceInstanceId: sourceInstanceId,
+                            setup: { kind: "accountEndpointV1", credential: "serverGenerated" } }
+                            : { kind: "checkpointedPull", watcherMaterializationRef: { ...materialization, materializationId: watcherMaterializationId } },
                     } }],
                 },
             });
@@ -698,21 +710,50 @@ describe("Account webhook endpoint with the shipped GitHub producer", () => {
                 ? { kind: "webhook" } : { kind: "unavailable", code: "mcp_webhook_subscription_forbidden" } }] });
             expect(save.statusCode).toBe(200);
             if (!callback) throw new Error("Automation Save did not subscribe");
+            if (directEndpoint) expect(callback.url).toBe(directEndpoint.publicUrl);
             expect(save.body).not.toContain(callback.secret);
             if (outcome === "refused") {
-                expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toMatchObject({ observationTransport: "checkpointedPull", webhookEndpointId: null });
-                expect(await db.pluginWebhookEndpoint.count()).toBe(0);
-                expect(await db.pluginWebhookRoute.count()).toBe(0);
-                expect(await db.pluginWebhookCredential.count()).toBe(0);
-                expect((await sendSigned(callback.path, callback.secret, event, "unsolicited")).statusCode).toBe(404);
+                expect(await db.automationTrigger.findUnique({ where: { id: triggerId } })).toMatchObject(directEndpoint
+                    ? { observationTransport: "durablePush", webhookEndpointId: directEndpoint.webhookEndpointId }
+                    : { observationTransport: "checkpointedPull", webhookEndpointId: null });
+                expect(await db.pluginWebhookEndpoint.count()).toBe(directEndpoint ? 1 : 0);
+                expect(await db.pluginWebhookRoute.count()).toBe(directEndpoint ? 1 : 0);
+                expect(await db.pluginWebhookCredential.count()).toBe(directEndpoint ? 1 : 0);
+                expect((await sendSigned(callback.path, callback.secret, event, "unsolicited")).statusCode).toBe(directEndpoint ? 503 : 404);
+                if (directEndpoint) {
+                    const unsigned = await app.inject({ method: "POST", url: callback.path, payload: event });
+                    expect(unsigned.statusCode).toBe(401);
+                    const retry = await post();
+                    expect(retry.statusCode, retry.body).toBe(200);
+                    expect(retry.json().webhookSaves).toEqual(save.json().webhookSaves);
+                    expect(subscribeCount).toBe(2);
+                    expect(await db.pluginWebhookEndpoint.count()).toBe(1);
+                    expect(await db.pluginWebhookCredential.count()).toBe(1);
+                    const deleted = await app.inject({ method: "DELETE", url: `/v3/automations/${automationId}/triggers`,
+                        headers: { "x-test-user-id": accountId }, payload: { triggerId, expectedRevision: retry.json().triggers[0].revision } });
+                    expect(deleted.statusCode, deleted.body).toBe(200);
+                    expect((await sendSigned(callback.path, callback.secret, event, "after-refusal-deletion")).statusCode).toBe(404);
+                }
                 return;
             }
             expect(save.json().triggers[0].observation).toMatchObject({ kind: "durablePush" });
+            if (directEndpoint) {
+                const endpoint = await createPluginWebhookEndpointActionsV1().read({ accountId,
+                    input: { webhookEndpointId: directEndpoint.webhookEndpointId } });
+                expect(endpoint.publicUrl).toBe(directEndpoint.publicUrl);
+                expect(endpoint).not.toHaveProperty("routingPolicy");
+                await expect(createPluginWebhookEndpointActionsV1().checkCorrespondence({ accountId, callerPluginId: pluginId,
+                    input: { webhookEndpointId: directEndpoint.webhookEndpointId, webhookContribution: endpoint.contribution,
+                        targetMaterialization: materialization, sourceInstanceId, setup: { kind: "accountEndpointV1", credential: "serverGenerated" } },
+                })).resolves.toMatchObject({ kind: "ready", webhookEndpointId: directEndpoint.webhookEndpointId });
+            }
             const replaySave = await post();
             expect(replaySave.statusCode, replaySave.body).toBe(200);
             expect(replaySave.json().triggers[0].observation).toEqual(save.json().triggers[0].observation);
-            const conflictingSave = await post("changed-materialization");
-            expect(conflictingSave.statusCode, conflictingSave.body).toBe(409);
+            if (!directEndpoint) {
+                const conflictingSave = await post("changed-materialization");
+                expect(conflictingSave.statusCode, conflictingSave.body).toBe(409);
+            }
             expect(subscribeCount).toBe(1);
             await db.machine.update({ where: { accountId_id: { accountId, id: MACHINE_ID } }, data: { active: false } });
             expect(await db.machine.count({ where: { accountId, active: true } })).toBe(0);

@@ -1,5 +1,15 @@
 # Compatibility and version skew
 
+## Managed MCP webhook replay (unreleased 0.3)
+
+Home stores the last accepted replay watermark in the existing endpoint policy.
+Earlier endpoints without a watermark still renew. Current Home and daemons
+exchange the optional cursor and TTL on the existing authenticated managed webhook
+RPC. Load matching 0.3 development Home and daemon versions for Machine renewal
+because earlier development daemons reject the new fields. No database migration
+or stored occurrence identity change is required.
+
+
 ## Machine grant access classes (unreleased 0.3)
 
 The existing grant read accepts `includeGrantAccessClass=1` for direct,

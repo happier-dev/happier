@@ -109,7 +109,7 @@ export async function convergeCurrentPluginWebhookEndpointTargetTxV1(params: Rea
         },
     });
     if (!endpoint || endpoint.releasedAt !== null
-        || !matchesPluginWebhookEndpointBindingV1(input.setup, endpoint)) return UNAVAILABLE;
+        || !matchesPluginWebhookEndpointBindingV1(input.setup, endpoint, input.webhookContribution)) return UNAVAILABLE;
     // The desired target was just proved claimable, so the only availability
     // question left is whether the binding itself may still deliver at all.
     const availability = projectPluginWebhookEndpointBindingAvailabilityV1({

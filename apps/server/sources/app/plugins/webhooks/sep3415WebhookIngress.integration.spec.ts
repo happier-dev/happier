@@ -565,6 +565,11 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 setupKind: "accountEndpointV1",
                 routeId: route.id,
                 routingKind: "accountEndpoint",
+                routingPolicy: { sep3415Subscription: {
+                    v: 1, subscriptionId: "sub_signed_route", eventName: "issues.opened",
+                    callbackUrl: `https://home.happier.example/v1/plugins/webhooks/${opaqueRouteId}`,
+                    requiresMachineOnlySecret: false,
+                } },
                 enabled: true,
                 revision: 1,
                 targetMachineId: fixture.machineId,
@@ -605,17 +610,15 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
 
         try {
             const webhookTimestamp = String(Math.floor(Date.now() / 1_000));
-            const rawBody = Buffer.from(
-                JSON.stringify({
-                    eventId: "evt_http_route_001",
-                    name: "issues.opened",
-                    timestamp: new Date().toISOString(),
-                    data: { issueId: "ENG-777", title: "Public route SEP-3415 ingress" },
-                    cursor: "cur_http_1",
-                }),
-                "utf8",
-            );
-            const postSigned = async (webhookId: string, body: Buffer = rawBody, overrideSig?: string) =>
+            const event = {
+                eventId: "evt_http_route_001",
+                name: "issues.opened",
+                timestamp: new Date().toISOString(),
+                data: { issueId: "ENG-777", title: "Public route SEP-3415 ingress" },
+                cursor: "cur_http_1",
+            };
+            const rawBody = Buffer.from(JSON.stringify(event));
+            const postSigned = async (webhookId: string, body: Buffer = rawBody, overrideSig?: string, timestamp = webhookTimestamp) =>
                 await app.inject({
                     method: "POST",
                     url: `/v1/plugins/webhooks/${opaqueRouteId}`,
@@ -623,8 +626,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                         "content-type": "application/json",
                         "content-length": String(body.byteLength),
                         "webhook-id": webhookId,
-                        "webhook-timestamp": webhookTimestamp,
-                        "webhook-signature": overrideSig ?? signStandardWebhook({ webhookId, webhookTimestamp, rawBody: body }),
+                        "webhook-timestamp": timestamp,
+                        "webhook-signature": overrideSig ?? signStandardWebhook({ webhookId, webhookTimestamp: timestamp, rawBody: body }),
                     },
                     payload: body,
                 });
@@ -632,6 +635,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             // 1. Invalid signature is rejected with 401 and 0 runs admitted.
             const badSigRes = await postSigned("msg_http_bad", rawBody, "v1,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
             expect(badSigRes.statusCode).toBe(401);
+            expect((await postSigned("msg_http_stale", rawBody, undefined, String(Number(webhookTimestamp) - 301))).statusCode).toBe(401);
             expect(await db.automationRun.findMany({ where: { automationId: fixture.automation.id } })).toHaveLength(0);
 
             // 2. Valid signed SEP-3415 event admits 1 AutomationRun even with the Machine offline.
@@ -651,12 +655,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             expect(replaySameId.statusCode).toBe(202);
             const replayNewWebhookId = await postSigned("msg_http_1_retry");
             expect(replayNewWebhookId.statusCode).toBe(202);
-            const deliveryFromAnotherCheckpoint = Buffer.from(JSON.stringify({ ...JSON.parse(rawBody.toString()), cursor: "alternate-cursor" }));
+            const deliveryFromAnotherCheckpoint = Buffer.from(JSON.stringify({ ...event, cursor: "alternate-cursor" }));
             expect((await postSigned("msg_http_1_retry_at_new_cursor", deliveryFromAnotherCheckpoint)).statusCode).toBe(202);
-            const conflictingProviderEvent = Buffer.from(JSON.stringify({ ...JSON.parse(rawBody.toString()), data: { issueId: "OTHER" } }));
+            const conflictingProviderEvent = Buffer.from(JSON.stringify({ ...event, cursor: "unadmitted-cursor", data: { issueId: "OTHER" } }));
             expect((await postSigned("msg_http_1_retry_with_different_event", conflictingProviderEvent)).statusCode).toBe(503);
             const runsAfterReplays = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
             expect(runsAfterReplays).toHaveLength(1);
+            const checkpoint = await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpointId }, select: { routingPolicy: true } });
+            expect(checkpoint.routingPolicy).toHaveProperty("sep3415ReplayCursor", "alternate-cursor");
 
             // 4. Malformed SEP-3415 event body returns 400 with 0 new runs.
             const badBody = Buffer.from(JSON.stringify({ notAnEvent: true }), "utf8");
@@ -1082,7 +1088,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             subscribe: async (req) => {
                 capturedSigningSecret = req.signingSecret;
                 return {
-                    subscription: { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt },
+                    subscription: { id: "sub_intrinsic_renew_1", refreshBefore: soonExpiresAt, cursor: "initial-watermark" },
                     requiresMachineOnlySecret: false,
                     homeRenewalUrl: "https://mcp.linear.example/mcp",
                 };
@@ -1101,12 +1107,14 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                     name?: string;
                     arguments?: Record<string, unknown>;
                     delivery?: { mode?: string; url?: string; secret?: string };
+                    cursor?: string;
                 };
             };
             expect(payload.method).toBe("events/subscribe");
             expect(payload.params?._meta?.[MCP_PROTOCOL_VERSION_META_KEY]).toBe(MCP_PROTOCOL_VERSION_2026_07_28);
             expect(payload.params?.name).toBe("issues.updated");
             expect(payload.params?.arguments).toEqual({ team: "ENG" });
+            expect(payload.params?.cursor).toBe("initial-watermark");
             expect(payload.params?.delivery).toEqual({
                 mode: "webhook",
                 url: setup.callbackUrl,
@@ -1114,7 +1122,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             const response = {
                 jsonrpc: "2.0", id: payload.id,
-                result: { resultType: "complete", id: "sub_intrinsic_renew_2", refreshBefore: extendedExpiresAt },
+                result: { resultType: "complete", id: "sub_intrinsic_renew_2", refreshBefore: extendedExpiresAt, cursor: "renewal-watermark" },
             };
             return _label === "the default policy"
                 ? Response.json(response)
@@ -1133,6 +1141,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
                 select: { routingPolicy: true },
             });
             expect(updated?.routingPolicy).toMatchObject({
+                sep3415ReplayCursor: "renewal-watermark",
                 sep3415Subscription: {
                     subscriptionId: "sub_intrinsic_renew_2",
                     expiresAt: extendedExpiresAt,

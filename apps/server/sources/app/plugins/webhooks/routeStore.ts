@@ -1,6 +1,6 @@
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
-import { buildSep3415EventSourceIdentityV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildSep3415EventSourceIdentityV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { ExecutionTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { PluginWebhookRoutingPolicyV1Schema, type PluginWebhookRoutingPolicyV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { randomBytes } from 'node:crypto';
@@ -10,8 +10,7 @@ import type { Tx } from "@/storage/inTx";
 
 import { createInitialPluginWebhookCredentialTxV1 } from "./credentialStore";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
-import { isManagedSep3415EndpointKey } from "./endpointStore";
-import { readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
+import { isSep3415WebhookContributionV1, readStoredSep3415SubscriptionMetadata } from "./sep3415SubscriptionMetadata";
 import {
     DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1,
     isEndpointSetupCompatibleWithRoutingKindV1,
@@ -183,7 +182,8 @@ function projectActiveEndpointV1(
 ): ActivePluginWebhookEndpointV1 | null {
     if (!resolved) return null;
     const { endpoint, verifierKind } = resolved;
-    const isSep3415McpEndpoint = verifierKind === "standard_webhooks_v1" && endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1;
+    const isSep3415McpEndpoint = verifierKind === "standard_webhooks_v1"
+        && isSep3415WebhookContributionV1(endpoint.pluginId, endpoint.webhookContributionId);
     if (
         endpoint.enabled !== activeEndpointV1.enabled
         || endpoint.revokedAt !== activeEndpointV1.revokedAt
@@ -212,18 +212,12 @@ function projectActiveEndpointV1(
     ) {
         return null;
     }
-    const isSep3415SubscriptionPolicy =
-        isSep3415McpEndpoint
-        && endpoint.routingPolicy !== null
-        && typeof endpoint.routingPolicy === "object"
-        && !Array.isArray(endpoint.routingPolicy)
-        && "sep3415Subscription" in endpoint.routingPolicy;
-    const storedPolicy = endpoint.routingPolicy == null || isSep3415SubscriptionPolicy
+    const subscription = isSep3415McpEndpoint ? readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy) : null;
+    const storedPolicy = endpoint.routingPolicy == null || subscription
         ? undefined
         : PluginWebhookRoutingPolicyV1Schema.safeParse(endpoint.routingPolicy);
     if (storedPolicy && !storedPolicy.success) return null;
     const routingPolicy = storedPolicy?.data;
-    const subscription = isSep3415SubscriptionPolicy ? readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy) : null;
     const sep3415SourceIdentity = subscription?.serverId ? buildSep3415EventSourceIdentityV1({
         serverId: subscription.serverId, eventName: subscription.eventName, input: subscription.inputArgs,
     }) : undefined;
@@ -254,7 +248,7 @@ function projectActiveEndpointV1(
         },
         targetMachineInstallationId: endpoint.targetMachineInstallationId ?? "",
         targetPluginVersion: endpoint.targetPluginVersion ?? "",
-        ...(isSep3415McpEndpoint && isManagedSep3415EndpointKey(endpoint.ensureIdempotencyKey) && endpoint.providerRepositoryHookId === null
+        ...(isSep3415McpEndpoint && endpoint.ensureIdempotencyKey !== null && endpoint.providerRepositoryHookId === null
             ? { sep3415SetupPending: true as const } : {}),
     };
 }

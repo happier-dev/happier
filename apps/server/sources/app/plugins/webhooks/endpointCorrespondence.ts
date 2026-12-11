@@ -9,6 +9,7 @@ import { createPluginWebhookCheckIdDigestV1 } from "./checkIdDigest";
 import { projectPluginWebhookEndpointBindingAvailabilityV1, projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
 import { readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationBindingIdV1 } from "./routingKind";
 import { formatPluginWebhookEndpointPublicUrlV1 } from "./endpointStore";
+import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata";
 
 const UNAVAILABLE = {
     kind: "unavailable",
@@ -19,6 +20,7 @@ const UNAVAILABLE = {
 export function matchesPluginWebhookEndpointBindingV1(
     setup: PluginWebhookEndpointBindingV1 | undefined,
     stored: Readonly<{ telegramStatusNoticeBinding?: unknown; routingPolicy?: unknown }>,
+    contribution: Readonly<{ pluginId: string; localId: string }>,
 ): boolean {
     if (!setup) return true;
     if (setup.kind === "accountEndpointV1") {
@@ -32,11 +34,12 @@ export function matchesPluginWebhookEndpointBindingV1(
     }
 
     const expectedPolicy = readPluginWebhookEndpointRoutingPolicyV1(setup);
+    const storedPolicy = readPublicWebhookRoutingPolicyV1(contribution.pluginId, contribution.localId, stored.routingPolicy);
     if (expectedPolicy === undefined) {
         // These bindings delegate an omitted policy to the OAuth installation default.
-        return stored.routingPolicy == null || setup.kind === "slackSharedInstallationV1" || setup.kind === "discordSharedInstallationV1";
+        return storedPolicy == null || setup.kind === "slackSharedInstallationV1" || setup.kind === "discordSharedInstallationV1";
     }
-    const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(stored.routingPolicy);
+    const policy = PluginWebhookRoutingPolicyV1Schema.safeParse(storedPolicy);
     return policy.success && sameStrictJsonValue(policy.data, expectedPolicy);
 }
 
@@ -145,7 +148,7 @@ export async function checkCurrentPluginWebhookEndpointCorrespondenceTxV1(params
                 route: { select: { enabled: true, revokedAt: true, opaqueRouteId: true } },
             },
         });
-        if (!endpoint || !matchesPluginWebhookEndpointBindingV1(input.setup, endpoint)) return UNAVAILABLE;
+        if (!endpoint || !matchesPluginWebhookEndpointBindingV1(input.setup, endpoint, input.webhookContribution)) return UNAVAILABLE;
         const availability = projectPluginWebhookEndpointBindingAvailabilityV1({
             endpointEnabled: endpoint.enabled,
             endpointRevokedAt: endpoint.revokedAt,

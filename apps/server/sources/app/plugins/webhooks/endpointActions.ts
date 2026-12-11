@@ -40,7 +40,7 @@ function prepareEndpointSigningSecret(verifierKind: string, providerSigningSecre
         || (providerSigningSecret !== undefined && !readInboundEmailWebhookSigningKeyV1(providerSigningSecret))) {
         throw new PluginWebhookEndpointStoreError("endpoint_unavailable");
     }
-    const generated = createGeneratedPluginWebhookCredentialMaterialV1({ ...(randomBytes ? { randomBytes } : {}) });
+    const generated = createGeneratedPluginWebhookCredentialMaterialV1({ verifierKind, ...(randomBytes ? { randomBytes } : {}) });
     return {
         credentialVersionId: generated.credentialVersionId,
         secret: providerSigningSecret ?? generated.secret,

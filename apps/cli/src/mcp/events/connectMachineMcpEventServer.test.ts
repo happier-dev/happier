@@ -21,14 +21,21 @@ describe('Machine MCP event source custody', () => {
             origin: { kind: 'machine', machineId, agentId: 'codex' },
             remote: { url: 'https://mcp.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 2,
             toolsSnapshot: { checkedAt: 2, machineId, tools: [], events: { v: 1, configUpdatedAt: 2,
-                descriptors: [{ name: 'release.ready', delivery: ['poll'] }, { name: 'release.finished', delivery: ['push'] }],
+                descriptors: [{ name: 'release.ready', delivery: ['poll'] }, { name: 'release.finished', delivery: ['push'] },
+                    { name: 'release.shipped', delivery: ['webhook'] }],
             } },
         }] });
         let attemptedConnections = 0;
-        const createRegistry = (servingMachineId: string, configUpdatedAt: number) => {
+        const createRegistry = (servingMachineId: string, configUpdatedAt: number, withWebhook: boolean) => {
+            const servers = settings.servers.map(server => ({ ...server, updatedAt: configUpdatedAt,
+                toolsSnapshot: server.toolsSnapshot && { ...server.toolsSnapshot, events: server.toolsSnapshot.events && {
+                    ...server.toolsSnapshot.events,
+                    descriptors: server.toolsSnapshot.events.descriptors.filter(descriptor => withWebhook || !descriptor.delivery?.includes('webhook')),
+                } },
+            }));
             setActiveAccountSettingsSnapshot({ source: 'network', loadedAtMs: 1, settingsVersion: 1, settings: accountSettingsParse({}),
                 mcpServerCatalog: { status: 'ready', authority: 'active', revision: configUpdatedAt, diagnostics: [],
-                    catalog: { v: 1, bindings: settings.bindings, servers: settings.servers.map(server => ({ ...server, updatedAt: configUpdatedAt })) } },
+                    catalog: { v: 1, bindings: settings.bindings, servers } },
             });
             return resolveExecutablePluginRuntimeRegistry({
                 contributes: createResolvedContributionRegistry({}), pluginIds: [SEP3415_MCP_EVENTS_PLUGIN_ID_V1],
@@ -37,11 +44,14 @@ describe('Machine MCP event source custody', () => {
             });
         };
         try {
-            for (const [servingMachineId, revision, shouldServe] of [[machineId, 2, true], ['other-machine', 2, false], [machineId, 3, false]] as const) {
-                const registry = await createRegistry(servingMachineId, revision);
+            for (const [servingMachineId, revision, shouldServe, withWebhook] of [
+                [machineId, 2, true, false], [machineId, 2, true, true], ['other-machine', 2, false, true], [machineId, 3, false, true],
+            ] as const) {
+                const registry = await createRegistry(servingMachineId, revision, withWebhook);
                 try {
                     const events = registry.contributes.automationEligibleEvents ?? [];
-                    const expected = ['release.ready', 'release.finished'].map(name => buildMcpEventContributionLocalId('release-server', name));
+                    const expected = ['release.ready', 'release.finished', ...(withWebhook ? ['release.shipped'] : [])]
+                        .map(name => buildMcpEventContributionLocalId('release-server', name));
                     expect(events.map(entry => entry.event.identity.localId).sort()).toEqual(shouldServe ? expected.toSorted() : []);
                     expect(registry.readReleaseLessMaterializations().filter(entry => entry.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)
                         .map(entry => entry.trustState)).toEqual(shouldServe ? ['trusted'] : []);
@@ -49,6 +59,11 @@ describe('Machine MCP event source custody', () => {
                         .toEqual(shouldServe ? expected.map(id => `${id}/setup`).sort() : []);
                     expect(registry.declarationContributes.activationTargets.find(target => target.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1)
                         ?.manifest.activation?.configuration?.automationEventSources).toBe(shouldServe ? true : undefined);
+                    if (shouldServe && withWebhook) {
+                        expect(events.find(entry => entry.event.identity.localId === buildMcpEventContributionLocalId('release-server', 'release.shipped')))
+                            .toMatchObject({ event: { automation: { source: { supportedObservationTransports: ['durablePush'] } } },
+                                webhookEndpointSetup: { kind: 'accountEndpointV1', credential: 'serverGenerated' } });
+                    }
                     if (shouldServe) {
                         await registry.activateContributionsOnDemand(events.map(({ setupAction }) => ({
                             pluginId: setupAction.identity.pluginId, family: 'actions', localId: setupAction.identity.localId,

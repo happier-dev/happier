@@ -26,10 +26,8 @@ import {
 import { readPluginWebhookSignedVerifierV1, type VerifiedBodyInstallationV1, type VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 import { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1, type PluginWebhookVerifierV1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
 import { isPluginWebhookSenderAllowedV1, requiresProviderInstallationIdV1 } from "./routingKind";
-import {
-    admitVerifiedSep3415WebhookEndpointV1,
-    SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
-} from "./sep3415WebhookIngress";
+import { admitVerifiedSep3415WebhookEndpointV1 } from "./sep3415WebhookIngress";
+import { isSep3415WebhookContributionV1 } from "./sep3415SubscriptionMetadata";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 
 const PROVIDER_DELIVERY_ID_PATTERN_V1 = /^[A-Za-z0-9._:-]{1,128}$/u;
@@ -290,7 +288,7 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
     try {
         const afterReservation = unavailableIfAborted();
         if (afterReservation) return afterReservation;
-        if (route.verifierKind === "standard_webhooks_v1" && endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1) {
+        if (route.verifierKind === "standard_webhooks_v1" && isSep3415WebhookContributionV1(endpoint.pluginId, endpoint.webhookContributionId)) {
             const admitSep3415 = dependencies.admitSep3415Endpoint ?? admitVerifiedSep3415WebhookEndpointV1;
             const sep3415Result = await admitSep3415({
                 endpoint,

@@ -43,17 +43,16 @@ export function declareMachineMcpEvents(input: Readonly<{
         const entry = entries[0];
         if (!entry) return [];
         const { historyGapResetActionRef: _legacyReset, ...source } = entry.event.automation.source;
-        // Home uses the assigned Machine watcher until the optional subscription is verified.
-        if (!source.supportedObservationTransports.some(transport => transport !== 'durablePush')) return [];
         const webhook = source.supportedObservationTransports.includes('durablePush');
+        const hasWatcherAlternative = webhook && source.supportedObservationTransports.length > 1;
         const delivery: PluginJsonSchemaV2 = { type: 'string', enum: ['webhook'], title: 'Deliver through Home webhook' };
         const sourceConfigSchema: PluginJsonSchemaV2 = { ...source.sourceConfigSchema, properties: {
             ...source.sourceConfigSchema.properties,
-            ...(webhook ? { delivery } : {}),
+            ...(hasWatcherAlternative ? { delivery } : {}),
         } };
         const inputSchema: PluginJsonSchemaV2 = { type: 'object', additionalProperties: false, properties: {
             input: sourceConfigSchema.properties?.input ?? { type: 'object' },
-            ...(webhook ? { delivery } : {}),
+            ...(hasWatcherAlternative ? { delivery } : {}),
         } };
         return [{ entry, setupId, serverId: server.id, name: descriptor.name, source, sourceConfigSchema, inputSchema, webhook }];
     }));

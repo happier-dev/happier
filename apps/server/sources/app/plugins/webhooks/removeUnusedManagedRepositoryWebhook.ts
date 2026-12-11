@@ -1,5 +1,4 @@
 import { GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1, readGithubRepositoryIdFromEventSourceV1, readManagedGithubRepositoryEventV1 } from '@happier-dev/protocol/automations/event-setup-result';
-import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { ManagedPluginWebhookRequestV1 } from '@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1';
 
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -7,7 +6,8 @@ import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefini
 import type { AutomationTriggerItem } from '@/app/automations/automationTypes';
 import { db } from '@/storage/db';
 
-import { isManagedGithubEndpointKey, isManagedSep3415EndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
+import { isManagedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
+import { isSep3415WebhookContributionV1 } from './sep3415SubscriptionMetadata';
 
 export type DeletedManagedWebhookConsumer = Pick<AutomationTriggerItem,
     'id' | 'automationId' | 'revision' | 'kind' | 'eventPluginId' | 'eventLocalId'
@@ -30,13 +30,13 @@ export async function removeUnusedManagedRepositoryWebhook(params: Readonly<{
         const endpoint = await db.pluginWebhookEndpoint.findFirst({
             where: { id: consumer.webhookEndpointId, accountId, enabled: true, revokedAt: null },
             select: {
-                id: true, revision: true, pluginId: true, ensureIdempotencyKey: true, sourceInstanceId: true,
+                id: true, revision: true, pluginId: true, webhookContributionId: true, ensureIdempotencyKey: true, sourceInstanceId: true,
                 providerRepositoryHookId: true, targetMachineId: true, targetMachineInstallationId: true,
                 targetMaterializationId: true, account: { select: { encryptionMode: true } },
             },
         });
         if (!endpoint) return { kind: 'retained' };
-        const managedSep3415 = endpoint.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && isManagedSep3415EndpointKey(endpoint.ensureIdempotencyKey);
+        const managedSep3415 = isSep3415WebhookContributionV1(endpoint.pluginId, endpoint.webhookContributionId);
         if (!managedSep3415 && !isManagedGithubEndpointKey(endpoint.ensureIdempotencyKey)) return { kind: 'retained' };
         const remaining = { webhookEndpointId: endpoint.id, deletedAt: null,
             automation: { accountId, deletedAt: null, OR: [

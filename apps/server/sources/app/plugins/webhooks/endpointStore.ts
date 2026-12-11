@@ -16,6 +16,7 @@ import { TELEGRAM_CHANNEL_PLUGIN_ID, TELEGRAM_UPDATES_WEBHOOK_ID, TELEGRAM_UPDAT
 
 import { encryptPluginWebhookCredentialSecretV1 } from "./credentialCipher";
 import { createGeneratedPluginWebhookCredentialMaterialV1 } from "./credentialMaterial";
+import { readPublicWebhookRoutingPolicyV1 } from "./sep3415SubscriptionMetadata";
 import { isContributionSetupCompatibleWithRoutingKindV1, isPluginWebhookRoutingPolicyCompatibleV1, readPluginWebhookEndpointRoutingPolicyV1, readProviderInstallationSetupV1 } from "./routingKind";
 import { readPluginWebhookSenderPolicyKindV1 } from "@happier-dev/protocol/plugins/contributions/webhooks";
 import { projectPluginWebhookEndpointReadinessV1 } from "./endpointReadiness";
@@ -442,7 +443,7 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                 : null;
             const credential = opaqueRouteId && params.contribution.verifierKind !== "capabilityUrl_v1"
                 && !usesProviderWebhookSigningSecretV1(params.contribution.verifierKind)
-                ? createGeneratedPluginWebhookCredentialMaterialV1({ randomBytes })
+                ? createGeneratedPluginWebhookCredentialMaterialV1({ randomBytes, verifierKind: params.contribution.verifierKind })
                 : null;
             const route = opaqueRouteId
                 ? await tx.pluginWebhookRoute.create({
@@ -615,6 +616,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
         ? "current" as const
         : "unavailable" as const;
     const senderPolicyKind = readPluginWebhookSenderPolicyKindV1(endpoint.route.verifierKind);
+    const routingPolicy = readPublicWebhookRoutingPolicyV1(endpoint.pluginId, endpoint.webhookContributionId, endpoint.routingPolicy);
     return PluginWebhookEndpointReadResultV1Schema.parse({
         webhookEndpointId: endpoint.id,
         revision: endpoint.revision,
@@ -632,7 +634,7 @@ export async function readPluginWebhookEndpointV1(params: Readonly<{
             oneTimeCredentialDisclosureLost: false,
             receiptOnly: endpoint.handlerActionId === null,
         }),
-        ...(endpoint.routingPolicy === null ? {} : { routingPolicy: PluginWebhookRoutingPolicyV1Schema.parse(endpoint.routingPolicy) }),
+        ...(routingPolicy === null ? {} : { routingPolicy: PluginWebhookRoutingPolicyV1Schema.parse(routingPolicy) }),
         ...(senderPolicyKind ? { senderPolicyKind } : {}),
         publicUrl: formatPluginWebhookEndpointPublicUrlV1(params.publicBaseUrl, endpoint.route.opaqueRouteId),
         createdAt: endpoint.createdAt.getTime(),

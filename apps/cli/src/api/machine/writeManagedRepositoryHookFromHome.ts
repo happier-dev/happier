@@ -1,6 +1,6 @@
 import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { buildSep3415EventSourceInstanceIdV1, McpSep3415AutomationEventSourceConfigV1Schema, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { buildMcpEventContributionLocalId } from '@/mcp/events/projectMcpEventsToAutomationCatalog';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
 import { isRemoteMcpRequestAuthFailure, RemoteMcpAuthenticationRequiredError } from '@/mcp/bridges/remoteMcpAuthenticationFailure';
@@ -58,12 +58,21 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                 if (!definition.success) return unavailable;
                 if (request.kind === 'subscribeSep3415') {
                     const config = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(definition.data.sourceConfig);
-                    if (!config.success || config.data.delivery !== 'webhook'
+                    if (!config.success
                         || binding.eventRef.pluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1
                         || binding.eventRef.localId !== buildMcpEventContributionLocalId(config.data.serverId, config.data.eventName)
+                        || definition.data.sourceInstanceId !== buildSep3415EventSourceInstanceIdV1(config.data)
                         || !input.connectMcpEventServer) return unavailable;
                     const lease = await acquireExecutableAuthoritativePluginRuntimeRegistryLease({ signal });
                     try {
+                        const declaration = lease.registry.contributes.automationEligibleEvents?.find(({ event }) =>
+                            event.identity.pluginId === binding.eventRef.pluginId && event.identity.localId === binding.eventRef.localId
+                            && event.automation.source.supportedObservationTransports.includes('durablePush'));
+                        if (!declaration) return unavailable;
+                        if (!lease.registry.resolveCurrentPluginMaterializationRef(binding.eventRef.pluginId)) {
+                            await lease.registry.activateContributionsOnDemand([{ pluginId: binding.eventRef.pluginId,
+                                family: 'actions', localId: declaration.setupAction.identity.localId }]);
+                        }
                         const materialization = lease.registry.resolveCurrentPluginMaterializationRef(binding.eventRef.pluginId);
                         if (materialization?.machineId !== context.authorization.machineId
                             || materialization.materializationId !== request.materializationId) return unavailable;
@@ -75,6 +84,8 @@ export function registerManagedRepositoryHookFromHome(input: Readonly<{
                                 ...(config.data.input ? { arguments: config.data.input } : {}),
                                 callbackUrl: request.publicUrl,
                                 signingSecret: request.signingSecret,
+                                cursor: request.cursor,
+                                ttlMs: request.ttlMs,
                             }, signal);
                             return subscription ? { kind: 'subscribedSep3415', subscription,
                                 requiresMachineOnlySecret: connection.requiresMachineOnlySecret,

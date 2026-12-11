@@ -26,6 +26,11 @@ export async function loadDaemonPluginActivationModule(input: Readonly<{
     accountArtifactId?: string;
 }>): Promise<PluginDaemonModuleNamespace> {
     const { source, pluginId } = input;
+    if (source.kind === 'prepared' && input.accountArtifactId === undefined) {
+        // The authorized module already belongs to this declaration. A process
+        // cache can retain an earlier generated graph under the same runtime generation.
+        return await loadPluginModule({ source });
+    }
     let cacheGenerationId: string;
     if (source.kind === 'bundled') {
         cacheGenerationId = input.immutableGenerationId ?? `runtime:${input.generation}:${pluginId}`;

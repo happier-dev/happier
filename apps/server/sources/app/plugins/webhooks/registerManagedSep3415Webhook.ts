@@ -13,8 +13,9 @@ const StoredEventDefinition = createStoredReadSchema(AutomationEventTriggerDefin
 
 /** Reads the committed opt-in and target from the same saved definition admitted by Automation. */
 export function readManagedSep3415WebhookRequest(trigger: AutomationTriggerItem) {
-    if (trigger.eventPluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1 || !trigger.enabled || !trigger.definitionEnvelope
-        || (trigger.observationTransport !== 'socket' && trigger.observationTransport !== 'checkpointedPull')) return null;
+    if (trigger.eventPluginId !== SEP3415_MCP_EVENTS_PLUGIN_ID_V1 || !trigger.enabled || !trigger.definitionEnvelope) return null;
+    const existingEndpointId = trigger.observationTransport === 'durablePush' ? trigger.webhookEndpointId : null;
+    if (!existingEndpointId && trigger.observationTransport !== 'socket' && trigger.observationTransport !== 'checkpointedPull') return null;
     const binding = readAutomationTriggerDefinitionBinding({
         automationId: trigger.automationId, triggerId: trigger.id, triggerRevision: trigger.revision,
         triggerKind: trigger.kind, triggerEventPluginId: trigger.eventPluginId,
@@ -29,8 +30,8 @@ export function readManagedSep3415WebhookRequest(trigger: AutomationTriggerItem)
     const definition = StoredEventDefinition.safeParse(opened.definition);
     if (!definition.success) return null;
     const source = McpSep3415AutomationEventSourceConfigV1Schema.safeParse(definition.data.sourceConfig);
-    if (!source.success || source.data.delivery !== 'webhook') return null;
-    return { trigger, binding, envelope: outer.envelope, source: source.data, sourceInstanceId: definition.data.sourceInstanceId };
+    if (!source.success || (!existingEndpointId && source.data.delivery !== 'webhook')) return null;
+    return { trigger, binding, envelope: outer.envelope, source: source.data, sourceInstanceId: definition.data.sourceInstanceId, existingEndpointId };
 }
 
 /** Dispatches the admitted subscription on the Machine declaring the MCP server config. */
@@ -40,11 +41,14 @@ export async function registerManagedSep3415Webhook(params: Readonly<{
     publicBaseUrl: string | null;
     forward: ForwardManagedPluginWebhookOperation;
 }>) {
-    const { request: { trigger, binding, envelope, source, sourceInstanceId }, accountId, publicBaseUrl } = params;
+    const { request: { trigger, binding, envelope, source, sourceInstanceId, existingEndpointId }, accountId, publicBaseUrl } = params;
     const { watcherMachineId, watcherMachineInstallationId, watcherMaterializationId } = trigger;
     const unavailable = (code: string) => ({ triggerId: binding.triggerId, result: { kind: 'unavailable', code } } as const);
     if (publicBaseUrl === null) return unavailable('mcp_webhook_home_unreachable');
-    if (!watcherMachineId || !watcherMachineInstallationId || !watcherMaterializationId) return unavailable('target_unavailable');
+    const target = watcherMachineId && watcherMachineInstallationId && watcherMaterializationId
+        ? { machineId: watcherMachineId, installationId: watcherMachineInstallationId, materializationId: watcherMaterializationId }
+        : undefined;
+    if (!existingEndpointId && !target) return unavailable('target_unavailable');
     const inputArgs = source.input;
     if (sourceInstanceId !== buildSep3415EventSourceInstanceIdV1(source)) {
         return unavailable('mcp_webhook_source_identity_mismatch');
@@ -53,13 +57,14 @@ export async function registerManagedSep3415Webhook(params: Readonly<{
         const { observation } = await setupSep3415WebhookSubscriptionV1({
             accountId, automationId: trigger.automationId, triggerId: trigger.id, triggerRevision: trigger.revision,
             serverId: source.serverId, eventName: source.eventName, inputArgs, publicBaseUrl,
-            target: { machineId: watcherMachineId, installationId: watcherMachineInstallationId, materializationId: watcherMaterializationId },
-            subscribe: async ({ endpointId, callbackUrl, signingSecret }) => {
+            ...(existingEndpointId ? { existingEndpointId } : {}), ...(target ? { target } : {}),
+            subscribe: async ({ endpointId, callbackUrl, signingSecret, target }) => {
+                if (!target) throw new Sep3415WebhookSetupError('target_unavailable');
                 const result = await params.forward({
-                    target: { accountId, machineId: watcherMachineId, installationId: watcherMachineInstallationId },
+                    target: { accountId, machineId: target.machineId, installationId: target.installationId },
                     operation: {
                         kind: 'subscribeSep3415', endpointId, operationId: `${endpointId}:subscribe`,
-                        materializationId: watcherMaterializationId, binding, storedDefinitionEnvelope: envelope,
+                        materializationId: target.materializationId, binding, storedDefinitionEnvelope: envelope,
                         publicUrl: callbackUrl, signingSecret,
                     },
                 });
