@@ -7,6 +7,8 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import { renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createEmptyAccountMigrationCensusHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { evaluateInstalledExpoModule } from '@/dev/testkit/runtime/installedExpoPathSerializer';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
@@ -18,7 +20,8 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_RO
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { readAiLaunchProfileRecords } from '@happier-dev/protocol/profiles/read';
-import { applyProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
+import { applyProfileCatalogSnapshot, getProfileCatalogSnapshot, resetProfileCatalogSnapshotsForTests } from '@/sync/store/settings/profileCatalogSnapshot';
+import type { RuntimeFetch } from '@/utils/system/runtimeFetch';
 import {
     createNavigationMock, createRouterMock, createStackOptionsCapture,
     enableReactActEnvironment, installPickerCommonModuleMocks,
@@ -84,14 +87,29 @@ await installPickerCommonModuleMocks({
     }).module,
 });
 const profileRows = new Map<string, Readonly<{ record: ProfileRecordV1; revision: number }>>();
+const profileRequests = new Set<string>();
 let profileRevision = 1;
-const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init) => {
+const runtime = installSessionPaneRuntimeTestHarness({
+    credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
+    request: respondToProfileRequest,
+    onHttpRequest: (url, init) => profileRequests.add(`${init?.method ?? 'GET'} ${new URL(String(url)).pathname}`),
+});
+
+// Collect the mounted editor after registering its platform boundaries so cold
+// module transforms do not consume the first interaction's deadline.
+const { default: ProfileEditScreen } = await import('@/app/(app)/new/pick/profile-edit');
+
+async function respondToProfileRequest(url: Parameters<RuntimeFetch>[0], init?: RequestInit): Promise<Response | null> {
     const path = new URL(String(url)).pathname;
     if (path === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
         status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
     }));
     if (path === PROFILE_RECORDS_ROUTE_V1 && init?.method === 'POST') {
         const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+        const row = profileRows.get(mutation.id);
+        if (mutation.expectedRevision !== (row?.revision ?? 'absent')) {
+            return Response.json(ProfileRowMutationResponseV1Schema.parse({ status: 'conflict', revision: row?.revision ?? -1 }));
+        }
         if (mutation.content?.t !== 'plain') throw new Error('Expected plain Profile authoring');
         const record = ProfileRecordV1Schema.parse(mutation.content.v);
         profileRows.set(record.id, { record, revision: ++profileRevision });
@@ -113,8 +131,8 @@ const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init
     }));
     if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: profileRevision });
     if (path === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
-    return null;
-} });
+    return createEmptyAccountMigrationCensusHttpResponse(path, init);
+}
 
 beforeEach(async () => {
     const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profileMutations');
@@ -122,6 +140,7 @@ beforeEach(async () => {
     profileId = undefined;
     draftId = 'draft-before';
     profileRows.clear();
+    profileRequests.clear();
     profileRevision = 1;
     stackOptionsCapture.reset();
     alertSpy.mockClear();
@@ -139,7 +158,6 @@ beforeEach(async () => {
 afterEach(() => resetProfileCatalogSnapshotsForTests());
 
 async function renderProfileEditor() {
-    const ProfileEditScreen = (await import('@/app/(app)/new/pick/profile-edit')).default;
     const screen = await renderScreen(React.createElement(runtime.Wrapper, {
         children: React.createElement(ProfileEditScreen),
     }));
@@ -172,6 +190,12 @@ function savedProfiles() {
         if (entry.kind === 'opaque') throw new Error('Expected readable saved Profile');
         return entry.profile;
     });
+}
+
+function profileFailureContext() {
+    const catalog = getProfileCatalogSnapshot(storage.getState().settingsScope)?.catalog;
+    return JSON.stringify({ catalog: catalog?.status, reason: catalog?.status === 'unavailable' ? catalog.reason : undefined,
+        requests: [...profileRequests] });
 }
 
 describe('ProfileEditScreen (header buttons)', () => {
@@ -231,7 +255,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         const save = stackOptionsCapture.getResolved()?.headerRight?.()?.props.onPress;
         if (!save) throw new Error('Expected actual header save action');
         await act(async () => save());
-        expect(alertSpy).toHaveBeenCalledWith('common.error', 'profile_revision_conflict');
+        expect(alertSpy, profileFailureContext()).toHaveBeenCalledWith('common.error', 'profile_revision_conflict');
         expect(routerMock.replace).not.toHaveBeenCalled();
         expect(navigationMock.goBack).not.toHaveBeenCalled();
 
@@ -269,7 +293,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         await editName(screen);
         await closeAndFlush();
         await chooseDecision('common.save');
-        expect(savedProfiles()).toEqual([expect.objectContaining({ id: 'p1', v: 2, name: 'Edited profile' })]);
+        expect(savedProfiles(), profileFailureContext()).toEqual([expect.objectContaining({ id: 'p1', v: 2, name: 'Edited profile' })]);
         expect(navigationMock.goBack).not.toHaveBeenCalled();
         expect(routerMock.replace).toHaveBeenCalledWith({ pathname: '/new', params: expect.objectContaining({ profileId: 'p1' }) });
     });
@@ -283,7 +307,7 @@ describe('ProfileEditScreen (header buttons)', () => {
         profileId = builtIn.id;
         const screen = await renderProfileEditor();
         const { LegacyProfileMigrationFlow } = await import('@/components/profiles/migration/LegacyProfileMigrationFlow');
-        await vi.waitFor(() => expect(screen.findAllByType(LegacyProfileMigrationFlow)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.findAllByType(LegacyProfileMigrationFlow), profileFailureContext()).toHaveLength(1));
         expect(screen.findHostByTestId('profile-legacy-name')).toBeNull();
         expect(screen.findHostByTestId('profile-slim-name')).toBeNull();
         expect(stackOptionsCapture.getResolved()?.headerRight?.()?.props.disabled).toBe(true);
