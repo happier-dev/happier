@@ -4023,14 +4023,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (raw.observation === 'changed') continue;
         const automaticRun = automaticCheck ? WorkflowRunSummaryV1Schema.parse(raw.run) : undefined;
         const run = automaticRun ?? record(raw.run);
-        const pendingCombinedSettlement = combined !== undefined && run.state !== 'interrupted' && (run.workflowCustodyState !== 'settled'
+        const pendingCombinedSettlement = combined !== undefined && run.state !== 'interrupted' && run.state !== 'outcome_uncertain'
+          && (run.workflowCustodyState !== 'settled'
             || !(typeof run.state === 'string' && isTerminalAutomationRunStateV3(run.state)));
         // The Run owner decides failure; interrupted checks remain unavailable.
         const automaticCheckTerminal = automaticCheck !== undefined
           && (run.state === 'interrupted' || typeof run.state === 'string' && isTerminalAutomationRunStateV3(run.state));
         // A passive observer does not settle when a condition or terminal state
         // is seen. Keep the same feed until its cancellation/authored deadline.
-        if (!onSnapshot && (combined !== undefined && run.state === 'interrupted'
+        if (!onSnapshot && (combined !== undefined && (run.state === 'interrupted' || run.state === 'outcome_uncertain')
           || automaticCheckTerminal
           || raw.observation !== 'waiting' && !pendingCombinedSettlement)) break;
         if (deadline !== undefined && Date.now() >= deadline) {

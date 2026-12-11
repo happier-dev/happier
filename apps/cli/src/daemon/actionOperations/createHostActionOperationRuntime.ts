@@ -730,10 +730,13 @@ export async function runHostActionOperation(
     rpcContext: rpcContext ?? context, actionContext: context,
     ...(creationContinuationResult ? { creationContinuationResult } : {}),
     ...(observesExecWake || observesEnrollmentAdmin ? { response: 'terminal' as const }
-      : (context.surface === 'agent' || context.surface === 'mcp') && !context.approvedActionReplay
       // Setup completion retains this host receipt before observing terminal
-      // output. Other Workflow Actions retain their own declared result shape.
-      && (!workflowCaller || workflowOperationReceipt)
+      // output, regardless of whether the Workflow originated from UI, Agent,
+      // MCP, or PAT (`api`). Other Workflow Actions retain their own declared
+      // result shape.
+      : ((workflowCaller && workflowOperationReceipt)
+        || (context.surface === 'agent' || context.surface === 'mcp') && !workflowCaller)
+        && !context.approvedActionReplay
       ? { response: 'admission' as const } : {}),
     ...(request.resumeRetained ? { resumeRetained: true as const } : {}),
     ...(resume ? { resume: (operation: Parameters<HostActionOperationExecute>[0]) => resume({ ...context, ...operation }) } : {}),
