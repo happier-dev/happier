@@ -1,3 +1,5 @@
+import { lockPostgresSessionForWriteInTx } from "@/app/session/inSessionWriteTx";
+import { getActiveDbProvider } from "@/storage/prisma";
 import { type Fastify } from "../../types";
 import { db } from "@/storage/db";
 import { z } from "zod";
@@ -279,6 +281,7 @@ export function shareRoutes(app: Fastify) {
             canApprovePermissions !== undefined || (accessLevel !== undefined && nextAccessLevel === 'view');
 
         const share = await inTx(async (tx) => {
+            if (getActiveDbProvider() === "postgres") await lockPostgresSessionForWriteInTx(tx, sessionId);
             const share = await tx.sessionShare.update({
                 where: { id: shareId },
                 data: {
@@ -351,6 +354,7 @@ export function shareRoutes(app: Fastify) {
         }
 
         const result = await inTx(async (tx) => {
+            if (getActiveDbProvider() === "postgres") await lockPostgresSessionForWriteInTx(tx, sessionId);
             const share = await tx.sessionShare.findFirst({
                 where: { id: shareId, sessionId }
             });

@@ -1,0 +1,185 @@
+import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { sessionPendingRoutes } from "@/app/api/routes/session/pendingRoutes";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+
+import { enqueuePendingMessage } from "@/app/session/pending/pendingMessageService";
+import { createSessionMessage } from "@/app/session/sessionWriteService";
+import { db, initDbPostgres } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { getDbProviderFromEnv } from "@/storage/prisma";
+
+function latch() {
+    let resolve!: () => void;
+    const promise = new Promise<void>(complete => { resolve = complete; });
+    return { promise, resolve };
+}
+
+describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("PostgreSQL session message contention", () => {
+    let app: FastifyInstance;
+
+    beforeAll(async () => {
+        if (!process.env.DATABASE_URL) throw new Error("Missing DATABASE_URL for DB contract test");
+        initDbPostgres();
+        await db.$connect();
+        const testApp = createAuthenticatedTestApp();
+        sessionPendingRoutes(testApp);
+        app = testApp;
+        await app.ready();
+    });
+
+    afterAll(async () => {
+        await app?.close();
+        await db.$disconnect();
+    });
+
+    async function createAccountAndSession() {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const session = await db.session.create({
+            data: { accountId: account.id, tag: randomUUID(), metadata: "{}" },
+        });
+        return { actorUserId: account.id, sessionId: session.id };
+    }
+
+    function postPendingMessage(scope: { actorUserId: string; sessionId: string }, localId: string) {
+        return app.inject({
+            method: "POST",
+            url: `/v2/sessions/${scope.sessionId}/pending`,
+            headers: { "x-test-user-id": scope.actorUserId },
+            payload: { localId, ciphertext: "user", messageRole: "user", requestedAction: { v: 1, kind: "enqueue" } },
+        });
+    }
+
+    it("commits an unrelated send while an Account is waiting or retrying", async () => {
+        const hotspot = await createAccountAndSession();
+        const unrelated = await createAccountAndSession();
+        const cursorRead = latch();
+        const concurrentCommit = latch();
+        const retryEntered = latch();
+        const release = latch();
+        let attempts = 0;
+        const conflicting = inTx(async tx => {
+            attempts++;
+            await tx.account.findUniqueOrThrow({ where: { id: hotspot.actorUserId } });
+            if (attempts === 1) {
+                cursorRead.resolve();
+                await concurrentCommit.promise;
+            } else {
+                retryEntered.resolve();
+                await release.promise;
+            }
+            await tx.account.update({ where: { id: hotspot.actorUserId }, data: { seq: { increment: 1 } } });
+        });
+        let send: ReturnType<typeof postPendingMessage> | undefined;
+        try {
+            await cursorRead.promise;
+            await db.account.update({ where: { id: hotspot.actorUserId }, data: { seq: { increment: 1 } } });
+            concurrentCommit.resolve();
+            await retryEntered.promise;
+            const localId = randomUUID();
+            send = postPendingMessage(unrelated, localId);
+            // Keep the first Account paused and read the actual outcome of the second send.
+            // A short positive observation window distinguishes a completed local DB write from
+            // an admission dependency on a held retry. The hold is released on either outcome.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const held = new Promise<"waiting">(resolve => { timer = setTimeout(() => resolve("waiting"), 1_500); });
+            try {
+                await expect(Promise.race([send, held])).resolves.toMatchObject({ statusCode: 200 });
+                expect(await db.sessionPendingMessage.count({ where: { sessionId: unrelated.sessionId, localId } })).toBe(1);
+            } finally {
+                clearTimeout(timer);
+            }
+        } finally {
+            concurrentCommit.resolve();
+            release.resolve();
+            await Promise.all([conflicting, send]);
+        }
+    });
+
+    it("rechecks pending-send access after an in-flight share downgrade", async () => {
+        const owner = await createAccountAndSession();
+        const editor = await db.account.create({ data: { publicKey: randomUUID() } });
+        await db.sessionShare.create({ data: {
+            sessionId: owner.sessionId,
+            sharedByUserId: owner.actorUserId,
+            sharedWithUserId: editor.id,
+            accessLevel: "edit",
+        } });
+        const downgradeWritten = latch();
+        const release = latch();
+        const downgrade = inTx(async tx => {
+            await tx.$queryRaw`SELECT "id" FROM "Session" WHERE "id" = ${owner.sessionId} FOR NO KEY UPDATE`;
+            await tx.sessionShare.update({
+                where: { sessionId_sharedWithUserId: { sessionId: owner.sessionId, sharedWithUserId: editor.id } },
+                data: { accessLevel: "view" },
+            });
+            downgradeWritten.resolve();
+            await release.promise;
+        });
+        let send: ReturnType<typeof postPendingMessage> | undefined;
+        const localId = randomUUID();
+        try {
+            await downgradeWritten.promise;
+            send = postPendingMessage({ actorUserId: editor.id, sessionId: owner.sessionId }, localId);
+            // Wait until admission reaches the Session lock while the downgrade is uncommitted.
+            await expect.poll(async () => {
+                const waiting = await db.$queryRaw<{ count: bigint }[]>`
+                    SELECT COUNT(*) AS count FROM pg_stat_activity
+                    WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%"Session"%'
+                `;
+                return Number(waiting[0]?.count);
+            }).toBeGreaterThan(0);
+        } finally {
+            release.resolve();
+            await downgrade;
+            await send;
+        }
+        await expect(send).resolves.toMatchObject({ statusCode: 403 });
+        expect((await send)?.json()).toEqual({ error: "forbidden" });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: owner.sessionId, localId } })).toBe(0);
+    });
+
+    it("durably publishes concurrent sends to the owners and recipients of shared Sessions", async () => {
+        const first = await createAccountAndSession();
+        const second = await createAccountAndSession();
+        const accounts = [first.actorUserId, second.actorUserId];
+        const extraSessions = await Promise.all(accounts.flatMap(accountId => Array.from({ length: 2 }, async () => {
+            const session = await db.session.create({ data: { accountId, tag: randomUUID(), metadata: "{}" } });
+            return { actorUserId: accountId, sessionId: session.id };
+        })));
+        const scopes = [first, second, ...extraSessions];
+        const sessions = scopes.map(scope => scope.sessionId);
+        await db.sessionShare.createMany({ data: scopes.map(scope => ({
+            sessionId: scope.sessionId,
+            sharedByUserId: scope.actorUserId,
+            sharedWithUserId: scope.actorUserId === first.actorUserId ? second.actorUserId : first.actorUserId,
+            accessLevel: "edit",
+        })) });
+        const results = await Promise.all(Array.from({ length: 48 }, (_, index) => {
+            const params = {
+                ...scopes[index % scopes.length]!,
+                localId: randomUUID(),
+                ciphertext: "message",
+            };
+            return index < 36
+                ? createSessionMessage(params)
+                : enqueuePendingMessage({ ...params, messageRole: "user", requestedAction: { v: 1, kind: "enqueue" } });
+        }));
+        expect(results.every(result => result.ok && result.didWrite)).toBe(true);
+        expect(await db.sessionMessage.count({ where: { sessionId: { in: sessions } } })).toBe(36);
+        expect(await db.sessionPendingMessage.count({ where: { sessionId: { in: sessions } } })).toBe(12);
+        for (const accountId of accounts) {
+            expect(await db.account.findUniqueOrThrow({ where: { id: accountId }, select: { seq: true } }))
+                .toEqual({ seq: 48 });
+            const changes = await db.accountChange.findMany({
+                where: { accountId, kind: "session" },
+                orderBy: { cursor: "desc" },
+                select: { cursor: true, entityId: true },
+            });
+            expect(changes.map(change => change.entityId).sort()).toEqual([...sessions].sort());
+            expect(changes[0]?.cursor).toBe(48);
+        }
+    });
+});

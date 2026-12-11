@@ -1,4 +1,4 @@
-import { accountWriteLaneKey } from "@/storage/transactionRetryGate";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import type { SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
@@ -360,11 +360,10 @@ export async function enqueuePendingMessage(params: {
         return { ok: false, error: "invalid-params" };
     }
 
-    const access = await resolveSessionPendingEditAccess(actorUserId, sessionId);
-    if (!access.ok) return { ok: false, error: access.error };
-
     try {
-        return await inTx(async (tx) => {
+        return await inSessionWriteTx(sessionId, async (tx) => {
+            const access = await resolveSessionPendingEditAccess(actorUserId, sessionId, tx);
+            if (!access.ok) return { ok: false, error: access.error } as const;
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
                 select: {
@@ -618,7 +617,7 @@ export async function enqueuePendingMessage(params: {
                 participantCursors,
                 ...(activationTarget ? { activationTarget } : {}),
             };
-        }, { writeLaneKey: accountWriteLaneKey(actorUserId) });
+        });
     } catch (error) {
         if (isTransactionAcquisitionUnavailableError(error)) {
             const underlyingError = error.cause;

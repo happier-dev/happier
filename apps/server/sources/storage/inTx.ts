@@ -1,28 +1,14 @@
-import { parseBooleanEnv, parseIntEnv } from "@/config/env";
+import { parseIntEnv } from "@/config/env";
 import { delay } from "@/utils/runtime/delay";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode, type TransactionClient } from "@/storage/prisma";
 import { isRetryableSqliteWriteError } from "@/storage/sqliteRetryClassifier";
-import {
-    AccountRowClaimedError,
-    accountRowClaims,
-    isInsideGatedTransaction,
-    runInsideGatedTransaction,
-    transactionRetryGate,
-    transactionWriteLanes,
-    type TransactionAttempt,
-    type TransactionGateRelease,
-} from "@/storage/transactionRetryGate";
 
 export type Tx = TransactionClient;
 
 export type InTxOptions = Readonly<{
     deadlineAtMs?: number;
-    /**
-     * Transactions with the same key run one at a time in this process (see
-     * TransactionWriteLanes). Hot writers of one account pass accountWriteLaneKey(accountId).
-     */
-    writeLaneKey?: string;
+    postgresIsolationLevel?: "ReadCommitted";
 }>;
 
 export class TransactionAcquisitionUnavailableError extends Error {
@@ -65,7 +51,6 @@ const DEFAULT_SQLITE_TRANSACTION_TIMEOUT_MS = 10_000;
 // Keep default inTx retry scheduling inside request/client timeout envelopes; raise via env only for known background paths.
 const DEFAULT_SQLITE_TRANSACTION_TOTAL_RETRY_BUDGET_MS = 25_000;
 const DEFAULT_POSTGRES_TRANSACTION_MAX_RETRIES = 3;
-const DEFAULT_TRANSACTION_RETRY_GATE_MAX_WAIT_MS = 15_000;
 const POSTGRES_TRANSACTION_RETRY_BASE_DELAY_MS = 100;
 const POSTGRES_TRANSACTION_RETRY_MAX_DELAY_MS = 1_600;
 const POSTGRES_TRANSACTION_RETRY_JITTER_MIN = 0.5;
@@ -77,28 +62,6 @@ function readTransactionMaxRetriesFromEnv(env: NodeJS.ProcessEnv, fallback: numb
         fallback,
         { min: 0, max: 100 },
     );
-}
-
-type TransactionRetryGateConfig = Readonly<{ maxWaitMs: number }>;
-
-function readTransactionRetryGateConfigFromEnv(
-    env: NodeJS.ProcessEnv,
-    provider: string,
-): TransactionRetryGateConfig | null {
-    // SQLite already serializes writers; MySQL keeps its own locking behaviour.
-    if (provider !== "postgres") return null;
-    const enabled = parseBooleanEnv(
-        env.HAPPIER_DB_TX_SERIALIZE_CONFLICT_RETRIES ?? env.HAPPY_DB_TX_SERIALIZE_CONFLICT_RETRIES,
-        true,
-    );
-    if (!enabled) return null;
-    return {
-        maxWaitMs: parseIntEnv(
-            env.HAPPIER_DB_TX_RETRY_GATE_MAX_WAIT_MS ?? env.HAPPY_DB_TX_RETRY_GATE_MAX_WAIT_MS,
-            DEFAULT_TRANSACTION_RETRY_GATE_MAX_WAIT_MS,
-            { min: 0, max: 600_000 },
-        ),
-    };
 }
 
 function readSqliteTransactionConfigFromEnv(env: NodeJS.ProcessEnv): SqliteTransactionConfig {
@@ -166,6 +129,10 @@ export function isRetryableTransactionError(params: Readonly<{ provider: string;
     // Acquisition-shaped P2028 requires callback-entry context, which only inTx owns.
     if (isTransactionAcquisitionTimeout(params.err)) return false;
     if (isPrismaErrorCode(params.err, "P2034")) return true;
+    if (params.provider === "postgres" && isPrismaErrorCode(params.err, "P2010")) {
+        const sqlState = (params.err as { meta?: { code?: unknown } }).meta?.code;
+        if (sqlState === "40001" || sqlState === "40P01") return true;
+    }
 
     if (params.provider === "sqlite") {
         if (isRetryableSqliteWriteError(params.err)) return true;
@@ -230,40 +197,11 @@ export async function inTx<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions =
     // Postgres serialization failures and deadlocks (P2034) clear on retry. The default of 3
     // is too few when many transactions contend on one Account row (markAccountChanged bumps
     // Account.seq), as when a server pod shuts down and drops every socket at once.
-    // A retry after a conflict therefore runs alone behind the retry gate (transactionRetryGate.ts).
-    const retryGateConfig = isInsideGatedTransaction()
-        ? null
-        : readTransactionRetryGateConfigFromEnv(process.env, provider);
-    if (retryGateConfig && options.writeLaneKey) {
-        // Held across every attempt, so a retry keeps its turn in the lane. Like the gate, a
-        // deadline-bound request never waits on the lane: it takes the lane only when it is free.
-        const releaseLane = options.deadlineAtMs === undefined
-            ? await transactionWriteLanes.acquire(options.writeLaneKey, retryGateConfig.maxWaitMs)
-            : transactionWriteLanes.tryAcquire(options.writeLaneKey);
-        try {
-            return await runTransactionAttempts(fn, options, { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane: true });
-        } finally {
-            releaseLane?.();
-        }
-    }
-    return await runTransactionAttempts(fn, options, { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane: false });
-}
-
-async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: InTxOptions, context: Readonly<{
-    provider: ReturnType<typeof getDbProviderFromEnv>;
-    sqliteTransactionConfig: ReturnType<typeof readSqliteTransactionConfigFromEnv> | null;
-    retryGateConfig: ReturnType<typeof readTransactionRetryGateConfigFromEnv>;
-    inWriteLane: boolean;
-}>): Promise<T> {
-    const { provider, sqliteTransactionConfig, retryGateConfig, inWriteLane } = context;
-    let conflicts = 0;
     const maxRetries = sqliteTransactionConfig?.maxRetries
         ?? readTransactionMaxRetriesFromEnv(process.env, DEFAULT_POSTGRES_TRANSACTION_MAX_RETRIES);
     const startedAtMs = Date.now();
     let counter = 0;
     let transactionCallbackEntered = false;
-    // Account rows the last failed attempt bumped; its conflict retry claims them (AccountRowClaims).
-    let previousAccounts = new Set<string>();
     let wrapped = async (tx: Tx) => {
         transactionCallbackEntered = true;
         (tx as any)[symbol] = [];
@@ -273,24 +211,7 @@ async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: In
     }
     while (true) {
         transactionCallbackEntered = false;
-        let releaseGate: TransactionGateRelease | null = null;
-        let releaseClaim: TransactionGateRelease | null = null;
-        let attempt: TransactionAttempt | null = null;
         try {
-            if (retryGateConfig) {
-                const gateMode = conflicts > 0 ? "exclusive" : "shared";
-                // Only conflict retries and first attempts of write-lane (hot account) writers wait
-                // on the gate. Any other first attempt, and every deadline-bound attempt, holds the
-                // gate only when it is free, so another writer's retry cannot delay it.
-                const waitForGate = options.deadlineAtMs === undefined && (conflicts > 0 || inWriteLane);
-                releaseGate = waitForGate
-                    ? await transactionRetryGate.acquire(gateMode, retryGateConfig.maxWaitMs)
-                    : transactionRetryGate.tryAcquire(gateMode);
-                attempt = { accounts: new Set(), deadlineBound: options.deadlineAtMs !== undefined };
-                if (conflicts > 0 && options.deadlineAtMs === undefined && previousAccounts.size > 0) {
-                    releaseClaim = await accountRowClaims.claim(attempt, previousAccounts, retryGateConfig.maxWaitMs);
-                }
-            }
             const bounded = options.deadlineAtMs === undefined
                 ? null
                 : resolveBoundedTransactionOptions({
@@ -304,18 +225,11 @@ async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: In
                     maxWait: bounded?.maxWait ?? sqliteTransactionConfig.maxWaitMs,
                 }
                 : {
-                    isolationLevel: "Serializable" as const,
+                    isolationLevel: (provider === "postgres" ? options.postgresIsolationLevel : undefined) ?? ("Serializable" as const),
                     timeout: bounded?.timeout ?? 10_000,
                     ...(bounded ? { maxWait: bounded.maxWait } : {}),
                 };
-            let result = attempt
-                ? await runInsideGatedTransaction(attempt, () => db.$transaction(wrapped, txOpts))
-                : await db.$transaction(wrapped, txOpts);
-            if (attempt) accountRowClaims.end(attempt);
-            releaseClaim?.();
-            releaseClaim = null;
-            releaseGate?.();
-            releaseGate = null;
+            let result = await db.$transaction(wrapped, txOpts);
             for (let callback of result.callbacks) {
                 try {
                     callback();
@@ -325,20 +239,8 @@ async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: In
             }
             return result.result;
         } catch (e) {
-            if (attempt) {
-                accountRowClaims.end(attempt);
-                // Writes are recorded only inside the callback. An attempt that failed before its
-                // callback ran keeps the rows of the last attempt that did, so the claim stays.
-                if (transactionCallbackEntered) previousAccounts = new Set(attempt.accounts);
-                if (e instanceof AccountRowClaimedError) previousAccounts.add(e.accountId);
-            }
-            releaseClaim?.();
-            releaseClaim = null;
-            releaseGate?.();
-            releaseGate = null;
-            const claimedRow = e instanceof AccountRowClaimedError;
             const acquisitionTimeout = isTransactionAcquisitionTimeout(e) && !transactionCallbackEntered;
-            const retryable = claimedRow || acquisitionTimeout || isRetryableTransactionError({ provider, err: e });
+            const retryable = acquisitionTimeout || isRetryableTransactionError({ provider, err: e });
             if (
                 options.deadlineAtMs !== undefined
                 && transactionCallbackEntered
@@ -376,7 +278,6 @@ async function runTransactionAttempts<T>(fn: (tx: Tx) => Promise<T>, options: In
                     throw new TransactionDeadlineExceededError(e);
                 }
                 counter = nextAttempt;
-                if (claimedRow || isPrismaErrorCode(e, "P2034")) conflicts += 1;
                 await delay(retryDelayMs);
                 continue;
             }

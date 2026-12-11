@@ -16,7 +16,8 @@ export async function markSessionParticipantsChanged(params: {
     });
     const participantCursors: SessionParticipantCursor[] = [];
 
-    for (const participantUserId of participantUserIds) {
+    // Sessions can share recipients even when their owners differ.
+    for (const participantUserId of [...participantUserIds].sort()) {
         const cursor = await markAccountChanged(params.tx, {
             accountId: participantUserId,
             kind: "session",

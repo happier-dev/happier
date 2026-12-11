@@ -23,7 +23,7 @@ import {
 } from "@/app/session/runtimeActivity/writeProjection";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { accountWriteLaneKey } from "@/storage/transactionRetryGate";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { blockInheritedProviderDeliveryClaims } from "@/app/session/pending/providerDeliveryClaimStaleness";
 import { applyLatestSessionTurnEndInTx, selectSessionActivityBadgeInputs } from "@/app/session/sessionWriteService";
 import { didSessionActivityBadgeContributionChange } from "@/app/activity/accountActivityBadge";
@@ -642,7 +642,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             tx: Tx,
         ) => Promise<T>;
     }>): Promise<Exclude<CurrentPublisherResult, { status: "current" }> | { status: "current"; value: T }> => {
-        return await serialize(params.socket, async () => await inTx(async (tx) => {
+        return await serialize(params.socket, async () => await inSessionWriteTx(params.binding.sessionId, async (tx) => {
             const publisher = await resolveCurrentPublisherInTx({
                 socket: params.socket,
                 binding: params.binding,
@@ -650,11 +650,7 @@ export function createSessionPublisherPresence(options: Readonly<{ now?: () => D
             });
             if (publisher.status !== "current") return publisher;
             return { status: "current" as const, value: await params.action(publisher, tx) };
-        }, {
-            deadlineAtMs: params.deadlineAtMs,
-            // The pending-queue materialization runs here and bumps the account's change row.
-            writeLaneKey: accountWriteLaneKey(params.binding.accountId),
-        }), { deadlineAtMs: params.deadlineAtMs });
+        }, { deadlineAtMs: params.deadlineAtMs }), { deadlineAtMs: params.deadlineAtMs });
     };
 
     const publishSnapshotOnce = async (params: Readonly<{

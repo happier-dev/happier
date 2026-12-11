@@ -1,11 +1,10 @@
-import { accountWriteLaneKey } from "@/storage/transactionRetryGate";
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markPendingStateChangedParticipants } from "@/app/session/pending/markPendingStateChangedParticipants";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { markPendingDeliveryRowBlocked } from "@/app/session/pending/markPendingDeliveryRowBlocked";
 import {
     afterTx,
-    inTx,
     isTransactionAcquisitionUnavailableError,
     isTransactionDeadlineExceededError,
     type Tx,
@@ -239,12 +238,10 @@ export async function materializeNextPendingMessageForCurrentPublisher(params: R
     deadlineAtMs?: number;
 }>): Promise<MaterializeNextPendingMessageResult> {
     try {
-        return await inTx(
+        return await inSessionWriteTx(
+            params.sessionId,
             async (tx) => await materializeNextPendingMessageForCurrentPublisherInTx({ ...params, tx }),
-            {
-                writeLaneKey: accountWriteLaneKey(params.actorUserId),
-                ...(params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs }),
-            },
+            { deadlineAtMs: params.deadlineAtMs },
         );
     } catch (error) {
         return mapPendingMaterializationError(error);

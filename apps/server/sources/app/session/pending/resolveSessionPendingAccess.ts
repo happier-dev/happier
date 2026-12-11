@@ -1,3 +1,4 @@
+import type { Tx } from "@/storage/inTx";
 import { checkSessionAccess, requireAccessLevel } from "@/app/share/accessControl";
 
 export type SessionPendingAccess =
@@ -10,8 +11,12 @@ export async function resolveSessionPendingViewAccess(actorUserId: string, sessi
     return { ok: true, isOwner: access.isOwner };
 }
 
-export async function resolveSessionPendingEditAccess(actorUserId: string, sessionId: string): Promise<SessionPendingAccess> {
-    const access = await checkSessionAccess(actorUserId, sessionId);
+export async function resolveSessionPendingEditAccess(
+    actorUserId: string,
+    sessionId: string,
+    tx?: Tx,
+): Promise<SessionPendingAccess> {
+    const access = await checkSessionAccess(actorUserId, sessionId, tx);
     if (!access) return { ok: false, error: "session-not-found" };
     if (!requireAccessLevel(access, "edit")) return { ok: false, error: "forbidden" };
     return { ok: true, isOwner: access.isOwner };

@@ -364,7 +364,7 @@ erDiagram
 ```mermaid
 flowchart TD
     Start([inTx call]) --> Begin[Begin Transaction]
-    Begin --> |Serializable| Exec[Execute Operations]
+    Begin --> Exec[Execute Operations]
     Exec --> Commit{Commit}
 
     Commit --> |Success| After[afterTx callbacks]
@@ -377,11 +377,17 @@ flowchart TD
 ```
 
 `inTx()` wraps Prisma transactions with:
-- Serializable isolation.
+- Serializable isolation by default on PostgreSQL and MySQL.
 - Automatic retry on `P2034` (serialization failures).
 - `afterTx()` to emit socket updates after commit.
 
 This pattern is used for multi-write operations like batch KV mutation and session deletion.
+
+PostgreSQL transcript creation, pending admission, and publisher materialization use
+`inSessionWriteTx`. It locks the Session row before reading mutable session state and
+uses Read Committed so concurrent updates can wait for the latest Account cursor.
+Share mutations use the same Session lock to order access changes against sends.
+Message or queue state, cursor increments, and `AccountChange` rows commit together.
 
 ### Blob storage (S3/MinIO)
 The server uses S3-compatible storage for user assets (e.g., avatars):
