@@ -218,5 +218,25 @@ describe('radio choice list', () => {
       // The title keeps its name; the state is not folded into it.
       expect(view.container.querySelector('[data-testid="engine:endpoint"]')?.getAttribute('aria-label')).toBe('OpenAI-compatible endpoint');
     });
+
+    it('composes HappierSkeletonRows inside the choice sheet when loadingRows is set (N5)', () => {
+      const view = mountThroughReactNativeWeb(
+        <HappierRadioChoiceList
+          presentation="rows"
+          accessibilityLabel="From the catalog"
+          options={[]}
+          loadingRows={{ count: 2, leading: true, testID: 'catalog.loading' }}
+          value={null}
+          onChange={() => undefined}
+          theme={theme}
+        />,
+      );
+      onTestFinished(() => view.unmount());
+      const progress = view.container.querySelector<HTMLElement>('[data-testid="catalog.loading"]');
+      expect(progress?.getAttribute('role')).toBe('progressbar');
+      expect(progress?.getAttribute('aria-busy')).toBe('true');
+      expect(view.container.querySelector('[data-testid="catalog.loading:row:0"]')).not.toBeNull();
+      expect(view.container.querySelector('[data-testid="catalog.loading:row:1"]')).not.toBeNull();
+    });
   });
 });

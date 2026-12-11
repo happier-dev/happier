@@ -1,5 +1,5 @@
 import { useContext, useEffect, useRef, type ReactNode } from 'react';
-import { Animated, Platform, View, type ViewStyle } from 'react-native';
+import { Animated, Platform, StyleSheet, View, type ViewStyle } from 'react-native';
 
 import {
   useHappierUiAnimationActivityInternal,
@@ -200,6 +200,16 @@ export type HappierSkeletonRowGeometry = Readonly<{
   glyphSize?: number;
   /** `round` for a mark the arriving rows draw as a circle (a person's avatar); defaults to the small radius. */
   glyphShape?: 'square' | 'round';
+  /** Vertical alignment of the row's columns; `'top'` aligns the glyph with the title's first line (choice rows). */
+  align?: 'center' | 'top';
+  /** Top offset for the leading glyph when `align: 'top'` (e.g. centering a radio mark on the title line). */
+  glyphOffsetTop?: number;
+  /** Optional inline mark drawn before the title bar on the first line (e.g. a choice row's brand/icon slot). */
+  titleLeading?: Readonly<{ size: number; gap: number }>;
+  /** Gap between explicit `lineHeights` rows (defaults to 0). */
+  lineGap?: number;
+  /** When true, the row divider spans edge-to-edge across the container rather than stopping at the text inset. */
+  dividerFullBleed?: boolean;
   gap: number;
 }>;
 
@@ -314,31 +324,47 @@ export function HappierSkeletonRows(props: HappierSkeletonRowsProps) {
           style={{
             ...rowSize,
             flexDirection: 'row',
-            alignItems: 'center',
+            alignItems: geometry.align === 'top' ? 'flex-start' : 'center',
             gap: geometry.gap,
             paddingLeft: geometry.insetStart,
             paddingRight: geometry.insetEnd,
           }}
         >
-          {/* The hairline the real rows draw: from the row's text column (past its glyph) to its trailing inset. */}
+          {/* The hairline the real rows draw: from the row's text column (past its glyph) to its trailing inset, or full bleed. */}
           {props.dividerColor !== undefined && (dividerPlacement === 'below' || index > firstIndex) ? (
             <View style={{
-              position: 'absolute', height: 1, backgroundColor: props.dividerColor,
-              left: geometry.insetStart + (geometry.glyphColumn > 0 ? geometry.glyphColumn + geometry.gap : 0),
-              right: geometry.insetEnd,
+              position: 'absolute',
+              height: geometry.dividerFullBleed ? StyleSheet.hairlineWidth : 1,
+              backgroundColor: props.dividerColor,
+              left: geometry.dividerFullBleed ? 0 : geometry.insetStart + (geometry.glyphColumn > 0 ? geometry.glyphColumn + geometry.gap : 0),
+              right: geometry.dividerFullBleed ? 0 : geometry.insetEnd,
               ...(dividerPlacement === 'below' ? { bottom: 0 } : { top: 0 }),
             }} />
           ) : null}
           {geometry.glyphColumn > 0 ? (
-            <View style={{ width: geometry.glyphColumn, alignItems: 'flex-start', justifyContent: 'center' }}>
+            <View
+              style={{
+                width: geometry.glyphColumn,
+                alignItems: 'flex-start',
+                justifyContent: 'center',
+                ...(geometry.glyphOffsetTop ? { marginTop: geometry.glyphOffsetTop } : {}),
+              }}
+            >
               <HappierSkeletonBlock {...common} width={glyphSize} height={glyphSize}
                 radius={geometry.glyphShape === 'round' ? glyphSize / 2 : SKELETON_GLYPH.radius} />
             </View>
           ) : null}
           {lineHeights ? (
-            <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={{ flex: 1, minWidth: 0, ...(geometry.lineGap ? { gap: geometry.lineGap } : {}) }}>
               {lineHeights.map((lineHeight, line) => (
-                <View key={line} style={{ height: lineHeight, justifyContent: 'center' }}>{bar(index, line === 0 ? 0 : 1)}</View>
+                line === 0 && geometry.titleLeading ? (
+                  <View key={line} style={{ height: lineHeight, flexDirection: 'row', alignItems: 'center', gap: geometry.titleLeading.gap }}>
+                    <HappierSkeletonBlock {...common} width={geometry.titleLeading.size} height={geometry.titleLeading.size} radius={SKELETON_GLYPH.radius} />
+                    <View style={{ flex: 1, minWidth: 0, justifyContent: 'center' }}>{bar(index, 0)}</View>
+                  </View>
+                ) : (
+                  <View key={line} style={{ height: lineHeight, justifyContent: 'center' }}>{bar(index, line === 0 ? 0 : 1)}</View>
+                )
               ))}
             </View>
           ) : (

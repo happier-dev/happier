@@ -38,6 +38,7 @@ import {
   type SegmentedTab,
 } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { buildNavigationPlacementMenu, buildPlacementReorderBinding, type NavigationPlacementItem } from '@/components/ui/navigation/NavigationPlacementCustomizer';
 import { EntityFlatReorderList, EntityFlatReorderRow } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
 import { resolveNavigationPlacements, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
@@ -222,10 +223,19 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
   const menuActions = React.useMemo((): readonly PageHeaderMenuAction[] => {
     const newSession: readonly PageHeaderMenuAction[] = pageOwnsPrimary && onNewSession
       ? [{ id: 'newSession', title: t('projects.open.newSession'), testID: `${testID}.menu.newSession`, onSelect: onNewSession }] : [];
-    const lookAction: readonly PageHeaderMenuAction[] = foldLookIntoMenu && onOpenLook
-      ? [{ id: 'look', title: t('settingsAppearance.glassControls.look'), testID: `${testID}.menu.look`, onSelect: onOpenLook }] : [];
-    return pageMenuRows === null && newSession.length === 0 && lookAction.length === 0 ? props.menuActions
-      : [...(pageMenuRows ?? []), ...newSession, ...lookAction, ...props.menuActions];
+    const lookAction: PageHeaderMenuAction | null = foldLookIntoMenu && onOpenLook
+      ? { id: 'look', title: t('settingsAppearance.glassControls.look'), testID: `${testID}.menu.look`, category: 'customize', onSelect: onOpenLook } : null;
+    if (pageMenuRows === null && newSession.length === 0 && lookAction === null) return props.menuActions;
+    const baseActions = lookAction === null
+      ? props.menuActions
+      : (() => {
+          const trailingIndex = props.menuActions.findIndex(
+            (action) => action.category === 'customize' || action.category === 'retire' || action.destructive === true,
+          );
+          if (trailingIndex < 0) return [...props.menuActions, lookAction];
+          return [...props.menuActions.slice(0, trailingIndex), lookAction, ...props.menuActions.slice(trailingIndex)];
+        })();
+    return [...(pageMenuRows ?? []), ...newSession, ...baseActions];
   }, [foldLookIntoMenu, onNewSession, onOpenLook, pageMenuRows, pageOwnsPrimary, props.menuActions, testID]);
   const binding = React.useMemo(() => {
     const placement = props.placement;
@@ -265,22 +275,10 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
   }, [props.placement, props.onCustomizeTabs]);
 
   const identityNode = (
-    <View style={styles.identity}>
-      <Icon
-        name="folder"
-        size={ICON_SIZE.sm}
-        color={theme.colors.text.secondary}
-      />
-      <Text
-        numberOfLines={1}
-        style={[styles.name, { color: theme.colors.text.primary }]}
-        // The project's name is its page's level-one heading.
-        accessibilityRole="header"
-        aria-level={1}
-      >
-        {props.projectName}
-      </Text>
-    </View>
+    <ProjectNameIdentity
+      projectName={props.projectName}
+      testID={testID}
+    />
   );
   const chipNode = props.checkout ? (
     <ProjectCheckoutChip
@@ -447,6 +445,100 @@ export const ProjectShellHeader = React.memo(function ProjectShellHeader(
         </>
       )}
     </View>
+  );
+});
+
+/**
+ * The Project's identity (folder glyph + level-one name): reveals the full name through the shared anchored
+ * tooltip on hover or keyboard focus only when the name is truncated at the header's identity cap (N6).
+ */
+const ProjectNameIdentity = React.memo(function ProjectNameIdentity(
+  props: Readonly<{
+    projectName: string;
+    testID: string;
+  }>,
+) {
+  const { theme } = useUnistyles();
+  const anchorRef = React.useRef<View | null>(null);
+  const textRef = React.useRef<unknown>(null);
+  const [truncated, setTruncated] = React.useState(false);
+  const [hovered, setHovered] = React.useState(false);
+  const [focused, setFocused] = React.useState(false);
+
+  const checkOverflow = React.useCallback((candidate?: unknown): boolean => {
+    const nodes = [textRef.current, candidate];
+    for (const node of nodes) {
+      if (
+        node
+        && typeof node === 'object'
+        && 'scrollWidth' in node
+        && 'clientWidth' in node
+        && typeof (node as { scrollWidth?: unknown }).scrollWidth === 'number'
+        && typeof (node as { clientWidth?: unknown }).clientWidth === 'number'
+      ) {
+        const { scrollWidth, clientWidth } = node as { scrollWidth: number; clientWidth: number };
+        return scrollWidth > clientWidth + 1;
+      }
+    }
+    return false;
+  }, []);
+
+  const syncTruncation = React.useCallback((candidate?: unknown) => {
+    const next = checkOverflow(candidate);
+    setTruncated((current) => (current === next ? current : next));
+    return next;
+  }, [checkOverflow]);
+
+  const onHoverIn = React.useCallback((event?: { currentTarget?: unknown }) => {
+    syncTruncation(event?.currentTarget);
+    setHovered(true);
+  }, [syncTruncation]);
+  const onHoverOut = React.useCallback(() => setHovered(false), []);
+  const onFocus = React.useCallback((event?: { currentTarget?: unknown }) => {
+    syncTruncation(event?.currentTarget);
+    setFocused(true);
+  }, [syncTruncation]);
+  const onBlur = React.useCallback(() => setFocused(false), []);
+
+  return (
+    <Pressable
+      ref={anchorRef}
+      testID={`${props.testID}.identity`}
+      onHoverIn={onHoverIn}
+      onHoverOut={onHoverOut}
+      onFocus={onFocus}
+      onBlur={onBlur}
+      // Only a truncated name takes a keyboard focus stop; untruncated names stay quiet.
+      {...(truncated ? { tabIndex: 0 } : {})}
+      style={styles.identity}
+    >
+      <Icon
+        name="folder"
+        size={ICON_SIZE.sm}
+        color={theme.colors.text.secondary}
+      />
+      <Text
+        ref={textRef as never}
+        onLayout={() => { syncTruncation(); }}
+        numberOfLines={1}
+        style={[styles.name, { color: theme.colors.text.primary }]}
+        // The project's name is its page's level-one heading.
+        accessibilityRole="header"
+        aria-level={1}
+      >
+        {props.projectName}
+      </Text>
+      {truncated && (hovered || focused) ? (
+        <DeferredAnchoredTooltip
+          anchorRef={anchorRef}
+          hovered={hovered}
+          focused={focused}
+          activationKey={`${hovered}:${focused}:${props.projectName}`}
+          label={props.projectName}
+          testID={`${props.testID}.name.tooltip`}
+        />
+      ) : null}
+    </Pressable>
   );
 });
 

@@ -485,7 +485,11 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
         publish={{ onPublish: () => {}, liveAddress: null }}
         look={<React.Fragment>{React.createElement('View', { testID: 'project-look' })}</React.Fragment>}
         onOpenLook={onOpenLook}
-        menuActions={[{ id: 'customize', title: 'Customize', onSelect: () => {} }]}
+        menuActions={[
+          { id: 'available-on', title: 'Available on', onSelect: () => {} },
+          { id: 'customize', title: 'Customize', category: 'customize', onSelect: () => {} },
+          { id: 'forget', title: 'Forget', category: 'retire', destructive: true, onSelect: () => {} },
+        ]}
       />,
     );
     const band = screen.findHostByTestId('project-shell-header')!;
@@ -499,18 +503,61 @@ describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', (
       screen.root
         .findAllByType(DropdownMenu)
         .find((node) => node.props.items?.some((item: { id: string }) => item.id === 'customize'));
-    expect(findOverflowMenu()?.props.items.some((item: { id: string }) => item.id === 'look')).toBe(false);
+    expect(findOverflowMenu()?.props.items.map((item: { id: string }) => item.id)).toEqual([
+      'available-on',
+      'customize',
+      'forget',
+    ]);
 
-    // Narrow twoRows band (640px): Look folds out of row 1 into the ⋯ menu.
+    // Narrow twoRows band (640px): Look folds out of row 1 into the trailing personalisation group before Customize… (N1/N3).
     await React.act(async () => {
       band.props.onLayout({ nativeEvent: { layout: { width: 640, height: 56 } } });
     });
     expect(screen.findHostByTestId('project-look')).toBeNull();
     const twoRowsMenu = findOverflowMenu();
-    expect(twoRowsMenu?.props.items.some((item: { id: string }) => item.id === 'look')).toBe(true);
+    expect(twoRowsMenu?.props.items.map((item: { id: string }) => item.id)).toEqual([
+      'available-on',
+      'look',
+      'customize',
+      'forget',
+    ]);
     await React.act(async () => {
       twoRowsMenu!.props.onSelect('look');
     });
     expect(onOpenLook).toHaveBeenCalledTimes(1);
+  });
+
+  it('reveals a truncated Project name through the shared tooltip owner on hover/focus, and stays silent when untruncated (N6)', async () => {
+    const longName = 'qa-deploy-core-c-20261211-very-long-project-name';
+    const screen = await renderScreen(
+      <ProjectShellHeader
+        projectName={longName}
+        checkout={null}
+        pages={[]}
+        activePage="overview"
+        onSelectPage={() => {}}
+        onNewSession={null}
+        menuActions={[]}
+      />,
+    );
+
+    const identity = screen.findHostByTestId('project-shell-header.identity');
+    expect(identity).toBeTruthy();
+    // Before truncation is measured, hovering does not show a tooltip.
+    await React.act(async () => {
+      identity!.props.onHoverIn?.({ currentTarget: { scrollWidth: 120, clientWidth: 120 } });
+    });
+    expect(
+      screen.root.findAll((node) => node.props?.testID === 'project-shell-header.name.tooltip'),
+    ).toHaveLength(0);
+
+    // Once the name overflows its container, hovering reveals the full name via DeferredAnchoredTooltip.
+    await React.act(async () => {
+      identity!.props.onHoverIn?.({ currentTarget: { scrollWidth: 320, clientWidth: 180 } });
+    });
+    const tooltip = screen.root.findAll(
+      (node) => node.props?.testID === 'project-shell-header.name.tooltip' && node.props?.label === longName,
+    );
+    expect(tooltip.length).toBeGreaterThan(0);
   });
 });
