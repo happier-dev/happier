@@ -711,6 +711,9 @@ describe('UniversalSearchController exact Home scope', () => {
     it('keeps mixed memory hits and opens their named topic through the qualified document route', async () => {
         fixture.featureEnabled['memory.search'] = true;
         fixture.memoryMachine = { serverId: HOME_B, machine: { id: 'machine-b' } };
+        // A daemon Session hit is returned only for a Session the Home lets this Account read.
+        fixture.sessionListRows = [{ serverId: HOME_B, serverName: 'Home B',
+            session: { id: 'session-b', updatedAt: 1, metadata: { name: 'Past release', path: '/repo/b', machineId: 'machine-b' } } }];
         fixture.homeSearch.mockResolvedValue({ v: 1, ok: true, hits: [{ sessionId: 'session-b',
             seqFrom: 7, seqTo: 7, createdAtFromMs: 1, createdAtToMs: 1,
             summary: 'Past release discussion', score: 0.5 }] });
