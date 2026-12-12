@@ -58,7 +58,7 @@ function row(id: string, total: number, metadata: CapturedRow['metadata'], optio
     return {
         id, sessionId: 'session', observedAt: new Date(100), createdAt: new Date(100), agentId: 'codex',
         backendMode: null, modelId: null, projectKey: null, workspaceId: null, machineId: 'machine',
-        source: 'runtime', scope: 'turn_delta', isCumulative: false, turnId: id, externalKey: null, metadata,
+        source: 'runtime', scope: 'turn_delta', isCumulative: false, turnId: id, metadata,
         requestCount: 1, teamCredentialResourceId: null, teamCredentialActorAccountId: null,
         teamCredentialExternalApiKeyId: null, teamCredentialSourceCredentialId: null,
         brokerMachineId: null, credentialDeliveryMode: null, inputTokens: total, outputTokens: 0,
@@ -600,7 +600,7 @@ describe('captured usage query projection', () => {
         const inference = (id: string, time: number, total: number, inferenceId: string): CapturedRow => ({
             ...row(id, total, { usageAccounting: { path: 'runtime', inferenceId } }),
             agentId: 'kimi', source: 'acp-usage-update', observedAt: new Date(time), createdAt: new Date(time),
-            externalKey: inferenceId, estimatedCostUsd: total / 1000,
+            estimatedCostUsd: total / 1000,
         });
         const context = (id: string, time: number, used: number): CapturedRow => ({
             ...inference(id, time, 0, id), scope: 'session_cumulative', isCumulative: true,

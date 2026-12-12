@@ -267,7 +267,7 @@ describe('native usage HTTP admission', () => {
             });
             registerAccountUsageRoutes(app);
         }, async app => {
-            const post = (payload: unknown, url = '/v2/usage-events') => app.inject({
+            const post = (payload: object, url = '/v2/usage-events') => app.inject({
                 method: 'POST', url, headers: { 'x-test-user-id': account.id }, payload,
             });
             const delayed = post({ events: [original] }, '/v2/usage-events/batch');
@@ -336,7 +336,7 @@ describe('native usage HTTP admission', () => {
         const subject = { kind: 'native', machineId: 'native-route-machine', agent: { pluginId: 'happier.agent.codex', localId: 'codex' }, sourceRootKey: 'root-1', nativeSessionKey: 'native-1' };
         const base = { observedAt: 10, agentId: 'codex', source: 'codex-native', scope: 'turn_delta', isCumulative: false, tokens: { input: 1, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 1 }, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' } };
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async (app) => {
-            const post = (payload: unknown, userId = account.id, url = '/v2/usage-events') => app.inject({ method: 'POST', url, headers: { 'x-test-user-id': userId }, payload });
+            const post = (payload: object, userId = account.id, url = '/v2/usage-events') => app.inject({ method: 'POST', url, headers: { 'x-test-user-id': userId }, payload });
             const unwitnessed = await post({ ...base, subject: { ...subject, linkedSessionId: session.id }, externalKey: 'unwitnessed' });
             expect(unwitnessed.statusCode).toBe(400);
             expect(unwitnessed.json()).toEqual({ error: 'Native Session link not found' });

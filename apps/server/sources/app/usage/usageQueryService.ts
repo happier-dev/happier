@@ -76,7 +76,7 @@ export async function captureUsageAnalytics(accountId: string, request: UsageAna
 }
 
 export interface UsageAnalyticsSnapshot {
-    rows: UsageQueryEvent[];
+    rows: Array<Omit<UsageQueryEvent, 'agentId'> & Pick<ScopedUsageEvidenceRow, 'agentId'>>;
     /** PostgreSQL capture leaves historical metadata opaque until the read completes. */
     rawEvidenceRows?: readonly import('./query/scopedUsageEventRow').ScopedUsageEvidenceDbRow[];
     evidenceRows?: readonly ScopedUsageEvidenceRow[];

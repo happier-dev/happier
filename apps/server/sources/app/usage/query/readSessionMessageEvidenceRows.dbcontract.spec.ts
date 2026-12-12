@@ -32,7 +32,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('plaintext Usag
             const uncertain = await makeSession();
             const ordinaryCount = 32_768;
             const epoch = Date.UTC(2026, 9, 1);
-            const plain = (role: string, content: Prisma.InputJsonObject) => ({ t: 'plain', v: { role, content } });
+            const plain = (role: string, content: Prisma.InputJsonObject): PrismaJson.SessionMessageContent => ({ t: 'plain', v: { role, content } });
             const ordinaryText = { type: 'text', text: 'Worked through the current build and checked the results. '.repeat(16) };
             const text = plain('agent', ordinaryText);
             const tool = plain('agent', { type: 'codex', data: { type: 'tool-call', callId: 'old-read', name: 'Read' } });
@@ -40,7 +40,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('plaintext Usag
                 type: 'context-compaction', phase: 'completed', source: 'runtime',
             } });
             const at = (seq: number) => new Date(epoch + seq * 1000);
-            const createRow = (sessionId: string, seq: number, content: Prisma.InputJsonObject) =>
+            const createRow = (sessionId: string, seq: number, content: PrismaJson.SessionMessageContent): Prisma.SessionMessageCreateManyInput =>
                 ({ id: randomUUID(), sessionId, seq, createdAt: at(seq), content });
             await db.sessionMessage.createMany({ data: [
                 createRow(long.id, 1, tool),

@@ -857,7 +857,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         const grouped = [...snapshot.snapshots.values()][0]?.rawEvidenceRows?.filter(row => row.historicalEventCount !== undefined);
         expect(grouped?.map(row => [readScopedUsageAccountingEvidence(row).subject, row.historicalEventCount]))
             .toEqual([[subject, 2], [subject, 2]]);
-        const { results } = await projectUsageAnalyticsBatch(snapshot, queries);
+        const { results } = await projectUsageAnalyticsBatch(snapshot, queries, false);
         expect(results).toHaveLength(queries.length);
         for (const result of results) {
             expect(result).toMatchObject({ value: { coverage: {
