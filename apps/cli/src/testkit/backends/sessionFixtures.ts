@@ -1,7 +1,13 @@
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import type { StoredCredentials } from '@/persistence';
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { ed25519 } from '@noble/curves/ed25519';
+import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import { registerPluginCatalogSignal } from '@/api/session/client/registerPluginCatalogSignal';
 import { createDaemonPluginToolCatalogReader } from '@/mcp/server/daemonPluginToolCatalogReader';
@@ -451,6 +457,36 @@ export function createAccountEncryptionCurrentnessRequestFixture(credentials: St
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
     } : {});
     return async () => ({ status: 200, data });
+}
+
+/** The Home response for a fresh Artifact write made with an enrolled test Account. */
+export async function createAccountSealCurrentnessFixture(
+    credentials: StoredCredentials, homeId: string,
+): Promise<AccountEncryptionCurrentnessFixture> {
+    const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
+    const { data } = await readCurrentness();
+    if (!credentials.encryption) return data;
+
+    const accountId = readAccountIdFromToken(credentials.token);
+    const xWingPublicKey = await readOwnAccountXWingPublicKey(credentials);
+    if (!accountId || !xWingPublicKey) throw new Error('Expected test Account and local X-Wing custody');
+    const signerSeed = randomBytes(32);
+    const mlDsaSeed = randomBytes(32);
+    const encodeBytes = (value: Uint8Array) => Buffer.from(value).toString('base64url');
+    const binding = {
+        v: 1 as const, homeId, accountId, ed25519Pk: encodeBytes(ed25519.getPublicKey(signerSeed)),
+        predecessorInstallations: [], mlDsa65Pk: encodeBytes(await deriveAccountMlDsa65PublicKey(mlDsaSeed)),
+        xWingDraft11Pk: encodeBytes(xWingPublicKey),
+    };
+    return {
+        ...data,
+        recipientEd25519Pk: binding.ed25519Pk,
+        signedXWingRecipient: {
+            binding,
+            incumbentSignature: encodeBytes(ed25519.sign(createAccountPqEnrollmentSigningInput(binding), signerSeed)),
+            possessionSignature: encodeBytes(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes)),
+        },
+    };
 }
 
 export function createSessionListResponseFixture(

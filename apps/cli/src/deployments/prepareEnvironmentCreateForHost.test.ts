@@ -17,17 +17,14 @@ import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { createAccountPqEnrollmentSigningInput, createAccountPqPossessionSigningInput } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { createResourceDataKey, readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
-import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createEnvironmentCreatePlannerForHost, resolveEnvironmentCreateCopyForHost,
     resolveEnvironmentCreatePreviewForHost } from './prepareEnvironmentCreateForHost';
 import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentContentForHost';
@@ -36,9 +33,8 @@ import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/r
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { ExternalActionExecutionAuthorizationV1Schema,
     createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { computeAccountEncryptionMigrateKeyFingerprintV1,
-    convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 
@@ -59,40 +55,8 @@ function createArtifactStore(credentials: StoredCredentials, homeId = environmen
 }
 
 async function currentnessForCredentials(mode: 'plain' | 'e2ee', credentials: StoredCredentials, homeId = environmentHomeId) {
-    const currentness = createAccountEncryptionCurrentnessFixture({ mode });
-    if (mode === 'plain' || !credentials.encryption) return currentness;
-    const material = credentials.encryption.type === 'legacy'
-        ? { type: 'legacy' as const, secret: credentials.encryption.secret }
-        : credentials.encryption.type === 'dataKey'
-            ? { type: 'dataKey' as const, machineKey: credentials.encryption.machineKey }
-            : null;
-    if (!material) throw new Error('Expected enrolled test Account credentials');
-    const snapshot = createAccountScopedCryptoMaterialSnapshotV1({
-        accountEncryptionMode: 'e2ee',
-        material,
-        ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
-    });
-    const accountId = readAccountIdFromToken(credentials.token);
-    const xWingPublicKey = await readOwnAccountXWingPublicKey(credentials);
-    if (!accountId || !xWingPublicKey) throw new Error('Expected test Account and local X-Wing custody');
-    const signerSeed = randomBytes(32);
-    const mlDsaSeed = randomBytes(32);
-    const encodeBytes = (value: Uint8Array) => Buffer.from(value).toString('base64url');
-    const binding = {
-        v: 1 as const, homeId, accountId, ed25519Pk: encodeBytes(ed25519.getPublicKey(signerSeed)),
-        predecessorInstallations: [], mlDsa65Pk: encodeBytes(await deriveAccountMlDsa65PublicKey(mlDsaSeed)),
-        xWingDraft11Pk: encodeBytes(xWingPublicKey),
-    };
-    return {
-        ...currentness,
-        contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(snapshot.contentPublicKeyFingerprint),
-        recipientEd25519Pk: binding.ed25519Pk,
-        signedXWingRecipient: {
-            binding,
-            incumbentSignature: encodeBytes(ed25519.sign(createAccountPqEnrollmentSigningInput(binding), signerSeed)),
-            possessionSignature: encodeBytes(await signAccountMlDsa65(createAccountPqPossessionSigningInput(binding), mlDsaSeed, randomBytes)),
-        },
-    };
+    return mode === 'plain' || !credentials.encryption ? createAccountEncryptionCurrentnessFixture({ mode })
+        : createAccountSealCurrentnessFixture(credentials, homeId);
 }
 
 it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selected template before writing child content', async mode => {

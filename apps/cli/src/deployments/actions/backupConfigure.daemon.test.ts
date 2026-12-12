@@ -1,12 +1,14 @@
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
+import { x25519 } from '@noble/curves/ed25519';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,6 +20,12 @@ import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machine
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+
+/** These fixtures store inline JSON bodies; a blob reference would be a different contract. */
+function parseInlineBody(document: Readonly<{ body?: unknown }> | null | undefined): unknown {
+    if (typeof document?.body !== 'string') throw new Error('Expected an inline Artifact body');
+    return JSON.parse(document.body);
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -31,14 +39,17 @@ it.each([
     { mode: 'plain', label: 'wrong-status', delta: 1, status: 201, wrongEnvironment: false, accepted: false },
     { mode: 'plain', label: 'confirmed-rollback', delta: 0, status: 503, wrongEnvironment: false, accepted: false },
 ] as const)('handles $label save responses through the $mode daemon backup writer before any Target exists', async ({ mode, delta, status, wrongEnvironment, accepted }) => {
+    const serverId = 'srv_backup_configure_test';
     const detail = createDeploymentEnvironmentDetailV1();
     delete detail.content.backup;
     detail.targetLinks = [];
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const machineKey = new Uint8Array(32).fill(7);
     const credentials = { token, encryption: mode === 'plain' ? null : {
-        type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+        type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey),
+        contentRoot: deriveAccountContentRootV2(machineKey),
     } };
+    const currentness = await createAccountSealCurrentnessFixture(credentials, serverId);
     const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
     const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
         : encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -52,7 +63,7 @@ it.each([
     // Home HTTP is the boundary. Account codecs, Artifact publication, the daemon and configure coordinator remain real.
     vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = recordSavedSecretRequest(url);
-        if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
+        if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
         if (path.endsWith('/v1/account/encryption')) return { status: 200, data: { mode, updatedAt: 0 } };
         const id = path.split('/').at(-1)!;
         return { status: 200, data: { ...(created.get(id) ?? { id,
@@ -78,14 +89,14 @@ it.each([
         if (status === 503) return { status, data: { error: 'database_transaction_conflict_exhausted', statusCode: status } };
         return { status, data: { ok: true, environmentId: wrongEnvironment ? 'other-environment' : detail.environment.id, revision: detail.environment.revision + delta } };
     });
-    const artifacts = createCredentialedAccountArtifactStore(credentials);
+    const artifacts = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId });
     let nativeAcquisitions = 0;
-    const deps = createDaemonDeploymentActionDeps({ credentials, accountArtifacts: artifacts, serverId: 'home',
+    const deps = createDaemonDeploymentActionDeps({ credentials, accountArtifacts: artifacts, serverId,
         serverHttpBaseUrl: 'https://home.test', machineId: 'controller',
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
         readActiveBackupAutomationIds: async () => [],
         runtime: { async acquire() { nativeAcquisitions++; throw new Error('notNeeded cannot acquire native custody'); } } });
-    const result = await deps.deploymentAction('deployments.backups.configure', { serverId: 'home',
+    const result = await deps.deploymentAction('deployments.backups.configure', { serverId,
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'markNotNeeded' }, {});
     if (status === 503) {
         expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted', effectAttempted: false,
@@ -98,12 +109,12 @@ it.each([
         return;
     }
     expect(result).toMatchObject({ kind: 'notNeeded', environmentId: detail.environment.id, revision: detail.environment.revision + delta });
-    expect(writes).toEqual([{ serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
+    expect(writes).toEqual([{ serverId, environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
         contentArtifactId: [...created.keys()][0], contentHeaderVersion: 1, contentBodyVersion: 1 }]);
     const saved = await runWithServerHttpBaseUrl('https://home.test', () => artifacts.read([...created.keys()][0]!, {
         prepareRecipients: false, includeSharedAudience: false }));
-    expect(JSON.parse(saved!.body!)).toEqual({ ...detail.content, backup: { notNeeded: true } });
-    const candidate = DeploymentBackupConfigureInputV1Schema.parse({ serverId: 'home',
+    expect(parseInlineBody(saved)).toEqual({ ...detail.content, backup: { notNeeded: true } });
+    const candidate = DeploymentBackupConfigureInputV1Schema.parse({ serverId,
         environmentId: detail.environment.id, expectedRevision: detail.environment.revision, intent: 'save',
         configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'local' },
             occurrenceId: 'reviewed', config: { path: '/backups' },
@@ -114,7 +125,7 @@ it.each([
     });
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-requester', binding: {
         accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
-        serverIdentityId: 'home', machineId: 'controller', installationId: 'installed-controller',
+        serverIdentityId: serverId, machineId: 'controller', installationId: 'installed-controller',
         environmentId: candidate.environmentId,
         actionId: 'deployments.backups.configure', requestId: 'configure-requester', requestEnvelopeDigest: 'A'.repeat(43),
         deploymentNativeAdmission: projectDeploymentNativeAdmissionV1('deployments.backups.configure', candidate),
