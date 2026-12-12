@@ -1738,6 +1738,7 @@ read_fresh_cache() {
     # Old samples and another command's prerequisites cannot prove this
     # command/cwd/runtime contract. Preserve the first 20 telemetry fields.
     cached_command_key=$(printf '%s\n' "$cached_sample" | awk '{print $NF}')
+  [ "$select_git_worker" = 0 ] || command_key="$command_key:git-tree"
     [ "$cached_command_key" = "$command_key" ] || return 1
     # Probes of other file lists share this observation; the identity floor (field 27,
     # stored as floor:identity) serves only the identity it was measured for.
@@ -1805,7 +1806,6 @@ probe_target() {
       # Cached load can rank the worker, but only current disk can admit it.
       remote_load_probe "$number" disk-only >/dev/null 2>&1
       load_probe_status=$?
-  [ "$select_git_worker" = 0 ] || command_key="$command_key:git-tree"
       if [ "$load_probe_status" -ne 0 ]; then
         printf '%s %s 0 - 1 %s\n' "$number" "$name" "$(placement_probe_failure_reason "$load_probe_status")"
         return
@@ -2390,6 +2390,11 @@ fi
 IFS=' ' read -r selected_number selected_name _selected_available selected_score selected_cache selected_base_score selected_active selected_capacity selected_class_active _selected_native_preference _selected_queue_pressure _selected_empty_memory <<EOF
 $selected
 EOF
+if [ "$select_git_worker" = 1 ]; then
+  release_placement_decision
+  printf '%s\n' "$selected_name"
+  exit 0
+fi
 if [ "$selected_number" = 0 ]; then
   if [ "$heavyweight_placement_required" -eq 0 ]; then
     local_exclusions=$(awk '
@@ -2402,11 +2407,6 @@ if [ "$selected_number" = 0 ]; then
       printf 'HSTACK_LOCAL_FALLBACK class=%s exclusions=%s\n' "$command_class" "$local_exclusions" >&2
     fi
   fi
-if [ "$select_git_worker" = 1 ]; then
-  release_placement_decision
-  printf '%s\n' "$selected_name"
-  exit 0
-fi
   release_placement_decision
   run_selected_local "$@"
 fi

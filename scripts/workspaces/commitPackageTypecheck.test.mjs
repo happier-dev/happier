@@ -1762,6 +1762,7 @@ test('rolling scopes use executor ranking rather than dedicated hosts', async t 
   const workers = ['mac-host', 'linux1', 'nl1', 'nl3'];
   const dispatched = [];
   const transport = {
+    selectWorker: eligible => ['nl3', 'mac-host', 'linux1', 'nl1'].find(worker => eligible.includes(worker)),
     ssh: worker => ({ alias: worker, config: '/dev/null' }),
     push: () => ({ status: 0 }),
     listRefs: () => '',
@@ -1796,6 +1797,7 @@ test('rolling transport failures try the next executor-ranked worker', async t =
     const dispatched = [];
     const logs = [];
     const transport = {
+      selectWorker: eligible => ['linux1', 'nl3'].find(worker => eligible.includes(worker)),
       ssh: worker => ({ alias: worker, config: '/dev/null' }),
       listRefs: () => '',
       push: ({ alias }) => {
@@ -1803,7 +1805,6 @@ test('rolling transport failures try the next executor-ranked worker', async t =
         if (alias === 'linux1') return { status: 255, stderr };
         return alternateFails ? { status: 128, stderr: 'error: failed to push refs' } : { status: 0 };
       },
-    selectWorker: eligible => ['nl3', 'mac-host', 'linux1', 'nl1'].find(worker => eligible.includes(worker)),
       dispatch: worker => {
         dispatched.push(worker);
         return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { [scope]: [] } })}\n` };
@@ -1840,7 +1841,6 @@ test('a replaced app HEAD does not page on an old verdict and the next turn judg
   const compile = async (_tree, _dirs, _side) => new Map([[scope, []]]);
   await commit('apps/cli/src/index.ts', 'export const value = 0;');
   await rollingHeadTypecheckPass({ repo, env, scope, remote: compile, attribute: false });
-      selectWorker: eligible => ['linux1', 'nl3'].find(worker => eligible.includes(worker)),
   await commit('apps/cli/src/index.ts', 'export const value = 2;');
   const date = new Date(Date.now() - 31 * 60 * 1000).toISOString();
   execFileSync('git', ['commit', '--amend', '--no-edit', '--quiet'], {
@@ -3420,48 +3420,6 @@ test('rolling HEAD publishes only complete green batches and catches up to the n
   assert.ok(posts.some(text => text.includes(first) && text.includes('INCOMPLETE')));
 });
 
-test('rolling HEAD boots and advances the QA cut with inherited diagnostics', async t => {
-  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
-  const { repo, commit } = await workspace(t);
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
-  const verified = () => git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3');
-  const diagnostic = { file: 'packages/leaf/src/index.ts', line: 1, column: 7, code: 2322, text: 'inherited diagnostic' };
-  const next = await commit('packages/leaf/src/index.ts', '\nexport const value = 1;');
-  const parentTree = git('rev-parse', `${next}^^{tree}`);
-  const run = () => runRollingHeadBatches({
-    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') },
-    post: () => {}, log: () => {},
-    remoteForScope: () => async (tree, dirs) => new Map(dirs.map(dir => [
-      dir, dir === 'packages/leaf' ? [{ ...diagnostic, line: tree === parentTree ? 1 : 2 }] : [],
-    ])),
-  });
-  assert.equal(await run(), 0);
-  assert.equal(verified(), next);
-  const later = await commit('packages/leaf/src/index.ts', '\nexport const value = 1;\nexport const other = 3;');
-  assert.equal(await run(), 0);
-  assert.equal(verified(), later);
-});
-
-test('rolling HEAD refuses to publish a verdict citing a file absent from the batch tree', async t => {
-  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
-  const { repo, commit } = await workspace(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-mismatched-tree-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const head = await commit('apps/cli/src/index.ts', 'export const value = 2;');
-  const file = 'packages/leaf/src/foreign.ts';
-  await writeFile(join(repo, file), 'export {};');
-  assert.equal(spawnSync('git', ['cat-file', '-e', `${head}:${file}`], { cwd: repo }).status, 128);
-  const posts = [];
-  const logs = [];
-  const run = remoteForScope => runRollingHeadBatches({
-    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, remoteForScope,
-    post: entry => posts.push(entry), log: entry => logs.push(entry),
-  });
-  const diagnostic = { file, line: 1, column: 7, code: 2322, text: 'wrong source tree' };
-  const status = await run(() => async (_tree, dirs) => {
-    const rows = new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? null : []]));
-    rows.failureDetails = new Map([['apps/cli',
-      `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics: [diagnostic] })}`]]);
 test('rolling HEAD alerts once when an individual compiler verdict is stale despite another scope completing', async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);
@@ -3530,6 +3488,48 @@ test('rolling HEAD publishes CLI and Server results while UI is still running', 
   }
 });
 
+test('rolling HEAD boots and advances the QA cut with inherited diagnostics', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const verified = () => git('for-each-ref', '--format=%(objectname)', 'refs/happier/verified/v0.3');
+  const diagnostic = { file: 'packages/leaf/src/index.ts', line: 1, column: 7, code: 2322, text: 'inherited diagnostic' };
+  const next = await commit('packages/leaf/src/index.ts', '\nexport const value = 1;');
+  const parentTree = git('rev-parse', `${next}^^{tree}`);
+  const run = () => runRollingHeadBatches({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') },
+    post: () => {}, log: () => {},
+    remoteForScope: () => async (tree, dirs) => new Map(dirs.map(dir => [
+      dir, dir === 'packages/leaf' ? [{ ...diagnostic, line: tree === parentTree ? 1 : 2 }] : [],
+    ])),
+  });
+  assert.equal(await run(), 0);
+  assert.equal(verified(), next);
+  const later = await commit('packages/leaf/src/index.ts', '\nexport const value = 1;\nexport const other = 3;');
+  assert.equal(await run(), 0);
+  assert.equal(verified(), later);
+});
+
+test('rolling HEAD refuses to publish a verdict citing a file absent from the batch tree', async t => {
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-rolling-mismatched-tree-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const head = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const file = 'packages/leaf/src/foreign.ts';
+  await writeFile(join(repo, file), 'export {};');
+  assert.equal(spawnSync('git', ['cat-file', '-e', `${head}:${file}`], { cwd: repo }).status, 128);
+  const posts = [];
+  const logs = [];
+  const run = remoteForScope => runRollingHeadBatches({
+    repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, remoteForScope,
+    post: entry => posts.push(entry), log: entry => logs.push(entry),
+  });
+  const diagnostic = { file, line: 1, column: 7, code: 2322, text: 'wrong source tree' };
+  const status = await run(() => async (_tree, dirs) => {
+    const rows = new Map(dirs.map(dir => [dir, dir === 'apps/cli' ? null : []]));
+    rows.failureDetails = new Map([['apps/cli',
+      `[typecheck-declaration-failure] ${JSON.stringify({ diagnostics: [diagnostic] })}`]]);
     return rows;
   });
   assert.equal(status, 2);
