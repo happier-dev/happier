@@ -3444,23 +3444,36 @@ jobs:
           node-version-file: .node-version
       - uses: ./.github/actions/enable-corepack-yarn
       - uses: ./.github/actions/install-yarn-dependencies
-      - name: Resolve comparison source
+      # Installed stable binaries are what an OTA must stay compatible with. Comparing with the previous push
+      # instead would lose a native change whenever its own run is superseded.
+      - name: Resolve latest stable release source
         id: baseline
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ inputs.checkout_sha || github.sha }}
         run: |
-          base="$BASE_SHA"
-          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then base="$(git rev-parse HEAD^)"; fi
-          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          node --input-type=module -e '
+            import { appendFileSync, readFileSync } from "node:fs";
+            import { execFileSync } from "node:child_process";
+            import { resolveLatestStableReleaseBaseline } from "./scripts/pipeline/release/compute-versioned-component-changes.mjs";
+            const { sha } = resolveLatestStableReleaseBaseline({ repositoryRoot: process.cwd(), head: process.env.HEAD_SHA });
+            const runtime = (manifest) => JSON.parse(manifest).happierExpoRuntimeVersion;
+            const stable = runtime(execFileSync("git", ["show", `${sha}:apps/ui/package.json`], { encoding: "utf8" }));
+            const current = runtime(readFileSync("apps/ui/package.json", "utf8"));
+            appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\nsame_runtime=${stable === current}\n`);
+          '
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        if: ${{ steps.baseline.outputs.same_runtime == 'true' }}
         with:
           ref: ${{ steps.baseline.outputs.sha }}
           path: .happier-native-baseline
           persist-credentials: false
       - name: Install baseline native inputs independently
+        if: ${{ steps.baseline.outputs.same_runtime == 'true' }}
         working-directory: .happier-native-baseline
         run: bash scripts/ci/yarn-install-with-retry.sh --frozen-lockfile --ignore-engines --network-timeout 600000 --prefer-offline --non-interactive
       - name: Apply the same canonical native-input normalization to both sources
+        if: ${{ steps.baseline.outputs.same_runtime == 'true' }}
         run: cp apps/ui/fingerprint.config.js .happier-native-baseline/apps/ui/fingerprint.config.js
       - name: Compare canonical native fingerprints and fixed runtimes
+        if: ${{ steps.baseline.outputs.same_runtime == 'true' }}
         run: node scripts/pipeline/expo/check-native-runtime.mjs --base-dir .happier-native-baseline
