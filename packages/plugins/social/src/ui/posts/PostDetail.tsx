@@ -171,6 +171,7 @@ export function fileName(path: string): string {
 /** The parts as the shared thread preview reads them: the preview, not this page, draws the thread. */
 export function previewParts(
   parts: readonly SocialPartFacts[],
+  renderMedia?: (media: SocialMediaFacts) => ReactNode,
 ): readonly HappierSocialPostPart[] {
   return parts.map((part) => ({
     text: part.text,
@@ -184,6 +185,7 @@ export function previewParts(
                 ? ('video' as const)
                 : ('image' as const)),
             ...(media.altText === undefined ? {} : { altText: media.altText }),
+            ...(renderMedia ? { preview: renderMedia(media) } : {}),
           })),
         }
       : {}),
@@ -198,6 +200,7 @@ export function ThreadPreview(
     mark: SocialNetworkMark;
     narrow: boolean;
     meta?: string;
+    renderMedia?: (media: SocialMediaFacts) => ReactNode;
   }>,
 ): ReactElement {
   const theme = usePluginTheme();
@@ -207,7 +210,7 @@ export function ThreadPreview(
   return (
     <HappierSocialThreadPreview
       theme={theme}
-      parts={previewParts(props.parts)}
+      parts={previewParts(props.parts, props.renderMedia)}
       narrow={props.narrow}
       {...(network === undefined ? {} : { network })}
       testID="social.thread"

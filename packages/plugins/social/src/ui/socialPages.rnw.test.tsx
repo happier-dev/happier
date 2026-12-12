@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, type ReactNode } from 'react';
 import { Text } from 'react-native';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -1519,6 +1519,79 @@ describe('Social surface: Send to Social', () => {
     expect(alt?.value).toBe('Lumen 1.43 launch card');
     await page.press(await page.getByRole('button', { name: 'Back to posts' }));
     expect(byTestId('social.compose')).toBeNull();
+  });
+
+  it('previews the same three attachments as an X grid, LinkedIn carousel and Instagram pages', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const altTexts = ['First slide', 'Second slide', 'Third slide'];
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return { accounts: ['x', 'linkedin', 'instagram'].map(network => ({
+          account: { ref: { accountId: network, service: { pluginId: 'happier.social', localId: network } },
+            displayName: network, status: 'connected' },
+        })) };
+        if (id === 'media/prepare') return { path: 'attachment.png', ...(input as object) } as never;
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: altTexts.map((altText, index) => ({ ...capture, artifactId: 'slide-' + index, altText })) } });
+    const shown = () => byTestId('social.thread-part-0-attachments');
+    expect(shown()?.getAttribute('data-layout')).toBe('grid');
+    expect(shown()?.textContent).toContain('Third slide');
+    const field = byTestId('social.compose.media.0.altText') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(field, '');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(byTestId('social.compose.media.0.alt-missing')).not.toBeNull();
+    async function showNetwork(network: string) {
+      const row = byTestId(`social.compose.target.${network}`);
+      const button = row?.matches('button,[role="button"]') ? row : row?.querySelector<HTMLElement>('button,[role="button"]');
+      expect(button).toBeTruthy();
+      await act(async () => { button!.click(); });
+    }
+    await showNetwork('linkedin');
+    expect(shown()?.getAttribute('data-layout')).toBe('carousel');
+    await showNetwork('instagram');
+    expect(shown()?.getAttribute('data-layout')).toBe('paged');
+    expect(shown()?.textContent).toContain('1 / 3');
+    expect(shown()?.textContent).not.toContain('Second slide');
+    await page.press(await page.getByRole('button', { name: 'Next image' }));
+    expect(shown()?.textContent).toContain('Second slide');
+    expect(shown()?.textContent).toContain('2 / 3');
+  });
+
+  it('opens the exact captured pixels only on request without reading the attachment on admission', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2QAAAAASUVORK5CYII=';
+    const bytes = Buffer.from(base64, 'base64');
+    const exact = { ...capture, size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const reads: unknown[] = [];
+    const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+      actions: { execute: async (id: string, input: unknown, options?: ActionExecutionOptions) => {
+        expect(id).toBe('artifact.get');
+        reads.push(input);
+        options?.artifactBinaryTransfer?.opened?.(capture.artifactId, bytes);
+        return { artifact: { artifactId: capture.artifactId, revision: capture.artifactRevision } };
+      } },
+    } as never });
+    onTestFinished(() => host.dispose());
+    const page = await mountNative(surface, {
+      executeAction: async ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'media/prepare' || id === 'media/preview') return host.invokeAction(id, input as JsonValue, { surface: 'ui' });
+        return { items: [], nextCursor: null };
+      },
+    }, { compose: { media: [exact] } });
+    expect(reads).toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'Preview images' }));
+    await vi.waitFor(() => {
+      const image = byTestId('social.thread-part-0-media-0')?.querySelector('img');
+      expect(image?.getAttribute('alt')).toBe(exact.altText);
+      expect(image?.getAttribute('src')).toBe('data:image/png;base64,' + base64);
+    });
+    expect(reads).toEqual([{ artifactId: capture.artifactId, revision: capture.artifactRevision }]);
   });
 
   it('keeps the typed post text across Design visual: it goes to Design and comes back with the images', async () => {

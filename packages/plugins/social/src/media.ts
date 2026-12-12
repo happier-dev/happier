@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolObject, encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { findUnboundMedia } from './postDraft.js';
 import { hashBytes } from './postHash.js';
 import { artifactRevision, closed, mimeType, scheduledProject, sha256, text, timestamp, type StoredAttachment, type StoredPart } from './postRecords.js';
@@ -25,7 +25,7 @@ async function readArtifact(attachment: { artifactId?: string; artifactRevision?
     return { bytes, revision: result.artifact.revision };
 }
 
-async function artifactBytes(attachment: StoredAttachment, context: PluginInvocationContext) {
+async function artifactBytes(attachment: Parameters<typeof readArtifact>[0], context: PluginInvocationContext) {
     return (await readArtifact(attachment, context)).bytes;
 }
 
@@ -75,6 +75,15 @@ export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.pa
         ...source?.snapshot,
         sha256: hashBytes(bytes), size: bytes.byteLength, mimeType,
     };
+}
+
+export const previewImageInput = defineProtocolObject({ artifactId: text, revision: artifactRevision }, closed);
+
+export async function previewImage(input: ReturnType<typeof previewImageInput.parse>, context: PluginInvocationContext) {
+    const bytes = await artifactBytes({ artifactId: input.artifactId, artifactRevision: input.revision }, context);
+    const type = detectSocialMediaType(bytes);
+    if (type !== 'image/png' && type !== 'image/jpeg') throw refusal('media_invalid');
+    return { uri: `data:${type};base64,${encodeBase64(bytes)}` };
 }
 
 type MediaProject = { machineId: string; directory: string };

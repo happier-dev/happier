@@ -1,4 +1,5 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { Image } from 'react-native';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import {
   Badge,
@@ -84,6 +85,17 @@ export type SocialComposerSubmission = Readonly<{
   handoff?: 'session';
 }>;
 
+type ImageReceipt = { artifactId: string; revision: NonNullable<StoredAttachment['artifactRevision']> };
+
+function imageReceipt(media: StoredAttachment): ImageReceipt | undefined {
+  return media.artifactId && media.artifactRevision && (media.mimeType === 'image/png' || media.mimeType === 'image/jpeg')
+    ? { artifactId: media.artifactId, revision: media.artifactRevision } : undefined;
+}
+
+function imageKey({ artifactId, revision }: ImageReceipt): string {
+  return JSON.stringify([artifactId, revision.bodyVersion, revision.headerVersion]);
+}
+
 export type SocialComposerIntents = Readonly<{
   /** Submit through the Social Actions under the person's Approval settings. */
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
@@ -94,6 +106,7 @@ export type SocialComposerIntents = Readonly<{
   attachArtifact?: () => Promise<readonly StoredAttachment[] | undefined>;
   /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
+  previewImage?: (receipt: ImageReceipt, signal: AbortSignal) => Promise<string | null>;
   close: () => void;
 }>;
 
@@ -213,6 +226,10 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       .map(targetKey),
   );
   const [previewId, setPreviewId] = useState<string | null>(null);
+  const [images, setImages] = useState<ReadonlyMap<string, string>>(new Map());
+  const [imageStatus, setImageStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const previewRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => previewRequest.current?.abort(), []);
   const [campaign, setCampaign] = useState('');
   const [when, setWhen] = useState<'now' | 'schedule'>('now');
   const [at, setAt] = useState(() =>
@@ -365,6 +382,31 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
           count: chosen.length,
         });
 
+  const pendingImages = new Map<string, ImageReceipt>();
+  if (preview && props.intents.previewImage) {
+    for (const media of draft.media ?? []) {
+      const receipt = imageReceipt(media);
+      if (receipt && !images.has(imageKey(receipt))) pendingImages.set(imageKey(receipt), receipt);
+    }
+  }
+
+  async function loadImages() {
+    const read = props.intents.previewImage;
+    if (!read || previewRequest.current) return;
+    const controller = new AbortController();
+    previewRequest.current = controller;
+    setImageStatus('loading');
+    const results = await Promise.allSettled([...pendingImages].map(async ([key, receipt]) => {
+      const uri = await read(receipt, controller.signal);
+      if (!uri) throw new Error('Image preview unavailable');
+      return [key, uri] as const;
+    }));
+    previewRequest.current = null;
+    if (controller.signal.aborted) return;
+    setImages(current => new Map([...current, ...results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])]));
+    setImageStatus(results.some(result => result.status === 'rejected') ? 'failed' : 'idle');
+  }
+
   const draftColumn = (
     <Stack gap="large" grow style={{ flexBasis: 0, minWidth: 0 }}>
       <TextField
@@ -378,12 +420,20 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
         <Heading level={3}>{t('plugins.social.compose.visuals', 'Visuals')}</Heading>
         {media.map((attachment, index) => {
           const file = fileName(attachment.path);
+          const described = Boolean(draft.media?.[index]?.altText);
           return (
             <Row key={`${attachment.artifactId ?? attachment.path}:${index}`} gap="small" align="flex-end" testID={`social.compose.media.${index}`}>
               <Stack grow gap="xsmall" style={{ flexBasis: 0, minWidth: 0 }}>
                 <Row gap="xsmall" align="center">
                   <Text variant="body" value={file} />
                   <Badge>{mediaKind(attachment)}</Badge>
+                  <Badge tone={described ? 'success' : 'attention'} testID={`social.compose.media.${index}.alt-${described ? 'described' : 'missing'}`}>
+                    {described ? t('plugins.social.compose.altPresent', 'ALT') : t('plugins.social.compose.altMissing', 'Missing ALT')}
+                  </Badge>
+                  {attachment.designChecks ? <Badge tone={attachment.designChecks.length ? 'attention' : 'success'}>
+                    {attachment.designChecks.length ? t('plugins.social.compose.designWarnings', 'Design warnings')
+                      : t('plugins.social.compose.designChecked', 'Design checked')}
+                  </Badge> : null}
                 </Row>
                 <TextField
                   label={t('plugins.social.compose.altText', 'Alt text for {file}', { file })}
@@ -839,8 +889,18 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               testID="social.compose.previewNetwork"
             />
           ) : null}
+          {pendingImages.size ? <Button title={t('plugins.social.compose.previewImages', 'Preview images')}
+            variant="secondary" disabled={imageStatus === 'loading'} onPress={loadImages} /> : null}
+          {imageStatus === 'failed' && pendingImages.size ? <Text tone="warning"
+            value={t('plugins.social.compose.previewUnavailable', 'Some images could not be previewed.')} /> : null}
           <ThreadPreview
             account={preview.account}
+            renderMedia={media => {
+              const receipt = imageReceipt(media);
+              const uri = receipt && images.get(imageKey(receipt));
+              return uri ? <Image source={{ uri }} resizeMode="contain" style={{ width: '100%', height: '100%' }}
+                accessibilityRole="image" accessibilityLabel={media.altText || fileName(media.path)} /> : undefined;
+            }}
             parts={[
               {
                 text:

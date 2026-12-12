@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import { Circle, Path } from 'react-native-svg';
 
@@ -8,6 +8,8 @@ import {
   useOptionalHappierUiTypography,
 } from '../../environment/context.js';
 import { HappierDecorativeSvg as Svg } from './DecorativeSvg.js';
+import { HappierPressable } from '../interaction/Pressable.js';
+import { happierFocusRingStyle } from '../interaction/focusVisible.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import type { HappierPortableStyle } from '../portableTypes.js';
@@ -561,6 +563,56 @@ function AltLine(
   );
 }
 
+function AttachmentPreview({ theme, media, network, narrow, partId }: Readonly<{
+  theme: HappierUiTheme;
+  media: readonly HappierSocialPostMedia[];
+  network?: HappierSocialNetwork;
+  narrow?: boolean;
+  partId?: string;
+}>) {
+  const [index, setIndex] = useState(0);
+  const localization = useOptionalHappierUiLocalization();
+  const roles = useRoles(theme);
+  const multipleImages = media.length > 1 && media.every(entry => entry.kind === 'image');
+  const grid = multipleImages && network === 'x';
+  const layout = grid ? 'grid' : multipleImages && network === 'linkedin' ? 'carousel' : multipleImages && network === 'instagram' ? 'paged' : 'stack';
+  const paged = layout === 'paged' || layout === 'carousel';
+  const active = Math.min(index, media.length - 1);
+  const entries = paged ? [[media[active]!, active] as const] : media.map((entry, slot) => [entry, slot] as const);
+  return (
+    <View testID={partId ? `${partId}-attachments` : undefined} {...{ dataSet: { layout } }}
+      style={grid ? { flexDirection: 'row', flexWrap: 'wrap', columnGap: 6 } : undefined}>
+      {entries.map(([entry, mediaIndex]) => (
+        <View key={`${entry.name}:${mediaIndex}`} style={{ marginTop: 8, ...(grid ? { flexBasis: '47%', minWidth: 0 } : {}) }}>
+          <MediaTile theme={theme} media={entry} narrow={narrow || grid}
+            frame={entry.frame ?? (layout === 'paged' ? 'portrait' : network === 'instagram' || grid ? 'square' : 'landscape')}
+            testID={partId ? `${partId}-media-${mediaIndex}` : undefined} />
+          <AltLine theme={theme} media={entry} testID={partId ? `${partId}-alt-${mediaIndex}` : undefined} />
+        </View>
+      ))}
+      {paged ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 8 }}>
+          {([-1, 1] as const).map(direction => {
+            const previous = direction === -1;
+            const label = previous
+              ? localization?.translate('happier.plugin-ui.social.previousImage', 'Previous image') ?? 'Previous image'
+              : localization?.translate('happier.plugin-ui.social.nextImage', 'Next image') ?? 'Next image';
+            return (
+              <HappierPressable key={direction} accessibilityRole="button" accessibilityLabel={label}
+                disabled={active + direction < 0 || active + direction >= media.length} onPress={() => setIndex(active + direction)}
+                style={({ focused, disabled }) => ({ borderRadius: 4, padding: 6, opacity: disabled ? 0.4 : 1,
+                  ...happierFocusRingStyle({ visible: focused, color: theme.colors.accent }) })}>
+                <HappierText style={roles.metaStrong}>{previous ? '‹' : '›'}</HappierText>
+              </HappierPressable>
+            );
+          })}
+          <HappierText style={roles.meta} tabularNumbers>{`${active + 1} / ${media.length}`}</HappierText>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 /**
  * A post or thread exactly as it goes out: one rail of faces joined by a continuous spine, each part with its live
  * counter in the network's unit, its media with alt-text state, and its link card. The Session approval card, the
@@ -703,27 +755,8 @@ export function HappierSocialThreadPreview(
               <HappierText style={{ ...roles.body, marginTop: 2 }} selectable>
                 {part.text}
               </HappierText>
-              {part.media?.map((media, mediaIndex) => (
-                <View
-                  key={`${media.name}:${mediaIndex}`}
-                  style={{ marginTop: 8 }}
-                >
-                  <MediaTile
-                    theme={theme}
-                    media={media}
-                    frame={media.frame ?? (props.network === 'instagram' ? 'square' : 'landscape')}
-                    narrow={props.narrow}
-                    testID={
-                      partId ? `${partId}-media-${mediaIndex}` : undefined
-                    }
-                  />
-                  <AltLine
-                    theme={theme}
-                    media={media}
-                    testID={partId ? `${partId}-alt-${mediaIndex}` : undefined}
-                  />
-                </View>
-              ))}
+              {part.media?.length ? <AttachmentPreview key={props.network} theme={theme} media={part.media}
+                network={props.network} narrow={props.narrow} partId={partId} /> : null}
               {part.card ? (
                 <View
                   style={{

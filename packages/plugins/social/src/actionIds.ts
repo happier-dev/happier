@@ -14,6 +14,7 @@ export const SOCIAL_ACTIONS = {
     publish: 'post-publish',
     contentHash: 'post-content-hash',
     mediaPrepare: 'media/prepare',
+    mediaPreview: 'media/preview',
     schedule: 'post-schedule',
     scheduledPublish: 'post-scheduled-publish',
     repliesList: 'post-replies-list',

@@ -352,6 +352,10 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       submit: submitDraft,
       requestCloudCredentials: () => setCloudCredentialsRequested(true),
       prepareMedia,
+      previewImage: async (target, signal) => {
+        const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });
+        return result && typeof result === 'object' && 'uri' in result && typeof result.uri === 'string' ? result.uri : null;
+      },
       designVisual: draft => hostApi.openSurface(DESIGN_HOME_SURFACE, draft.text.trim() ? { socialDraft: { text: draft.text } } : undefined),
     }}
     campaignIntents={{

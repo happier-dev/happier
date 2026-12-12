@@ -5,7 +5,7 @@ import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURP
 import { part, parts, scheduledPosts, providerOperand, sha256, text } from './postRecords.js';
 import { accountInfo, accountInfoList, listProviders, prepareContentHash, publishedMetrics, replies, repliesInbox, reply } from './posting.js';
 import { composeAccount } from './composePublication.js';
-import { prepareMedia, prepareMediaInput } from './media.js';
+import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
 import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
@@ -103,6 +103,10 @@ export const actions = {
         confirmationWhen: { presentUserUi: false, default: importsProjectFile, cli: importsProjectFile },
         confirmation: { title: 'Save a Project file as an attachment?', inputFields: [{ path: 'path', title: 'File' }] },
         inputSchema: prepareMediaInput, run: prepareMedia,
+    },
+    [ids.mediaPreview]: {
+        ...safe, hostAccess: [workspace], title: 'Preview an attached Social image',
+        inputSchema: previewImageInput, run: previewImage,
     },
     [ids.publish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Publish a social post',
