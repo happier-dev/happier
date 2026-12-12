@@ -193,11 +193,7 @@ function RetentionTable(
   return (
     <View testID={`${testID}.table`}>
       <View style={[styles.row, styles.columns]}>
-        <Text
-          variant="micro"
-          numberOfLines={1}
-          style={[styles.quiet, styles.cohort]}
-        >
+        <Text variant="micro" style={[styles.quiet, styles.cohort]}>
           {t('deploymentTelemetry.product.retention.cohort')}
         </Text>
         <Text

@@ -106,6 +106,15 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     expect(d30.width).toBeGreaterThan(0);
     expect(d30.right).toBeLessThanOrEqual(phoneRetention.right);
     expect(phone.rect(`${id}.retention.stickiness`)!.right).toBeLessThanOrEqual(phoneRetention.right);
+
+    // The date heading should remain readable when the browser enlarges small text.
+    const enlarged = await measureWebLayout(host, {
+      viewport: { width: 390, height: 3000 },
+      minimumFontSize: 16,
+      texts: ['First seen'],
+      settle: (replay) => act(replay),
+    });
+    expect(enlarged.textRects('First seen')).toEqual([expect.objectContaining({ clipped: false })]);
   } finally {
     await act(async () => root.unmount());
     host.remove();
