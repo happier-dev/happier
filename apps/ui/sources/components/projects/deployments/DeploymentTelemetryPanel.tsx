@@ -10,6 +10,7 @@ import type {
 } from '@happier-dev/database-protocol';
 import { buildProductionCaptureFindingDismissalInputV1, buildProductionCaptureFindingWorkflowSeedV1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import {
   CaptureEndpoints,
@@ -111,7 +112,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     /** The Environment's serving release, when its runtime link is available. */
     servingDeploymentId?: string | null;
     /** Hosted deployment also demands collector status while its serving release is pending. */
-    hostedDeployment?: boolean;
+    hostedDeploymentPluginId?: string;
     lastDeployAtMs?: number;
     appAuthoredSampling?: boolean;
     appCollectorServices?: readonly string[];
@@ -199,7 +200,7 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
       initialTelemetryTab={props.initialTelemetryTab}
       telemetryApplied={props.telemetryApplied}
       servingDeploymentId={props.servingDeploymentId}
-      hostedDeployment={props.hostedDeployment === true}
+      hostedDeploymentPluginId={props.hostedDeploymentPluginId}
       lastDeployAtMs={props.lastDeployAtMs}
       appCollectorLabel={appCollectorLabel}
       servicesWithoutOtlp={props.servicesWithoutOtlp}
@@ -469,7 +470,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   initialTelemetryTab?: TelemetryTab;
   telemetryApplied: boolean | undefined;
   servingDeploymentId: string | null | undefined;
-  hostedDeployment: boolean;
+  hostedDeploymentPluginId?: string;
   lastDeployAtMs?: number;
   appCollectorLabel?: string;
   servicesWithoutOtlp?: readonly string[];
@@ -477,7 +478,8 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   eventsEndpoint: ProductEventsEndpoint;
   onOpenSettings: ((readStatus?: TelemetryCaptureReads['status']) => void) | null;
 }>) {
-  const { detail, lifetime, collectorId, active, telemetryApplied, servingDeploymentId, hostedDeployment: hosted } = props;
+  const { detail, lifetime, collectorId, active, telemetryApplied, servingDeploymentId, hostedDeploymentPluginId } = props;
+  const hosted = hostedDeploymentPluginId !== undefined;
   const demandCollectorStatus = hosted || telemetryApplied === true;
   const environment = detail.environment;
   const serverId = lifetime?.scope.serverId ?? null;
@@ -650,7 +652,9 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
     ? `${keptOn} ${t('deploymentTelemetry.recording.nextDeploy')}`
     : storageFull ? t('deploymentTelemetry.recording.storageFull')
     : hosted && readiness === 'waiting_for_first_data'
-      ? `${firstDataLabel()} ${t('deploymentTelemetry.recording.nextDeploy')}`
+      ? `${firstDataLabel()} ${hostedDeploymentPluginId === VERCEL_DEPLOYMENT_PLUGIN_ID_V1
+        ? t('deploymentTelemetry.recording.vercelTracingIntegration')
+        : t('deploymentTelemetry.recording.nextDeploy')}`
     : capabilitySample !== undefined ? formatTelemetryCapabilityStatus(capabilitySample)
     : !hosted && status?.lastReceivedAt === null ? firstDataLabel()
     : (!hosted || readiness === 'receiving') && typeof status?.lastReceivedAt === 'number' ? t('deploymentTelemetry.recording.receiving', {

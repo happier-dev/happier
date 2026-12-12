@@ -8,6 +8,7 @@ import { TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, TELEMETRY_EVENTS_LIVE_ACTION_I
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReadControllerV1, createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import {
   createDeploymentEnvironmentHeaderV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -63,6 +64,7 @@ vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
 afterEach(standardCleanup);
 
 const { DeploymentTelemetryPanel, TelemetryRequestDetail } = await import('./DeploymentTelemetryPanel');
+const { DeploymentEnvironmentTelemetry } = await import('./DeploymentEnvironmentTelemetry');
 const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
 const { createTelemetryCaptureReads, TelemetryCaptureTransportContext } = await import('./telemetryCaptureReads');
 const { LocalServiceCaptureView } = await import('@/components/sessions/localServices/LocalServiceCaptureView');
@@ -165,7 +167,7 @@ function panel(
   invoke: ReturnType<typeof collector>['invoke'],
   detail: ReturnType<typeof setUpDetail>,
   demand?: Partial<Pick<React.ComponentProps<typeof DeploymentTelemetryPanel>,
-    'telemetryApplied' | 'servingDeploymentId' | 'hostedDeployment' | 'active' | 'lifetime' | 'initialTelemetryTab'>>,
+    'telemetryApplied' | 'servingDeploymentId' | 'active' | 'lifetime' | 'initialTelemetryTab'>>,
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
 ) {
   return (
@@ -611,31 +613,64 @@ describe('Environment Telemetry tabs', () => {
     }
   });
 
-  it('renders hosted capture readiness from the collector and refreshes when the serving deploy changes', async () => {
+  it.each([
+    { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, targetKind: 'vercel', showsTracingIntegration: true },
+    { pluginId: 'happier.deploy.cloudflare', targetKind: 'cloudflare-workers', showsTracingIntegration: false },
+  ])('renders $targetKind capture readiness from the collector as the serving deploy changes', async ({ pluginId, targetKind, showsTracingIntegration }) => {
     let environmentReadiness = 'redeploy_required';
     const { invoke, calls } = collector(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1
       ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, environmentReadiness,
           lastReceivedAt: environmentReadiness === 'receiving' ? request.at : null }
       : answers(call));
     const detail = setUpDetail();
-    const screen = await renderScreen(panel(invoke, detail, { active: false, hostedDeployment: true, servingDeploymentId: null }));
+    const environmentTelemetry = (active: boolean, activeDeploymentId?: string) => (
+      <AppPresentationPlatformProvider><ModalProvider>
+        <TelemetryCaptureFixtureProvider invoke={invoke}>
+          <DeploymentEnvironmentTelemetry
+            detail={{
+              ...detail,
+              runtimeTargetLink: {
+                ...detail.targetLinks[0]!.targetLink,
+                source: { kind: 'plugin', contribution: { pluginId, localId: targetKind } },
+                targetKind,
+                activeDeploymentId,
+              },
+              builtInUrls: null,
+              memberVersions: {},
+              secretRevisions: [],
+            }}
+            lifetime={lifetime}
+            environmentName="Production"
+            active={active}
+            servingReceipt={null}
+            controller={null}
+            demand={{ mounted: true, visible: active, focused: active }}
+            onChanged={() => {}}
+          />
+        </TelemetryCaptureFixtureProvider>
+      </ModalProvider></AppPresentationPlatformProvider>
+    );
+    const screen = await renderScreen(environmentTelemetry(false));
     const status = () => screen.findByTestId('project-deployments.telemetry.collector')?.props.children;
     try {
       await settle();
       expect(calls).toHaveLength(0);
-      await screen.update(panel(invoke, detail, { hostedDeployment: true, servingDeploymentId: null }));
+      await screen.update(environmentTelemetry(true));
       await settle();
       expect(status()).toContain('Changes apply at the next deploy.');
+      expect(status()).not.toContain('tracing integration');
       environmentReadiness = 'waiting_for_first_data';
-      await screen.update(panel(invoke, detail, { hostedDeployment: true, servingDeploymentId: 'serving' }));
+      await screen.update(environmentTelemetry(true, 'serving'));
       await settle();
       expect(status()).toContain('Waiting for first data');
-      expect(status()).toContain('Changes apply at the next deploy.');
-      await screen.update(panel(invoke, detail, { active: false, hostedDeployment: true, servingDeploymentId: 'serving' }));
+      expect(status()).toContain(showsTracingIntegration ? 'tracing integration' : 'Changes apply at the next deploy.');
+      if (!showsTracingIntegration) expect(status()).not.toContain('tracing integration');
+      await screen.update(environmentTelemetry(false, 'serving'));
       environmentReadiness = 'receiving';
-      await screen.update(panel(invoke, detail, { hostedDeployment: true, servingDeploymentId: 'serving' }));
+      await screen.update(environmentTelemetry(true, 'serving'));
       await settle();
       expect(status()).toContain('Receiving');
+      expect(status()).not.toContain('tracing integration');
       expect(calls.filter(call => call.actionId === DATABASE_CAPTURE_STATUS_ACTION_ID_V1)).toHaveLength(3);
     } finally {
       await screen.unmount();

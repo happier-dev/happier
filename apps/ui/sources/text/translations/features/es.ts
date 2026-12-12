@@ -295,6 +295,7 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
     keptOn: ({ machine }) => `Se guarda en ${machine}.`,
     appCollector: ({ name }) => `Usa tu propio colector · ${name}`,
     nextDeploy: 'Los cambios se aplican en el próximo despliegue.',
+    vercelTracingIntegration: 'Una integración de trazas configurada en Vercel puede estar recibiendo tus trazas.',
     waiting: 'Esperando los primeros datos',
     storageFull: 'Almacenamiento del colector lleno',
     receiving: ({ time }) => `Recibiendo datos · ${time}`,

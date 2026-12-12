@@ -295,6 +295,7 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     keptOn: ({ machine }) => `${machine} に保存されます。`,
     appCollector: ({ name }) => `独自のコレクターを使用中 · ${name}`,
     nextDeploy: '変更は次回のデプロイで反映されます。',
+    vercelTracingIntegration: '設定済みの Vercel トレーシング連携がトレースを受信している可能性があります。',
     waiting: '最初のデータを待機中',
     storageFull: 'コレクターのストレージがいっぱいです',
     receiving: ({ time }) => `受信中 · ${time}`,

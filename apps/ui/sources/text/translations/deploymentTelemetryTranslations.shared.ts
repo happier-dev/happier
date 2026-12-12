@@ -202,6 +202,7 @@ export type Copy = Readonly<{
     keptOn: (p: MachineName) => string;
     appCollector: (p: Name) => string;
     nextDeploy: string;
+    vercelTracingIntegration: string;
     waiting: string;
     storageFull: string;
     receiving: (p: Readonly<{ time: string }>) => string;
@@ -410,6 +411,7 @@ const en: Copy = {
     keptOn: ({ machine }) => `Kept on ${machine}.`,
     appCollector: ({ name }) => `Uses your own collector · ${name}`,
     nextDeploy: 'Changes apply at the next deploy.',
+    vercelTracingIntegration: 'A configured Vercel tracing integration may receive your traces instead.',
     waiting: 'Waiting for first data',
     storageFull: 'Collector storage full',
     receiving: ({ time }) => `Receiving · ${time}`,

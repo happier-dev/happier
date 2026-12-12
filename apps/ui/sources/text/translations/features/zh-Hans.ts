@@ -295,6 +295,7 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     keptOn: ({ machine }) => `保存在 ${machine}。`,
     appCollector: ({ name }) => `正在使用你自己的采集器 · ${name}`,
     nextDeploy: '更改将在下次部署时生效。',
+    vercelTracingIntegration: '已配置的 Vercel 跟踪集成可能正在接收你的跟踪数据。',
     waiting: '等待首批数据',
     storageFull: '收集器存储空间已满',
     receiving: ({ time }) => `正在接收数据 · ${time}`,

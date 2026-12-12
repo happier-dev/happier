@@ -11,7 +11,7 @@ import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
 
 type PanelProps = React.ComponentProps<typeof DeploymentTelemetryPanel>;
 type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'servicesWithoutOtlp'
-    | 'servingDeploymentId' | 'hostedDeployment' | 'telemetryApplied' | 'eventsEndpoint' | 'lastDeployAtMs'> & Readonly<{
+    | 'servingDeploymentId' | 'hostedDeploymentPluginId' | 'telemetryApplied' | 'eventsEndpoint' | 'lastDeployAtMs'> & Readonly<{
     detail: DeploymentEnvironmentReadDetailV1;
     servingReceipt: DeploymentReceiptReadDetailV1 | null;
     controller: DeploymentReadControllerV1 | null;
@@ -59,7 +59,7 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
     );
     const runtime = detail.runtimeTargetLink;
     const activeId = runtime?.activeDeploymentId ?? null;
-    const hosted = runtime?.source.kind === 'plugin';
+    const hostedDeploymentPluginId = runtime?.source.kind === 'plugin' ? runtime.source.contribution.pluginId : undefined;
     const activeReceipt = servingReceipt?.deployment.id === activeId ? servingReceipt : null;
     const members = activeReceipt?.content?.machineResults;
     const managedCredential = detail.content?.bindings.find(binding =>
@@ -96,8 +96,8 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
         appCollectorServices={collectorServices}
         servicesWithoutOtlp={servicesWithoutOtlp}
         servingDeploymentId={activeId}
-        hostedDeployment={hosted}
-        telemetryApplied={hosted ? undefined : activeId === null || managedCredentialPending ? false : members?.some(member =>
+        hostedDeploymentPluginId={hostedDeploymentPluginId}
+        telemetryApplied={hostedDeploymentPluginId !== undefined ? undefined : activeId === null || managedCredentialPending ? false : members?.some(member =>
             member.activation === 'succeeded' && member.currentDeploymentId === activeId
             && member.telemetryMachineId === detail.environment.telemetryMachineId && Boolean(member.telemetryTokenHash))}
     />;

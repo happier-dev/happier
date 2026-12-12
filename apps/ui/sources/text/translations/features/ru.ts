@@ -303,6 +303,7 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
     keptOn: ({ machine }) => `Хранится на ${machine}.`,
     appCollector: ({ name }) => `Используется ваш коллектор · ${name}`,
     nextDeploy: 'Изменения вступят в силу при следующем развёртывании.',
+    vercelTracingIntegration: 'Настроенная интеграция трассировки Vercel может получать ваши трассировки.',
     waiting: 'Ожидание первых данных',
     storageFull: 'Хранилище коллектора заполнено',
     receiving: ({ time }) => `Данные поступают · ${time}`,
