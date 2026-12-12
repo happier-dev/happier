@@ -4225,6 +4225,13 @@ test('source daemon owns a usable public author SDK closure without workspace di
     'a host-only change performs zero unchanged author-package compiler emissions');
   assert.deepEqual(await authorBytes(join(hostOnly.runtimeDir, 'authoring')), originalAuthorBytes,
     'unchanged authoring inputs retain a byte-identical served package closure');
+  if (process.platform !== 'win32') {
+    const sdkEntry = join('authoring/node_modules/@happier-dev/plugin-sdk', 'dist/index.js');
+    const before = await stat(join(runtime.runtimeDir, sdkEntry));
+    const after = await stat(join(hostOnly.runtimeDir, sdkEntry));
+    assert.equal(after.ino, before.ino, 'unchanged author packages reuse the sealed inode');
+    assert.equal(before.mode & 0o222, 0, 'the predecessor stays sealed');
+  }
   runtime = hostOnly;
   // Workspace-only wiring changes the installation publication without
   // changing any installed external/compiler input to the author closure.

@@ -1360,6 +1360,10 @@ and narrow Stack-command failures include redacted worker output and the exit
 outcome, preserving the failing file and compiler or loader diagnostic.
 Source reloads retain these diagnostics, including author-package output and
 forwarded remote worker phases, in their existing `logs/run.reload.*.log`.
+When a daemon rebuild matches a selected runtime's recorded author-package
+inputs, it reuses that package's sealed files by hardlink where supported and
+recreates its directories and symlink topology in the new runtime. Windows and
+filesystems that refuse the hardlinks reuse the package through a private copy.
 
 Source daemon command-load probes share their enclosing preparation or recovery
 request's cancellation and add no separate default deadline. Installed CLI dist

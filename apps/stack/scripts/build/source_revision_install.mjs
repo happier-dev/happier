@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
-import { cp, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, link, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, rmdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { mountCapturedWorkspaceDependencies, readBuildInputDependencies, withBuildInputDependencies } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
@@ -443,6 +443,7 @@ export function withBaseLock(baseDir, signal, run, { wait = true } = {}) {
 
 /** Hardlink files and recreate links in the clone's own directories. */
 export async function cloneTree(from, to, roots = { base: from, clone: to }) {
+  roots.signal?.throwIfAborted();
   const [, entries] = await Promise.all([
     mkdir(to, { recursive: true }),
     readdir(from, { withFileTypes: true }),
@@ -476,8 +477,11 @@ export async function cloneTree(from, to, roots = { base: from, clone: to }) {
       }
     });
   }
-  await Promise.all(fileOps.map(op => op()));
+  const results = await Promise.allSettled(fileOps.map(op => op()));
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
   for (const [source, target] of subdirs) await cloneTree(source, target, roots);
+  if (roots.sealDirectories) await chmod(to, 0o555);
 }
 
 async function writeRevisionDependencyInputs({ descriptor, outputDir }) {

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { performance } from 'node:perf_hooks';
@@ -8,6 +8,25 @@ import { appendBoundedTail, redactFailureDiagnostic } from '../utils/proc/proc.m
 import { WorkspacePackageBuildError } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { readWorkspacePackageInputFingerprint } from '../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
+import { cloneTree } from './source_revision_install.mjs';
+
+async function reuseSealedAuthorPackage({ retainedPackage, destDir, packageName, signal }) {
+  if (process.platform !== 'win32') {
+    const source = await lstat(retainedPackage);
+    if (source.isDirectory() && (source.mode & 0o222) === 0) {
+      try {
+        await cloneTree(retainedPackage, destDir, { base: retainedPackage, clone: destDir,
+          sealDirectories: true, signal, rewriteLink: (_source, _target, value) => value });
+        return;
+      } catch (error) {
+        if (!['EXDEV', 'EMLINK', 'EPERM', 'ENOTSUP'].includes(error.code)) throw error;
+        removeOwnedDirectorySync(destDir);
+        console.error(`[source-author] phase=reuse-copy package=${packageName} reason=${error.code}`);
+      }
+    }
+  }
+  await cp(retainedPackage, destDir, { recursive: true, verbatimSymlinks: true });
+}
 
 export function isFirstPartyBuiltInput(key, workspacePackages) {
   key = key.replaceAll('\\', '/');
@@ -99,7 +118,7 @@ export async function emitSourceAuthorPackages({ repoDir, sourceRepoDir, project
       inputIdentities[bundle.packageName] = inputIdentity;
       const retainedPackage = retainedRoot && join(retainedRoot, ...bundle.packageName.split('/'));
       if (retainedRuntime?.authorPackageInputIdentities?.[bundle.packageName] === inputIdentity && existsSync(retainedPackage)) {
-        await cp(retainedPackage, destDir, {recursive:true, verbatimSymlinks:true});
+        await reuseSealedAuthorPackage({ retainedPackage, destDir, packageName: bundle.packageName, signal });
       } else {
         const compilerDir = join(workDir, ...bundle.packageName.split('/'));
         await mkdir(compilerDir, {recursive:true});
