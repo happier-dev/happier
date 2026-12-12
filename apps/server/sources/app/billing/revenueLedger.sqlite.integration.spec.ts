@@ -117,7 +117,7 @@ describe('verified revenue movements on SQLite', () => {
             const earlyReversalAt = '2026-04-04T12:00:00.000Z';
             const earlyReversal = { ...lateDebit, status: 'canceled', modified_at: earlyReversalAt };
             expect((await deliver('refund.updated', earlyReversal)).statusCode).toBe(200);
-            expect((await readOperatorEconomicsOverview(env, '2026-04-01', '2026-05-01')).revenue).toEqual([]);
+            expect((await readOperatorEconomicsOverview('2026-04-01', '2026-05-01')).revenue).toEqual([]);
             for (const [type, event] of [['refund.created', lateDebit],
                 ['refund.created', lateDebit], ['refund.updated', earlyReversal]] as const) {
                 expect((await deliver(type, event)).statusCode).toBe(200);
@@ -130,7 +130,7 @@ describe('verified revenue movements on SQLite', () => {
                     ]);
                 }
             }
-            expect((await readOperatorEconomicsOverview(env, '2026-04-01', '2026-05-01')).revenue)
+            expect((await readOperatorEconomicsOverview('2026-04-01', '2026-05-01')).revenue)
                 .toEqual([{ currency: 'usd', grossCents: 150, feeCents: 0, netCents: 150, feeEstimated: true }]);
         } finally { await app.close(); }
     });

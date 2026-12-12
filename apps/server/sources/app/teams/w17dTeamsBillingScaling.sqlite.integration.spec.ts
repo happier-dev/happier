@@ -570,7 +570,7 @@ describe('W17-D server teams, credentials, and billing scaling contracts (SQLite
         expect(listed.summary!.ormCount).toBeLessThanOrEqual(24);
     });
 
-    it('Cut 5: team billing checkout & seats avoid duplicate Team queries, and always-on active count uses tx=0 singleStatementRead', async () => {
+    it('Cut 5: team billing avoids duplicate Team reads and Always-On refusal counts occupancy once', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const team = await db.team.create({
             data: {
@@ -668,7 +668,6 @@ describe('W17-D server teams, credentials, and billing scaling contracts (SQLite
                 .reduce((sum, f) => sum + f.count, 0);
             expect(teamSelectsInCheckout).toBe(1);
 
-            // Always-on decrease check: capacity read (1 read snapshot) + active count (tx=0 singleStatementRead!)
             await db.account.update({
                 where: { id: owner.id },
                 data: {
@@ -728,8 +727,13 @@ describe('W17-D server teams, credentials, and billing scaling contracts (SQLite
                 decreaseSqlCount: decrease.summary!.sqlCount,
             });
             expect(decrease.result.statusCode).toBe(409);
-            // Only 1 TX (capacity read snapshot); active-count check runs with singleStatementRead: true (tx=0)!
-            expect(decrease.summary!.txCount).toBe(1);
+            expect(decrease.result.json()).toMatchObject({ error: 'server_monitor_limit', current: 2 });
+            // Preflight precedes the provider read. Admission checks occupancy under the capacity lock.
+            expect(decrease.summary!.txCount).toBe(2);
+            const occupancyQueries = (decrease.summary!.sqlFingerprints ?? [])
+                .filter(f => f.verb === 'SELECT' && f.table === 'AutomationTrigger')
+                .reduce((sum, f) => sum + f.count, 0);
+            expect(occupancyQueries).toBe(1);
         } finally {
             await app.close();
         }

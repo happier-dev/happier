@@ -84,7 +84,7 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
         const applied: { state?: Extract<PlanEditorCandidate, { ok: true }>['state'] } = {};
         const refuse = (httpStatus: 400 | 404 | 409, error: string) =>
             ({ status: 'preparation_refused' as const, httpStatus, error });
-        const outcome = await inTx(tx => setHomeSettingsInTx(tx, {
+        const outcome = await inTx(tx => setHomeSettingsInTx<ReturnType<typeof refuse>>(tx, {
             actorAccountId: request.userId, routedKeys: PLANS_ROUTED_SETTING_KEYS,
             basisRevision: revision,
             write: () => {
@@ -101,7 +101,7 @@ export function registerHomePlanEditorRoutes(app: Fastify): void {
                     values: { [overrideKey]: JSON.stringify(prepared.state.document) } };
             },
         }), { isolationLevel: 'ReadCommitted' }).catch((error: unknown) => {
-            if (error instanceof HomeSettingsMutationAbortError) return { status: error.status };
+            if (error instanceof HomeSettingsMutationAbortError) return { status: error.status } as const;
             throw error;
         });
         if (outcome.status === 'forbidden') return reply.code(403).send({ error: 'home_governance_forbidden' });
