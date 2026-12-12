@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectSourceAddressMachines } from './projectSourceAddressMachines';
 import { isRepositoryAddressCandidate } from './projectSourceAddress';
 import { createAdvancedDebounce } from '@/utils/timing/debounce';
@@ -8,7 +8,6 @@ import { resolveProjectSourceAddress, type ProjectSourceAddressRefusal, type Pro
 import { useProjectSourceActionExecute } from './useProjectSources';
 import { useMachineListStatusForServer } from '@/sync/store/hooks';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 
 /**
  * The pause after the last keystroke before a typed link is read on a Machine: one hosting read per pause instead
@@ -21,9 +20,13 @@ const TYPED_ADDRESS_PAUSE_MS = 300;
  * A typed repository address outside a Source's own editor (Open's "Clone a repository…"): the same
  * reading as a new Source, one request at a time, and the repository it names once it resolves.
  */
-export function useProjectSourceAddress(scope: ServerAccountScope, onResolved: (selector: ProjectSourceRepositorySelectorV1) => void) {
+export function useProjectSourceAddress(
+    scope: ServerAccountScope,
+    onResolved: (selector: ProjectSourceRepositorySelectorV1) => void,
+    captureLifetime: () => ServerAccountScopeLifetime | null = captureActiveServerAccountScopeLifetime,
+) {
     const execute = useProjectSourceActionExecute();
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    const lifetime = captureLifetime();
     const inventoryStatus = useMachineListStatusForServer(scope.serverId);
     const [state, setState] = React.useState<Readonly<{ resolution: ProjectSourceAddressResolution; refusal: ProjectSourceAddressRefusal | null }>>(
         { resolution: { kind: 'idle' }, refusal: null });

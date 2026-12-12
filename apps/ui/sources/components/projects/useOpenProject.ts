@@ -17,19 +17,22 @@ import type { FileTargetAnchor } from '@/utils/url/sessionFileDeepLink';
 import type { ReviewCommentSource } from '@/sync/domains/input/reviewComments/reviewCommentTypes';
 import type { FileFindSeed as FindSeed } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveWorkspaceRefByAddress, resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
-import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { WorkspaceAddressV2, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
 import { resolveProjectMobileSurfaceStorageKey } from '@/sync/domains/settings/mobileSurfacePersistence';
 import { projectLastMobileSurfaceState } from '@/sync/domains/state/navigationUiState';
 import { readProjectSelectionUiState } from '@/sync/domains/state/projectSelectionUiState';
 import type { WorkspaceRefResolutionV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { withAddressedProjectCheckoutRows } from './detail/useAddressedProjectCheckoutCensus';
 
 export type OpenProjectOptions = Readonly<{
     serverId?: string;
     workspaceAddress?: WorkspaceAddressV2;
+    accepted?: Readonly<{ lifetime: ServerAccountScopeLifetime; isCurrent: () => boolean }>;
     activeRootPath?: string;
     attachedDashboard?: ProjectAttachedDashboardSelection;
     /** Open on one of the person's own dashboards: its layout id, or `null` for the default. */
@@ -70,15 +73,25 @@ export function useOpenProject(): OpenProject {
             return false;
         }
         // Accepted row refresh can settle before React updates its subscription.
-        const refs = options?.workspaceAddress ? readProjectWorkspaceRefs(storage.getState())
-            : Array.isArray(workspaceRefs) ? workspaceRefs : [];
-        const resolution = options?.workspaceAddress
-            ? resolveWorkspaceRefByAddress(refs, options.workspaceAddress)
-            : resolveWorkspaceRefById(refs, normalizedId, options?.serverId);
+        const pageAuthority = captureActiveServerAccountScopeLifetime();
+        const address = options?.workspaceAddress;
+        const accepted = options?.accepted;
+        let refs: readonly WorkspaceRefV1[];
+        let resolution: WorkspaceRefResolutionV1;
+        if (address && accepted && !areServerProfileIdentifiersEquivalent(address.serverId, pageAuthority?.scope.serverId ?? '')) {
+            try {
+                const ref = await withAddressedProjectCheckoutRows(accepted.lifetime, (rows, signal) => rows.readWorkspaceRef(address, signal));
+                refs = ref ? [ref] : [];
+                resolution = ref ? { kind: 'resolved', ref } : { kind: 'missing' };
+            } catch { return false; }
+        } else {
+            refs = address ? readProjectWorkspaceRefs(storage.getState()) : Array.isArray(workspaceRefs) ? workspaceRefs : [];
+            resolution = address ? resolveWorkspaceRefByAddress(refs, address) : resolveWorkspaceRefById(refs, normalizedId, options?.serverId);
+        }
+        if (accepted && !accepted.isCurrent()) return false;
         if (resolution.kind !== 'resolved') { publishIssue(resolution); return false; }
         const workspaceRef = resolution.ref;
         publishIssue(null);
-        const pageAuthority = captureActiveServerAccountScopeLifetime();
         const pagePreferenceKey = resolveProjectMobileSurfaceStorageKey({ workspaceRefs: refs, workspaceRefId: workspaceRef.id,
             targetServerId: workspaceRef.serverId, activeScope: pageAuthority?.scope, activeServerId: pageAuthority?.scope.serverId });
         const preferenceKeys = resolveProjectSelectionPreferenceKeys(refs, workspaceRef);

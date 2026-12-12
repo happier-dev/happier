@@ -32,7 +32,7 @@ export type ProjectOpenControllerOptions = Readonly<{
     captureLifetime(): ServerAccountScopeLifetime | null;
     getCheckouts?(): readonly WorkspaceRefV1[];
     getMachineHomeDir?(machineId: string): string | null | undefined;
-    onOpened(result: Extract<OpenProjectResultV1, { kind: 'opened' }>, isCurrent: () => boolean): void | Promise<void>;
+    onOpened(result: Extract<OpenProjectResultV1, { kind: 'opened' }>, isCurrent: () => boolean, lifetime: ServerAccountScopeLifetime): void | Promise<void>;
 }>;
 export type ProjectOpenController = Readonly<{
     getSnapshot(): ProjectOpenSnapshot;
@@ -172,7 +172,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                     if (result.kind === 'opened' && !matchesOpenDestination(input, result.workspace)) return;
                     write({ uncertainInputs: [], ...(selectionIsOriginal ? { result } : { result: null, retiredAttempt: { input, result } }) });
                     await repository.flushSessionDraftLocally({ scope });
-                    if (isCurrent() && selectionIsOriginal && result.kind === 'opened') await options.onOpened(result, isCurrent);
+                    if (isCurrent() && selectionIsOriginal && result.kind === 'opened') await options.onOpened(result, isCurrent, lifetime);
                 } catch {
                     // A missing/retired/unavailable observation never authorizes replay or deletion.
                 } finally {
@@ -200,12 +200,12 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                     && Boolean(lifetime && areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, accepted.workspace.serverId))
                     && lifetime?.scope.accountId === scope.accountId
                     && areSessionDraftCurrentnessCapturesEqual(capture, selectionCurrentness());
-                if (!isCurrent()) return Promise.resolve();
+                if (!lifetime || !isCurrent()) return Promise.resolve();
                 const attempt = { retire: () => { retired = true; }, promise: Promise.resolve() };
                 active = attempt;
                 publish({ ...snapshot, pending: true });
                 attempt.promise = Promise.resolve().then(() => {
-                    if (isCurrent()) return options.onOpened(accepted, isCurrent);
+                    if (isCurrent()) return options.onOpened(accepted, isCurrent, lifetime);
                 }).finally(() => {
                     if (active === attempt) active = null;
                     publish({ ...snapshot, pending: false });
@@ -294,7 +294,7 @@ export function createProjectOpenController(options: ProjectOpenControllerOption
                 }
                 publish({ ...snapshot, pending: false, result });
                 try {
-                    if ('kind' in result && result.kind === 'opened') await options.onOpened(result, isCurrent);
+                    if ('kind' in result && result.kind === 'opened') await options.onOpened(result, isCurrent, lifetime);
                 } finally {
                     retirement.dispose();
                     if (active === attempt) active = null;

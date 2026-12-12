@@ -42,12 +42,15 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import {
   useActiveServerAccountScope,
   useProjectAccountRows,
-  useWorkspaceRefs,
   useActiveMachineFacts,
+  useMachineListForServer,
 } from '@/sync/domains/state/storage';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
-import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
+import { EMPTY_WORKSPACE_REFS, isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
+import { useAddressedProjectCheckoutCensus } from '../detail/useAddressedProjectCheckoutCensus';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import {
   getMachineDisplayName,
@@ -124,9 +127,16 @@ type ProjectOpenHostProps = Readonly<{
 export const ProjectOpenScreen = React.memo(function ProjectOpenScreen(
   props: ProjectOpenHostProps,
 ) {
-  const scope = useActiveServerAccountScope();
+  const activeScope = useActiveServerAccountScope();
   const routeParams = useLocalSearchParams<Record<string, string | string[]>>();
   const params = props.routeParams ?? routeParams;
+  const requestedHome = readParam(params.serverId);
+  const usesActiveScope = !requestedHome || Boolean(activeScope
+    && areServerProfileIdentifiersEquivalent(requestedHome, activeScope.serverId));
+  const { binding, resolution } = useServerCredentialAccountScopeBinding(usesActiveScope ? null : requestedHome);
+  const scope = usesActiveScope ? activeScope : binding?.scope ?? null;
+  const captureSelectedHomeLifetime = React.useCallback(() => binding, [binding]);
+  const captureLifetime = usesActiveScope ? captureActiveServerAccountScopeLifetime : captureSelectedHomeLifetime;
   const requestedDraftId = readParam(params.draftId);
   const address = requestedDraftId ? SessionDraftAddressV2Schema.safeParse({ kind: 'projectOpen', draftId: requestedDraftId }) : null;
   const [newDraftId] = React.useState(randomUUID);
@@ -159,13 +169,18 @@ export const ProjectOpenScreen = React.memo(function ProjectOpenScreen(
     }, () => { if (mounted) setHydration({ draftKey, ready: false }); });
     return () => { mounted = false; };
   }, [scope?.serverId, scope?.accountId, draftKey, draftId, requestedDraftId]);
+  if (!usesActiveScope && resolution.kind === 'resolving') {
+    return <AttentionBanner testID="projects.open.resolving" tone="neutral" title={t('projects.open.resolving')} />;
+  }
   if (!scope) return <ItemList testID="projects.open.signedOut">{null}</ItemList>;
   if (address && !address.success) return <AttentionBanner testID="projects.open.invalidDraftAddress" title={t('projects.open.unsupported')} details={['invalid_draft_address']} />;
   if (!hydration || hydration.draftKey !== draftKey) return <AttentionBanner testID="projects.open.resolving" tone="neutral" title={t('projects.open.resolving')} />;
   if (!hydration.ready) return <AttentionBanner testID="projects.open.draftUnavailable" title={t('projects.open.unsupported')} details={['project_open_draft_unavailable']} />;
-  return <ProjectOpenForm key={`${scope.serverId}:${scope.accountId}:${draftId}`} scope={scope} draftId={draftId}
+  return <ProjectOpenForm key={`${scope.serverId}:${scope.accountId}:${draftId}`} scope={scope} usesActiveScope={usesActiveScope} captureLifetime={captureLifetime} draftId={draftId}
     seedIfMissing={!requestedDraftId} onClose={props.onClose} onSelected={props.onSelected} routeParams={props.routeParams} setChrome={props.setChrome} />;
 });
+
+const EMPTY_PROJECT_OPEN_MACHINES = Object.freeze([]);
 
 function readMachineHomeDir(machine: Readonly<{ metadata?: unknown }> | null | undefined): string | null {
   const homeDir = (machine?.metadata as { homeDir?: unknown } | null | undefined)?.homeDir;
@@ -173,7 +188,13 @@ function readMachineHomeDir(machine: Readonly<{ metadata?: unknown }> | null | u
 }
 
 const ProjectOpenForm = React.memo(function ProjectOpenForm(
-  props: ProjectOpenHostProps & Readonly<{ scope: ServerAccountScope; draftId: string; seedIfMissing: boolean }>,
+  props: ProjectOpenHostProps & Readonly<{
+    scope: ServerAccountScope;
+    usesActiveScope: boolean;
+    captureLifetime: () => ServerAccountScopeLifetime | null;
+    draftId: string;
+    seedIfMissing: boolean;
+  }>,
 ) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -181,13 +202,19 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const params = props.routeParams ?? routeParams;
   const dialog = props.setChrome !== undefined;
   const seed = React.useMemo(() => readProjectOpenRouteDraft(params), [params]);
-  const machines = useActiveMachineFacts();
+  const activeMachines = useActiveMachineFacts(props.usesActiveScope);
+  const selectedHomeMachines = useMachineListForServer(props.scope.serverId, !props.usesActiveScope);
+  const machines = props.usesActiveScope ? activeMachines : selectedHomeMachines ?? EMPTY_PROJECT_OPEN_MACHINES;
   const thisComputerMachineId = useThisComputerMachineId();
   const presenceNowMs = useMachinePresenceNowMs(machines);
   const reachabilityRevision = useMachineReachabilityRevision(true, props.scope);
-  const checkouts = useWorkspaceRefs();
+  const activeCensus = useProjectAccountRows();
+  const addressedCensus = useAddressedProjectCheckoutCensus(props.usesActiveScope ? null : props.captureLifetime());
+  const checkoutCensus = props.usesActiveScope ? activeCensus : addressedCensus.result?.snapshot;
+  const checkouts = checkoutCensus?.workspaceRefs ?? EMPTY_WORKSPACE_REFS;
   const { state: catalog, controller: catalogController } = useProjectSources(
     props.scope,
+    props.usesActiveScope ? undefined : { lifetime: props.captureLifetime() },
   );
   const teamName = useProjectSourceTeamName(props.scope.serverId);
 
@@ -199,7 +226,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const [query, setQuery] = React.useState('');
   const requestedDraftId = readParam(params.draftId);
   const draftId = props.draftId;
-  const open = useProjectOpen({ scope: props.scope, draftId, seedIfMissing: props.seedIfMissing, initialDraft: seed ?? undefined,
+  const open = useProjectOpen({ scope: props.scope, captureLifetime: props.captureLifetime, checkouts, draftId, seedIfMissing: props.seedIfMissing, initialDraft: seed ?? undefined,
     attachedDashboard: readProjectAttachedDashboardSelection(params), sharedSetupSourceId: readProjectOpenSharedSetupSourceId(params), onOpened: opened,
     ...(props.onSelected ? { onSelected: (result: Extract<OpenProjectResultV1, { kind: 'opened' }>) => {
       props.onSelected?.(result);
@@ -220,11 +247,11 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     machines.find((candidate) => candidate.id === machineId) ?? null;
   const machineHomeDir = readMachineHomeDir(machine);
   const storedChoice = projectOpenChoiceStateFromDraft(open.draft ?? { serverId: props.scope.serverId },
-    Array.isArray(checkouts) ? checkouts : [], machineHomeDir);
+    checkouts, machineHomeDir);
   // The form stands on the choices owner's default until the person chooses: shown, and written with the
   // next edit or the Open itself. It is only written once the census is complete, so a way chosen while
   // the checkouts were still loading (a clone, say) never sticks as if the person had picked it.
-  const rowsCensusComplete = isProjectAccountRowsCensusComplete(useProjectAccountRows());
+  const rowsCensusComplete = isProjectAccountRowsCensusComplete(checkoutCensus ?? null);
   const storedDefaults = resolveProjectOpenDefaults(storedChoice);
   const choiceBase = { ...storedChoice, ...storedDefaults };
   const defaultsPending = Object.keys(storedDefaults).length > 0;
@@ -266,7 +293,8 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
   const setDestination = (next: string) => edit({ destination: next });
   // "Clone a repository…": with only the clone intent and no Source yet, the address is the first field;
   // the Machine's hosting owner reads it (the same reading as a new Source) and the repository becomes the subject.
-  const repositoryAddress = useProjectSourceAddress(props.scope, (selector) => setSubjectRef.current({ kind: 'repository', selector }));
+  const repositoryAddress = useProjectSourceAddress(props.scope,
+    (selector) => setSubjectRef.current({ kind: 'repository', selector }), props.captureLifetime);
   const setSubjectRef = React.useRef(setSubject);
   setSubjectRef.current = setSubject;
   const linkedAddress = readParam(params.repositoryAddress);
@@ -309,7 +337,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     width === null || width >= SOURCE_LIST_WIDTH_PX + CHOICES_MIN_WIDTH_PX;
   const pickFolder = React.useCallback(async () => {
     if (!machineId) return;
-    const lifetime = captureActiveServerAccountScopeLifetime();
+    const lifetime = props.captureLifetime();
     const capturedDraft = open.draft;
     if (!lifetime?.isCurrent() || lifetime.scope.serverId !== props.scope.serverId) return;
     const targetManaged = capturedDraft?.materialization?.kind === 'attach'
@@ -333,7 +361,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     if (path && lifetime.isCurrent() && draftRef.current === capturedDraft) {
       setSubjectRef.current({ kind: 'folder', path });
     }
-  }, [machineId, machineHomeDir, props.scope.serverId, open.draft]);
+  }, [machineId, machineHomeDir, props.captureLifetime, props.scope.serverId, open.draft]);
   const pickFolderRef = React.useRef(pickFolder);
   pickFolderRef.current = pickFolder;
   const cancel = () => {
@@ -350,7 +378,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
     return open.submit();
   };
   const submitDisabled = !effectiveDraft || (!(open.result && 'kind' in open.result && open.result.kind === 'opened')
-      && !buildProjectOpenInput(effectiveDraft, Array.isArray(checkouts) ? checkouts : [], machineHomeDir)) || open.pending
+      && !buildProjectOpenInput(effectiveDraft, checkouts, machineHomeDir)) || open.pending
     || (open.result && 'kind' in open.result && open.result.kind === 'outcomeUnknown') === true;
   const actionsRef = React.useRef({ cancel, submit });
   actionsRef.current = { cancel, submit };

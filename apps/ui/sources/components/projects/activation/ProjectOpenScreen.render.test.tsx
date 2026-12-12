@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installFileFindAccountBoundaryMocks } from '@/components/appShell/panes/fileFindSeedTestHelpers';
 import { installUiListsCommonModuleMocks } from '@/components/ui/lists/uiListsTestHelpers';
@@ -18,12 +19,14 @@ installUiListsCommonModuleMocks();
 
 const projectOpenAccountActionBoundary = vi.hoisted(() => ({
     capture: false,
-    /** The Machine is listed but has not answered: the Action stays pending until the person or the transport ends it. */
-    hold: false,
     calls: [] as unknown[],
     opened: null as null | import('@happier-dev/protocol/projects/openProjectV1').OpenProjectResultV1,
 }));
 let projectOpenDraftServerRow: SessionDraftRecordV2 | null = null;
+
+// The Machine's own RPC rides the Home socket; a Machine that has not answered is a socket call that stays pending.
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 // Home Action HTTP is the finite-placement process boundary. Keep the real draft, controller and default Action executor.
 vi.mock('@/sync/api/externalActionAccountTransport', async (importOriginal) => {
@@ -31,7 +34,6 @@ vi.mock('@/sync/api/externalActionAccountTransport', async (importOriginal) => {
     return { ...real, executeOriginalAccountMachineAction: async (params: unknown) => {
         if (!projectOpenAccountActionBoundary.capture) return real.executeOriginalAccountMachineAction(params as never);
         projectOpenAccountActionBoundary.calls.push(params);
-        if (projectOpenAccountActionBoundary.hold) return new Promise<never>(() => {});
         return { ok: true, result: projectOpenAccountActionBoundary.opened ?? { kind: 'refused', code: 'FEATURE_UNSUPPORTED' } };
     } };
 });
@@ -67,7 +69,6 @@ beforeEach(() => {
     devicePersistence.clear();
     projectOpenDraftServerRow = null;
     projectOpenAccountActionBoundary.capture = false;
-    projectOpenAccountActionBoundary.hold = false;
     projectOpenAccountActionBoundary.calls = [];
     projectOpenAccountActionBoundary.opened = null;
     routerSpies.navigation = [];
@@ -103,6 +104,8 @@ async function seedOpenDraft(draftId: string, scope = { serverId: 'home', accoun
         } });
     const fixture = createMachineFixture({ id: 'machine', activeAt: Date.now() });
     const machine = machinePlatform ? { ...fixture, metadata: { ...fixture.metadata!, platform: machinePlatform } } : fixture;
+    // A listed Machine is an answered one: a retained active bit alone reads as unknown presence.
+    publishMachineActivityForTest([machine]);
     storage.setState({ profileScope: scope, machines: { [machine.id]: machine }, machineListByServerId: { [scope.serverId]: [machine] },
         machineListStatusByServerId: { [scope.serverId]: 'idle' } });
     storage.getState().activateProjectAccountRowsScope(scope);
@@ -296,6 +299,10 @@ describe('Project Open rendered choices', () => {
         writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId, machineId: 'machine',
             source: { kind: 'folder', path: '/Users/tester/fixture' }, materialization: { kind: 'attach' } } } });
         const checkout = { id: 'fixture-ref', serverId, machineId: 'machine', rootPath: '/Users/tester/fixture', createdAtMs: 1, projectKey: 'fixture-ref' };
+        // The accepted Open lists its Workspace through the pushed row owner; this fixture has no push, so the census already holds it.
+        const { storage: rowsStorage } = await import('@/sync/domains/state/storage');
+        rowsStorage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [checkout], relationships: [], organizations: [], revisionsByPhysicalKey: {} });
         const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
         const { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
         home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }) });
@@ -349,6 +356,101 @@ describe('Project Open rendered choices', () => {
         expect(seeded.read().selection.value).toEqual(before);
         expect(exactReads).toEqual([{ kind: 'projectOpen', draftId }]);
         expect(listReads).toBe(1);
+    });
+
+    it('opens the exact clone chooser for an enrolled Home while another Home is active', async () => {
+        const { removeServerProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { resolveServerCredentialAccountScope, captureServerCredentialAccountScopeLifetime } =
+            await import('@/sync/domains/scope/serverCredentialAccountScope');
+        const { openProjectCloneDraft } = await import('./projectOpenPresentation');
+        const selected = await upsertServerProfile({ name: 'Selected Home', serverUrl: 'https://clone-home.test' });
+        const scope = { serverId: selected.id, accountId: 'clone-account' };
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`;
+        try {
+            expect(await TokenStorage.setCredentialsForServerUrl(selected.serverUrl, { serverId: selected.id }, { token })).toBe(true);
+            const { storage } = await import('@/sync/domains/state/storage');
+            const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+            const { machine } = await seedOpenDraft('00000000-0000-4000-8000-000000000091', scope);
+            storage.setState({ profileScope: { serverId: 'home', accountId: 'account' }, machines: {} });
+            expect(getActiveServerAccountScope()).toEqual({ serverId: 'home', accountId: 'account' });
+            const resolution = await resolveServerCredentialAccountScope(selected.id);
+            expect(resolution.kind).toBe('bound');
+            if (resolution.kind !== 'bound') throw new Error('Expected selected Home credentials');
+            const lifetime = captureServerCredentialAccountScopeLifetime(resolution);
+            const navigate = vi.fn<(route: import('./projectOpenPresentation').ProjectOpenRoute) => void>();
+            const repositoryAddress = 'https://github.com/octocat/Hello-World';
+            // Pass the selected Home's credential captured by the New Session chooser.
+            openProjectCloneDraft(navigate, selected.id, repositoryAddress, lifetime);
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith({
+                pathname: '/projects/open', params: { draftId: expect.any(String), serverId: selected.id, repositoryAddress },
+            }));
+            const route = navigate.mock.calls[0]![0];
+            const screen = await renderScreen(<ProjectOpenScreen routeParams={route.params} />);
+            await vi.waitFor(() => expect(screen.findByTestId('projects.open.choices')).toBeTruthy());
+            const { getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+            const address = { kind: 'projectOpen' as const, draftId: route.params.draftId! };
+            expect(getSessionDraftSnapshot({ serverId: 'home', accountId: 'account' }, address)).toBeNull();
+            expect(getSessionDraftSnapshot(scope, address)?.document).toMatchObject({
+                selection: { value: { serverId: selected.id, materialization: { kind: 'clone' } } },
+            });
+            expect(screen.findAllByProps({ value: repositoryAddress }).length).toBeGreaterThan(0);
+            const where = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
+            expect(where?.props.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: machine.id })]));
+            await screen.unmount();
+        } finally {
+            await TokenStorage.removeCredentialsForServerUrl(selected.serverUrl, { serverId: selected.id });
+            await removeServerProfile(selected.id);
+        }
+    });
+
+    it('uses the addressed Home census and focuses its accepted clone', async () => {
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const home = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(home);
+        onTestFinished(() => home.reset());
+        const activeServerId = resolveServerProfileScopeIdForIdentifier(await home.addHome({ name: 'Current Home', serverUrl: 'https://current-project.test',
+            serverIdentityId: 'srv_current_project', accountId: 'account', currentAccount: true }));
+        const serverId = resolveServerProfileScopeIdForIdentifier(await home.addHome({ name: 'Clone Home', serverUrl: 'https://foreign-project.test',
+            serverIdentityId: 'srv_foreign_project', accountId: 'account' }));
+        installFileFindAccountBoundaryMocks(activeServerId, 'account');
+        const scope = { serverId, accountId: 'account' };
+        const draftId = '00000000-0000-4000-8000-000000000092';
+        const seeded = await seedOpenDraft(draftId, scope);
+        storage.setState({ profileScope: { serverId: activeServerId, accountId: 'account' }, machines: {} });
+        const source = seeded.read().selection.value!.source!;
+        if (source.kind !== 'source') throw new Error('Expected Source');
+        const checkout = { id: 'foreign-clone', serverId, machineId: seeded.machine.id, rootPath: '/Users/tester/src/Hello-World', createdAtMs: 1 };
+        const existing = { ...checkout, id: 'foreign-existing', rootPath: '/Users/tester/existing',
+            source: { sourceId: source.id, revision: source.revision } };
+        const row = createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }).rows[0]!;
+        home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [existing] }) });
+        home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { body: { status: 'present', row } });
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: {
+            serverId, machineId: checkout.machineId, source,
+            materialization: { kind: 'clone', destinationParentPath: '/Users/tester/src', destinationDirectoryName: 'Hello-World' },
+        } } });
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.submit')?.props.disabled,
+            JSON.stringify(seeded.read().selection.value)).toBe(false));
+        await vi.waitFor(() => expect(screen.findByTestId('projects.open.use.existing')).toBeTruthy());
+        // The Machine already accepted this clone. Resuming the draft focuses the saved result.
+        await act(async () => writeProjectOpenDraft({ scope, draftId, patch: { result: {
+            kind: 'opened', directory: checkout.rootPath, setup: 'notRequired',
+            workspace: { serverId, machineId: checkout.machineId, workspaceId: checkout.id, rootPath: checkout.rootPath },
+        } } }));
+        await screen.pressByTestIdAsync('projects.open.submit');
+        await vi.waitFor(() => expect(routerSpies.navigation, screen.getTextContent()).toHaveLength(1));
+        const href = new URL(String(routerSpies.navigation[0]), 'https://happier.test');
+        expect(href.pathname).toBe('/projects/foreign-clone/overview');
+        expect(href.searchParams.get('serverId')).toBe(serverId);
+        expect(storage.getState().profileScope?.serverId).toBe(activeServerId);
+        await screen.unmount();
     });
 
     it('skips redundant remote draft re-hydration when the draft was just seeded in memory via seedAndOpenProjectDraft (F5)', async () => {
@@ -740,7 +842,7 @@ describe('Project Open rendered choices', () => {
             serverId, source: { kind: 'repository', selector: source.selector },
         } } });
         const { Item } = await import('@/components/ui/lists/Item');
-        const screen = await renderScreen(<ProjectOpenScreen />);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
         const where = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'projects.open.where');
         await vi.waitFor(() => expect(where()).toBeDefined());
         await act(async () => { where()!.props.onSelect(seeded.machine.id); });
@@ -776,13 +878,14 @@ describe('Project Open rendered choices', () => {
         const scope = { serverId: 'home', accountId: 'account' };
         const setMachine = (online: boolean) => {
             const next = { ...machine, active: online, activeAt: online ? Date.now() : Date.now() - 3_600_000 };
+            publishMachineActivityForTest([next], { active: online, activeAt: next.activeAt });
             storage.setState({ machines: { [machine.id]: next }, machineListByServerId: { home: [next] } });
         };
         setMachine(false);
-        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId: 'home',
+        writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: { selection: { serverId: 'home',
             materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } } } });
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
-        const screen = await renderScreen(<ProjectOpenScreen />);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId: 'home' }} />);
         const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
         await vi.waitFor(() => expect(address()).toBeDefined());
         storage.setState({ machineListStatusByServerId: { home: 'loading' } });
@@ -809,14 +912,33 @@ describe('Project Open rendered choices', () => {
     it('says which Machine is reading the repository address while that Machine has not answered', async () => {
         // The Machine is listed but silent: the person must see the check is under way (Source detail and New app do), not a bare field.
         const draftId = '00000000-0000-4000-8000-000000000082';
-        const { machine } = await seedOpenDraft(draftId);
+        // The Machine is asked through the Home's Action transport, so the Home is a real profile, not a bare id.
+        const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const projectOpenHome = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(projectOpenHome);
+        onTestFinished(() => projectOpenHome.reset());
+        const serverId = await projectOpenHome.addHome({ name: 'Project Open', serverUrl: 'https://home.test',
+            serverIdentityId: 'srv_project_open', accountId: 'account', currentAccount: true });
+        installFileFindAccountBoundaryMocks(serverId, 'account');
+        const scope = { serverId, accountId: 'account' };
+        const { machine } = await seedOpenDraft(draftId, scope);
         const { writeProjectOpenDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
-        writeProjectOpenDraft({ scope: { serverId: 'home', accountId: 'account' }, draftId, patch: { selection: { serverId: 'home',
+        writeProjectOpenDraft({ scope, draftId, patch: { selection: { serverId,
             materialization: { kind: 'clone', destinationParentPath: '', destinationDirectoryName: '' } } } });
-        projectOpenAccountActionBoundary.capture = true;
-        projectOpenAccountActionBoundary.hold = true;
+        const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'account' });
+        projectOpenHome.answer(serverId, '/v1/machines', { body: [machineRow] });
+        projectOpenHome.answer(serverId, `GET /v1/machines/${machine.id}`, { body: { machine: machineRow } });
+        const { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } =
+            await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/socketRpc');
+        installDisconnectedServerSocketBoundary(socket => {
+            configureConnectedServerSocketBoundary(socket);
+            socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event: string) => event === SOCKET_RPC_EVENTS.CALL
+                ? new Promise<never>(() => {}) : { v: 1, ok: true, admittedSessionIds: [] });
+        });
         const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
-        const screen = await renderScreen(<ProjectOpenScreen />);
+        const screen = await renderScreen(<ProjectOpenScreen routeParams={{ draftId, serverId }} />);
         const address = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'projects.open.subject.address');
         await vi.waitFor(() => expect(address()).toBeDefined());
         await act(async () => { address()!.props.onCommit('github.com/octocat/Hello-World'); });

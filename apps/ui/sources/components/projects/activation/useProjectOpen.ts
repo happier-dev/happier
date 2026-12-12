@@ -2,18 +2,20 @@ import * as React from 'react';
 import type { OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { OpenProjectDraftSelectionV1 } from '@happier-dev/protocol/projects/openProjectDraftV1';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useOpenProject } from '../useOpenProject';
 import { createProjectOpenController, type ProjectOpenController } from './projectOpenController';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { storage, useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import type { ProjectAttachedDashboardSelection } from '../detail/projectRouteState';
 import { getSessionDraftSnapshot, subscribeSessionDraft, writeProjectOpenDraft, flushSessionDraftLocally, flushProjectOpenDraftForAdmission,
     captureSessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 export type UseProjectOpenOptions = Readonly<{
     scope: ServerAccountScope;
+    captureLifetime: () => ServerAccountScopeLifetime | null;
+    checkouts: readonly WorkspaceRefV1[];
     draftId: string;
     initialDraft?: OpenProjectDraftSelectionV1;
     seedIfMissing?: boolean;
@@ -28,9 +30,8 @@ export type UseProjectOpenOptions = Readonly<{
 /** A mounted client may focus an accepted leaf; the Action itself never focuses one. */
 export function useProjectOpen(options: UseProjectOpenOptions) {
     const openExistingProject = useOpenProject();
-    const checkouts = useWorkspaceRefs();
-    const checkoutsRef = React.useRef(checkouts);
-    checkoutsRef.current = checkouts;
+    const checkoutsRef = React.useRef(options.checkouts);
+    checkoutsRef.current = options.checkouts;
     const [focusUnavailable, setFocusUnavailable] = React.useState(false);
     const onOpenedRef = React.useRef(options.onOpened);
     const onSelectedRef = React.useRef(options.onSelected);
@@ -46,10 +47,10 @@ export function useProjectOpen(options: UseProjectOpenOptions) {
             initialDraft: options.initialDraft, seedIfMissing: options.seedIfMissing, scope: options.scope, draftId: options.draftId,
             repository: { getSessionDraftSnapshot, subscribeSessionDraft, writeProjectOpenDraft, flushSessionDraftLocally, flushProjectOpenDraftForAdmission,
                 captureSessionDraftCurrentness },
-            executor: createDefaultActionExecutor(), captureLifetime: captureActiveServerAccountScopeLifetime,
-            getCheckouts: () => Array.isArray(checkoutsRef.current) ? checkoutsRef.current : [],
+            executor: createDefaultActionExecutor(), captureLifetime: options.captureLifetime,
+            getCheckouts: () => checkoutsRef.current,
             getMachineHomeDir: machineId => resolveServerScopedMachine(storage.getState(), options.scope.serverId, machineId)?.metadata?.homeDir,
-            onOpened: async (result, isCurrent) => {
+            onOpened: async (result, isCurrent, lifetime) => {
                 if (onSelectedRef.current) {
                     if (isCurrent()) onSelectedRef.current(result);
                     return;
@@ -61,14 +62,16 @@ export function useProjectOpen(options: UseProjectOpenOptions) {
                 const sharedSetupSourceId = sharedSetupRef.current;
                 const focused = await openExistingRef.current(result.workspace.workspaceId, {
                     serverId: result.workspace.serverId, workspaceAddress: result.workspace, activeRootPath: result.directory,
+                    accepted: { lifetime, isCurrent },
                     // The chooser can change Sources; carry this intent only for the Source actually accepted by Open.
                     ...(attachedDashboard && result.facts?.source?.sourceId === attachedDashboard.sourceId ? { attachedDashboard } : {}),
                     ...(sharedSetupSourceId ? { sharedSetupSourceId } : {}),
                 });
+                if (!isCurrent()) return;
                 setFocusUnavailable(!focused);
                 if (focused) onOpenedRef.current?.(result);
             },
-        }), [options.scope.serverId, options.scope.accountId, options.draftId]);
+        }), [options.scope.serverId, options.scope.accountId, options.draftId, options.captureLifetime]);
     const snapshot = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     React.useEffect(() => () => controller.cancel(), [controller]);
     return { ...snapshot, focusUnavailable, setDraft: controller.setDraft, submit: controller.submit, check: controller.check, cancel: controller.cancel };
