@@ -733,6 +733,8 @@ describe('daemon contribution registry projection rpc handler', () => {
                 },
                 label: 'Account one',
             }],
+            // The scope the daemon derived is carried so a caller can offer connecting that service.
+            service: { pluginId: 'acme.action-form', localId: 'account' },
         });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledWith({
             purpose: {
@@ -768,7 +770,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             machineId: 'machine-1', expectedOccurrenceId: ACTION_FORM_OCCURRENCE_ID,
             qualifiedActionId: 'acme.action-form/run', fieldPath: 'credentialRef',
         })).resolves.toEqual({ ok: true, options: [personal, ...(acceptsTeamResource ? [team] : []),
-            ...(declaration === 'finite Team Action' ? [direct] : [])] });
+            ...(declaration === 'finite Team Action' ? [direct] : [])], service: { pluginId: 'acme.action-form', localId: 'account' } });
     });
 
     it('uses the target Action occurrence rather than the aggregate projection generation for Action-form Connected Account options', async () => {
@@ -788,7 +790,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             fieldPath: 'credentialRef',
         };
 
-        await expect(handler(request)).resolves.toEqual({ ok: true, options: [] });
+        await expect(handler(request)).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledOnce();
 
         await expect(handler({ ...request, expectedOccurrenceId: 'retired-occurrence' })).resolves.toEqual({
@@ -813,7 +815,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             expectedOccurrenceId: ACTION_FORM_OCCURRENCE_ID,
             qualifiedActionId: 'acme.action-form/run',
             fieldPath: 'credentialRef',
-        })).resolves.toEqual({ ok: true, options: [] });
+        })).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledWith({
             purpose: {
                 consumer: { pluginId: 'acme.action-form', localId: 'run' },
@@ -840,7 +842,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             targetActionInvocations: createActionFormTargetInvocationRuntime(),
             listActionFormConnectedAccountOptions: staleList,
         });
-        await expect(stale(request)).resolves.toEqual({ ok: true, options: [] });
+        await expect(stale(request)).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
         expect(staleList).toHaveBeenCalledOnce();
 
         const unmaterializedList = vi.fn<ActionFormOptionsResolve>(async () => []);
@@ -876,7 +878,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             targetActionInvocations: createActionFormTargetInvocationRuntime(),
             listActionFormConnectedAccountOptions: multipleSelectList,
         });
-        await expect(multipleSelect(request)).resolves.toEqual({ ok: true, options: [] });
+        await expect(multipleSelect(request)).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
         expect(multipleSelectList).toHaveBeenCalledOnce();
 
         const zeroSelectList = vi.fn<ActionFormOptionsResolve>(async () => []);
@@ -911,7 +913,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             expectedOccurrenceId: ACTION_FORM_OCCURRENCE_ID,
             qualifiedActionId: 'acme.action-form/run',
             fieldPath: 'credentialRef',
-        })).resolves.toEqual({ ok: true, options: [] });
+        })).resolves.toEqual({ ok: true, options: [], service: { pluginId: 'acme.action-form', localId: 'account' } });
         expect(listActionFormConnectedAccountOptions).toHaveBeenCalledOnce();
     });
 

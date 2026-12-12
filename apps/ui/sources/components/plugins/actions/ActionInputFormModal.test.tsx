@@ -501,6 +501,33 @@ describe('ActionInputFormModal', () => {
         },
     );
 
+    it('opens the Connect sheet on the service the host resolved for the empty Connected Account field', async () => {
+        const { Modal } = await import('@/modal');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('repair-connect');
+        const setChrome = vi.fn();
+        const service = { pluginId: 'happier.channel-telegram', localId: 'telegram' };
+        const form = createActionInputForm({
+            presentation: { title: 'Connect Telegram', description: null, connectedAccountServices: { credentialRef: service },
+                inputHints: { fields: [{
+                    path: 'credentialRef', title: 'Telegram bot account', widget: 'select', options: [], required: true,
+                    resolvedEmptyConnectedAccountOptions: true,
+                }] } },
+            submit: async () => ({ ok: true }),
+        });
+        try {
+            await renderScreen(<ActionInputFormModal form={form} onClose={vi.fn()} setChrome={setChrome} />);
+            const chrome = setChrome.mock.calls.at(-1)?.[0] as ChromeWithFooter;
+            const repair = React.Children.toArray(chrome.footer.props.children)
+                .find((child): child is React.ReactElement<RoundButtonProps> => (
+                    React.isValidElement<RoundButtonProps>(child)
+                    && child.props.testID === 'plugin-contributed-action-form-repair-connected-accounts'
+                ));
+            await act(async () => { repair?.props.onPress?.(); });
+            expect(show.mock.calls[0]![0].props?.request.service).toEqual(service);
+            show.mock.calls[0]![0].onRequestClose?.();
+        } finally { show.mockRestore(); }
+    });
+
     it('replaces a form whose required Machine has none to choose with one step: add a machine', async () => {
         const { MACHINES_ADD_ROUTE } = await import('@/components/settings/machines/collection/machineCollectionModel');
         routerPush.mockClear();

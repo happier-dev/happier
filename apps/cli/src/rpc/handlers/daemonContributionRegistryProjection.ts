@@ -3690,6 +3690,7 @@ export function registerDaemonContributionRegistryProjectionHandler(
                         : credentialField;
                     return validate !== null && isValidPluginJsonSchemaValue(validate, option.value);
                 }),
+                ...(currentAuthorization.serviceRefs.length === 1 ? { service: currentAuthorization.serviceRefs[0] } : {}),
             });
         } catch (error) {
             return DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema.parse({

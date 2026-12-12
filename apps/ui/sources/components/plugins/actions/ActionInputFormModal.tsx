@@ -152,6 +152,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const fields = props.form.getFields();
     // A required account choice with no account cannot succeed: connect one before filling the form.
     const missingAccountField = fields.find((field) => field.resolvedEmptyConnectedAccountOptions === true && field.required === true);
+    const missingAccountService = missingAccountField
+        ? props.form.presentation.connectedAccountServices?.[missingAccountField.path] : undefined;
     const requestedFields = missingAccountField ? NO_FIELDS : fields;
     const issue = missingAccountField ? undefined : props.validateInput?.(input);
     // Authored copy is said as it comes; a schema refusal waits until the person asks to send.
@@ -274,6 +276,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
         close();
         void presentConnectSheet({
             intent: 'link',
+            // The host scoped the empty field to one service: connect that one, not the whole catalog.
+            ...(missingAccountService ? { service: missingAccountService } : {}),
             ...(props.pickerContext?.machineId && props.pickerContext.serverId ? {
                 initialMachineTarget: {
                     serverIdentityId: captureServerProfileScopeResolver()(props.pickerContext.serverId),
@@ -281,7 +285,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                 },
             } : {}),
         });
-    }, [close, props.pickerContext?.machineId, props.pickerContext?.serverId]);
+    }, [close, missingAccountService, props.pickerContext?.machineId, props.pickerContext?.serverId]);
 
     const footer = React.useMemo(() => (
         <ModalCardFooterActions cancel={{ onPress: close, testID: 'plugin-contributed-action-form-cancel' }}>

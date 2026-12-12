@@ -752,6 +752,11 @@ export const DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema 
   z.strictObject({
     ok: z.literal(true),
     options: z.array(DaemonPluginActionFormConnectedAccountOptionSchema).check(z.maxLength(256)),
+    /**
+     * The one Connected Account service the Action's HostAccess declaration scopes this field to. The daemon
+     * derives it; a caller that offers connecting an account uses it instead of re-deriving the scope.
+     */
+    service: z.optional(PluginContributionIdentityV1Schema),
   }),
   z.strictObject({
     ok: z.literal(false),

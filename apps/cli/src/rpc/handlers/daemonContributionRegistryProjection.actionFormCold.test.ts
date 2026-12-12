@@ -98,7 +98,7 @@ describe('cold installed plugin Action form admission', () => {
                 qualifiedActionId: `${pluginId}/setup`, fieldPath: 'credentialRef' };
             expect(await handler(request)).toEqual({ ok: true, options: native
                 ? [{ label: 'gh', value: service, nativeServicePath: 'nativeService' }]
-                : [{ label: 'Setup account', value: profile.ref }] });
+                : [{ label: 'Setup account', value: profile.ref }], service });
             expect(fixture.registry.targetActionInvocations?.has(pluginId, 'setup')).toBe(false);
             fixture.registry.fencePluginConsumers?.([pluginId]);
             expect(await handler(request)).toMatchObject({ ok: false });

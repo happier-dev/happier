@@ -1,6 +1,6 @@
 import { DaemonPluginHostPresentedComposerCurrentIntentV1Schema, type DaemonPluginHostPresentedComposerCurrentIntentV1 } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { PluginActionPlacementV2Schema, PluginActionScopeV2Schema, type PluginActionExecutionV2, type PluginActionPlacementV2, type PluginActionScopeV2 } from '@happier-dev/protocol/plugins/actions/v2';
-import { PluginContributionIdentityV1Schema, buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { PluginContributionIdentityV1Schema, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedAccountActionFormSelectionV1Schema } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { DaemonPluginActionFormConnectedAccountOption } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -69,6 +69,7 @@ import { readPluginAccountAvailability } from '@/sync/domains/plugins/availabili
 import {
     createActionInputForm,
     type ActionInputForm,
+    type ActionInputFormPresentation,
     type ActionInputFormSubmitOutcome,
 } from './actionInputForm';
 import { comparePluginContributedActionDescriptors } from './pluginContributedActionPresentation';
@@ -140,12 +141,15 @@ type ResolvedCredentialFormHints = Readonly<{
     nativeChoices: readonly NativeCredentialFormChoice[];
     /** One field's choices came from the person's Connected Accounts. */
     choosesConnectedAccount?: true;
+    /** The service the host scoped each Connected Account field to, by field path. */
+    connectedAccountServices?: NonNullable<ActionInputFormPresentation['connectedAccountServices']>;
 }>;
 
 function presentResolvedCredentialFormHints(hints: ResolvedCredentialFormHints) {
     return {
         inputHints: hints.inputHints,
         ...(hints.choosesConnectedAccount ? { choosesConnectedAccount: true as const } : {}),
+        ...(hints.connectedAccountServices ? { connectedAccountServices: hints.connectedAccountServices } : {}),
     };
 }
 
@@ -1466,6 +1470,7 @@ export function createPluginContributedActionController(params: Readonly<{
         if (!host.machineId) return { kind: 'unavailable', reason: 'host_unavailable' };
         const optionsByPath = new Map<string, ActionInputHints['fields'][number]['options']>();
         const nativeChoices: NativeCredentialFormChoice[] = [];
+        const connectedAccountServices: Record<string, PluginContributionIdentityV1> = {};
         for (const field of dynamicFields) {
             const result: MachinePluginActionFormConnectedAccountOptionsResult = await resolveConnectedAccountOptions(
                 host.machineId,
@@ -1488,13 +1493,14 @@ export function createPluginContributedActionController(params: Readonly<{
                     : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
             }
             optionsByPath.set(field.path, result.result.options.map(({ value, label }) => ({ value, label })));
+            if (result.result.service) connectedAccountServices[field.path] = result.result.service;
             nativeChoices.push(...readNativeCredentialFormChoices(field.path, result.result.options));
         }
         try {
             // This transient view is the exact host-produced option result for
             // this one form lifetime. It removes the dynamic marker so the
             // renderer cannot re-resolve, cache, or re-authorize accounts.
-            return { nativeChoices, choosesConnectedAccount: true, inputHints: ActionInputHintsSchema.parse({
+            return { nativeChoices, choosesConnectedAccount: true, connectedAccountServices, inputHints: ActionInputHintsSchema.parse({
                 ...resolved.descriptor.inputHints,
                 fields: resolved.descriptor.inputHints.fields.map((field) => {
                     if (field.connectedAccountOptions !== true) return field;
@@ -1687,7 +1693,8 @@ export function createPluginContributedActionController(params: Readonly<{
             : { kind: 'unavailable', reason: 'host_unavailable', failure: projectPluginActionFailure(result.result) };
         const options = result.result.options.map(({ value, label }) => ({ value, label }));
         try {
-            return { nativeChoices: readNativeCredentialFormChoices(field.path, result.result.options), choosesConnectedAccount: true, inputHints: ActionInputHintsSchema.parse({
+            return { nativeChoices: readNativeCredentialFormChoices(field.path, result.result.options), choosesConnectedAccount: true,
+                connectedAccountServices: result.result.service ? { [field.path]: result.result.service } : {}, inputHints: ActionInputHintsSchema.parse({
                 ...inputHints,
                 fields: inputHints.fields.map((candidate) => {
                     if (candidate.path !== field.path) return candidate;
