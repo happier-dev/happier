@@ -51,6 +51,7 @@ import {
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import { fetchEncryptedTranscriptPageAfterSeq } from '@/api/session/fetchEncryptedTranscriptWindow';
+import { readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
 import type { prepareOriginalAccountPendingSessionResume } from '@/api/externalActionExecutionAuthorization';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import {
@@ -378,18 +379,6 @@ function readHttpResponseStatus(error: unknown): number | null {
   if (!response || typeof response !== 'object') return null;
   const status = (response as { status?: unknown }).status;
   return typeof status === 'number' && Number.isInteger(status) ? status : null;
-}
-
-function readHttpAdmissionRejectionCode(error: unknown): SessionInputAdmissionRejectionCodeV1 | null {
-  if (!error || typeof error !== 'object') return null;
-  const response = (error as { response?: unknown }).response;
-  if (!response || typeof response !== 'object') return null;
-  const data = (response as { data?: unknown }).data;
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-  const parsed = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
-    (data as Record<string, unknown>).code,
-  );
-  return parsed.success ? parsed.data : null;
 }
 
 /** Home's typed Machine reach refusal (`{ error: 'machine_reach_denied', details }`), else null. */

@@ -6,6 +6,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V4 } from '@happier-dev/protocol/clientC
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { readAxiosResponseErrorCode, readHttpAdmissionRejectionCode } from '@/api/client/readAxiosResponseErrorCode';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -162,6 +163,10 @@ export function createCliPendingActionDeps(
           });
         });
       } catch (error) {
+        // Home already named why it refused the hold; its typed cause is the Action's answer.
+        const rejection = readHttpAdmissionRejectionCode(error);
+        if (rejection) return executionRunActionFailure(rejection);
+        if (readAxiosResponseErrorCode(error) === 'reset-start-unsupported') return executionRunActionFailure('reset_start_unsupported');
         if (error instanceof Error && 'code' in error) {
           if (error.code === 'reset_start_unsupported') return executionRunActionFailure('reset_start_unsupported');
           if (error.code === 'reset_start_unavailable' && 'reason' in error) {

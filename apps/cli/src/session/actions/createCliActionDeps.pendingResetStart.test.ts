@@ -14,6 +14,7 @@ import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncr
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -107,6 +108,34 @@ describe('CLI reset start admission', () => {
       expect(inputs[0]?.[1]).toEqual({ localId: 'one-input', content, messageRole: 'user', targetMachineId: 'machine', requestedAction });
       expect(patch).not.toHaveBeenCalled();
     } else expect(patch).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { initial: true, refusal: { error: 'invalid-params', code: 'session_input_target_update_required' }, errorCode: 'session_input_target_update_required' },
+    { initial: false, refusal: { error: 'reset-start-unsupported' }, errorCode: 'reset_start_unsupported' },
+  ])('keeps the Home refusal $errorCode when it declines the hold', async ({ initial, refusal, errorCode }) => {
+    const { source, snapshot, reset, record, deps } = fixture();
+    vi.spyOn(Date, 'now').mockReturnValue(500);
+    const origin = 'http://pending-reset-refusal.home.test';
+    const app = fastify();
+    app.get('/v1/account/encryption/currentness', async () => (
+      { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get('/*', async request => request.url.includes('/sources/resolve')
+      ? { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 250, staleAfterMs: 1000 }
+      : request.url.includes('/history') ? { entries: [{ id: 'accepted', observedAtMs: 250, record: record() }], nextCursor: null } : record());
+    app.route({ method: ['POST', 'PATCH'], url: '/v2/sessions/*', handler: async (_request, reply) =>
+      reply.code(initial ? 400 : 409).send(refusal) });
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    try {
+      const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'prepared work' } } };
+      expect(await runWithServerHttpBaseUrl(origin, () => createActionExecutor(deps).execute('session.pending.resetStart.set', {
+        sessionId: 'session', localId: 'one-input', reset, ...(initial ? { initialInput: { content, targetMachineId: 'machine' } } : {}),
+      }, { surface: 'cli', authority: 'present_user', presentUserConfirmation: { actionId: 'session.pending.resetStart.set' } })))
+        .toMatchObject({ ok: false, errorCode });
+    } finally {
+      restore();
+      await app.close();
+    }
   });
 
   it('opens the agent Session requester’s quota on a different installed Account and refuses foreign custody', async () => {
