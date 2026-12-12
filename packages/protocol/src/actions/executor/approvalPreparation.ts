@@ -298,17 +298,21 @@ function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
   if (!invocation.success) return null;
   const id = formatQualifiedPluginActionId(invocation.data.action);
   const definition = deps.listContributedActionDefinitions?.({ id }).find(candidate => candidate.id === id);
-  const bundledDatabase: Pick<PluginActionContributionV2, 'title' | 'confirmation' | 'secretInputPaths'> | undefined =
+  const bundledDatabase: Pick<PluginActionContributionV2, 'title' | 'confirmation' | 'dangerLevel' | 'secretInputPaths'> | undefined =
     isDatabaseActionIdV1(id) ? databaseActionMetadata[id] : undefined;
   const title = definition?.title ?? (bundledDatabase ? resolvePluginLocalizedStringV2Text(bundledDatabase.title) : undefined);
   if (!title) return null;
   const confirmVerb = definition?.confirmVerb ?? bundledDatabase?.confirmation?.confirmLabel;
   const description = definition?.description;
+  const confirmationBody = bundledDatabase?.confirmation?.body === undefined ? ''
+    : resolvePluginLocalizedStringV2Text(bundledDatabase.confirmation.body).trim();
   return {
     presentation: {
       title,
       ...(confirmVerb === undefined ? {} : { confirmVerb }),
       ...(description ? { description } : {}),
+      ...(confirmationBody ? { confirmation: { body: confirmationBody } } : {}),
+      ...(bundledDatabase?.dangerLevel === 'destructive' ? { destructive: true as const } : {}),
       fields: (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
     },
     secretInputPaths: bundledDatabase?.secretInputPaths?.map(path => `input.${path}`) ?? [],

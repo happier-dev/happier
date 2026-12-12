@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { ActionDefinitionSummaryV1Schema } from '../actionDefinitionV1.js';
 import { prepareApprovalRequest } from './approvalPreparation.js';
 import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
+import { readContributedActionReviewV1 } from '../contributedActionReviewV1.js';
 
 const definition = ActionDefinitionSummaryV1Schema.parse({
   id: 'happier.triage/actions/work-items/transition-v1',
@@ -77,6 +78,21 @@ describe('approval preparation for a pressed contributed Action', () => {
       prepared && 'preview' in prepared ? prepared.preview : null,
     ).not.toHaveProperty('contributedAction');
   });
+  it('carries a bundled Action\'s declared confirmation body, and marks only a destructive one', async () => {
+    const review = async (localId: string) => {
+      const input = { action: { pluginId: 'happier.telemetry', localId }, input: {} };
+      const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input, actionArgs: input,
+        context: { surface: 'ui' }, deps: {} });
+      return readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null);
+    };
+    expect(await review('capture/clear')).toMatchObject({
+      title: 'Clear capture', destructive: true, confirmation: { body: expect.stringContaining('Removes recorded requests') },
+    });
+    const ordinary = await review('capture/configure');
+    expect(ordinary).toMatchObject({ confirmation: { body: expect.stringContaining('Records each request') } });
+    expect(ordinary).not.toHaveProperty('destructive');
+  });
+
   it('names the declared input in words and keeps the ids and raw input under Technical details', async () => {
     const input = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' },
       input: { serverId: 'srv-1', itemId: 'LIN-482', transitionId: 'done' } };
