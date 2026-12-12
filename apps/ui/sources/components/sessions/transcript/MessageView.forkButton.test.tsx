@@ -19,17 +19,25 @@ const storageStoreRef = vi.hoisted(() => ({ current: null as any }));
 let replayEnabled = true;
 let committedActionsEnabled = true;
 let copyButtonsVisible = true;
+let nativeForkServerId: string | null = null;
 let sessionMetadata: any = { machineId: 'm1' };
 let sessionForkSupportSource: any = { metadata: sessionMetadata };
 let projectForSession: any = null;
 let machinesState: Record<string, any> = {};
 
 function wrapMessage(element: React.ReactElement) {
-  return wrapWithSessionTranscriptSource(<InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>, createTestSessionTranscriptSource({
+  const interaction = { canSendMessages: true, canApprovePermissions: true, canFork: true, canOpenFiles: true, canPreviewMedia: true };
+  const authenticated = <InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>;
+  if (nativeForkServerId) {
+    return <AppSessionTranscriptSourceProvider sessionId="s1" serverId={nativeForkServerId} interaction={interaction}>
+      {authenticated}
+    </AppSessionTranscriptSourceProvider>;
+  }
+  return wrapWithSessionTranscriptSource(authenticated, createTestSessionTranscriptSource({
     sessionId: 's1', serverId: 'server-a', metadata: sessionMetadata,
     forkSupportSource: sessionForkSupportSource,
     workspacePath: projectForSession?.key?.path ?? sessionMetadata?.path ?? null,
-    interaction: { canSendMessages: true, canApprovePermissions: true, canFork: true, canOpenFiles: true, canPreviewMedia: true },
+    interaction,
     navigate: routerPushSpy,
   }));
 }
@@ -166,7 +174,7 @@ installMessageViewCommonModuleMocks({
     return routerMock.module;
   },
   storage: async (importOriginal) => {
-    const { createStorageModuleStub, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
+    const { createPartialStorageModuleMock, createStorageStoreMock } = await import('@/dev/testkit/mocks/storage');
     const { settingsDefaults } = await import('@/sync/domains/settings/settings');
     const storageStore = createStorageStoreMock({
       sessions: {
@@ -181,7 +189,7 @@ installMessageViewCommonModuleMocks({
       getProjectForSession: (sessionId: string) => (sessionId === 's1' ? projectForSession : null),
     } as any);
     storageStoreRef.current = storageStore;
-    return createStorageModuleStub({
+    return createPartialStorageModuleMock(importOriginal, {
       useSetting: (key: keyof typeof settingsDefaults) => {
         if (key === 'transcriptMessageForkActionEnabled' || key === 'transcriptMessageCopyActionEnabled') return committedActionsEnabled;
         if (key === 'sessionReplayEnabled') return replayEnabled;
@@ -294,8 +302,48 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdFo
     resolvePreferredServerIdForSessionIdSpy(sessionId),
 }));
 
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => {
+  const { answerMachineProjectionDescribeAtRpcBoundary } = await import('@/dev/testkit/mocks/machineProjectionRpc');
+  const { PluginProjectionV2Schema } = await import('@happier-dev/protocol/daemon/contributionRegistryProjection');
+  return {
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
+    machineRpcWithServerScope: answerMachineProjectionDescribeAtRpcBoundary((machineId, { serverId }) => {
+      if (!nativeForkServerId || machineId !== 'm1' || serverId !== nativeForkServerId) {
+        return { supported: false, reason: 'not-supported' };
+      }
+      return {
+        supported: true,
+        projection: PluginProjectionV2Schema.parse({
+          v: 2, generation: 1,
+          agentsById: {
+            opencode: {
+              id: 'opencode', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+              capabilities: { sessions: { open: ['fork'], delivery: ['newTurn'], cancel: true } },
+            },
+          },
+        }),
+      };
+    }),
+  };
+});
+
+const { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } =
+  await import('@/dev/testkit/harness/homeGovernanceHarness');
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+
+async function setNativeForkSource() {
+  nativeForkServerId = await homes.addHome({ name: 'Fork test Home', serverUrl: 'https://fork-menu.test', accountId: 'fork-owner' });
+  replayEnabled = false;
+  sessionMetadata = { machineId: 'm1', flavor: 'opencode', opencodeBackendMode: 'server',
+    agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionListing: 'supported',
+      sessionFork: { conversation: 'supported', fromMessage: 'supported' }, sessionRollback: { conversation: 'unsupported' } } } };
+  sessionForkSupportSource = { serverId: nativeForkServerId, metadata: sessionMetadata };
+}
+
 // Compile the real message graph during collection, after installing its boundaries.
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+const { AppSessionTranscriptSourceProvider } = await import('./source/appSessionTranscriptSource');
 await import('./MessageView');
 
 describe('MessageView historical fork', () => {
@@ -315,14 +363,16 @@ describe('MessageView historical fork', () => {
     });
     replayEnabled = true;
     copyButtonsVisible = true;
+    nativeForkServerId = null;
     sessionMetadata = { machineId: 'm1' };
     sessionForkSupportSource = { metadata: sessionMetadata };
     projectForSession = null;
     machinesState = {};
   });
 
-  afterEach(() => {
-    standardCleanup();
+  afterEach(async () => {
+    await standardCleanup();
+    if (nativeForkServerId) await homes.reset();
   });
 
   it.each(['user-text', 'agent-text'] as const)('removes disabled fork and copy actions from mounted and recycled %s rows', async (kind) => {
@@ -629,16 +679,13 @@ describe('MessageView historical fork', () => {
   });
 
   it('opens the historical fork flow when only native fork is available', async () => {
-    replayEnabled = false;
-    sessionMetadata = { machineId: 'm1', flavor: 'opencode', opencodeBackendMode: 'server',
-      agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionListing: 'supported',
-        sessionFork: { conversation: 'supported', fromMessage: 'supported' }, sessionRollback: { conversation: 'unsupported' } } } };
-    sessionForkSupportSource = { metadata: sessionMetadata };
+    await setNativeForkSource();
 
     const { MessageView } = await import('./MessageView');
     const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
 
     const screen = await renderScreen(<MessageView message={message} metadata={null} sessionId="s1" />);
+    await waitForHomeGovernance(() => expect(findForkMenu(screen.tree.root, 'm1')).toBeDefined());
     await selectFork(screen, 'm1');
 
     expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
@@ -654,11 +701,7 @@ describe('MessageView historical fork', () => {
     const previousPlatform = Platform.OS;
     (Platform as { OS: string }).OS = 'android';
     try {
-      replayEnabled = false;
-      sessionMetadata = { machineId: 'm1', flavor: 'opencode', opencodeBackendMode: 'server',
-        agentRuntimeCapabilitiesV1: { sessionCapabilities: { sessionListing: 'supported',
-          sessionFork: { conversation: 'supported', fromMessage: 'supported' }, sessionRollback: { conversation: 'unsupported' } } } };
-      sessionForkSupportSource = { metadata: sessionMetadata };
+      await setNativeForkSource();
 
       const { MessageView } = await import('./MessageView');
       const message: any = { kind: 'agent-text', id: 'm1', createdAt: 1, text: 'hi', isThinking: false, seq: 5 };
@@ -668,10 +711,13 @@ describe('MessageView historical fork', () => {
       </HappierUiPlatformProvider>);
 
       const { ContextMenu } = await import('@/components/ui/forms/dropdown/ContextMenu');
-      const menu = screen.tree.root.findAllByType(ContextMenu)
-        .find((node) => node.props.items?.some((item: { testID?: string }) => item.testID === 'transcript-message-fork:m1'));
-      expect(menu).toBeDefined();
-      await act(async () => { await menu?.props.onSelect('fork'); });
+      const menu = await waitForHomeGovernance(() => {
+        const found = screen.tree.root.findAllByType(ContextMenu)
+          .find((node) => node.props.items?.some((item: { testID?: string }) => item.testID === 'transcript-message-fork:m1'));
+        if (!found) throw new Error('Missing Fork action for m1');
+        return found;
+      });
+      await act(async () => { await menu.props.onSelect('fork'); });
       expect(openSessionForkStrategyFlowSpy).toHaveBeenCalledWith(expect.objectContaining({
         replayEnabled: false,
         forkPoint: { type: 'seq', upToSeqInclusive: 5 },
