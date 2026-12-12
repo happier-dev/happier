@@ -144,7 +144,7 @@ it.each(['created', 'audience_not_eligible'] as const)(
             if (outcome === 'created') expect(result).toMatchObject({ exposure: { mode: 'people', audience },
                 snapshot: { exposures: [{ mode: 'people', audience }] } });
             else {
-                expect(result).toMatchObject({ ok: false, details: { reasonCode: 'audience_not_eligible' } });
+                expect(result).toMatchObject({ ok: false, errorCode: 'audience_not_eligible' });
                 const presentation = await uiOwner<{
                     readLocalServiceActionOutcome(value: unknown): { kind: string; reasonCode?: string | null };
                     describeLocalServiceActionFailure(input: { reasonCode: string | null }): { body: string; details: readonly string[] };
