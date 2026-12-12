@@ -62,6 +62,19 @@ describe('resolveSettingsSecretsKeySet', () => {
         });
     });
 
+    it('returns no predecessor key for a recovered Account that holds only its content root', async () => {
+        const { resolveSettingsSecretsKeySet } = await import('./resolveSettingsSecretsKeySet');
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
+        const credentials = { token: 'token-a', secret: encodeBase64(new Uint8Array(32).fill(31), 'base64url'),
+            recoveryLocator: encodeBase64(new Uint8Array(32).fill(32), 'base64url') };
+        const legacyContentKey = new Uint8Array(32).fill(33);
+
+        await expect(resolveSettingsSecretsKeySet({ credentials, scope })).resolves.toBeNull();
+        await expect(resolveSettingsSecretsKeySet({ scope,
+            credentials: { ...credentials, legacyContentKey: encodeBase64(legacyContentKey, 'base64url') },
+        })).resolves.toEqual(deriveSettingsSecretsKeySetV1({ type: 'dataKey', machineKey: legacyContentKey }));
+    });
+
     it('keeps E2EE settings secrets account-scoped and does not consult device-local custody', async () => {
         const { resolveSettingsSecretsKeySet } = await import('./resolveSettingsSecretsKeySet');
         const keysByAccount = [];

@@ -18,7 +18,7 @@ export async function resolveSettingsSecretsKeySet(params: Readonly<{
         return key ? { writeKey: key, readKeys: [key] } : null;
     }
 
-    return deriveSettingsSecretsKeySet(
-        resolveAccountScopedCryptoMaterialFromCredentials(params.credentials),
-    );
+    const material = resolveAccountScopedCryptoMaterialFromCredentials(params.credentials, true, true);
+    // A content root has no predecessor Settings key. Account sealing owns its current Secrets.
+    return material.type === 'contentRoot' ? null : deriveSettingsSecretsKeySet(material);
 }

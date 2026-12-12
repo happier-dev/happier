@@ -29,7 +29,9 @@ import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/sett
 import type { AccountSettingsHistorySavedSecretRecoveryV1 } from '@happier-dev/protocol/account/settings/accountSettingsHistoryClientV1';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
 import { applySavedSecretCatalogEntryAcknowledgement } from '@/sync/engine/settings/savedSecretCatalogEngine';
-import { decryptSecretValueWithKeys, deriveSettingsSecretsKeySet } from '@/sync/encryption/secretSettings';
+import { decryptSecretValueWithKeys, type SecretString } from '@/sync/encryption/secretSettings';
+import { decryptSecretValueForAccount } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { AccountStorageCurrentnessUnavailableError, resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -1306,11 +1308,9 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
             return { ok: false, reason: 'changed' };
         }
         context.assertCurrent();
-        const value = 'secret' in params ? decryptSecretValueWithKeys(params.secret.encryptedValue,
-            baseline.material ? deriveSettingsSecretsKeySet(baseline.material).readKeys : [])
+        const value = 'secret' in params ? openSettingsSourceSecret(params.secret.encryptedValue, baseline.material)
             : 'value' in params.credential ? params.credential.value
-                : decryptSecretValueWithKeys(params.credential.encryptedValue,
-                    baseline.material ? deriveSettingsSecretsKeySet(baseline.material).readKeys : []);
+                : openSettingsSourceSecret(params.credential.encryptedValue, baseline.material);
         if (value === null) return { ok: false, reason: 'unavailable' };
         let promotedRecords: readonly ProfileRecordV1[] = profiles.records.map(({ record }) => record);
         let promotedCatalogs: SavedSecretReferenceCatalogFacets = catalogs;
@@ -1562,6 +1562,11 @@ async function normalizeTransferredSavedSecretHistoryInContext(context: ProfileA
         } } });
 }
 
+/** Null when this Account's own material cannot open the source: a content root opens only current Secrets. */
+function openSettingsSourceSecret(input: SecretString, material: AccountScopedContentCryptoMaterial | null): string | null {
+    return material ? decryptSecretValueForAccount(input, material) : decryptSecretValueWithKeys(input, []);
+}
+
 function retainedLegacyCredentialMatches(raw: Readonly<Record<string, unknown>>,
     credential: SavedSecretLegacyChatCredentialV1 | SavedSecretLegacyVoiceCredentialV1): boolean {
     const source = readSavedSecretTransferSourceV1(raw);
@@ -1581,8 +1586,7 @@ async function verifyRetainedLegacyCredentialReferenceInContext(context: Profile
         || resource.entry.materialStatus !== 'ready' || !resource.entry.capabilities.use || resource.entry.revision === null) {
         return { ok: false, reason: 'source-unavailable' };
     }
-    const originalValue = decryptSecretValueWithKeys(credential.encryptedValue,
-        baseline.material ? deriveSettingsSecretsKeySet(baseline.material).readKeys : []);
+    const originalValue = openSettingsSourceSecret(credential.encryptedValue, baseline.material);
     const opened = await readSavedSecretReferenceInContext(context, resource.entry.ref);
     const after = await readProfileTransferSourceInContext(context);
     context.assertCurrent();

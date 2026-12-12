@@ -27,7 +27,8 @@ import { SavedSecretResourceMaterialsResponseV1Schema, formatSavedSecretCatalogF
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
+import { encryptSecretStringForAccount, encryptSecretStringV1, deriveSettingsSecretsKeyV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
+import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -41,7 +42,7 @@ import { socketRpcCodec } from '@happier-dev/sync-client';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createAccountTokenForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -166,13 +167,34 @@ let accountFixtureSequence = 0;
 const agentCaller = { surface: 'agent', authority: 'account_automation' } as const;
 const agentMutation: typeof runTeamAction = mutation => runTeamAction({ ...mutation, actionContext: { ...agentCaller } });
 
-async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: boolean; askAgentUpdate?: boolean; teams?: boolean; home?: string;
+/** A recovered Account whose device holds the current recovery secret and no predecessor key. */
+async function createRotatedAccountFixture(accountId: string) {
+    const predecessorSecret = new Uint8Array(32).fill(54);
+    const secret = new Uint8Array(32).fill(55);
+    const locator = tweetnacl.sign.keyPair.fromSeed(predecessorSecret).publicKey;
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const recipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(contentRoot));
+    return {
+        predecessorSecret,
+        secret,
+        recipient,
+        material: { type: 'contentRoot' as const, contentRoot },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 2 }),
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(secret, 'base64url'), recoveryLocator: encodeBase64(locator, 'base64url') },
+        currentness: { ...createLegacyAccountEncryptionCurrentnessFixture({ secret: predecessorSecret }), accountScopedWriteV2At: 2,
+            signingKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(locator),
+            rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipient.publicKey) },
+    };
+}
+
+async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?: Awaited<ReturnType<typeof createRotatedAccountFixture>>; ask?: boolean; askAgentUpdate?: boolean; teams?: boolean; home?: string;
     raw?: Record<string, unknown>; captureSourceTrace?: boolean; historySnapshot?: Record<string, unknown>; encryptedVaultMachine?: boolean; callerSessionId?: string } = {}) {
     // Each fixture replaces its HTTP database with version 7. Do not rewind
     // one physical Home under evidence retained by the real history owner.
     const home = options.home ?? `_fixture_${++accountFixtureSequence}`;
     const accountId = 'secret-owner';
-    const credentials = mode === 'plain'
+    const credentials = options.rotated ? options.rotated.credentials : mode === 'plain'
         ? { token: createAccountTokenForTests(accountId, { currentAccount: true }) }
         : { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
     let persistedMode = mode;
@@ -232,6 +254,8 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
     let credentialRequest: ((url: URL, method: string) => Response) | undefined;
     const sourceContent = () => {
         if (persistedMode === 'plain') return { t: 'plain', v: raw };
+        if (options.rotated) return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: options.rotated.writePolicy,
+            kind: 'account_settings', material: options.rotated.material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
         const material = resolveAccountScopedCryptoMaterialFromCredentials(serverCredentials);
         if (!material) throw new Error('Expected genuine E2EE Settings material');
         return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
@@ -289,6 +313,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
             }
             if (path === '/v1/account/encryption/currentness') {
                 if (persistedMode === 'plain') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion }));
+                if (options.rotated) return Response.json({ ...options.rotated.currentness, settingsVersion });
                 const material = resolveAccountScopedCryptoMaterialFromCredentials(serverCredentials);
                 if (!material) throw new Error('Expected genuine E2EE credential material');
                 const fingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint;
@@ -395,10 +420,12 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { ask?: bo
             if (path === '/v1/account/saved-secrets/resources/activity/read' && init?.method === 'POST' && effect) {
                 return effect(path, JSON.parse(String(init.body)));
             }
-            if (init?.method === 'POST' && mutationPaths.has(path)) {
+            // The recipient census carries its seal capability in the query.
+            const mutationPath = path + url.search;
+            if (init?.method === 'POST' && mutationPaths.has(mutationPath)) {
                 const body: unknown = JSON.parse(String(init.body));
-                writes.push({ path, body });
-                if (effect) return effect(path, body);
+                writes.push({ path: mutationPath, body });
+                if (effect) return effect(mutationPath, body);
             }
             return Response.json({ error: 'not_found' }, { status: 404 });
         }) });
@@ -4214,6 +4241,38 @@ describe('Saved Secret operations through their real Account and Action owners',
         expect(promotionWrites).toHaveLength(1);
         expect(promotionWrites[0]?.body).toHaveProperty('personalSecretPromotions', [{ personalSecretId: secret.id, resourceId: input.resourceId }]);
         expect(account.writes.some(write => write.path === '/v2/account/settings')).toBe(false);
+    });
+
+    it.each(['current', 'predecessor'] as const)('promotes only the %s personal Secret its content root can open', async frame => {
+        const rotated = await createRotatedAccountFixture('secret-owner');
+        const secret = { id: 'personal-a', name: 'Key', kind: 'token' as const, createdAt: 1, updatedAt: 4,
+            encryptedValue: { _isSecretValue: true as const, encryptedValue: frame === 'current'
+                ? encryptSecretStringForAccount('private-value', { material: rotated.material, writePolicy: rotated.writePolicy, randomBytes: tweetnacl.randomBytes })
+                : encryptSecretStringV1('private-value', deriveSettingsSecretsKeyV1(rotated.predecessorSecret), tweetnacl.randomBytes) } };
+        const account = await openAccount('e2ee', { rotated, raw: { secrets: [secret] } });
+        const promoted: unknown[] = [];
+        const owner = createTeamSecretRecipient().recipient;
+        const ownerProof = await enrollFixtureRecipient(account.homeId, account.scope.accountId, rotated.secret);
+        account.setEffect((path, body) => {
+            if (path === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH) return Response.json({ contentEncryptionMode: 'e2ee',
+                recipients: [{ ...owner, account: { ...owner.account, accountId: account.scope.accountId }, ...ownerProof }] });
+            if (path !== SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) return Response.json({ error: 'not_found' }, { status: 404 });
+            promoted.push(body);
+            return Response.json({ error: 'fixture_stops_after_dispatch' }, { status: 409 });
+        });
+        const result = await promotePersonalSavedSecretResource({ scope: account.scope, expectedSettingsVersion: 7, secret,
+            accountGrants: [], teamGrants: [], groupGrants: [] });
+        if (frame === 'predecessor') {
+            expect(result).toMatchObject({ ok: false, reason: 'unavailable' });
+            expect(promoted).toEqual([]);
+            return;
+        }
+        expect(promoted).toHaveLength(1);
+        const input = SharedSavedSecretPromoteInputV1Schema.parse(promoted[0]);
+        const key = openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(input.keyEnvelopes![0]!.encryptedDataKey),
+            purpose: 'saved-secret', recipient: rotated.recipient, kem: await loadXWingDraft11() });
+        expect(openSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee',
+            storedContent: input.storedContent, resourceDataKey: key! })).toMatchObject({ value: 'private-value' });
     });
 
     it.each(['create', 'update'] as const)('publishes acknowledged %s metadata without authorizing stale secret material', async operation => {
