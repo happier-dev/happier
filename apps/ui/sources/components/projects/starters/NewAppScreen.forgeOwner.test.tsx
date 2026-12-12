@@ -1,0 +1,202 @@
+import * as React from 'react';
+import { readFileSync } from 'node:fs';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
+import { ScmHostingRepositoryDescribePublishTargetsResponseSchema } from '@happier-dev/protocol/scm';
+import * as actionFrontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+Reflect.set(globalThis, 'IS_REACT_ACT_ENVIRONMENT', true);
+
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({}),
+);
+vi.mock('react-native-unistyles', async () =>
+  (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
+);
+vi.mock('@/components/ui/popover', async (importOriginal) =>
+  (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal),
+);
+vi.mock('@/sync/ops/scm/machineScm', () => ({
+  machineScmHostingRepositoryDescribePublishTargets: vi.fn<
+    typeof import('@/sync/ops/scm/machineScm').machineScmHostingRepositoryDescribePublishTargets
+  >(),
+}));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  return standardCleanup();
+});
+
+const { createPlainPromptLibraryCatalogHomeFixture } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+const { machineScmHostingRepositoryDescribePublishTargets } = await import('@/sync/ops/scm/machineScm');
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { ValueFieldSelect } = await import('@/components/ui/forms/ValueFieldSelect');
+const { Item } = await import('@/components/ui/lists/Item');
+const { NewAppScreen } = await import('./NewAppScreen');
+
+const GITHUB_PROVIDER = {
+  id: 'happier.scm.forge.github/github',
+  kind: 'github' as const,
+  displayName: 'GitHub',
+  baseUrl: 'https://github.com',
+  urlSafety: { allowedSchemes: ['https:'] },
+};
+
+const PERSONAL_TARGET = {
+  provider: GITHUB_PROVIDER,
+  owner: 'alice',
+  ownerKind: 'user' as const,
+  label: 'alice',
+  isDefault: true,
+  supportedVisibilities: ['private' as const],
+  supportedRemoteUrlKinds: ['https' as const],
+};
+
+const ORG_TARGET = {
+  provider: GITHUB_PROVIDER,
+  owner: 'acme-org',
+  ownerKind: 'org' as const,
+  label: 'acme-org',
+  isDefault: false,
+  supportedVisibilities: ['private' as const],
+  supportedRemoteUrlKinds: ['https' as const],
+};
+
+async function openDescribeWithTargets(
+  serverUrl: string,
+  targets: readonly (typeof PERSONAL_TARGET | typeof ORG_TARGET)[],
+) {
+  const catalog = JSON.parse(
+    readFileSync(
+      new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url),
+      'utf8',
+    ),
+  );
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(
+    serverUrl,
+    {
+      key: 'registry-sources',
+      value: {
+        v: 2,
+        disabledSourceIds: [],
+        sources: [
+          {
+            id: 'starter-catalog',
+            title: 'Project starters',
+            format: 'happier-catalog',
+            kinds: ['starter'],
+            url: `${serverUrl}/starters.json`,
+            enabled: true,
+            addedAt: 0,
+          },
+        ],
+      },
+    },
+    'updated',
+    {
+      handleRequest: async (path) => (path === '/starters.json' ? Response.json(catalog) : null),
+    },
+  );
+  const scope = storage.getState().settingsScope;
+  if (!scope) throw new Error('Expected admitted Home Account');
+  await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
+
+  vi.mocked(machineScmHostingRepositoryDescribePublishTargets).mockResolvedValue(
+    ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse({
+      success: true,
+      defaultRepositoryName: 'rye-orders',
+      auth: { state: 'authenticated', profileKind: 'connected_account' },
+      targets: [...targets],
+    }),
+  );
+
+  const createdInputs: Array<Record<string, unknown>> = [];
+  vi.spyOn(actionFrontDoor, 'createFrontDoorUiActionExecutor').mockReturnValue(
+    (async (actionId: string, input: unknown) => {
+      if (actionId === 'projects.starters.create') {
+        createdInputs.push(input as Record<string, unknown>);
+        return { kind: 'failed', code: 'stopped_in_test' };
+      }
+      return { ok: false, errorCode: 'unexpected_action' };
+    }) as ReturnType<typeof actionFrontDoor.createFrontDoorUiActionExecutor>,
+  );
+
+  const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={{ itemId: 'static-website' }} />);
+  await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false));
+  await screen.pressByTestIdAsync('newApp.continue');
+  await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.description')).toBeTruthy());
+  await act(async () => {
+    screen.changeTextByTestId('newApp.description', 'An order page for my bakery.');
+    screen.changeTextByTestId('newApp.nameField', 'Rye orders');
+  });
+
+  const repositoryRow = () =>
+    screen.findAllByType(Item).find((node) => node.props.testID === 'newApp.repository');
+  const ownerSelect = () =>
+    screen.findAllByType(ValueFieldSelect).find((node) => node.props.testID === 'newApp.forgeOwner');
+
+  return { fixture, screen, createdInputs, repositoryRow, ownerSelect };
+}
+
+it('lets the person choose an organization when describePublishTargets returns multiple owners and submits it to projects.starters.create', async () => {
+  const { fixture, screen, createdInputs, repositoryRow, ownerSelect } = await openDescribeWithTargets(
+    'https://new-app-forge-owner-multi.test',
+    [PERSONAL_TARGET, ORG_TARGET],
+  );
+  try {
+    await waitForHomeGovernance(() => expect(repositoryRow()?.props.subtitle).toContain('alice/rye-orders'));
+    expect(ownerSelect()).toBeTruthy();
+
+    const items = ownerSelect()!.props.items as ReadonlyArray<{ id: string; title: string }>;
+    expect(items.map((item) => item.title)).toEqual(['alice', 'acme-org']);
+    expect(ownerSelect()!.props.selectedId).toBe(items[0]!.id);
+
+    await act(async () => {
+      ownerSelect()!.props.onSelect(items[1]!.id);
+    });
+
+    expect(ownerSelect()!.props.selectedId).toBe(items[1]!.id);
+    expect(repositoryRow()?.props.subtitle).toContain('acme-org/rye-orders');
+
+    await screen.pressByTestIdAsync('newApp.create');
+    await waitForHomeGovernance(() => expect(createdInputs).toHaveLength(1));
+    expect(createdInputs[0]?.repository).toMatchObject({
+      providerKind: 'github',
+      providerId: GITHUB_PROVIDER.id,
+      providerBaseUrl: GITHUB_PROVIDER.baseUrl,
+      owner: 'acme-org',
+      name: 'rye-orders',
+    });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});
+
+it('omits the owner chooser when describePublishTargets returns a single target and submits that owner', async () => {
+  const { fixture, screen, createdInputs, repositoryRow, ownerSelect } = await openDescribeWithTargets(
+    'https://new-app-forge-owner-single.test',
+    [PERSONAL_TARGET],
+  );
+  try {
+    await waitForHomeGovernance(() => expect(repositoryRow()?.props.subtitle).toContain('alice/rye-orders'));
+    expect(ownerSelect()).toBeUndefined();
+
+    await screen.pressByTestIdAsync('newApp.create');
+    await waitForHomeGovernance(() => expect(createdInputs).toHaveLength(1));
+    expect(createdInputs[0]?.repository).toMatchObject({
+      providerKind: 'github',
+      owner: 'alice',
+      name: 'rye-orders',
+    });
+  } finally {
+    await screen.unmount();
+    await fixture.dispose();
+  }
+});

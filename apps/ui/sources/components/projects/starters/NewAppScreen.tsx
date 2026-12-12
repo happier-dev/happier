@@ -81,7 +81,7 @@ import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAp
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
 import type { NewAppProjectCheckoutContext, NewAppSuggestionContext } from './newAppPresentation';
-import { useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
+import { forgePublishTargetKey, useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -618,6 +618,21 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       selectedId={forge.chosen}
       onSelect={forge.choose}
       onOpenChange={(open) => { if (open) forge.probeAll(); }}
+    />
+  ) : null;
+  const multipleOwnerProviders = owner.kind === 'ready'
+    && new Set(owner.targets.map((candidate) => `${candidate.provider.id}\u0000${candidate.provider.baseUrl}`)).size > 1;
+  const forgeOwnerChoice = owner.kind === 'ready' && owner.targets.length > 1 ? (
+    <ValueFieldSelect
+      testID="newApp.forgeOwner"
+      label={t('files.sourceControlOperations.update.publishRepository.ownerLabel')}
+      items={owner.targets.map((candidate) => ({
+        id: forgePublishTargetKey(candidate),
+        title: candidate.label,
+        ...(multipleOwnerProviders ? { subtitle: candidate.provider.displayName } : {}),
+      }))}
+      selectedId={owner.selectedTargetKey}
+      onSelect={forge.chooseTarget}
     />
   ) : null;
   const forgeFailure = forge.catalogFailure
@@ -1203,6 +1218,15 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             {...(forgeChoice ? { accessoryLayout: 'adaptive' as const } : {})}
             rightElement={forgeChoice ?? forgeRepair}
           />
+          {forgeOwnerChoice ? (
+            <Item
+              testID="newApp.repositoryOwner"
+              title={t('files.sourceControlOperations.update.publishRepository.ownerLabel')}
+              accessoryLayout="adaptive"
+              showChevron={false}
+              rightElement={forgeOwnerChoice}
+            />
+          ) : null}
           {forgeFailure ? (
             <AttentionBanner testID={forge.catalogFailure ? 'newApp.forge.catalogUnavailable' : 'newApp.forge.describeUnavailable'}
               tone="warning" announce="status" title={t('common.unavailable')} details={[forgeFailure]}

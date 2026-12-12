@@ -18,10 +18,20 @@ type PublishTarget = Extract<
   { success: true }
 >['targets'][number];
 
+export function forgePublishTargetKey(target: PublishTarget): string {
+  return `${target.provider.id}\u0000${target.provider.baseUrl}\u0000${target.owner}\u0000${target.ownerKind}`;
+}
+
 /** Where the new repository would go on one forge, as the Machine's SCM owner describes it. */
 export type ForgeOwnerFact =
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; owner: string; target: PublishTarget }>
+  | Readonly<{
+      kind: 'ready';
+      owner: string;
+      target: PublishTarget;
+      targets: readonly PublishTarget[];
+      selectedTargetKey: string;
+    }>
   | Readonly<{ kind: 'needsAccount' | 'unavailable'; providerName: string | null; code?: string }>;
 
 export type NewAppForge = Readonly<DeploySuggestionCatalogV1['forges'][number]>;
@@ -107,6 +117,9 @@ export function useNewAppForges(
   const [owners, setOwners] = React.useState<
     Readonly<Record<string, ForgeOwnerFact>>
   >({});
+  const [selectedTargetKeys, setSelectedTargetKeys] = React.useState<
+    Readonly<Record<string, string>>
+  >({});
   const [probes] = React.useState(() => ({ current: new Map<string, number>() }));
   // Facts are per Machine checkout and forge: another Machine describes its own, and switching back reuses them.
   const scopeKey = `${machineId ?? ''}\u0000${homeDir ?? ''}`;
@@ -139,12 +152,11 @@ export function useNewAppForges(
       })
         .then((response) => {
           // The Git panel's publish owner decides what a describe answer needs; New app reads the same verdict.
+          const targets = response.success ? response.targets : [];
           const target =
-            response.success
-              ? (response.targets.find((candidate) => candidate.isDefault) ??
-                response.targets[0] ??
-                null)
-              : null;
+            targets.find((candidate) => candidate.isDefault) ??
+            targets[0] ??
+            null;
           const verdict = resolveSourceControlPublishRepositoryRemediation({
             targetsResponse: response,
             selectedTarget: target,
@@ -152,7 +164,13 @@ export function useNewAppForges(
           });
           const providerName = target?.provider.displayName ?? null;
           if (target && verdict.authState !== null && !verdict.authUnavailable) {
-            settle({ kind: 'ready', owner: target.owner, target });
+            settle({
+              kind: 'ready',
+              owner: target.owner,
+              target,
+              targets,
+              selectedTargetKey: forgePublishTargetKey(target),
+            });
             return;
           }
           const code = response.success ? undefined
@@ -186,16 +204,50 @@ export function useNewAppForges(
     if (chosen) describe(chosen);
   }, [chosen, describe]);
 
+  const resolveOwnerFact = React.useCallback(
+    (providerKind: string): ForgeOwnerFact | undefined => {
+      const key = keyOf(providerKind);
+      const fact = owners[key];
+      if (!fact || fact.kind !== 'ready') return fact;
+      const pickedKey = selectedTargetKeys[key];
+      if (!pickedKey || pickedKey === fact.selectedTargetKey) return fact;
+      const selected = fact.targets.find(
+        (candidate) => forgePublishTargetKey(candidate) === pickedKey,
+      );
+      if (!selected) return fact;
+      return {
+        ...fact,
+        owner: selected.owner,
+        target: selected,
+        selectedTargetKey: pickedKey,
+      };
+    },
+    [keyOf, owners, selectedTargetKeys],
+  );
+  const chooseTarget = React.useCallback(
+    (targetKey: string) => {
+      if (!chosen) return;
+      const key = keyOf(chosen);
+      setSelectedTargetKeys((current) =>
+        current[key] === targetKey ? current : { ...current, [key]: targetKey },
+      );
+    },
+    [chosen, keyOf],
+  );
+  const owner = React.useMemo(
+    () => (chosen ? (resolveOwnerFact(chosen) ?? LOADING) : UNAVAILABLE),
+    [chosen, resolveOwnerFact],
+  );
+
   return {
     forges,
     chosen,
     catalogFailure: suggestion ? null : ownRead?.code ?? null,
     retryCatalog,
-    owner: chosen
-      ? (owners[keyOf(chosen)] ?? LOADING)
-      : UNAVAILABLE,
-    ownerOf: (providerKind: string): ForgeOwnerFact | undefined => owners[keyOf(providerKind)],
+    owner,
+    ownerOf: resolveOwnerFact,
     choose: setPicked,
+    chooseTarget,
     probeAll,
     recheck,
     markNeedsAccount,
