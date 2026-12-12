@@ -26,7 +26,11 @@ import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
-import { sessionMcpAuthorizationHeaders, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
+import { sessionMcpAuthorizationHeaders, sessionMcpTestFetch, sessionMcpTestTransport } from '@/mcp/runtime/sessionMcpClient.testkit';
+import {
+  createMcp2026HttpRequestHeadersV1, MCP_PROTOCOL_VERSION_2026_07_28, MCP_PROTOCOL_VERSION_META_KEY,
+  MCP_SUBSCRIPTION_ID_META_KEY, readMcpHttpEventStream,
+} from '@happier-dev/protocol/mcp/protocol2026V1';
 
 const env = process.env;
 
@@ -872,6 +876,46 @@ describe('startHappyServer (MCP integration)', () => {
       server.stop();
       if (prev === undefined) delete process.env.HAPPIER_ACTIONS_SETTINGS_V1;
       else process.env.HAPPIER_ACTIONS_SETTINGS_V1 = prev;
+    }
+  });
+
+  it('acknowledges a 2026 watch on its authenticated HTTP response without an MCP session', async () => {
+    const sessionId = 'sess_mcp_stateless_watch';
+    const server = await startHappyServer({
+      sessionId,
+      getServerBinding: getTestServerBinding,
+      rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }),
+      updateMetadata: () => {},
+    });
+    const abort = new AbortController();
+    try {
+      const method = 'subscriptions/listen';
+      const requestId = 0;
+      const response = await withTimeout(sessionMcpTestFetch(server)(server.url, {
+        method: 'POST',
+        headers: createMcp2026HttpRequestHeadersV1(method, sessionMcpAuthorizationHeaders(server)),
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: requestId, method,
+          params: {
+            notifications: { toolsListChanged: true },
+            _meta: { [MCP_PROTOCOL_VERSION_META_KEY]: MCP_PROTOCOL_VERSION_2026_07_28 },
+          },
+        }),
+        signal: abort.signal,
+      }), 'watch response');
+      expect(response.status).toBe(200);
+      expect(response.headers.has('mcp-session-id')).toBe(false);
+      if (!response.body) throw new Error('Session watch response has no stream');
+      const events = readMcpHttpEventStream(response.body);
+      const acknowledgement = await withTimeout(events.next(), 'watch acknowledgement');
+      expect(acknowledgement.value).toMatchObject({
+        method: 'notifications/subscriptions/acknowledged',
+        params: { notifications: { toolsListChanged: true }, _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: requestId } },
+      });
+      await events.return(undefined);
+    } finally {
+      abort.abort();
+      await server.stop();
     }
   });
 

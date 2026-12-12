@@ -6456,11 +6456,16 @@ Plugin passive watching is not exposed by this one-result contract.
 Both the Session and external MCP servers advertise `resources.subscribe`.
 For targets with an owner-backed passive feed, `watch` returns the exact target,
 condition, initial snapshot and `resourceUri`. Reading that URI builds the current
-snapshot through the same passive Action sink as CLI watch. MCP hosts can send
-`resources/subscribe`, re-read after `notifications/resources/updated`, and send
+snapshot through the same passive Action sink as CLI watch. On the 2025-11-25
+protocol, MCP hosts can send `resources/subscribe`, re-read after
+`notifications/resources/updated`, and send
 `resources/unsubscribe` to release observation. Disconnect also releases the
-owner subscription. Unsupported passive targets return `unsupported_condition`;
-resource subscription/read refusals carry that typed result in the MCP error data.
+owner subscription. On the 2026-07-28 protocol, send `subscriptions/listen` with
+the resource URI in `notifications.resourceSubscriptions`. For Session HTTP,
+the acknowledgement and updates arrive on that POST's SSE response. Closing
+that response releases the subscription. Unsupported passive targets return
+`unsupported_condition`. Resource subscription and read refusals carry that
+typed result in the MCP error data.
 External MCP consumes the current Session, execution and workflow passive feeds. The Session-host MCP
 Account Action channel currently carries one result rather than a passive feed,
 so its passive requests return `unsupported_condition` until that channel exposes

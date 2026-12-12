@@ -22,12 +22,7 @@ export type McpWatchOptions = Readonly<{
   isEnabled?: () => boolean;
   /** HTTP notifications outlive an individual request server. */
   session?: McpWatchSession;
-  /**
-   * False on stateless / headerless HTTP requests that close immediately after
-   * the response and have no persistent notification session. Read-only `watch`
-   * tool calls and resource reads remain available, while `resources/subscribe`
-   * and `subscriptions/listen` fail closed with a typed unavailable error.
-   */
+  /** Whether legacy `resources/subscribe` can use a persistent notification stream. */
   supportsSubscriptions?: boolean;
 }>;
 
@@ -176,12 +171,13 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   const { server, execute } = options;
   const originalServerNotification = server.server.notification.bind(server.server);
   const sendListChangedNotification: McpWatchListChangedNotificationSender = async (method, notifyOptions) => {
+    const subscriptionId = notifyOptions?.subscriptionId;
     await originalServerNotification({
       method,
-      ...(notifyOptions?.subscriptionId !== undefined
-        ? { params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId } } }
+      ...(subscriptionId !== undefined
+        ? { params: { _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId } } }
         : {}),
-    });
+    }, subscriptionId !== undefined ? { relatedRequestId: subscriptionId } : undefined);
   };
   const session = options.session ?? createMcpWatchSession(async (uri, notifyOptions) => {
     if (notifyOptions?.subscriptionId !== undefined) {
@@ -191,7 +187,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
           uri,
           _meta: { [MCP_SUBSCRIPTION_ID_META_KEY]: notifyOptions.subscriptionId },
         },
-      });
+      }, { relatedRequestId: notifyOptions.subscriptionId });
       return;
     }
     await server.server.sendResourceUpdated({ uri });
@@ -226,7 +222,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
               [MCP_SUBSCRIPTION_ID_META_KEY]: subscriptionId,
             },
           },
-        }, notificationOptions)));
+        }, { ...notificationOptions, relatedRequestId: subscriptionId })));
         return;
       }
       if (
@@ -360,7 +356,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
     subscriberKey: McpWatchSubscriptionId | null,
     extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
   ) => {
-    if (options.supportsSubscriptions === false) {
+    if (subscriberKey === null && options.supportsSubscriptions === false) {
       throw new McpError(
         ErrorCode.InvalidRequest,
         'Watch subscriptions require a persistent MCP notification session (initialize with Mcp-Session-Id or use a persistent transport)',
@@ -432,16 +428,6 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
   // & transitional subscriptions/unlisten on the same McpWatchSession
   server.server.setRequestHandler(McpSubscriptionsListenRequestSchema, async (request, extra) => {
     session.usesSubscriptions2026 = true;
-    if (options.supportsSubscriptions === false) {
-      throw new McpError(
-        ErrorCode.InvalidRequest,
-        'Watch subscriptions require a persistent MCP notification session (initialize with Mcp-Session-Id or use a persistent transport)',
-        {
-          code: 'watch_subscriptions_unavailable',
-          reason: 'no_persistent_notification_session',
-        },
-      );
-    }
     const uris = [
       ...(request.params.notifications?.resourceSubscriptions ?? []),
       ...(request.params.resourceSubscriptions ?? []),
@@ -538,7 +524,7 @@ export function registerMcpWatchSubscriptions(options: McpWatchOptions): void {
           ...(subscribedUris.length > 0 ? { resourceSubscriptions: subscribedUris } : {}),
           ...listChangedFlags,
         };
-        await server.server.notification({
+        await extra.sendNotification({
           method: 'notifications/subscriptions/acknowledged',
           params: {
             notifications: acknowledgedFilter,

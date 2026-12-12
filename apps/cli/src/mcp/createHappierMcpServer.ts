@@ -307,7 +307,7 @@ export type CreateHappierMcpServerOptions = Readonly<{
   /** The owning runtime's selected profile, never Agent-supplied credentials. */
   sessionToolsBridge?: SessionMcpCustomToolsBridge;
   watchSession?: McpWatchSession;
-  /** False on headerless stateless HTTP requests that cannot retain watch subscriptions. */
+  /** Whether legacy resource subscriptions can outlive an HTTP request. */
   supportsWatchSubscriptions?: boolean;
   /** Internal fast path for pure `tools/list` HTTP/relay requests whose inventory response is already cached. */
   listToolsOnly?: boolean;
