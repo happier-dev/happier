@@ -247,10 +247,18 @@ In 0.3 development, use a connection’s **+** on the Canvas to add a **Group**.
 Add your work inside it, then use **+** on the Group’s **Always** branch for
 cleanup that should run when the Group finishes.
 
-For event-driven and scheduled automations, prefer **check-first** workflows
-that run a lightweight deterministic `code` step first and exit quietly with
-`no_work` when nothing needs attention, waking an Agent only when work is
-actually present. For fast classification or routing without tool calls, set a
+In 0.3 development builds, add **Check first** from the Workflow step menu.
+It inserts a **Code** step and a condition that either finishes quietly or
+continues to an Agent. Replace the sample Code with your check. Return
+`outcome: "no_work"` when there is nothing to act on, or
+`outcome: "continue"` to take the Agent branch.
+
+Open the Code step to see where it runs and to set its time limit. Code runs on
+the selected Machine or uses compute on a managed Sandbox. Use **Test step**
+to inspect its result. When you pin an earlier step's output, it is available
+as a mock for tests on this device.
+
+For fast classification or routing without tool calls, set a
 step's **Decision mode** (`yesno`, `choice`, or `score`), which runs with zero
 tools and validates the typed output against the declared choices or bounds.
 Sessions and Runs started from external Event, Webhook, Channel, or Workflow
