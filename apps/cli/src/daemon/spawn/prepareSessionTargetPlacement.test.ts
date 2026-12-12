@@ -597,7 +597,7 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         return home;
     }
 
-    it('copies a matching Mach-O Agent CLI into a Darwin target and replaces a corrupted target copy', async () => {
+    it.each(['default', 'BSD sha256sum'] as const)('copies a matching Mach-O Agent CLI and replaces a corrupted copy (%s)', async (checksumTool) => {
         const { guest, target, channels } = await localGuest();
         const { writeFile, readFile } = await import('node:fs/promises');
         const command = join(guest, 'controller-agent');
@@ -606,6 +606,10 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
         const input = { target: { ...target, platform: { ...target.platform, os: 'darwin' as const },
             exec: (command: string, signal?: AbortSignal) => {
                 if (command.includes('/.happier/agent-cli/')) agentCliExecs.push(command);
+                if (checksumTool === 'BSD sha256sum') {
+                    // The macOS guest tool requires a manifest operand, including '-' for stdin.
+                    command = `sha256sum() { if [ "$#" -eq 1 ] && [ "$1" = -c ]; then return 1; fi; shasum -a 256 "$@"; }; ${command}`;
+                }
                 return target.exec(command, signal);
             } },
             runnerEnvironment: {}, materializedRoot: null, requestAuthMaterializedRoot: null, agent: null,

@@ -695,7 +695,8 @@ async function placeAgentCliRelease(input: Readonly<{
     const list = hashed.map(({ digest, file }) => `${digest}  ${file}\n`).join('');
     const listHash = createHash('sha256').update(list).digest('hex');
     const directory = posix.join(input.target.home, '.happier', 'agent-cli', listHash);
-    const verifies = (dir: string) => `(${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(dir)} 2>/dev/null && printf '%s' ${q(list)} | sha256_files -c >/dev/null 2>&1)`;
+    // BSD sha256sum requires an explicit operand when checking a manifest on stdin.
+    const verifies = (dir: string) => `(${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(dir)} 2>/dev/null && printf '%s' ${q(list)} | sha256_files -c - >/dev/null 2>&1)`;
     const placed = posix.join(directory, release.command);
     const ready = verifies(directory);
     const staged = `${directory}.${input.sessionKey}.staged`;
