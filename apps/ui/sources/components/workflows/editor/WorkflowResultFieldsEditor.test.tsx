@@ -4,6 +4,7 @@ import { act, type ReactTestInstance } from 'react-test-renderer';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
+import { WorkflowStepSchema, resolveWorkflowStepResultContractV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type {
   WorkflowBlock,
   WorkflowStep,
@@ -108,6 +109,39 @@ async function renderLive(initial: WorkflowEditorDraft, blockId: string) {
 }
 
 describe('WorkflowResultFieldsEditor', () => {
+  it('authors tool-free decisions and restores the original result when the decision is removed', async () => {
+    const original = buildWorkflowResultFieldsContract([{ name: 'note', type: 'text', required: true }]);
+    const live = await renderLive(createWorkflowEditorDraft({
+      draftId: 'd', name: 'Triage', blocks: [step('classify', { result: original })],
+    }), 'classify');
+    const readStep = () => WorkflowStepSchema.parse(findWorkflowBlock(live.draft(), 'classify'));
+    const selectMode = (mode: string) => live.screen().pressByTestIdAsync(`opts-decision-mode:${mode}`);
+    const enterText = (id: string, value: string) =>
+      act(async () => { byTestID(live.screen().root, id, 'onChangeText').props.onChangeText(value); });
+
+    await selectMode('yesno');
+    expect(readStep().decisionMode).toEqual({ kind: 'yesno' });
+    await selectMode('choice');
+    expect(WorkflowStepSchema.safeParse(findWorkflowBlock(live.draft(), 'classify')).success).toBe(false);
+    for (const choice of ['summarize', 'ignore']) {
+      await enterText('opts-decision-choices-new', choice);
+      await act(async () => {
+        byTestID(live.screen().root, 'opts-decision-choices-new', 'onBlur').props.onBlur();
+      });
+    }
+    expect(resolveWorkflowStepResultContractV1(readStep())).toMatchObject({
+      kind: 'json', schema: { anyOf: [expect.objectContaining({ enum: ['summarize', 'ignore'] }), expect.anything()] },
+    });
+    await selectMode('score');
+    await enterText('opts-decision-min', '-2.5');
+    await enterText('opts-decision-max', '3');
+    expect(readStep().decisionMode).toEqual({ kind: 'score', min: -2.5, max: 3 });
+
+    await selectMode('standard');
+    expect(readStep().decisionMode).toBeUndefined();
+    expect(readStep().result).toEqual(original);
+  });
+
   it('refuses the unsupported name with the existing invalid-name state and preserves the draft', async () => {
     const initial = createWorkflowEditorDraft({ draftId: 'd', name: 'Release', blocks: [step('check', {
       result: buildWorkflowResultFieldsContract([{ name: 'fixed', type: 'boolean', required: true }]),
@@ -141,14 +175,7 @@ describe('WorkflowResultFieldsEditor', () => {
       }),
       'check',
     );
-    const tabs = live
-      .screen()
-      .root.findAll(
-        (node) => typeof node.props?.onSelectTab === 'function',
-      )[0]!;
-    await act(async () => {
-      tabs.props.onSelectTab('fields');
-    });
+    await live.screen().pressByTestIdAsync('opts-result-kind:fields');
     await act(async () => {
       byTestID(
         live.screen().root,

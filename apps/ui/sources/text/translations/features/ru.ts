@@ -21898,6 +21898,16 @@ const ru: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `не (${condition})`,
         returnsStructured: 'Возвращает структурированные данные',
         returnsDecision: 'Возвращает решение',
+        decisionMode: {
+            title: 'Режим решения',
+            standard: 'Стандартный',
+            score: 'Оценка',
+            min: 'Минимум',
+            max: 'Максимум',
+            choicesRequired: 'Добавьте не менее двух вариантов.',
+            scoreBounds: 'Укажите число для каждой границы. Максимум должен быть больше минимума.',
+            toolsOff: 'Используйте результат шага как решение. Шаг выполняется без инструментов.',
+        },
         resultFields: {
             description: 'Что смогут использовать следующие шаги.',
             named: 'Именованные поля',

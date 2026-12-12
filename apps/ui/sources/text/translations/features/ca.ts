@@ -21875,6 +21875,16 @@ const ca: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `no (${condition})`,
         returnsStructured: 'Retorna dades estructurades',
         returnsDecision: 'Retorna una decisió',
+        decisionMode: {
+            title: 'Mode de decisió',
+            standard: 'Estàndard',
+            score: 'Puntuació',
+            min: 'Mínim',
+            max: 'Màxim',
+            choicesRequired: 'Afegeix almenys dues opcions.',
+            scoreBounds: 'Indica un número per a cada límit. El màxim ha de superar el mínim.',
+            toolsOff: 'Fes servir el resultat del pas com a decisió. S’executa sense eines.',
+        },
         resultFields: {
             description: 'El que poden fer servir els passos següents.',
             named: 'Camps amb nom',

@@ -21859,6 +21859,16 @@ const it: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `non (${condition})`,
         returnsStructured: 'Restituisce dati strutturati',
         returnsDecision: 'Restituisce una decisione',
+        decisionMode: {
+            title: 'Modalità decisione',
+            standard: 'Standard',
+            score: 'Punteggio',
+            min: 'Minimo',
+            max: 'Massimo',
+            choicesRequired: 'Aggiungi almeno due opzioni.',
+            scoreBounds: 'Inserisci un numero per ogni limite. Il massimo deve superare il minimo.',
+            toolsOff: 'Usa il risultato di questo passaggio come decisione. Il passaggio viene eseguito senza strumenti.',
+        },
         resultFields: {
             description: 'Ciò che i passaggi successivi possono usare.',
             named: 'Campi con nome',

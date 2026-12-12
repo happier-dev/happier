@@ -21887,6 +21887,16 @@ const pl: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `nie (${condition})`,
         returnsStructured: 'Zwraca dane strukturalne',
         returnsDecision: 'Zwraca decyzję',
+        decisionMode: {
+            title: 'Tryb decyzji',
+            standard: 'Standardowy',
+            score: 'Punktacja',
+            min: 'Minimum',
+            max: 'Maksimum',
+            choicesRequired: 'Dodaj co najmniej dwie opcje.',
+            scoreBounds: 'Wpisz liczbę dla każdej granicy. Maksimum musi być większe od minimum.',
+            toolsOff: 'Użyj wyniku tego kroku jako decyzji. Krok działa bez narzędzi.',
+        },
         resultFields: {
             description: 'Co mogą wykorzystać kolejne kroki.',
             named: 'Nazwane pola',

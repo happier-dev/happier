@@ -19,9 +19,11 @@ import {
   type WorkflowResultFieldType,
   type WorkflowResultListItemType,
 } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
-import type {
-  WorkflowBlock,
-  WorkflowResultContract,
+import {
+  WorkflowDecisionModeV1Schema,
+  type WorkflowBlock,
+  type WorkflowDecisionModeV1,
+  type WorkflowResultContract,
 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -46,6 +48,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import { WorkflowFieldSelect } from './WorkflowStepDataEditor';
+import { WorkflowNumberField } from './WorkflowNumberField';
 import {
   formatWorkflowResultFieldType,
   WORKFLOW_RESULT_FIELD_TYPE_LABEL_KEY,
@@ -184,6 +187,7 @@ function FieldNameInput(
 function ChoiceValues(
   props: Readonly<{
     choices: readonly string[];
+    error?: string | null;
     onChange: (choices: readonly string[]) => void;
     testID: string;
   }>,
@@ -226,9 +230,8 @@ function ChoiceValues(
         placeholder={rf('addChoice')}
         accessibilityLabel={rf('addChoice')}
         error={
-          props.choices.length === 0 && draftChoice.trim().length === 0
-            ? rf('noChoices')
-            : null
+          props.error !== undefined ? props.error :
+            props.choices.length === 0 && draftChoice.trim().length === 0 ? rf('noChoices') : null
         }
         onChangeText={setDraftChoice}
         onSubmitEditing={commit}
@@ -448,6 +451,93 @@ export function WorkflowResultFieldsEditor(
     editable?: boolean;
     testIDPrefix: string;
   }>,
+): React.ReactElement {
+  const { draft, block, onChange, testIDPrefix } = props;
+  const editable = props.editable !== false;
+  if (block.kind !== 'step') return <WorkflowStandardResultFieldsEditor {...props} />;
+
+  const mode = block.decisionMode;
+  const setMode = (next: WorkflowDecisionModeV1 | undefined) => onChange(
+    updateWorkflowBlock(draft, block.id, (current) => {
+      if (current.kind !== 'step') return current;
+      if (next !== undefined) return { ...current, decisionMode: next };
+      const { decisionMode: _decisionMode, ...standardStep } = current;
+      return standardStep;
+    }),
+  );
+  const labels = {
+    standard: t('workflows.page.inspector.decisionMode.standard'),
+    yesno: rf('typeBoolean'),
+    choice: rf('typeChoice'),
+    score: t('workflows.page.inspector.decisionMode.score'),
+  } satisfies Record<WorkflowDecisionModeV1['kind'] | 'standard', string>;
+  const modeTitle = t('workflows.page.inspector.decisionMode.title');
+  const toolsOff = t('workflows.page.inspector.decisionMode.toolsOff');
+  const modeValid = mode === undefined || WorkflowDecisionModeV1Schema.safeParse(mode).success;
+  const modePrefix = `${testIDPrefix}-decision`;
+  return (
+    <>
+      {editable ? (
+        <ItemGroup>
+          <SegmentedChoiceItem<keyof typeof labels>
+            title={modeTitle}
+            value={mode?.kind ?? 'standard'}
+            onChange={(kind) => {
+              if (kind === (mode?.kind ?? 'standard')) return;
+              switch (kind) {
+                case 'standard': setMode(undefined); break;
+                case 'yesno': setMode({ kind }); break;
+                case 'choice': setMode({ kind, choices: [] }); break;
+                case 'score': setMode({ kind, min: Number.NaN, max: Number.NaN }); break;
+              }
+            }}
+            testIDPrefix={`${modePrefix}-mode`}
+            {...(mode === undefined ? {} : { subtitle: toolsOff })}
+            options={[
+              { id: 'standard', label: labels.standard },
+              { id: 'yesno', label: labels.yesno },
+              { id: 'choice', label: labels.choice },
+              { id: 'score', label: labels.score },
+            ]}
+          />
+          {mode?.kind === 'choice' ? (
+            <SectionContentRow continuesRow>
+              <ChoiceValues choices={mode.choices} testID={`${modePrefix}-choices`}
+                error={modeValid ? null : t('workflows.page.inspector.decisionMode.choicesRequired')}
+                onChange={(choices) => setMode({ kind: 'choice', choices: [...choices] })} />
+            </SectionContentRow>
+          ) : null}
+          {mode?.kind === 'score' ? (
+            <SectionContentRow continuesRow>
+              <WorkflowNumberField label={t('workflows.page.inspector.decisionMode.min')}
+                testID={`${modePrefix}-min`} value={mode.min} format="finite" required
+                onChange={(min) => setMode({ ...mode, min: min ?? Number.NaN })} />
+              <WorkflowNumberField label={t('workflows.page.inspector.decisionMode.max')}
+                testID={`${modePrefix}-max`} value={mode.max} format="finite" required
+                onChange={(max) => setMode({ ...mode, max: max ?? Number.NaN })} />
+              {!modeValid ? (
+                <Text accessibilityRole="alert">{t('workflows.page.inspector.decisionMode.scoreBounds')}</Text>
+              ) : null}
+            </SectionContentRow>
+          ) : null}
+        </ItemGroup>
+      ) : mode !== undefined ? (
+        <ItemGroup>
+          <Item title={modeTitle} detail={labels[mode.kind]} subtitle={toolsOff} />
+          {mode.kind === 'choice' ? <Item title={rf('choices')} detail={mode.choices.join(', ')} /> : null}
+          {mode.kind === 'score' ? <>
+            <Item title={t('workflows.page.inspector.decisionMode.min')} detail={String(mode.min)} />
+            <Item title={t('workflows.page.inspector.decisionMode.max')} detail={String(mode.max)} />
+          </> : null}
+        </ItemGroup>
+      ) : null}
+      {mode === undefined ? <WorkflowStandardResultFieldsEditor {...props} /> : null}
+    </>
+  );
+}
+
+function WorkflowStandardResultFieldsEditor(
+  props: React.ComponentProps<typeof WorkflowResultFieldsEditor>,
 ): React.ReactElement {
   const { draft, block, onChange, testIDPrefix } = props;
   const editable = props.editable !== false;

@@ -244,6 +244,16 @@ export const en = {
         conditionNot: ({ condition }: { condition: string }) => `not (${condition})`,
         returnsStructured: 'Returns structured data',
         returnsDecision: 'Returns a decision',
+        decisionMode: {
+            title: 'Decision mode',
+            standard: 'Standard',
+            score: 'Score',
+            min: 'Minimum',
+            max: 'Maximum',
+            choicesRequired: 'Add at least two choices.',
+            scoreBounds: 'Use a number for each bound, with the maximum above the minimum.',
+            toolsOff: 'Use this step’s result as a decision. It runs without tools.',
+        },
         resultFields: {
             description: 'What later steps can use.',
             named: 'Named fields',

@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { resolveWorkflowDecisionModeResultContractV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { findWorkflowBlock, setWorkflowFinalOutput } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -189,12 +189,10 @@ export function WorkflowStepIoOutputPane(
   if (run.state === 'ready' && run.attemptNumber !== undefined) {
     metricParts.push(`Attempt ${run.attemptNumber}`);
   }
-  const declaredSchema =
-    block !== null && 'result' in block && block.result?.kind === 'json' && block.result.schema !== undefined
-      ? block.result.schema
-      : block !== null && block.kind === 'code' && block.output?.kind === 'json' && block.output.schema !== undefined
-        ? block.output.schema
-        : undefined;
+  const resultContract = block?.kind === 'step' && block.decisionMode !== undefined
+    ? resolveWorkflowDecisionModeResultContractV1(block.decisionMode, 'stored')
+    : block?.kind === 'code' ? block.output : block !== null && 'result' in block ? block.result : undefined;
+  const declaredSchema = resultContract?.kind === 'json' ? resultContract.schema : undefined;
   const schemaText = JSON.stringify(
     declaredSchema ?? (shownValue !== undefined ? describeSchemaShape(shownValue) : { type: 'unknown' }),
     null,

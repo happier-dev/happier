@@ -45,6 +45,8 @@ export function WorkflowNumberField(props: Readonly<{
     editable?: boolean;
     /** A required field has no "omitted" reading: clearing it leaves an unresolved number. */
     required?: boolean;
+    /** Score bounds accept signed decimals. Their relation is validated by the decision schema. */
+    format?: 'finite';
     /** Shown in the empty optional field, naming what omission means. */
     placeholder?: string;
     /** Words after the field when the label reads as a sentence around it ("Stop after [4] rounds"). */
@@ -79,7 +81,8 @@ export function WorkflowNumberField(props: Readonly<{
         setText(formatAuthoredNumber(value));
     }, [value, valueMeant]);
 
-    const invalid = value !== undefined && !isAuthoredPositiveInteger(value);
+    const finite = props.format === 'finite';
+    const invalid = !finite && value !== undefined && !isAuthoredPositiveInteger(value);
     const invalidMessage = t('workflows.editor.wholeNumberRequired');
     const track = props.presentation === 'track';
     const hint = invalid ? invalidMessage : props.accessibilityHint;
@@ -94,7 +97,7 @@ export function WorkflowNumberField(props: Readonly<{
             value={text}
             onChangeText={changeText}
             editable={editable}
-            keyboardType="number-pad"
+            keyboardType={finite ? 'default' : 'number-pad'}
             accessibilityLabel={props.accessibilityLabel ?? props.label}
             {...(props.accessibilityHint === undefined ? {} : { accessibilityHint: props.accessibilityHint })}
             {...(props.placeholder === undefined ? {} : { placeholder: props.placeholder })}
@@ -112,7 +115,7 @@ export function WorkflowNumberField(props: Readonly<{
                     style={[workflowEditorStyles.inlineValue, workflowEditorStyles.numberValue]}
                     value={text}
                     editable={editable}
-                    keyboardType="number-pad"
+                    keyboardType={finite ? 'default' : 'number-pad'}
                     accessibilityLabel={props.accessibilityLabel ?? props.label}
                     // The repair reaches assistive technology on the field itself,
                     // not only as nearby text.

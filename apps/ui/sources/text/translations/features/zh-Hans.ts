@@ -21735,6 +21735,16 @@ const zhHans: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `非（${condition}）`,
         returnsStructured: '返回结构化数据',
         returnsDecision: '返回一个决定',
+        decisionMode: {
+            title: '判定模式',
+            standard: '标准',
+            score: '评分',
+            min: '最小值',
+            max: '最大值',
+            choicesRequired: '请添加至少两个选项。',
+            scoreBounds: '请填写两个数值，最大值必须大于最小值。',
+            toolsOff: '将此步骤的结果用作判定。步骤运行时不使用工具。',
+        },
         resultFields: {
             description: '后续步骤可以使用的内容。',
             named: '命名字段',

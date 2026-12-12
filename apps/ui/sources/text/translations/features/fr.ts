@@ -21937,6 +21937,16 @@ const fr: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `non (${condition})`,
         returnsStructured: 'Renvoie des données structurées',
         returnsDecision: 'Renvoie une décision',
+        decisionMode: {
+            title: 'Mode de décision',
+            standard: 'Standard',
+            score: 'Score',
+            min: 'Minimum',
+            max: 'Maximum',
+            choicesRequired: 'Ajoutez au moins deux choix.',
+            scoreBounds: 'Saisissez un nombre pour chaque limite. Le maximum doit dépasser le minimum.',
+            toolsOff: 'Utilisez le résultat de cette étape comme décision. Elle s’exécute sans outils.',
+        },
         resultFields: {
             description: 'Ce que les étapes suivantes peuvent utiliser.',
             named: 'Champs nommés',

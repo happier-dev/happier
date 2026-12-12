@@ -21795,6 +21795,16 @@ const ja: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `(${condition}) ではない`,
         returnsStructured: '構造化データを返す',
         returnsDecision: '判断を返す',
+        decisionMode: {
+            title: '判定モード',
+            standard: '標準',
+            score: 'スコア',
+            min: '最小値',
+            max: '最大値',
+            choicesRequired: '選択肢を2つ以上追加してください。',
+            scoreBounds: '両方の境界に数値を入力してください。最大値は最小値より大きくしてください。',
+            toolsOff: 'このステップの結果を判定に使います。ツールは使いません。',
+        },
         resultFields: {
             description: '後のステップで使えるもの。',
             named: '名前付きフィールド',

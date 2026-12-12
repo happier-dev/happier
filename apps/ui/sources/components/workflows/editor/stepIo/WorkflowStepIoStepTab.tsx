@@ -119,8 +119,9 @@ function StepTabBody(
   const projection = projectWorkflowResultFields(step.result);
   const fieldCount =
     projection.kind === 'fields' ? projection.fields.length : 0;
-  const replies =
-    fieldCount > 0
+  const replies = step.decisionMode !== undefined
+    ? t('workflows.page.inspector.returnsDecision')
+    : fieldCount > 0
       ? t('workflows.run.stepIo.repliesAsJson', { count: fieldCount })
       : t('workflows.run.stepIo.repliesAsText');
   const readCurrentDraft = React.useCallback(

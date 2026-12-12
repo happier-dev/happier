@@ -21755,6 +21755,16 @@ const zhHant: WorkflowEditorPageTranslations = {
         conditionNot: ({ condition }) => `非（${condition}）`,
         returnsStructured: '傳回結構化資料',
         returnsDecision: '傳回一個決定',
+        decisionMode: {
+            title: '判定模式',
+            standard: '標準',
+            score: '評分',
+            min: '最小值',
+            max: '最大值',
+            choicesRequired: '請新增至少兩個選項。',
+            scoreBounds: '請填寫兩個數值，最大值必須大於最小值。',
+            toolsOff: '將此步驟的結果用於判定。步驟執行時不使用工具。',
+        },
         resultFields: {
             description: '後續步驟可以使用的內容。',
             named: '命名欄位',
