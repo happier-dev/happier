@@ -117,7 +117,7 @@ function HappierCompactRadioChoices<T extends string>(props: HappierRadioChoiceL
   const titleText = resolveHappierPageTextStyle('rowTitle', typography);
   const descriptionText = resolveHappierPageTextStyle('rowDescription', typography);
   // The mark centres on the title's first line, not on the whole title-and-description block.
-  const describedMarkOffset = Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - HAPPIER_RADIO_MARK_METRICS.size) / 2);
+  const describedMarkOffset = firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size);
   return (
     <View
       accessibilityRole="radiogroup"
@@ -231,7 +231,8 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
   const metaText = resolveHappierTypeRoleStyle('meta', props.theme, typography);
   const singleLine = props.options.every((option) => option.description === undefined || option.description.length === 0);
   const chosenFill = palette.choiceSelected ?? palette.navigationHover;
-  const markOffset = Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - HAPPIER_RADIO_MARK_METRICS.size) / 2);
+  const markOffset = firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size);
+  const metaOffset = firstTitleLineOffset(metaText.lineHeight ?? HAPPIER_PAGE_TEXT.rowTitle.lineHeight);
   if (props.options.length === 0 && props.loadingRows && props.loadingRows.count > 0) {
     const loadingTestID = props.loadingRows.testID;
     return (
@@ -320,7 +321,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                     {option.title}
                   </HappierText>
                   {option.tag ? (
-                    <HappierText numberOfLines={1} style={{ ...metaText, color: props.theme.colors.mutedText, flexShrink: 0 }}>
+                    <HappierText numberOfLines={1} style={{ ...metaText, color: props.theme.colors.mutedText, flexShrink: 0, marginTop: metaOffset }}>
                       {option.tag}
                     </HappierText>
                   ) : null}
@@ -338,7 +339,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
                     ...metaText,
                     color: props.theme.colors.mutedText,
                     flexShrink: 0,
-                    marginTop: Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - (metaText.lineHeight ?? HAPPIER_PAGE_TEXT.rowTitle.lineHeight)) / 2),
+                    marginTop: metaOffset,
                   }}
                 >
                   {option.trailing}
@@ -369,6 +370,11 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
   );
 }
 
+/** Centres something shorter than a title line on the title's first line. */
+function firstTitleLineOffset(height: number): number {
+  return Math.max(0, (HAPPIER_PAGE_TEXT.rowTitle.lineHeight - height) / 2);
+}
+
 const choiceRowStyles = StyleSheet.create({
   list: { borderWidth: StyleSheet.hairlineWidth, overflow: 'hidden' },
   option: {
@@ -380,10 +386,12 @@ const choiceRowStyles = StyleSheet.create({
   },
   singleLine: { paddingVertical: HAPPIER_CHOICE_ROW_METRICS.singleLinePaddingVerticalPx },
   text: { flex: 1, minWidth: 0 },
-  titleLine: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_CHOICE_ROW_METRICS.titleGapPx, minWidth: 0 },
+  // A title may wrap: its mark and tag belong to the first line, level with the radio.
+  titleLine: { flexDirection: 'row', alignItems: 'flex-start', gap: HAPPIER_CHOICE_ROW_METRICS.titleGapPx, minWidth: 0 },
   leading: {
     width: HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx,
     height: HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx,
+    marginTop: firstTitleLineOffset(HAPPIER_CHOICE_ROW_METRICS.leadingMarkPx),
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
