@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
-import { mkdir, readFile, writeFile, symlink, chmod, readdir, lstat, utimes } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, symlink, chmod, readdir, lstat, utimes, rename } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -829,6 +829,26 @@ test('shared database preflight refuses missing migrations before producer build
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
+});
+
+test('a pinned producer fingerprints and builds with the admitted compiler when the mirror has no compiler', { skip: process.platform !== 'linux' }, async t => {
+  const { fixture, native, repoDir, cliDir, entry, env, stacks } = await createProducerFixture(t);
+  const gitIn = (...args) => execFileSync('git', ['-C', repoDir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args]);
+  gitIn('init', '--quiet');
+  await writeFile(join(repoDir, '.gitignore'), 'node_modules/\n');
+  gitIn('add', '-A');
+  gitIn('commit', '--quiet', '-m', 'fixture revision');
+  const revision = gitIn('rev-parse', 'HEAD').toString().trim();
+  const dependencyRootDir = fixture.path('admitted-install');
+  await mkdir(join(dependencyRootDir, 'apps/cli/node_modules'), { recursive: true });
+  await writeFile(join(dependencyRootDir, 'package.json'), await readFile(join(repoDir, 'package.json')));
+  await rename(join(cliDir, 'node_modules/esbuild'), join(dependencyRootDir, 'apps/cli/node_modules/esbuild'));
+  await writeFile(entry, 'const = movingMirror;');
+  const { prepareSourceRuntimeProducer } = await import(pathToFileURL(native.runtimePath));
+  const { daemon } = await prepareSourceRuntimeProducer({ repoDir, stackBaseDir: stacks[0],
+    components: [{ component: 'daemon' }], sourceRevision: { rev: revision }, dependencyRootDir, env, signal: t.signal });
+  assert.equal(daemon.sourceCapture.revision, revision);
+  assert.equal((await import(pathToFileURL(daemon.entrypoint))).value, 1);
 });
 
 test('QA stacks run the committed revision plus only their declared overlay, building each revision once', { skip: process.platform !== 'linux' }, async t => {

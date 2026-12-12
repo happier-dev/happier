@@ -259,9 +259,9 @@ function isCompilerTracedSource(path) {
 }
 
 async function sourceBundleFingerprint({ repoDir, identityRepoDir = repoDir, component, serverComponent, dbProvider, consumedPaths, sharedSourceInputs, env = process.env }) {
-  const projectDir = join(repoDir, 'apps', component === 'daemon' ? 'cli' : 'server');
-  const esbuild = createRequire(pathToFileURL(join(projectDir, 'package.json')))('esbuild');
   const sharedManifest = await readSharedSourceInputManifest(sharedSourceInputs);
+  const projectDir = join(sharedManifest?.dependencyRootDir ?? repoDir, 'apps', component === 'daemon' ? 'cli' : 'server');
+  const esbuild = createRequire(pathToFileURL(join(projectDir, 'package.json')))('esbuild');
   const componentFiles = sharedManifest ? sharedManifest.filesByComponent[component]
     : (await readSourceComponentBuildInputs({ repoDir, component })).files;
   const exportGuestPayload = env.HAPPIER_DEV_GUEST_CLI_EXPORT === '1';
