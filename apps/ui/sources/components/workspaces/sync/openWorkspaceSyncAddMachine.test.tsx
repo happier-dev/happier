@@ -763,15 +763,17 @@ describe('Project Add machine modal', () => {
         expect(modal.onClose).not.toHaveBeenCalled();
     });
 
-    it('keeps an in-flight link visible and requires inspection when cancellation wins before a late committed reply', async () => {
+    it('keeps an in-flight link visible and reports the committed link when cancellation arrives after the write was issued', async () => {
         confirmModal.mockResolvedValueOnce(true);
         const modal = await startAddMachineLink();
         expect(modal.config.onDismissRequest('action')).toBe(false);
         expect(modal.onClose).not.toHaveBeenCalled();
-        await vi.waitFor(() => expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0]?.signal.aborted).toBe(true));
+        // An issued write is not cancelled mid-flight: its Home request stays on the Account lifetime (a3e18a26497),
+        // so the committed reply is the truth and the link shows as watching rather than needing inspection.
+        expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0]?.signal.aborted).toBe(false);
         await act(async () => { pendingCreate.resolve(committedLink()); });
-        await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain('workspaceSync.error.needsAttention'));
-        expect(modal.screen.getTextContent()).not.toContain('workspaceSync.state.watching');
+        await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain('workspaceSync.state.watching'));
+        expect(modal.screen.getTextContent()).not.toContain('workspaceSync.error.needsAttention');
         expect(confirmModal).not.toHaveBeenCalled();
     });
 
@@ -919,8 +921,9 @@ describe('Project Add machine modal', () => {
             await act(async () => { modal.submit().props.onPress(); });
             await vi.waitFor(() => expect(openRequests()).toHaveLength(1));
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(openRequests()[0]!.input);
-            expect(envelope.input).toMatchObject({ serverId: workspace.serverId, machineId: 'machine-b',
-                source: { kind: 'workspace', workspaceId: source().id, checkout: { serverId: workspace.serverId,
+            // The wire names the Home by its portable identity, root and source checkout alike, not the UI-local profile alias (e15d341f80f).
+            expect(envelope.input).toMatchObject({ serverId: 'srv_workspace_sync', machineId: 'machine-b',
+                source: { kind: 'workspace', workspaceId: source().id, checkout: { serverId: 'srv_workspace_sync',
                     workspaceId: source().id, machineId: 'machine-a', rootPath: '/source' } },
                 materialization: { kind: 'sync', targetPath: `${memberRoot}/copy`,
                     workspaceAction: { kind: 'create_relationship', mode: 'keep_synced', flushBeforeCommit: true } } });

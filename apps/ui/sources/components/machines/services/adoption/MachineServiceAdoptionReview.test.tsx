@@ -49,7 +49,7 @@ beforeEach(async () => {
   serverId = await homes.addHome({ name: 'Adopt', serverUrl: 'https://adopt-sheet.test', serverIdentityId: 'srv_adopt_sheet',
     accountId: 'adopt-owner', currentAccount: true });
   await answerExternalActionAccountForHome(homes, serverId, { machineId, actionId: 'machines.services.adopt',
-    tokenEpoch: 0, requesterInvocation: 'none', failure: parseActionExecuteFailure,
+    tokenEpoch: 0, requesterInvocation: 'optional', failure: parseActionExecuteFailure,
     execute: input => adoptionTransport({ payload: input }) });
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); });

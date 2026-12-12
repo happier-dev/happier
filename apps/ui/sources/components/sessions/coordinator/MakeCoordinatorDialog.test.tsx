@@ -47,7 +47,8 @@ let serverId: string;
 beforeEach(async () => {
     await homes.reset();
     const serverUrl = 'https://coordinator-rules-demand.test';
-    serverId = await homes.addHome({ name: 'Coordinator', serverUrl, accountId: 'alice', currentAccount: true });
+    // Editing another Session's rule is new Follow work: the Home advertises Following (64fd21f80cd gates follow.set on it).
+    serverId = await homes.addHome({ name: 'Coordinator', serverUrl, accountId: 'alice', currentAccount: true, followingEnabled: true });
     homes.answer(serverId, '/v2/account/session-follow-rules', { body: { rules: [] } });
     homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: true, direct: false, team: false, group: false } });
     homes.answer(serverId, PROMPT_LIBRARY_ROWS_ROUTE_V1, { body: { status: 'listed', rows: [{

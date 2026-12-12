@@ -273,6 +273,8 @@ export type AddHomeOptions = Readonly<{
     paidPlansEnabled?: boolean;
     /** Seeds the canonical `localServices` decision for that Home (the fixture default is off). */
     localServicesEnabled?: boolean;
+    /** Seeds the canonical `sessions.following` decision for that Home (new Follow work needs it; the fixture default is off). */
+    followingEnabled?: boolean;
     /** Whether this Home becomes the active one. Defaults to true. */
     active?: boolean;
     /**
@@ -512,7 +514,8 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 || options.botsEnabled !== undefined
                 || options.plansEnabled !== undefined
                 || options.paidPlansEnabled !== undefined
-                || options.localServicesEnabled !== undefined) {
+                || options.localServicesEnabled !== undefined
+                || options.followingEnabled !== undefined) {
                 if (options.hostedVoiceEnabled !== undefined
                     && (!tryWriteServerEnabledBitInPlace(features, 'voice', true)
                         || !tryWriteServerEnabledBitInPlace(features, 'voice.happierVoice', options.hostedVoiceEnabled))) {
@@ -521,6 +524,10 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
                 if (options.localServicesEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'localServices', options.localServicesEnabled)) {
                     throw new Error('The localServices feature bit could not be written by its own writer');
+                }
+                if (options.followingEnabled !== undefined
+                    && !tryWriteServerEnabledBitInPlace(features, 'sessions.following', options.followingEnabled)) {
+                    throw new Error('The sessions.following feature bit could not be written by its own writer');
                 }
                 if (options.botsEnabled !== undefined
                     && !tryWriteServerEnabledBitInPlace(features, 'bots', options.botsEnabled)) {

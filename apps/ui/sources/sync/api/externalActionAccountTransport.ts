@@ -1114,7 +1114,16 @@ export function projectPortableActionHomeInput(
     const machineTarget = record.machine === undefined ? undefined : MachineTargetV1Schema.safeParse(record.machine);
     const machine = machineTarget?.success && needsPortableHome(machineTarget.data.serverId)
         ? { ...machineTarget.data, serverId: serverIdentityId } : undefined;
-    return rootHome || machine ? { ...record, ...(rootHome ? { serverId: serverIdentityId } : {}), ...(machine ? { machine } : {}) } : input;
+    // Project Open names the Home again in the source checkout it selects; the protocol requires both to agree.
+    const sourceRecord = record.source && typeof record.source === 'object' && !Array.isArray(record.source)
+        ? record.source as Readonly<Record<string, unknown>> : undefined;
+    const checkout = sourceRecord?.checkout && typeof sourceRecord.checkout === 'object' && !Array.isArray(sourceRecord.checkout)
+        ? sourceRecord.checkout as Readonly<Record<string, unknown>> : undefined;
+    const source = sourceRecord && checkout && needsPortableHome(checkout.serverId)
+        ? { ...sourceRecord, checkout: { ...checkout, serverId: serverIdentityId } } : undefined;
+    return rootHome || machine || source
+        ? { ...record, ...(rootHome ? { serverId: serverIdentityId } : {}), ...(machine ? { machine } : {}), ...(source ? { source } : {}) }
+        : input;
 }
 
 export function executeOriginalAccountMachineAction(params: OriginalAccountMachineActionParams & Readonly<{ foreignTargetOnly: true }>): Promise<ActionExecuteResult | null>;

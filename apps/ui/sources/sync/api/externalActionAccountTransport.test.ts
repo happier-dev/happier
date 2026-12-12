@@ -76,6 +76,18 @@ it('projects a selected Machine to the receiving Home identity before sealing th
     const foreign = { ...draft, machine: { ...draft.machine, serverId: 'srv_other' } };
     expect(projectPortableActionHomeInput(foreign, account)).toBe(foreign);
 });
+
+it('projects the Home named by a selected source checkout together with the root Home', () => {
+    const account = { serverId: 'local-home-profile', serverIdentityId: 'srv_home' };
+    const open = {
+        serverId: account.serverId, machineId: 'machine-b',
+        source: { kind: 'workspace', workspaceId: 'ws', checkout: { serverId: account.serverId, workspaceId: 'ws', machineId: 'machine-a', rootPath: '/source' } },
+    };
+    expect(projectPortableActionHomeInput(open, account)).toEqual({
+        ...open, serverId: 'srv_home', source: { ...open.source, checkout: { ...open.source.checkout, serverId: 'srv_home' } },
+    });
+    expect(open.source.checkout.serverId).toBe(account.serverId);
+});
 const path = '/v1/actions/plugins.uninstall';
 const binding: ExternalActionEncryptionBindingV2 = {
     serverIdentityId: 'srv_plugin_transport', accountId: 'owner',
@@ -916,7 +928,7 @@ describe('captured Account Action response decoding', () => {
             } }) };
         } });
         let boundaryFailure: unknown;
-        homes.answer(serverId, actionPath, { select: body => {
+        homes.answer(serverId, actionPath, { select: () => {
             try {
             const parsed = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
             if (!parsed.success) throw parsed.error;
