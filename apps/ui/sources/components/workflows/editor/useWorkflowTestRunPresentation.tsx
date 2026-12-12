@@ -13,7 +13,7 @@ import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/ru
 import { formatWorkflowOccurrenceLabel, projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
 import { resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowResultContractSchema, type WorkflowDefinitionV1, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { findWorkflowBlockListRef } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -229,6 +229,8 @@ export type WorkflowRunStepOutput = Readonly<{
     state: 'none' | 'loading' | 'ready' | 'failed';
     /** The occurrence's result value; absent when it ended without one. */
     output?: JsonValue;
+    /** The result contract recorded with this occurrence. */
+    resultContract?: WorkflowResultContract;
     /** The result as words: text as written, a value as JSON, or the reason it ended without one. */
     text?: string;
     /** Recorded invocation lifecycle status from the canonical index fact. */
@@ -262,6 +264,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
         ? fact.opened.progress
         : null;
     if (progress !== null) {
+        const resultContract = progress.resultContract === undefined ? undefined : WorkflowResultContractSchema.safeParse(progress.resultContract);
         const text = progress.result === undefined ? progress.reason?.message
             : typeof progress.result === 'string' ? progress.result : JSON.stringify(progress.result, null, 2);
         const createdMs = fact?.createdAt ? Date.parse(fact.createdAt) : Number.NaN;
@@ -275,6 +278,7 @@ export function projectWorkflowRunStepOutput(input: Readonly<{
         return {
             state: 'ready',
             ...(progress.result === undefined ? {} : { output: progress.result }),
+            ...(resultContract?.success ? { resultContract: resultContract.data } : {}),
             ...(text === undefined ? {} : { text }),
             ...(fact?.status ? { status: fact.status } : {}),
             ...(progress.reason !== undefined ? { reason: progress.reason } : {}),

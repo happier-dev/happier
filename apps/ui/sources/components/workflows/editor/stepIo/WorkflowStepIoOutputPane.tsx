@@ -41,6 +41,14 @@ import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
 
 const readDraft = (draft: WorkflowEditorDraft) => draft;
 
+function readAuthoredResultContract(block: ReturnType<typeof findWorkflowBlock>) {
+  if (block?.kind === 'step' && block.decisionMode !== undefined) {
+    return resolveWorkflowDecisionModeResultContractV1(block.decisionMode, 'stored');
+  }
+  if (block?.kind === 'code') return block.output;
+  return block !== null && 'result' in block ? block.result : undefined;
+}
+
 type OutputFormat = 'preview' | 'table' | 'json' | 'schema';
 
 function describeSchemaShape(value: JsonValue): JsonValue {
@@ -192,15 +200,13 @@ export function WorkflowStepIoOutputPane(
   if (run.state === 'ready' && run.attemptNumber !== undefined) {
     metricParts.push(`Attempt ${run.attemptNumber}`);
   }
-  const resultContract = block?.kind === 'step' && block.decisionMode !== undefined
-    ? resolveWorkflowDecisionModeResultContractV1(block.decisionMode, 'stored')
-    : block?.kind === 'code' ? block.output : block !== null && 'result' in block ? block.result : undefined;
+  const recordedContract = run.state === 'ready' ? run.resultContract : undefined;
+  const resultContract = React.useMemo(() => {
+    if (pinned !== null || props.runId === null) return readAuthoredResultContract(block);
+    if (recordedContract !== undefined) return recordedContract;
+    return props.runDefinition === null ? undefined : readAuthoredResultContract(findWorkflowBlock(props.runDefinition, props.blockId));
+  }, [block, pinned, props.blockId, props.runDefinition, props.runId, recordedContract]);
   const declaredSchema = resultContract?.kind === 'json' ? resultContract.schema : undefined;
-  const schemaText = JSON.stringify(
-    declaredSchema ?? (shownValue !== undefined ? describeSchemaShape(shownValue) : { type: 'unknown' }),
-    null,
-    2,
-  );
   return (
     <View style={styles.root} testID={`${testIDPrefix}-output`}>
       <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
@@ -247,7 +253,7 @@ export function WorkflowStepIoOutputPane(
                   accessibilityLabel={t('common.copy')}
                   tooltip={t('common.copy')}
                   onPress={() => {
-                    const text = shownValue === undefined ? shownText : serializeWorkflowReviewValue(shownValue, undefined);
+                    const text = shownValue === undefined ? shownText : serializeWorkflowReviewValue(shownValue, resultContract);
                     if (text !== undefined) void writeClipboard(text);
                   }}
                 />
@@ -312,11 +318,12 @@ export function WorkflowStepIoOutputPane(
               renderOutputTable(shownValue, `${testIDPrefix}-output-table`)
             ) : format === 'schema' ? (
               <Text selectable style={styles.codeBlock} testID={`${testIDPrefix}-output-schema`}>
-                {schemaText}
+                {JSON.stringify(declaredSchema ?? describeSchemaShape(shownValue), null, 2)}
               </Text>
             ) : typeof shownValue === 'object' && shownValue !== null ? (
               <WorkflowReviewValue
                 value={shownValue}
+                contract={resultContract}
                 testIDPrefix={`${testIDPrefix}-output-value`}
               />
             ) : (

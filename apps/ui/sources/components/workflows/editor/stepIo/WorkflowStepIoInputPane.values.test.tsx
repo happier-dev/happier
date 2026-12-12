@@ -16,6 +16,7 @@ import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/act
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
 
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
@@ -154,6 +155,12 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         attempt: consumerIndex.attempt,
         logicalInvocationRecordId: consumerIndex.id,
         invocationPath: consumerPath,
+        ...(item === 1 ? {
+          result: { checked: 'Yes' },
+          resultContract: { kind: 'json', schema: { type: 'object', properties: {
+            checked: { type: 'string', title: 'Checks recorded on this run' },
+          } } },
+        } : {}),
       });
       const seal = (index: typeof producerIndex, progress: typeof producerProgress) =>
         serializeWorkflowStoredContentEnvelopeV1(
@@ -308,11 +315,19 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         expect(text).toContain('Beta');
       });
       expect(openedBodyIds).toContain('producer-1');
-      expect(openedBodyIds).not.toContain('producer-0');
+      // The Values pane also displays the exact previous iteration's result.
+      expect(openedBodyIds).toContain('producer-0');
+      expect(openedBodyIds).not.toContain('producer-2');
+
+      // The exact recorded Output uses the contract opened with the invocation.
+      await screen.pressByTestIdAsync('editor-step-io-tabs:output');
+      await waitForHomeGovernance(() => {
+        expect(screen.findByType(VirtualizedList as never)?.props.data).toEqual(expect.arrayContaining([
+          expect.objectContaining({ label: 'Checks recorded on this run', text: 'Yes' }),
+        ]));
+      });
 
       // Switch occurrence to iteration 0 via Output occurrence selector, then return to Input Values.
-      await screen.pressByTestIdAsync('editor-step-io-tabs:output');
-      await flushHookEffects({ cycles: 2, frames: 1 });
       await screen.pressByTestIdAsync('editor-step-io-select-occurrence');
       await flushHookEffects({ frames: 1 });
       await act(async () => {
