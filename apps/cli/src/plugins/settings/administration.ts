@@ -11,19 +11,22 @@ import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCod
 import { isPluginError, PluginError, type JsonValue, type PluginSettingDescriptor } from '@happier-dev/plugin-sdk';
 import type { ScopedSettingsService, SettingsSnapshot } from '@happier-dev/plugin-sdk/settings';
 
+import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolvePluginInvocationLogTarget } from '@/cli/commands/pluginInvocationLogsMachine';
 import { normalizeServerHttpBaseUrl, resolveActiveHomeHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readCurrentAccountPluginIntent, type AccountReadBinding } from '@/plugins/availability/accountReads';
-import { createAccountPluginSecretCustodyRouter } from '@/plugins/runtime/context/accountPluginSecretCustody';
+import { createAccountPluginSecretCustodyRouter, readPublishedAccountPluginSecretStatus } from '@/plugins/runtime/context/accountPluginSecretCustody';
 import { collectDeclaredPluginSecrets } from '@/plugins/runtime/context/declaredPluginSecrets';
 import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
 import { createProductionPluginSettingsHostFactory } from '@/plugins/runtime/invocation/services/settingsHost';
 import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
+import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import { resolveNotificationChannelSettingsContributions } from '@/plugins/settings/notificationChannelSettings';
 import { admitLocalSettingsDeclarations } from '@/plugins/settings/localSettingsContributions';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -624,16 +627,19 @@ async function currentSecretDeclaration(params: Readonly<{
     ...(params.signal ? { signal: params.signal } : {}),
   });
   assertCurrent(params.signal);
-  // The collection spans every installed plugin, so another plugin's
-  // contradictory manifest must not deny this command its answer.
+  return requireSecretDeclaration(registry.activationTargets, params);
+}
+
+function requireSecretDeclaration(
+  targets: ResolvedContributionRegistry['activationTargets'],
+  { pluginId, localId }: Readonly<{ pluginId: string; localId: string }>,
+) {
   let requestedSecretRefused = false;
-  const declaration = collectDeclaredPluginSecrets(registry.activationTargets, {
-    onSecretDeclarationRefused({ pluginId, secretId }) {
-      if (pluginId === params.pluginId && secretId === params.localId) requestedSecretRefused = true;
+  const declaration = collectDeclaredPluginSecrets(targets.filter((target) => target.pluginId === pluginId), {
+    onSecretDeclarationRefused(refused) {
+      if (refused.secretId === localId) requestedSecretRefused = true;
     },
-  }).find((candidate) => (
-    candidate.pluginId === params.pluginId && candidate.declaration.id === params.localId
-  ));
+  }).find((candidate) => candidate.declaration.id === localId);
   if (requestedSecretRefused) {
     administrationError(
       'plugin_secret_custody_unavailable',
@@ -644,6 +650,50 @@ async function currentSecretDeclaration(params: Readonly<{
     administrationError('plugin_secret_undeclared', 'The requested plugin secret is not declared.');
   }
   return declaration.declaration;
+}
+
+function accountSecretStatusResult(
+  localId: string,
+  status: ReturnType<typeof readPublishedAccountPluginSecretStatus>,
+): PluginSettingsAdministrationActionOutputV1 {
+  return result('plugins.settings.secret.status', Object.freeze({
+    localId,
+    custody: 'account',
+    target: { kind: 'account' },
+    state: status.state,
+    revision: status.revision,
+  }));
+}
+
+function readVerifiedPatAccountSecretStatus(
+  params: PluginSettingsAdministrationActionParams,
+  input: ParsedActionInput,
+): PluginSettingsAdministrationActionOutputV1 | undefined {
+  if (params.actionId !== 'plugins.settings.secret.status' || input.secretDaemonTarget) return;
+  const binding = readRetainedVerifiedExternalActionRequester(params.context?.externalActionExecutionAuthorization)
+    ?.authorization.binding;
+  if (!binding || !('credentialId' in binding)) return;
+  const account = params.account;
+  // The issuer admitted this exact action. Match its requester to the
+  // publication here without using any installed credential for a request.
+  if (binding.actionId !== params.actionId || binding.accountId !== binding.custodianAccountId
+    || !account || binding.accountId !== readAccountIdFromToken(account.credentials.token)
+    || normalizeServerHttpBaseUrl(account.serverUrl) !== resolveActiveHomeHttpBaseUrl()) {
+    administrationError('permission_denied', 'The requesting Account has no active secret publication.');
+  }
+  const localId = requireLocalId(input);
+  const declaration = requireSecretDeclaration(readCurrentContributionRegistry(input.pluginId).activationTargets, {
+    pluginId: input.pluginId, localId,
+  });
+  if (declaration.custody !== 'account') {
+    administrationError('plugin_settings_daemon_secret_target_required', 'Daemon Plugin secrets require one exact selected machine.');
+  }
+  if (input.canonicalOrigin !== undefined) {
+    administrationError('invalid_arguments', 'Native origin routing does not apply to Account secret custody.');
+  }
+  return accountSecretStatusResult(localId, readPublishedAccountPluginSecretStatus(
+    resolveAccountSettingsScopeKey(account.credentials), { pluginId: input.pluginId, localId },
+  ));
 }
 
 type CurrentPluginSecretDeclaration = Awaited<ReturnType<typeof currentSecretDeclaration>>;
@@ -980,13 +1030,7 @@ async function executeSecretAction(params: Readonly<{
     if (params.actionId === 'plugins.settings.secret.status') {
       const status = await resolved.secret.status(localId);
       assertCurrent(params.signal);
-      return result(params.actionId, Object.freeze({
-        localId,
-        custody: 'account',
-        target: { kind: 'account' },
-        state: status.state,
-        revision: status.revision,
-      }));
+      return accountSecretStatusResult(localId, status);
     }
     if (params.actionId === 'plugins.settings.secret.bind') {
       if (!params.input.savedSecretId) {
@@ -1083,6 +1127,8 @@ export const executePluginSettingsAdministrationAction: ExecutePluginSettingsAdm
   }
   const input = parsed.data as ParsedActionInput;
   try {
+    const publishedStatus = readVerifiedPatAccountSecretStatus(params, input);
+    if (publishedStatus) return publishedStatus;
     const isSecretAction = params.actionId.startsWith('plugins.settings.secret.');
     const account = await resolveRequestingAccount(params, isSecretAction);
     return await runWithServerHttpBaseUrl(account.serverUrl, () => (isSecretAction ? executeSecretAction : executeSettingsAction)({

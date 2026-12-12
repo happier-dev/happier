@@ -123,6 +123,62 @@ function revisionFor(
     return `account-secret-r1:${hash.digest('hex')}`;
 }
 
+function resolveBinding(
+    snapshot: AccountSecretSnapshot,
+    target: PluginAccountSecretBindingTarget,
+): PluginAccountSecretBinding | null {
+    try {
+        return resolveAccountSettingsPluginSecretBinding(snapshot.settings, target);
+    } catch {
+        throw custodyError(
+            'plugin_secret_custody_unavailable',
+            'Account plugin secret binding is unavailable',
+        );
+    }
+}
+
+function state(
+    snapshot: AccountSecretSnapshot,
+    target: PluginAccountSecretBindingTarget,
+): Readonly<{
+    binding: PluginAccountSecretBinding | null;
+    revision: string;
+}> {
+    const binding = resolveBinding(snapshot, target);
+    const inspected = binding
+        ? createSavedSecretMaterializerFromSnapshotV1(snapshot).inspect(binding.savedSecretId)
+        : null;
+    return Object.freeze({
+        binding,
+        revision: revisionFor(
+            snapshot,
+            binding,
+            inspected?.status === 'ready' ? inspected.fingerprint : null,
+            inspected?.status ?? null,
+        ),
+    });
+}
+
+function projectStatus(snapshot: AccountSecretSnapshot, target: PluginAccountSecretBindingTarget) {
+    const current = state(snapshot, target);
+    return Object.freeze({
+        state: current.binding ? 'configured' as const : 'missing' as const,
+        revision: current.revision,
+    });
+}
+
+/** Project only value-free status from the owning Account's published snapshot. */
+export function readPublishedAccountPluginSecretStatus(
+    accountScopeKey: string,
+    target: PluginAccountSecretBindingTarget,
+) {
+    const snapshot = getActiveAccountSettingsSnapshot();
+    if (snapshot?.scopeKey !== accountScopeKey) {
+        throw custodyError('plugin_secret_custody_unavailable', 'The Account secret publication is unavailable');
+    }
+    return projectStatus(snapshot, target);
+}
+
 function savedSecretName(pluginId: string, secretId: string): string {
     const value = `Plugin ${pluginId} secret ${secretId}`;
     return value.length <= 100 ? value : value.slice(0, 100);
@@ -329,42 +385,6 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
                 'The active Account changed while resolving a plugin secret',
             );
         }
-    }
-
-    function resolveBinding(
-        snapshot: AccountSecretSnapshot,
-        target: PluginAccountSecretBindingTarget,
-    ): PluginAccountSecretBinding | null {
-        try {
-            return resolveAccountSettingsPluginSecretBinding(snapshot.settings, target);
-        } catch {
-            throw custodyError(
-                'plugin_secret_custody_unavailable',
-                'Account plugin secret binding is unavailable',
-            );
-        }
-    }
-
-    function state(
-        snapshot: AccountSecretSnapshot,
-        target: PluginAccountSecretBindingTarget,
-    ): Readonly<{
-        binding: PluginAccountSecretBinding | null;
-        revision: string;
-    }> {
-        const binding = resolveBinding(snapshot, target);
-        const inspected = binding
-            ? createSavedSecretMaterializerFromSnapshotV1(snapshot).inspect(binding.savedSecretId)
-            : null;
-        return Object.freeze({
-            binding,
-            revision: revisionFor(
-                snapshot,
-                binding,
-                inspected?.status === 'ready' ? inspected.fingerprint : null,
-                inspected?.status ?? null,
-            ),
-        });
     }
 
     function personalSecretRevision(
@@ -617,13 +637,7 @@ export function createAccountPluginSecretCustodyRouter(params: Readonly<{
                 return Object.freeze({ ref: result.ref, resourceRevision: result.resourceRevision });
             },
             async status(secretId) {
-                const target = targetFor(pluginId, secretId);
-                const snapshot = requireBoundAccountSnapshot();
-                const current = state(snapshot, target);
-                return Object.freeze({
-                    state: current.binding ? 'configured' as const : 'missing' as const,
-                    revision: current.revision,
-                });
+                return projectStatus(requireBoundAccountSnapshot(), targetFor(pluginId, secretId));
             },
             async get(secretId, options) {
                 const target = targetFor(pluginId, secretId);

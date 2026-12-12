@@ -14,10 +14,14 @@ import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approval
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import type { TokenOnlyCredentials } from '@/persistence';
 import { createApiSessionSocketStub, type ApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { fetchServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { writeCommittedLocalPathPluginFixture } from '@/plugins/store/state.testkit';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { configuration } from '@/configuration';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -35,7 +39,9 @@ import { ArtifactHeaderMetadataV1Schema } from '@happier-dev/protocol/artifacts/
 import { PluginAccountSettingsStorageUnavailableV1Schema } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { requesterActionContext, type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { createCliPluginAdministrationActionDeps } from '@/session/actions/cliActionDeps/pluginAdministration';
 
 const {
@@ -683,6 +689,11 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   };
   axiosGet.mockImplementation(async (url: string, config: { headers: { Authorization: string } }) => {
     const requestPath = new URL(url).pathname;
+    if (requestPath === '/v1/account/encryption/currentness') {
+      expect(new URL(url).origin).toBe(daemonAccount.serverUrl);
+      expect(config.headers.Authorization).toBe(`Bearer ${custodian.token}`);
+      return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+    }
     if (requestPath === '/v2/account/settings' || requestPath === '/v1/account/saved-secrets/resources/materials') {
       expect(new URL(url).origin).toBe(daemonAccount.serverUrl);
       expect(config.headers.Authorization).toBe(`Bearer ${custodian.token}`);
@@ -773,6 +784,43 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
     admittedContext('plugins.settings.secret.status', 'custodian', 'custodian'));
   expect.soft(ownerSessionStatus, JSON.stringify(ownerSessionStatus))
     .toMatchObject({ ok: true, result: { data: { state: 'configured' } } });
+  const contributes = await resolveMergedContributionRegistry({ happyHomeDir, accountStorageDependencies: {
+    readCredentials: async () => custodian, resolveBaseUrl: () => daemonAccount.serverUrl,
+  } });
+  const registry = await resolveExecutablePluginRuntimeRegistry({ happyHomeDir, contributes });
+  const published = await pluginReloadController.adoptPreparedRuntimeRegistry({
+    registry, changedPluginIds: [secretInput.pluginId], runningSessionDisposition: 'retainRunningSessions',
+  });
+  onTestFinished(async () => {
+    if (published.ok) await pluginReloadController.shutdown();
+    else await registry.dispose();
+  });
+  expect(published.ok).toBe(true);
+  const actionId = 'plugins.settings.secret.status';
+  const grant = ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } });
+  const credentialId = '00000000-0000-4000-8000-000000000001';
+  function admittedPat(accountId: string, verified = true) {
+    const root = admittedContext(actionId, accountId).externalActionExecutionAuthorization.binding;
+    if (!('authentication' in root)) throw new Error('Expected the signed root fixture');
+    const { authentication: _, ...binding } = root;
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-pat-status',
+      binding: { ...binding, credentialId, principalId: accountId, grant } });
+    return { surface: 'api' as const, authority: 'account_automation' as const, runtimeAccountId: 'custodian',
+      externalActionCredential: { accountId, principalId: accountId, credentialId, grant }, externalActionContinuation: true as const,
+      externalActionExecutionAuthorization: verified
+        ? retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => true })
+        : authorization };
+  }
+  const beforePat = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
+  const tokenStatus = await executor.execute(actionId, secretInput, admittedPat('custodian'));
+  expect(tokenStatus, JSON.stringify(tokenStatus)).toMatchObject({ ok: true, result: { data: { state: 'configured', custody: 'account' } } });
+  if (!ownerSessionStatus.ok || !tokenStatus.ok) throw new Error('Expected both Status reads to settle');
+  expect(tokenStatus.result).toEqual(ownerSessionStatus.result);
+  await expect(executor.execute(actionId, secretInput, admittedPat('requester')))
+    .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  await expect(executor.execute(actionId, secretInput, admittedPat('custodian', false)))
+    .resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+  expect(axiosGet.mock.calls.length + axiosPost.mock.calls.length).toBe(beforePat);
   const requests = axiosGet.mock.calls.length + axiosPost.mock.calls.length;
   const socketCount = sockets.length;
   const denied = [await executor.execute('plugins.settings.secret.status', secretInput,
@@ -792,9 +840,12 @@ it('gets and sets a disabled Account-only release with the admitted requester, r
   expect(sockets).toHaveLength(socketCount);
   expect(value).toBe(true);
   expect(secretSettingsVersion).toBe(3);
-  await expect(executor.execute('plugins.settings.secret.unbind', secretInput, {
+  const unbound = await executor.execute('plugins.settings.secret.unbind', secretInput, {
     ...admittedContext('plugins.settings.secret.unbind', 'custodian'), bypassApprovals: true,
-  })).resolves.toMatchObject({ ok: true });
+  });
+  expect(unbound, JSON.stringify(unbound)).toMatchObject({ ok: true });
+  await expect(executor.execute(actionId, secretInput, admittedPat('custodian')))
+    .resolves.toMatchObject({ ok: true, result: { data: { state: 'missing', custody: 'account' } } });
   expect(resolveAccountSettingsPluginSecretBinding(custodianSettings, secretInput)).toBeNull();
   expect(custodianSettings.secrets).toEqual([expect.objectContaining({ id: savedSecret.id })]);
   expect(secretSettingsVersion).toBe(4);
