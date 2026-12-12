@@ -361,6 +361,7 @@ type DesignLayerCommand = Readonly<
   | { kind: 'arrange'; arrange: DesignArrange }
   | { kind: 'group' | 'ungroup' | 'lock' | 'hide' }
   | { kind: 'order'; direction: -1 | 1 }
+  | { kind: 'mask' }
   | { kind: 'nudge'; dx: number; dy: number }
 >;
 /** Arrow keys nudge by one design pixel, or ten with Shift. */
@@ -811,10 +812,12 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   /** Use as mask / Release mask: one atomic `layers/edit` batch either way, so one Undo reverses it. */
   const onMaskLayer = (frameId: string, layerId: string, use: boolean) => {
     const tree = work.frames[frameId]?.layerTree;
-    if (!editable || !tree) return;
-    const operations = use ? useDesignLayerAsMask(tree, layerId, 'alpha', undefined, ids => canvasCommands.current.measure(ids))
+    if (!editable || !tree) return false;
+    const operations = use ? useDesignLayerAsMask(tree, layerId, undefined, undefined, ids => canvasCommands.current.measure(ids))
       : releaseDesignLayerMask(tree, layerId);
-    if (operations) onEdit(frameId, operations);
+    if (!operations) return false;
+    onEdit(frameId, operations);
+    return true;
   };
 
   const onToggleLayerHidden = (frameId: string, layerId: string, hidden: boolean) => {
@@ -851,6 +854,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     if (!editable || !frameId || !frame || !selected.length) return false;
     const tree = frame.layerTree;
     const measure = () => canvasCommands.current.measure(selectedDesignSubtrees(tree, selected).roots);
+    if (command.kind === 'mask') {
+      return selected.length === 1 && onMaskLayer(frameId, selected[0]!, true);
+    }
     if (command.kind === 'group') {
       const grouped = groupDesignLayers(tree, selected, measure());
       if (!grouped) return false;
@@ -1054,7 +1060,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         // ⌘G group, ⇧⌘G ungroup, ⇧⌘L lock, ⇧⌘H hide, [ / ] send backward / bring forward, arrows nudge (⇧ = 10).
         const nudge = NUDGES[key];
         const layerCommand: DesignLayerCommand | undefined = command
-          ? key === 'g' ? { kind: event.shiftKey ? 'ungroup' : 'group' }
+          ? event.ctrlKey && event.metaKey && !event.shiftKey && key === 'm' ? { kind: 'mask' }
+            : key === 'g' ? { kind: event.shiftKey ? 'ungroup' : 'group' }
             : event.shiftKey && key === 'l' ? { kind: 'lock' }
               : event.shiftKey && key === 'h' ? { kind: 'hide' } : undefined
           : key === '[' || key === ']' ? { kind: 'order', direction: key === ']' ? 1 : -1 }

@@ -1712,6 +1712,26 @@ describe('Studio visible controls', () => {
     } finally { await studio.unmount(); }
   });
 
+  it('uses an image as a luminance mask with the Layers shortcut', async () => {
+    const work = createPricingWork();
+    const frame = work.frames[frameId]!;
+    frame.layerTree = { roots: ['source', 'target'], nodes: {
+      source: { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { 'data-name': 'Photo' },
+        styles: { width: '100px', height: '100px' } },
+      target: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Artwork' }, styles: {} },
+    } };
+    const studio = await live({ work, initialSelection: { frameId, layerId: 'source' } });
+    try {
+      const shortcut = new KeyboardEvent('keydown', { key: 'm', ctrlKey: true, metaKey: true, bubbles: true, cancelable: true });
+      await act(async () => studio.element.querySelector('.dce')!.dispatchEvent(shortcut));
+      expect(shortcut.defaultPrevented).toBe(true);
+      expect(studio.onEdit).toHaveBeenCalledOnce();
+      const tree = studio.work().frames[frameId]!.layerTree;
+      expect(tree.nodes.target).toMatchObject({ styles: { 'mask-image': expect.stringMatching(/^url\(#mask-/u) } });
+      expect(Object.values(tree.nodes)).toContainEqual(expect.objectContaining({ tag: 'mask', styles: { 'mask-type': 'luminance' } }));
+    } finally { await studio.unmount(); }
+  });
+
   it('uses a rectangle as a mask from Inspector Effects, switches the mode, and releases it there', async () => {
     const work = createPricingWork();
     const frame = work.frames[frameId]!;

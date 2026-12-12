@@ -151,11 +151,12 @@ export function designLayerMask(tree: DesignLayerTreeV1, layerId: string): Desig
 const authoredPixels = (value: string | undefined) => value && /^-?(?:\d+\.?\d*|\.\d+)(?:px)?$/u.test(value) ? parseFloat(value) : undefined;
 
 /** Use as mask and Release mask are each a single layers/edit batch. */
-export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, mode: DesignMaskMode,
+export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, mode: DesignMaskMode | undefined,
   newId: () => string = () => crypto.randomUUID(), measure?: (ids: readonly string[]) => readonly DesignMeasuredLayer[]): DesignLayerEditV1[] | undefined {
   const place = maskableSibling(tree, layerId);
   const source = tree.nodes[layerId];
   if (!place || source?.kind !== 'element') return;
+  const maskMode = mode ?? (source.tag === 'img' || source.tag === 'image' ? 'luminance' : 'alpha');
   const maskLayerId = newId();
   const defsId = `${maskLayerId}-defs`;
   const holderId = place.insideSvg ? defsId : `${maskLayerId}-svg`;
@@ -163,7 +164,7 @@ export function useDesignLayerAsMask(tree: DesignLayerTreeV1, layerId: string, m
   const attributes: Record<string, string> = { id, 'data-name': 'Mask' };
   const nodes: DesignLayerTreeV1['nodes'] = {
     [defsId]: { kind: 'element', namespace: 'svg', tag: 'defs', attributes: {}, styles: {}, children: [maskLayerId] },
-    [maskLayerId]: { kind: 'element', namespace: 'svg', tag: 'mask', attributes, styles: { 'mask-type': mode }, children: [] },
+    [maskLayerId]: { kind: 'element', namespace: 'svg', tag: 'mask', attributes, styles: { 'mask-type': maskMode }, children: [] },
   };
   if (!place.insideSvg) {
     const measured = measure?.([layerId, place.targetId]);
