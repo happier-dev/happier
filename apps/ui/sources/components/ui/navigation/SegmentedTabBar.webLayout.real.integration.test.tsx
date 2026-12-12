@@ -11,6 +11,12 @@ import { HAPPIER_SEGMENTED_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { SegmentedTabBar } from './SegmentedTabBar';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// The sliding thumb is a real react-native-web view, so Chromium measures the box it draws.
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const { View, ScrollView } = await import('react-native');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView } });
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
@@ -166,6 +172,43 @@ it('keeps the selected page a visible tab, before More and inside the row, howev
             expect(more.right).toBeLessThanOrEqual(layout.rect('project-row').right + 0.5);
             expect(host.querySelector('[data-testid="pages:context"]')?.getAttribute('aria-selected')).toBe('true');
         }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('keeps every page name whole in a phone row by scrolling the track, the selected page in view', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const pages = ['Overview', 'By plan', 'Cohorts', 'Accounts', 'Costs', 'Assumptions'].map((label) => ({ id: label, label }));
+    const render = (width: number, selected: string) => act(async () => root.render(
+        <View testID="row" style={{ width }}>
+            <SegmentedTabBar tabs={pages} activeTabId={selected} onSelectTab={() => {}} segmentSizing="content"
+                overflow="scroll" testIDPrefix="pages" />
+        </View>,
+    ));
+    const measure = () => measureWebLayout(host, { viewport: { width: 1200, height: 200 }, settle: (replay) => act(replay) });
+    try {
+        await render(1000, 'Overview');
+        const wide = await measure();
+        await render(358, 'Overview');
+        const phone = await measure();
+        // The row really is too narrow for the six names.
+        expect(wide.rect('pages:Assumptions').right - wide.rect('pages:Overview').left).toBeGreaterThan(358);
+        for (const { id } of pages) expect(phone.rect(`pages:${id}`).width).toBeCloseTo(wide.rect(`pages:${id}`).width, 0);
+        expect(phone.rect('pages:Overview').receivesPointer).toBe(true);
+        // A page the route opens past the edge is brought into view.
+        const scrolledTo = () => {
+            for (let node = host.querySelector('[role="tablist"]'); node; node = node.parentElement) if (node.scrollLeft > 0) return node.scrollLeft;
+            return 0;
+        };
+        expect(scrolledTo()).toBe(0);
+        await render(358, 'Assumptions');
+        await measure();
+        const start = phone.rect('pages:Overview').left;
+        expect(scrolledTo()).toBeGreaterThanOrEqual(phone.rect('pages:Assumptions').right - start - 358);
     } finally {
         await act(async () => root.unmount());
         host.remove();

@@ -328,6 +328,7 @@ const EconomicsBody = React.memo(function EconomicsBody(
         <SegmentedTabBar<EconomicsTab>
           testIDPrefix="home-economics-tab"
           segmentSizing="content"
+          overflow="scroll"
           tabs={ECONOMICS_TABS.map((tab) => ({ id: tab.id, label: tab.label() }))}
           activeTabId={place.tab}
           onSelectTab={(tab) => navigate({ tab, accountId: null })}

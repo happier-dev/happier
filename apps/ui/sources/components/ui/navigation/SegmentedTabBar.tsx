@@ -3,7 +3,7 @@ import * as React from 'react';
 import { themeSurfaceDataSet, type SurfaceAddress } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { tabBarLabelPaint } from './tabBarPaint';
-import { I18nManager, Platform, Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { I18nManager, Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import type { PressableProps, StyleProp, TextStyle, ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSpring } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -17,9 +17,11 @@ import {
     resolveHappierThemeSurfaceStyle,
     happierFocusRingStyle,
     isHappierFocusVisible,
+    HAPPIER_COLLECTION_SPACES_STRIP_METRICS,
     HAPPIER_SEGMENTED_METRICS,
     HAPPIER_FIELD_BOX_METRICS,
     isHappierTabSelected,
+    resolveHappierCollectionSpaceStripRevealX,
     resolveHappierTabGlyphOnly,
     resolveHappierTabKeySelection,
     useHappierHitArea,
@@ -88,6 +90,8 @@ const SEGMENT_LABEL_SLOT_PX = HAPPIER_SEGMENTED_METRICS.labelSlotPx;
  * segments, the inset the sliding thumb rides at, and the only space the frame is allowed to claim.
  */
 const SEGMENT_TRACK_PADDING_PX = HAPPIER_SEGMENTED_METRICS.trackPaddingPx;
+/** A scrolled-to tab leaves this much of its neighbour in sight, so the track reads as going on. */
+const SEGMENT_REVEAL_INSET_PX = HAPPIER_COLLECTION_SPACES_STRIP_METRICS.fadePx;
 
 /**
  * The per-segment width floor.
@@ -182,8 +186,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      * opened joins the row the same way. Selection and focus are unchanged by a resize. A value choice
      * (`role="radiogroup"`) never hides options behind More: one that no longer fits becomes one
      * bordered field select of every option, which always shows the chosen value.
+     *
+     * `'scroll'`: a content-sized page switch whose tabs all stay in the track under their whole names
+     * (Economics on a phone): the track scrolls sideways and keeps the selected tab in view.
      */
-    overflow?: Readonly<{
+    overflow?: 'scroll' | Readonly<{
         label: string;
         testID?: string;
         /** Admitted explicit-overflow tabs, in addition to the measured fit suffix. */
@@ -322,6 +329,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingVertical: SEGMENT_TRACK_PADDING_PX,
     },
     tabRowContent: { flexGrow: 0 },
+    // The scroller clips at its own box, so it takes the row's reach into the track padding over from the row.
+    tabScroller: { flexGrow: 0, flexShrink: 1, minWidth: 0, marginVertical: -SEGMENT_TRACK_PADDING_PX },
+    tabRowScrolled: { marginVertical: 0 },
     tabRowPlain: { gap: HAPPIER_SEGMENTED_METRICS.plain.gapPx, marginVertical: 0, paddingVertical: 0 },
     tabRowPills: { gap: HAPPIER_SEGMENTED_METRICS.pills.gapPx, flexWrap: 'wrap' },
     glassTrack: {
@@ -710,7 +720,9 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
     // A bar of summaries keeps each name beside its glyph, above the value it summarizes.
     const summarized = !plain && !pills && props.tabs.some((tab) => tab.summary !== undefined);
     const iconOnly = !plain && !summarized && props.iconPlacement !== 'leading' && props.tabs.length > 0 && props.tabs.every((tab) => tab.icon != null);
-    const overflow = props.overflow;
+    const scrolls = props.overflow === 'scroll';
+    const overflow = props.overflow === 'scroll' ? undefined : props.overflow;
+    const TabsFrame: React.ElementType = scrolls ? SegmentedTabScroller : React.Fragment;
     const hasOverflow = overflow !== undefined;
     const preserveCounts = overflow?.preserveCounts;
     const overflowItems = overflow?.items;
@@ -922,6 +934,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'root' } : undefined),
                 ]}
             >
+                <TabsFrame {...(scrolls ? { selected: activeRect } : null)}>
                 <SegmentedTabRow
                     role={valueChoice ? 'radiogroup' : 'tablist'}
                     accessibilityLabel={props.accessibilityLabel}
@@ -930,6 +943,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                         contentSized ? styles.tabRowContent : null,
                         plain ? styles.tabRowPlain : null,
                         pills ? styles.tabRowPills : null,
+                        scrolls ? styles.tabRowScrolled : null,
                     ]}
                 >
                 {slidingThumb && activeRect ? (
@@ -1110,6 +1124,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     ) : tabNode;
                 })}
                 </SegmentedTabRow>
+                </TabsFrame>
                 {overflow && (hiddenTabs.length > 0 || hasOverflowActions) ? (
                     <SegmentedTabOverflowMore
                         label={overflow.label}
@@ -1141,6 +1156,49 @@ function SegmentedTabRow(props: Readonly<{
         <View style={props.style} accessibilityRole={props.role} accessibilityLabel={props.accessibilityLabel}>
             {props.children}
         </View>
+    );
+}
+
+/**
+ * The track's own sideways scroller. The selected tab stays in view however it was chosen (a press, the route, the
+ * keyboard); the first reveal lands instantly, so nothing moves on arrival. Scrolling never re-renders the bar.
+ */
+function SegmentedTabScroller(props: Readonly<{ selected: TabRect | null; children: React.ReactNode }>) {
+    const { selected } = props;
+    const reduced = useMotionPreferences().level === 'minimal';
+    const scrollRef = React.useRef<ScrollView>(null);
+    const viewport = React.useRef({ x: 0, width: 0 });
+    const contentWidth = React.useRef(Number.POSITIVE_INFINITY);
+    const settled = React.useRef(false);
+    const reveal = React.useCallback(() => {
+        if (!selected || viewport.current.width <= 0) return;
+        const x = resolveHappierCollectionSpaceStripRevealX(selected, viewport.current, {
+            edgeInsetPx: SEGMENT_REVEAL_INSET_PX,
+            contentWidth: contentWidth.current,
+        });
+        if (x !== null) {
+            scrollRef.current?.scrollTo({ x, animated: settled.current && !reduced });
+            viewport.current = { ...viewport.current, x };
+        }
+        settled.current = true;
+    }, [reduced, selected]);
+    React.useEffect(reveal, [reveal]);
+    return (
+        <ScrollView
+            ref={scrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={stylesheet.tabScroller}
+            scrollEventThrottle={32}
+            onScroll={(event) => { viewport.current = { ...viewport.current, x: event.nativeEvent.contentOffset.x }; }}
+            onLayout={(event) => {
+                viewport.current = { ...viewport.current, width: event.nativeEvent.layout.width };
+                reveal();
+            }}
+            onContentSizeChange={(width) => { contentWidth.current = width; }}
+        >
+            {props.children}
+        </ScrollView>
     );
 }
 
