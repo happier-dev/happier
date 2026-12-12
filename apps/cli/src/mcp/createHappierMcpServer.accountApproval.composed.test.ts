@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFailed, onTestFinished } from 'vitest';
 import { accountSettingsParse, FeaturesResponseSchema } from '@happier-dev/protocol';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/plugin-sdk/resources';
 import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -25,9 +27,17 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { updateSettings, type StoredCredentials } from '@/persistence';
+import { PLUGIN_MANIFEST as analyticsViewsManifest } from '../../../../packages/plugins/analytics-views/src/manifest';
 import { createHappierMcpServer } from './createHappierMcpServer';
 
-it.each(['plain', 'e2ee'] as const)('indexes a current-process Account Action approval under its initiating Session (%s)', async mode => {
+const cases = [
+  { mode: 'plain', surface: 'portable fixture' },
+  { mode: 'e2ee', surface: 'portable fixture' },
+  { mode: 'plain', surface: 'Saved Queries' },
+  { mode: 'e2ee', surface: 'Product' },
+] as const;
+
+it.each(cases)('indexes a current-process Account Action approval under its initiating Session ($mode, $surface)', async ({ mode, surface }) => {
   let phase = 'authored_release';
   onTestFailed(() => { console.info('approval regression phase:', phase); });
   const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-mcp-approval-'));
@@ -63,7 +73,12 @@ it.each(['plain', 'e2ee'] as const)('indexes a current-process Account Action ap
     app.get('/v2/account/settings', async () => ({ content: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, raw: {},
       envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }), version: 1 }));
   } else registerAccountHomeHttp(app, { accountId, serverId });
-  const authored = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode: mode });
+  const viewsRoot = join(import.meta.dirname, '../../../../packages/plugins/analytics-views');
+  const primary = surface === 'portable fixture' ? undefined : {
+    manifest: analyticsViewsManifest, projectRoot: viewsRoot, entryPath: join(viewsRoot, 'src/viewAuthoringRuntime.ts'),
+    artifactId: 'view-authoring', activateExport: 'activateAccount', manifestExport: null,
+  };
+  const authored = await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode: mode, primary });
   phase = 'release_registered';
   let observeApproval = false;
   let onCreated!: (id: string) => void;
@@ -99,9 +114,16 @@ it.each(['plain', 'e2ee'] as const)('indexes a current-process Account Action ap
         source: 'ephemeral', durableRevision: -1, release: async () => {}, accountRuntime: retained } });
     observeApproval = true;
     phase = 'tool_pending';
-    pending = runWithServerHttpBaseUrl(serverUrl, () => runtime!.executeTool({ toolName: 'action_execute', args: {
-      actionId: `${authored.pluginId}/actions/write`, input: { key: 'own-value', value: 'pending-value' },
-    } }));
+    const source = surface === 'Saved Queries'
+      ? { kind: 'database-query', savedQuery: { ownerAccountId: accountId, rowId: 'saved-query', revision: 1 } }
+      : { kind: 'product-analytics', query: { operation: 'trend', input: {
+        serverId, environmentId: 'environment', since: 60_000, until: 120_000, bucketMs: 60_000,
+      } } };
+    const actionId = formatQualifiedPluginActionId({ pluginId: authored.pluginId, localId: primary ? ANALYTICS_VIEW_ACTION_IDS.create : 'write' });
+    const input = primary
+      ? { title: surface, source, presentation: surface === 'Product' ? { kind: 'chart', measure: 'events' } : { kind: 'table' } }
+      : { key: 'own-value', value: 'pending-value' };
+    pending = runWithServerHttpBaseUrl(serverUrl, () => runtime!.executeTool({ toolName: 'action_execute', args: { actionId, input } }));
     const artifactId = await Promise.race([created, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
     phase = 'assert_origin';
     await runWithServerHttpBaseUrl(serverUrl, async () => {
