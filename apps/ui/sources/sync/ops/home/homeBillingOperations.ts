@@ -1,4 +1,7 @@
 import {
+  HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1,
+  HOME_BILLING_QUEUE_LIST_ACTION_ID_V1,
+  HOME_BILLING_RESYNC_ACTION_ID_V1,
   HomeBillingBulkApplyResultV1Schema,
   HomeBillingBulkPreviewResultV1Schema,
   HomeBillingCreditsAdjustResultV1Schema,
@@ -7,6 +10,7 @@ import {
   HomeBillingPlanCancelResultV1Schema,
   HomeBillingPlanSetResultV1Schema,
   HomeBillingQueueListResultV1Schema,
+  HomeBillingQueueResyncResultV1Schema,
   HomeBillingResetGrantResultV1Schema,
   HomeBillingResetTokenIssueResultV1Schema,
   HomeBillingResyncResultV1Schema,
@@ -23,6 +27,8 @@ import {
   type HomeBillingPlanSetInputV1,
   type HomeBillingPlanSetResultV1,
   type HomeBillingQueueListResultV1,
+  type HomeBillingQueueListInputV1,
+  type HomeBillingQueueResyncResultV1,
   type HomeBillingResetGrantInputV1,
   type HomeBillingResetGrantResultV1,
   type HomeBillingResetTokenIssueInputV1,
@@ -94,21 +100,14 @@ export function getHomeBillingPerson(
 
 /** People whose billing needs a look, with why. */
 export function listHomeBillingQueue(
-  params: Scoped &
-    Readonly<{
-      cursor?: string | null;
-      limit?: number;
-    }>,
+  params: Scoped & Omit<HomeBillingQueueListInputV1, 'issuesOnly'>,
 ): Promise<HomeGovernanceQueryOutcome<HomeBillingQueueListResultV1>> {
+  const { scope, signal: _signal, cursor, limit, ...input } = params;
   return query({
-    scope: params.scope,
+    scope,
     ...signalOf(params),
-    actionId: 'home.billing.queue.list',
-    input: {
-      issuesOnly: true,
-      ...(params.cursor ? { cursor: params.cursor } : {}),
-      ...(params.limit ? { limit: params.limit } : {}),
-    },
+    actionId: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1,
+    input: { ...input, issuesOnly: true, ...(cursor ? { cursor } : {}), ...(limit ? { limit } : {}) },
     parse: (value) => HomeBillingQueueListResultV1Schema.safeParse(value),
   });
 }
@@ -134,7 +133,7 @@ export function cancelHomeBillingPlan(
   const { scope, signal: _signal, ...input } = params;
   return mutate({
     scope,
-    actionId: 'home.billing.plan.cancel',
+    actionId: HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1,
     input,
     approval: 'surface_confirmed',
     parse: (value) => HomeBillingPlanCancelResultV1Schema.safeParse(value),
@@ -163,9 +162,21 @@ export function resyncHomeBilling(
 ): Promise<HomeGovernanceValueMutationOutcome<HomeBillingResyncResultV1>> {
   return mutate({
     scope: params.scope,
-    actionId: 'home.billing.resync',
+    actionId: HOME_BILLING_RESYNC_ACTION_ID_V1,
     input: { accountId: params.accountId },
     parse: (value) => HomeBillingResyncResultV1Schema.safeParse(value),
+  });
+}
+
+/** Refreshes the provider-backed issues in the Home Queue after confirmation. */
+export function resyncHomeBillingQueue(
+  params: Scoped,
+): Promise<HomeGovernanceValueMutationOutcome<HomeBillingQueueResyncResultV1>> {
+  return mutate({
+    scope: params.scope,
+    actionId: HOME_BILLING_RESYNC_ACTION_ID_V1,
+    input: { queue: true },
+    parse: (value) => HomeBillingQueueResyncResultV1Schema.safeParse(value),
   });
 }
 

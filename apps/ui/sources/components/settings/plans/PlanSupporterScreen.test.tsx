@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { renderScreen } from '@/dev/testkit';
@@ -200,6 +201,14 @@ describe('PlanSupporterScreen', () => {
             await screen.pressByTestIdAsync(rowId);
             await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledWith('https://buy.example.test/vault'));
             expect(checkoutProducts).toEqual([expect.objectContaining({ product: 'backup_vault:vault_500gb' })]);
+            const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+            const actions = createDefaultActionExecutor();
+            expect(await actions.execute(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: 'voice_pack:75', interval: 'once' },
+                { surface: 'ui', serverId, expectedAccountId: accountId })).toMatchObject({ ok: true });
+            expect(checkoutProducts).toEqual([
+                expect.objectContaining({ product: 'backup_vault:vault_500gb' }),
+                expect.objectContaining({ product: 'voice_pack:75' }),
+            ]);
             await screen.unmount();
         } finally {
             binding.dispose();
@@ -502,7 +511,7 @@ describe('PlanSupporterScreen', () => {
         ]);
     });
 
-    async function bindPlanCheckout(read: () => AccountPlanResponseV1) {
+    async function bindPlanCheckout(read: () => AccountPlanResponseV1, changeRequests: unknown[] = []) {
         const accountId = 'plan-catalog-account';
         const homes = createHomeGovernanceHarness();
         installHomeGovernanceBoundaries(homes);
@@ -519,6 +528,11 @@ describe('PlanSupporterScreen', () => {
             return { body: { ...data, offers: { ...data.offers, billingReference: 'account' } } };
         } });
         homes.answer(serverId, 'POST /v1/billing/checkout', { body: { url: 'https://buy.example.test/lite' } });
+        homes.answer(serverId, 'POST /v1/billing/plan-switch', { select: input => {
+            changeRequests.push(input);
+            return { body: { status: 'changed' } };
+        } });
+        homes.answer(serverId, 'POST /v1/billing/refresh', { body: { changed: true } });
         return async () => {
             binding.dispose();
             await homes.reset();
@@ -543,6 +557,35 @@ describe('PlanSupporterScreen', () => {
             let result: unknown;
             await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
             expect(result).toBe('unavailable');
+            expect(openBrowser).not.toHaveBeenCalled();
+            await screen.unmount();
+        } finally {
+            await cleanup();
+        }
+    });
+
+    it('opens the comparison before sending a billed upgrade and does not open a browser for the change', async () => {
+        const lite = { id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] };
+        const plus = { id: 'plus', name: 'Plus', limits: limits(365, 30, 500), prices: [price(699)] };
+        const changeRequests: unknown[] = [];
+        const cleanup = await bindPlanCheckout(() => ({
+            ...freeOnCloud([lite, plus]),
+            plan: { id: 'lite', name: 'Lite', via: 'account', source: 'polar', endsAt: null, renews: true, graceEndsAt: null, overdue: false },
+        }), changeRequests);
+        openBrowser.mockClear();
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans supporter={false} />);
+            const before = modal.show!.mock.calls.length;
+            await vi.waitFor(() => expect(screen.findByTestId('plan-ladder-cta-plus')).toBeTruthy());
+            await screen.pressByTestIdAsync('plan-ladder-cta-plus');
+            const sheet = modal.show!.mock.calls.slice(before).map(([config]) => config.props)
+                .find(props => typeof props?.onConfirm === 'function');
+            expect(sheet).toBeDefined();
+            expect(changeRequests).toEqual([]);
+            let result: unknown;
+            await act(async () => { result = await (sheet!.onConfirm as () => Promise<unknown>)(); });
+            expect(result).toBe('changed');
+            expect(changeRequests).toEqual([{ offerId: 'plus' }]);
             expect(openBrowser).not.toHaveBeenCalled();
             await screen.unmount();
         } finally {

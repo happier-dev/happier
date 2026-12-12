@@ -24,17 +24,16 @@ export type TeamOverviewDestinationId =
  * Invitations, Authentication and Settings remain management destinations:
  * unlike the two rosters, their owners refuse a non-manager outright.
  *
- * Seats and Usage exist only where the Home sells plans (`plans`): the Home
- * answers Seats to the billing owner (`manageOwners`) and Usage to Team admins
- * (`manageMembers`), so only they are offered them.
+ * Seats use the Home's paid plans feature and the billing owner capability.
+ * Usage uses the Home's plans feature and the Team admin capability.
  */
 export function resolveTeamOverviewDestinationIds(
     capabilities: TeamCapabilitiesV1,
-    options: Readonly<{ plans: boolean }> = { plans: false },
+    options: Readonly<{ plans: boolean; paidPlans: boolean }> = { plans: false, paidPlans: false },
 ): readonly TeamOverviewDestinationId[] {
     const rows: TeamOverviewDestinationId[] = [];
     if (capabilities.viewRoster) rows.push('members');
-    if (options.plans && capabilities.manageOwners) rows.push('seats');
+    if (options.paidPlans && capabilities.manageOwners) rows.push('seats');
     if (options.plans && capabilities.manageMembers) rows.push('usage');
     if (capabilities.viewRoster) rows.push('groups');
     if (capabilities.manageInvitations) rows.push('invitations');

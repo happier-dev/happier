@@ -1,5 +1,5 @@
 import { Modal } from '@/modal';
-import { storage } from '@/sync/domains/state/storage';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 
 import { HappierVoiceMinutesSheet } from './HappierVoiceMinutesSheet';
 
@@ -10,10 +10,12 @@ import { HappierVoiceMinutesSheet } from './HappierVoiceMinutesSheet';
 export function showHappierVoiceMinutesSheet(
   params: Readonly<{ onResume?: () => void }> = {},
 ): void {
+  const account = captureActiveServerAccountScopeLifetime();
+  if (!account) return;
   Modal.show({
     component: HappierVoiceMinutesSheet,
     props: {
-      accountId: storage.getState().profile.id,
+      account,
       ...(params.onResume ? { onResume: params.onResume } : {}),
     },
   });

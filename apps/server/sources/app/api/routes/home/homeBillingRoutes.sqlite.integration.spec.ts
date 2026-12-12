@@ -166,17 +166,6 @@ describe("Home Billing People route", () => {
         const owner = await db.account.create({ data: { publicKey: "billing-queue-owner", homeRole: "owner", encryptionMode: "plain" } });
         const other = await db.account.create({ data: { publicKey: "billing-queue-other", homeRole: "member", encryptionMode: "plain" } });
         const healthy = await db.account.create({ data: { id: "billing-queue-0-healthy", publicKey: "billing-queue-healthy", encryptionMode: "plain" } });
-        const recovery = await db.account.create({ data: { id: "billing-queue-a-recovery", publicKey: "billing-queue-recovery", encryptionMode: "plain",
-            plan: "pro", planSource: "polar" } });
-        const near = await db.account.create({ data: { id: "billing-queue-b-near", publicKey: "billing-queue-near", encryptionMode: "plain",
-            plan: "lite", planSource: "manual" } });
-        const grace = await db.account.create({ data: { id: "billing-queue-c-grace", publicKey: "billing-queue-grace", encryptionMode: "plain",
-            plan: "lite", planSource: "manual", planEndsAt: new Date(Date.now() - 86_400_000) } });
-        const unknownPlan = await db.account.create({ data: { id: "billing-queue-d-unknown", publicKey: "billing-queue-unknown",
-            encryptionMode: "plain", plan: "retired_plan", planSource: "manual" } });
-        await db.hostedUsageBucket.create({ data: { ownerKind: "account", ownerId: near.id, period: formatUtcUsagePeriod(new Date()),
-            metric: "hosted_ingress_events", reserved: 2_100, settled: 0,
-        } });
         const health = { lastVerifiedAt: new Date().toISOString(), statuses: [], livePlanSubscriptionCount: 0,
             pastDue: false, cancelling: false, cancelAt: null };
         await inTx(async (tx) => {
@@ -192,14 +181,47 @@ describe("Home Billing People route", () => {
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
         try {
             const post = (bearer: string) => app.inject({ method: "POST", url: "/v1/home/billing/queue/list",
-                headers: { authorization: `Bearer ${bearer}` }, payload: { issuesOnly: true, limit: 1 },
+                headers: { authorization: `Bearer ${bearer}` }, payload: { issuesOnly: true, limit: 1, includeCounts: true },
             });
+            const baselineResponse = await post(await token(owner.id));
+            const baseline = HomeBillingQueueListResultV1Schema.parse(baselineResponse.json()).counts!;
+            const recovery = await db.account.create({ data: { id: "10000000-0000-4000-8000-000000000001",
+                publicKey: "billing-queue-recovery", encryptionMode: "plain", plan: "pro", planSource: "polar" } });
+            const near = await db.account.create({ data: { id: "20000000-0000-4000-8000-000000000001",
+                publicKey: "billing-queue-near", encryptionMode: "plain", plan: "lite", planSource: "manual" } });
+            const grace = await db.account.create({ data: { id: "30000000-0000-4000-8000-000000000001",
+                publicKey: "billing-queue-grace", encryptionMode: "plain",
+                plan: "lite", planSource: "manual", planEndsAt: new Date(Date.now() - 86_400_000) } });
+            const unknownPlan = await db.account.create({ data: { id: "40000000-0000-4000-8000-000000000001",
+                publicKey: "billing-queue-unknown", encryptionMode: "plain", plan: "retired_plan", planSource: "manual" } });
+            await db.hostedUsageBucket.create({ data: { ownerKind: "account", ownerId: near.id, period: formatUtcUsagePeriod(new Date()),
+                metric: "hosted_ingress_events", reserved: 2_100, settled: 0,
+            } });
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             const response = await post(await token(owner.id));
             expect(response.statusCode).toBe(200);
             expect(response.json().items).toEqual([expect.objectContaining({ accountId: recovery.id,
                 issueReasons: expect.arrayContaining(["provider_recovery"]) })]);
             expect(response.json().items.some((item: { accountId: string }) => item.accountId === healthy.id)).toBe(false);
+            expect(response.json().counts).toEqual({ all: baseline.all + 4, resyncable: baseline.resyncable + 1,
+                byIssue: { ...baseline.byIssue,
+                    provider_recovery: baseline.byIssue.provider_recovery + 1,
+                    near_limit: baseline.byIssue.near_limit + 1, grace: baseline.byIssue.grace + 1,
+                    quota_unavailable: baseline.byIssue.quota_unavailable + 1,
+                },
+            });
+            const filtered = await app.inject({ method: "POST", url: "/v1/home/billing/queue/list",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { issue: 'near_limit', limit: 1 },
+            });
+            expect(filtered.statusCode, filtered.body).toBe(200);
+            expect(filtered.json().items).toEqual([expect.objectContaining({ accountId: near.id })]);
+            expect(filtered.json()).not.toHaveProperty('counts');
+            const foreignCursor = await app.inject({ method: "POST", url: "/v1/home/billing/queue/list",
+                headers: { authorization: `Bearer ${await token(owner.id)}` },
+                payload: { issue: 'near_limit', limit: 1, cursor: response.json().nextCursor },
+            });
+            expect(foreignCursor.json()).toEqual({ error: 'invalid_home_cursor' });
             const second = await app.inject({ method: "POST", url: "/v1/home/billing/queue/list",
                 headers: { authorization: `Bearer ${await token(owner.id)}` },
                 payload: { issuesOnly: true, limit: 1, cursor: response.json().nextCursor },
@@ -218,7 +240,51 @@ describe("Home Billing People route", () => {
             });
             expect(fourth.json().items).toEqual([expect.objectContaining({ accountId: unknownPlan.id,
                 issueReasons: ["quota_unavailable"] })]);
+
+            const refreshed: string[] = [];
+            let providerAvailable = false;
+            vi.stubEnv('POLAR_ACCESS_TOKEN', '');
+            vi.stubEnv('POLAR_SERVER', 'sandbox');
+            vi.stubEnv('REVENUECAT_SECRET_KEY', '');
+            vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+                const url = new URL(input instanceof Request ? input.url : input);
+                const ref = url.searchParams.get('metadata[reference_id]');
+                if (!ref) throw new Error('Expected an Account-scoped provider read');
+                refreshed.push(ref);
+                if (!providerAvailable) return new Response(null, { status: 503 });
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            });
+            const resyncQueue = async (accountId: string) => app.inject({ method: 'POST', url: '/v1/home/billing/resync',
+                headers: { authorization: `Bearer ${await token(accountId)}` }, payload: { queue: true },
+            });
+            const denied = await resyncQueue(other.id);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toEqual({ error: 'home_governance_forbidden' });
+            expect(refreshed).toEqual([]);
+            const unavailable = await resyncQueue(owner.id);
+            expect(unavailable.statusCode, unavailable.body).toBe(503);
+            expect(unavailable.json()).toEqual({ error: 'home_billing_provider_unavailable' });
+            expect(refreshed).toEqual([]);
+
+            vi.stubEnv('POLAR_ACCESS_TOKEN', 'fixture-token');
+            const failed = await resyncQueue(owner.id);
+            expect(failed.statusCode, failed.body).toBe(200);
+            expect(failed.json()).toEqual({ attempted: 1, changed: 0, failed: 1, recoveryNeeded: 0 });
+            expect(new Set(refreshed)).toEqual(new Set([recovery.id]));
+
+            refreshed.length = 0;
+            providerAvailable = true;
+            const recovered = await resyncQueue(owner.id);
+            expect(recovered.statusCode, recovered.body).toBe(200);
+            expect(recovered.json()).toMatchObject({ attempted: 1, failed: 0, recoveryNeeded: 0 });
+            expect(new Set(refreshed)).toEqual(new Set([recovery.id]));
+            const after = await app.inject({ method: 'POST', url: '/v1/home/billing/queue/list',
+                headers: { authorization: `Bearer ${await token(owner.id)}` }, payload: { issue: 'provider_recovery' },
+            });
+            expect(after.json()).toMatchObject({ items: [], nextCursor: null });
         } finally {
+            vi.unstubAllGlobals();
+            vi.unstubAllEnvs();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;
             else process.env.HAPPIER_PLANS__CONFIG = saved;
             await app.close();
@@ -235,6 +301,9 @@ describe("Home Billing People route", () => {
         const other = await db.account.create({ data: { publicKey: "billing-detail-other", homeRole: "member", encryptionMode: "plain" } });
         const target = await db.account.create({ data: {
             publicKey: "billing-detail-target", plan: "pro", planSource: "manual", encryptionMode: "plain",
+        } });
+        await db.planGrant.create({ data: {
+            accountId: target.id, planId: "pro", source: "home_admin", startsAt: new Date(),
         } });
         await inTx((tx) => writeProviderPlanCandidatesInTx(tx, target.id, [{
             planId: "plus", source: "app_store", endsAt: new Date(Date.now() + 86_400_000),
@@ -253,8 +322,10 @@ describe("Home Billing People route", () => {
             expect((await post(await token(other.id))).json()).toEqual({ error: "home_governance_forbidden" });
             expect((await post(await token(owner.id))).json()).toMatchObject({
                 effective: { planId: "pro", source: "manual" },
+                manualGrant: { planId: "pro", endsAt: null },
                 providerFactsVerified: true,
                 providerPlans: [expect.objectContaining({ planId: "plus", source: "app_store" })],
+                providerPlanAfterGrantEnds: "plus",
             });
         } finally {
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;

@@ -3,6 +3,9 @@ import {
     AccountPlanResponseV1Schema,
     AccountPlanSwitchEstimateV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
+    BILLING_PLAN_CHANGE_PATH_V1,
+    BillingPlanChangeResultV1Schema,
+    type BillingPlanChangeInputV1,
     NATIVE_REFERRAL_OFFER_PATH,
     NativeReferralOfferV1Schema,
     type NativeReferralOfferV1,
@@ -77,6 +80,15 @@ export async function fetchAccountPlanSwitchEstimate(planId: string, signal: Abo
     });
 }
 
+export async function postBillingPlanChange(input: BillingPlanChangeInputV1, request: ServerFetch, signal?: AbortSignal) {
+    const path = BILLING_PLAN_CHANGE_PATH_V1;
+    const response = await request(path, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
+    });
+    if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
+    return BillingPlanChangeResultV1Schema.parse(await response.json());
+}
+
 /** An optional, authenticated purchase result. It carries no Account verification evidence. */
 export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: AbortSignal): Promise<string | null> {
     const path = BACKUP_VAULT_CHECKOUT_EMAIL_PATH.replace(':checkoutId', encodeURIComponent(checkoutId));
@@ -90,11 +102,11 @@ export async function fetchBackupVaultCheckoutEmail(checkoutId: string, signal: 
  * `plan:<planId>:<interval>` or `supporter:monthly` / `supporter:once`. Preserve provider
  * subscription refusals so callers can show the appropriate billing guidance.
  */
-export async function postBillingCheckout(request: Readonly<{ product: string; amountCents?: number; returnUrl: string }>): Promise<
+export async function postBillingCheckout(input: Readonly<{ product: string; amountCents?: number; returnUrl: string }>, request: ServerFetch = serverFetch, signal?: AbortSignal): Promise<
     Readonly<{ url: string }> | Readonly<{ error: 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' }> | null
 > {
-    const response = await serverFetch('/v1/billing/checkout', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    const response = await request('/v1/billing/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal,
     });
     if (response.status === 409) {
         const error = await readErrorCode(response);
@@ -129,9 +141,9 @@ export async function postBillingPortal(): Promise<string | null> {
 }
 
 /** Behind Check again on Cloud: re-reads the provider and writes only a real change. */
-export async function postBillingRefresh(): Promise<void> {
+export async function postBillingRefresh(request: ServerFetch = serverFetch, signal?: AbortSignal): Promise<void> {
     const path = '/v1/billing/refresh';
-    const response = await serverFetch(path, { method: 'POST' });
+    const response = await request(path, { method: 'POST', signal });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
 }
 
@@ -190,12 +202,13 @@ export async function fetchAccountSupporter(signal?: AbortSignal, request: Serve
 }
 
 /** Self-hosted only; Cloud answers 403 `billing_configured`. */
-export async function putAccountSupporter(request: AccountSupporterPutRequestV1): Promise<void> {
+export async function putAccountSupporter(input: AccountSupporterPutRequestV1, request: ServerFetch = serverFetch, signal?: AbortSignal): Promise<void> {
     const path = '/v1/account/supporter';
-    const response = await serverFetch(path, {
+    const response = await request(path, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
+        body: JSON.stringify(input),
+        signal,
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
 }

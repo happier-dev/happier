@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { BILLING_PLAN_CHANGE_PATH_V1, BillingPlanChangeResultV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -157,7 +158,7 @@ describe("authenticated billing sessions", () => {
         });
     });
 
-    it("updates an existing live Polar plan subscription in place instead of opening a second checkout", async () => {
+    it("leaves a live Polar subscription alone when asked to open checkout", async () => {
         const liteProductId = "897b5f06-d925-45a8-8de7-af2815372d01";
         const switchEnv = {
             POLAR_ACCESS_TOKEN: "test-token",
@@ -198,13 +199,18 @@ describe("authenticated billing sessions", () => {
                 method: "POST", url: "/v1/billing/checkout", headers,
                 payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" },
             });
-            expect(result.statusCode, result.body).toBe(200);
-            expect(result.json()).toEqual({ url: "https://app.happier.dev/settings/plan" });
-            const calls = fetchImpl.mock.calls.map(([input, init]) => [new URL(String(input)).pathname, init?.method ?? "GET", init?.body ? JSON.parse(String(init.body)) : null]);
-            expect(calls).toContainEqual(["/v1/subscriptions/sub-live-lite", "PATCH", {
-                product_id: productId, proration_behavior: "prorate",
-            }]);
-            expect(calls.some(([path]) => path === "/v1/checkouts/")).toBe(false);
+            expect.soft(result.statusCode, result.body).toBe(409);
+            expect.soft(result.json()).toEqual({ error: "polar_subscription_active" });
+            expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
+            const change = await app.inject({
+                method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers, payload: { offerId: "plus" },
+            });
+            expect(change.statusCode, change.body).toBe(200);
+            expect(BillingPlanChangeResultV1Schema.parse(change.json())).toEqual({ status: "changed" });
+            const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
+            expect(writes.map(([input, init]) => ({
+                path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),
+            }))).toEqual([{ path: "/v1/subscriptions/sub-live-lite", body: { product_id: productId, proration_behavior: "prorate" } }]);
         });
     });
 

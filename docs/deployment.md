@@ -6292,7 +6292,11 @@ cannot edit this value.
 - Omit the store section if RevenueCat is unconfigured. Voice Packs and Backup Vault
   still use their respective provider settings. Their configured Polar IDs,
   including legacy Vault IDs, must be distinct from the plan and add-on IDs.
+- A self-hosted Home using Supporter codes publishes the public `supporter_once`
+  offering when it falls back to Happier's Supporter checkout. The client uses its
+  bundled store key and the Home's saved Supporter code for the native purchase.
 - Deployment-supplied `HAPPIER_PLANS__OVERRIDES` can set fields at or above the Cloud catalog. Schedule reductions through the Home Plans editor so affected Accounts get notice.
+- Account and Team subscriber caps can be set in the Home Plans editor. The version 1 override stores `subscriberCaps` in the active and scheduled snapshots so a scheduled cap takes effect with its snapshot. A legacy top-level `subscriberCaps` applies to both snapshots.
 
 ### Referral provider configuration
 

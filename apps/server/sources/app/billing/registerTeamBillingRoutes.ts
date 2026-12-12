@@ -61,16 +61,21 @@ async function readTeamBillingOfferInTx(
     tx: Tx,
     team: Readonly<{ paidSeats: number; planEndsAt: Date | null; autoApproveSeats: boolean }>,
     env: NodeJS.ProcessEnv,
+    canVerifyCheckout: boolean,
 ) {
     const offer = readHostedTeamOffer(env);
     if (!offer) return null;
-    const active = hasActiveTeamPlan(team, await readTransactionDatabaseTime(tx));
+    const now = await readTransactionDatabaseTime(tx);
+    const active = hasActiveTeamPlan(team, now);
     const maxMembers = readPlansFeatureEnv(env).teamsMaxMembers;
-    const checkoutAvailable = !active
+    const checkoutConfigured = canVerifyCheckout && !active
         && isTeamOfferConfiguredForCheckout(offer)
         && (maxMembers === null || maxMembers > offer.freeSeats);
+    const intakeFull = checkoutConfigured && (await readSubscriberIntakeInTx(tx, [{
+        kind: "team", planId: TEAM_SUBSCRIBER_OFFER_ID, cap: offer.maxActiveSubscribers,
+    }], now)).team === true;
     return { offer, active, freeSeats: active ? 0 : offer.freeSeats, paidSeats: active ? team.paidSeats : 0,
-        autoApproveSeats: team.autoApproveSeats, checkoutAvailable };
+        autoApproveSeats: team.autoApproveSeats, checkoutConfigured, intakeFull };
 }
 
 export function registerTeamBillingRoutes(
@@ -205,7 +210,7 @@ export function registerTeamBillingRoutes(
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
             });
             if (!qualified.ok) return qualified;
-            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env);
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, env, input.canVerifyCheckout);
             if (!billing) return { ok: false, error: "teams_unavailable" } as const;
             const cancellationPending = Boolean(await readPendingTeamBillingCancellation(tx, teamId));
             const roles = await tx.teamMembership.groupBy({
@@ -233,7 +238,7 @@ export function registerTeamBillingRoutes(
                 seats: {
                     freeSeats: billing.freeSeats,
                     paidSeats: billing.paidSeats,
-                    checkoutAvailable: input.canVerifyCheckout && billing.checkoutAvailable,
+                    checkoutAvailable: billing.checkoutConfigured && !billing.intakeFull,
                     autoApproveSeats: billing.autoApproveSeats,
                     pendingRequests,
                     monthlyPrice: monthly ? { amountMinor: monthly.amountMinor, currency: monthly.currency } : null,
@@ -281,15 +286,11 @@ export function registerTeamBillingRoutes(
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
             });
             if (!qualified.ok) return qualified;
-            if (!input.canVerifyCheckout) return null;
             const snapshotEnv = await readHomeEffectiveEnv({ env: input.env, tx });
-            const billing = await readTeamBillingOfferInTx(tx, qualified.team, snapshotEnv);
-            if (!billing?.checkoutAvailable) return null;
+            const billing = await readTeamBillingOfferInTx(tx, qualified.team, snapshotEnv, input.canVerifyCheckout);
+            if (!billing?.checkoutConfigured) return null;
             if (await readPendingTeamBillingCancellation(tx, teamId)) return null;
-            const availability = await readSubscriberIntakeInTx(tx, [{
-                kind: "team", planId: TEAM_SUBSCRIBER_OFFER_ID, cap: billing.offer.maxActiveSubscribers,
-            }], new Date());
-            if (availability.team) return { error: "plan_capacity_reached" } as const;
+            if (billing.intakeFull) return { error: "plan_capacity_reached" } as const;
             const activeSeats = await countActiveTeamSeats(tx, teamId);
             const price = billing.offer.seatPrices.find(price => price.interval === "month");
             return { productId: billing.offer.polarProductId, units: resolveTeamSubscriptionUnits(activeSeats), price };

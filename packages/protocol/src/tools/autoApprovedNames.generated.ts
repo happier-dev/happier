@@ -61,7 +61,6 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "billing_checkout_open",
   "billing_manage_open",
   "billing_refresh",
-  "billing_restore",
   "boards_list",
   "browser_bridge_captureToTarget",
   "browser_bridge_detachAll",

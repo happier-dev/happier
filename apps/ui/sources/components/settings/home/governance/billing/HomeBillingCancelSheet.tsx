@@ -7,7 +7,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import type { HomeBillingPlanCancelInputV1, HomeBillingPlanCancelResultV1 } from '@happier-dev/protocol/home/governance';
 
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
+import { formatMinorAmount, planShortName } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { ManagedFlowSwitchLine } from '@/components/settings/machines/managed/ManagedFlowSwitchLine';
 import { Text } from '@/components/ui/text/Text';
@@ -108,11 +108,11 @@ export function HomeBillingCancelSheet(
   const polar =
     person.providerPlans.find((entry) => entry.source === 'polar') ?? null;
   const grant = person.manualGrant ?? null;
-  // The plan this ends, and the plan that stays when it does: the other source's, or Cloud Free when there is none.
+  // The Home projects the verified provider plan that remains after the grant.
   const planId = target === 'polar'
     ? polar?.planId ?? person.effective.planId
     : grant?.planId ?? person.effective.planId;
-  const remainingPlanId = target === 'polar' ? grant?.planId ?? null : polar?.planId ?? null;
+  const remainingPlanId = target === 'polar' ? grant?.planId ?? null : person.providerPlanAfterGrantEnds;
   const plan = homeBillingPlanName(planId, subject.plans);
   const [timing, setTiming] = React.useState<'period_end' | 'now'>(
     target === 'polar' ? 'period_end' : 'now',
@@ -125,7 +125,6 @@ export function HomeBillingCancelSheet(
   }> | null>(null);
   const write = useHomeBillingWrite(subject, onClose);
   const refunds = target === 'polar' && timing === 'now' && refund;
-  // What they lose against Cloud Free, from the day it starts: today, or the day the paid period ends.
   const plans = React.useMemo(
     () => homeBillingPlanChoices(subject.plans, locale),
     [locale, subject.plans],
@@ -141,8 +140,9 @@ export function HomeBillingCancelSheet(
     : undefined;
   const remainingPlan =
     plans.find((entry) => entry.id === remainingPlanId) ?? null;
-  const changesFrom =
-    timing === 'period_end' && polar?.endsAt
+  const comparisonColumn = target === 'grant' && remainingPlan
+    ? t('homeGovernance.billing.sheets.underlyingPaidPlan', { plan: planShortName(remainingPlan.name) })
+    : timing === 'period_end' && polar?.endsAt
       ? t('homeGovernance.billing.sheets.fromDate', {
           date: formatHomeBillingDay(polar.endsAt, locale),
         })
@@ -322,7 +322,7 @@ export function HomeBillingCancelSheet(
         <HomeBillingPlanChanges
           from={currentPlan}
           to={remainingPlan}
-          toColumn={changesFrom}
+          toColumn={comparisonColumn}
           testID="home-billing-cancel-changes"
         />
       ) : null}

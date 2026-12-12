@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Linking, Platform } from 'react-native';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
+import { BILLING_PLAN_CHANGE_PATH_V1, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineSetupPlanInputV1Schema, MachineSetupPlanResultV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { REPAIR_ACCESS_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
@@ -11,6 +11,7 @@ import { lookedAfterByChoiceId, type LookedAfterByChoice } from '@happier-dev/pl
 
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -133,6 +134,10 @@ async function mount(state: HomeState, provider: Readonly<{ name: string; canCon
       linkedMachineId: 'vps', linkedRelayProfileId: null, createdAt: 1, updatedAt: 1, lastUsedAt: null,
     }] } } } : { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, hosts: [] } } } });
   const account = await captureLazyActionAccountContext(serverId);
+  if (state === 'free') {
+    const activeAccount = await activateStorageAccountScope(account.accountLifetime.scope);
+    onTestFinished(() => activeAccount.dispose());
+  }
   const machineRow = createMachineFixture({ id: 'vps', installationId: 'vps-installation', activeAt: Date.now(),
     access: { role: 'manage', resourceMode: 'plain', accessState: 'ready',
       custodian: { accountId: 'alice', displayName: 'Alice' } } });
@@ -191,6 +196,27 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     expect(view.actionRequests()).toEqual([]);
     expect(homes.requests.find(request => request.serverUrl === view.serverUrl && request.path === '/v1/billing/checkout')?.input).toMatchObject({ product: 'plan:always-on:month' });
     expect(view.has('machine-detail.alwaysOn.lookedAfterBy.notice')).toBe(true);
+  });
+
+  it('only changes live Polar billing after the person confirms the plan switch', async () => {
+    Platform.OS = 'web';
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    const view = await mount('free');
+    homes.answer(view.serverId, 'POST /v1/billing/checkout', { status: 409, body: { error: 'polar_subscription_active' } });
+    homes.answer(view.serverId, `POST ${BILLING_PLAN_CHANGE_PATH_V1}`, { body: { status: 'changed' } });
+    const confirm = vi.mocked(Modal.confirm).mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const changes = () => homes.requests.filter(({ path, serverUrl }) => path === BILLING_PLAN_CHANGE_PATH_V1 && serverUrl === view.serverUrl);
+
+    await view.choose({ kind: 'home' });
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(changes()).toHaveLength(0);
+    await act(async () => view.apply().props.onPress());
+    await view.settle(() => expect(changes().map(({ input }) => input)).toEqual([{ offerId: 'always-on' }]));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(open).not.toHaveBeenCalled();
+    expect(view.actionRequests()).toEqual([]);
   });
 
   it('Pro with room: the Home says what it uses with this Machine and its press enrolls it', async () => {

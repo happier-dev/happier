@@ -7,6 +7,7 @@ import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@h
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/identity/githubApps';
 import type { Server } from 'socket.io';
 
@@ -20,17 +21,16 @@ import { auth } from '@/app/auth/auth';
 import { registerGitHubAppCloneSourcesRoute } from '@/app/integrations/github/githubManagedAppRoutes';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
-import { db } from '@/storage/db';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
 const planCase = { actionId: ACCOUNT_PLAN_GET_ACTION_ID, input: {} } as const;
 const casesWithStrictRefusals = [
     { actionId: 'home.billing.people.list', input: { filter: {} } },
-    { actionId: 'home.billing.queue.list', input: { issuesOnly: false, limit: 10 } },
+    { actionId: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, input: { issue: 'near_limit', includeCounts: true, limit: 10 } },
     { actionId: MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1, input: { kind: 'installations' } },
 ] as const;
 const otherReads = [
@@ -51,7 +51,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     const issue = async (ids: ActionId[]) => {
         const tokenId = randomUUID();
         const token = await auth.createApiToken({
-            accountId, tokenId, label: await prepareE2eeAccountApiTokenLabel(accountId, tokenId, 'Scoped Home reads'),
+            accountId, tokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Scoped Home reads'),
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids } },
         });
         return { authorization: `Bearer ${token.token}` };
@@ -77,9 +77,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1' } });
-        accountId = (await db.account.create({ data: {
-            encryptionMode: 'e2ee', homeRole: 'member', ...createSignedAccountContentBinding(),
-        } })).id;
+        ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
         bearer = await issue([planCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
         const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         server.setSerializerCompiler(serializerCompiler);

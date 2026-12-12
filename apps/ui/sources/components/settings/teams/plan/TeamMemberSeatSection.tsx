@@ -24,8 +24,8 @@ import { useTeamPlanRead } from './useTeamPlanRead';
  * section's seat sentence and the closing footnote all follow this one answer.
  */
 export function useTeamMemberSeatShown(context: TeamSectionContext): boolean {
-  const plans = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId: context.address.serverId });
-  return plans && context.team.capabilities.manageMembers;
+  const paidPlans = useFeatureEnabled('plans.paid', { scopeKind: 'spawn', serverId: context.address.serverId });
+  return paidPlans && context.team.capabilities.manageMembers;
 }
 
 /**
@@ -42,13 +42,11 @@ export const TeamMemberSeatSection = React.memo(function TeamMemberSeatSection(p
   const { context, membership } = props;
   const router = useRouter();
   const capabilities = context.team.capabilities;
-  const shown = useTeamMemberSeatShown(context);
   const guest = membership.role === 'guest';
   // The seat's price is the billing owner's read; nobody else is answered it.
-  const seats = useTeamPlanRead(context, readTeamSeats, shown && capabilities.manageOwners);
+  const seats = useTeamPlanRead(context, readTeamSeats, capabilities.manageOwners);
   // This member's slice of the pool, from the read the Team's Usage page shows by member; a guest uses their own plan.
-  const usage = useTeamPlanRead(context, readTeamUsage, shown && !guest);
-  if (!shown) return null;
+  const usage = useTeamPlanRead(context, readTeamUsage, !guest);
   const price = shownTeamSeatPrice(seats.value);
   const seatPrice = price ? formatMinorAmount(price.amountMinor, price.currency, getPreferredLanguage()) : null;
   const name = resolveAccountDisplayName({

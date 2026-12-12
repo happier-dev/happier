@@ -2,7 +2,7 @@ import type { SupporterOfferV1 } from '@happier-dev/protocol';
 
 import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
-import { supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { loadSupporterStorePackages, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 
 import { OfferSheet } from './OfferSheet';
 
@@ -22,12 +22,14 @@ export function showSupporterOfferSheet(params: Readonly<{
     initialAmountMinor?: number;
 }>): void {
     const { profile } = storage.getState();
+    const storePackages = supportsHostedCheckout() ? null : loadSupporterStorePackages(params.offer, profile.id).catch(() => []);
     Modal.show({
         component: OfferSheet,
         webPlacement: 'top',
         props: {
             offer: params.offer,
             accountId: profile.id,
+            storePackages,
             allowCodePaste: supportsHostedCheckout() && !usesAccountBilling(),
             prefilledCode: params.prefilledCode ?? null,
             profileName: profile.firstName,

@@ -1,5 +1,4 @@
 import Purchases, {
-    LOG_LEVEL,
     type CustomerInfo as NativeCustomerInfo,
     type PurchasesOffering,
     type PurchasesOfferings,
@@ -7,7 +6,6 @@ import Purchases, {
 } from 'react-native-purchases';
 
 import {
-    LogLevel,
     type CustomerInfo,
     type Offering,
     type Offerings,
@@ -17,14 +15,6 @@ import {
     type RevenueCatConfig,
     type RevenueCatInterface,
 } from './types';
-
-const logLevelMap = {
-    [LogLevel.VERBOSE]: LOG_LEVEL.VERBOSE,
-    [LogLevel.DEBUG]: LOG_LEVEL.DEBUG,
-    [LogLevel.INFO]: LOG_LEVEL.INFO,
-    [LogLevel.WARN]: LOG_LEVEL.WARN,
-    [LogLevel.ERROR]: LOG_LEVEL.ERROR,
-};
 
 function toCustomerInfo(native: NativeCustomerInfo): CustomerInfo {
     return {
@@ -58,6 +48,8 @@ function toOffering(offering: PurchasesOffering): Offering {
 
 class RevenueCatNative implements RevenueCatInterface {
     configure({ apiKey, appUserID, useAmazon }: RevenueCatConfig): void {
+        // The SDK can log App User IDs, including bearer codes for detached Supporters.
+        Purchases.setLogHandler(() => {});
         Purchases.configure({ apiKey, appUserID, useAmazon: useAmazon ?? false });
     }
 
@@ -109,10 +101,6 @@ class RevenueCatNative implements RevenueCatInterface {
         if (!selected || shouldContinue?.() === false) return null;
         const { customerInfo } = await Purchases.purchasePackage(selected);
         return { customerInfo: toCustomerInfo(customerInfo) };
-    }
-
-    setLogLevel(level: LogLevel): void {
-        Purchases.setLogLevel(logLevelMap[level]);
     }
 }
 

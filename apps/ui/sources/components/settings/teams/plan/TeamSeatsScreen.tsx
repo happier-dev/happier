@@ -16,6 +16,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
@@ -47,12 +48,14 @@ const NO_ROWS: readonly TeamMembershipV1[] = Object.freeze([]);
 function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHeader: TeamSectionRenderHeader }>) {
   const { context } = props;
   const locale = getPreferredLanguage();
-  const seats = useTeamPlanRead(context, readTeamSeats);
+  const paidPlans = useFeatureDecision('plans.paid', { scopeKind: 'spawn', serverId: context.address.serverId });
+  const billingAvailable = paidPlans?.state === 'enabled';
+  const seats = useTeamPlanRead(context, readTeamSeats, billingAvailable);
   const roster = useTeamMembersRoster({
     scope: context.scope,
     address: context.address,
     filter: 'all',
-    enabled: true,
+    enabled: billingAvailable,
   });
   const rows = roster.rows ?? NO_ROWS;
   const value = seats.value;
@@ -66,6 +69,13 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
     />
   );
 
+  if (paidPlans?.state === 'disabled' || paidPlans?.state === 'unsupported') {
+    return <>{pageHeader}{props.renderHeader()}<SurfaceStateCard
+      testID="team-seats-unavailable"
+      kind="unavailable"
+      title={t('homeGovernance.billing.sheets.refused.plansUnavailable')}
+    /></>;
+  }
   if (!value) {
     const unavailable = seats.failure ? (
       <SurfaceStateCard

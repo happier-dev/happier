@@ -3,6 +3,7 @@ import { Platform } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol';
+import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -19,13 +20,13 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 // The native store SDK is the boundary: this build carries an App Store key, and the SDK's restore answer is what the test drives.
 vi.mock('@/config', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/config')>();
-    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key' } };
+    return { ...actual, config: { ...actual.config, revenueCatAppleKey: 'apple-test-key', revenueCatGoogleKey: 'google-test-key' } };
 });
 const storeSdk = vi.hoisted(() => ({
     LOG_LEVEL: { DEBUG: 'DEBUG' },
-    setLogLevel: vi.fn(),
-    configure: vi.fn(),
-    logIn: vi.fn(async () => ({})),
+    setLogHandler: vi.fn(),
+    configure: vi.fn<({ appUserID }: { appUserID: string }) => void>(),
+    logIn: vi.fn(async (_id: string) => ({})),
     restorePurchases: vi.fn<() => Promise<unknown>>(),
 }));
 vi.mock('react-native-purchases', () => ({ default: storeSdk, LOG_LEVEL: storeSdk.LOG_LEVEL }));
@@ -93,6 +94,77 @@ describe('PlanSupporterScreen › Restore purchases', () => {
             await vi.waitFor(() => expect(storeSdk.restorePurchases).toHaveBeenCalledTimes(2));
             await vi.waitFor(() => expect(texts(screen.root)).not.toContain(t('planSurface.checkFailed')));
             await screen.unmount();
+        } finally {
+            binding.dispose();
+            await homes.reset();
+        }
+    });
+
+    it('restores a Play Store purchase onto a fresh self-hosted Account using only its stored supporter code', async () => {
+        Platform.OS = 'android';
+        const accountId = 'new-self-hosted-account';
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        const cloudId = await homes.addHome({ name: 'Cloud lookup', serverUrl: 'https://api.happier.dev', accountId: null });
+        const serverId = await homes.addHome({
+            name: 'Self-hosted', serverUrl: 'https://restore.example.test', accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        const free = freeWithStoreOffer();
+        const facts = { number: 125, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
+        const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
+        let currentCode: string | null = null;
+        let localFacts: typeof facts | null = null;
+        let restoredAs: string | null = null;
+        let storeIdentity: string | null = null;
+        storeSdk.configure.mockImplementation(({ appUserID }) => { storeIdentity = appUserID; });
+        storeSdk.logIn.mockImplementation(async (id) => { storeIdentity = id; return {}; });
+        homes.answer(serverId, 'GET /v1/account/plan', { select: () => ({ body: {
+            ...free, offers: { ...free.offers, billingReference: 'supporter_code' },
+            supporter: localFacts ? { active: true, since: facts.grantedAt, number: facts.number, recurringSince: null } : free.supporter,
+        } }) });
+        homes.answer(serverId, 'GET /v1/account/supporter', { select: () => ({ body: {
+            record: currentCode ? { ...pending, ...localFacts, code: currentCode } : null,
+        } }) });
+        homes.answer(serverId, 'PUT /v1/account/supporter', { select: (input) => {
+            const put = input as { code: string; facts?: typeof facts };
+            if (currentCode && currentCode !== put.code) return { status: 409, body: { error: 'supporter_record_conflict' } };
+            if (put.facts) {
+                // Assert the settlement lookup before the displayed pass hydrates its public credits separately.
+                expect(homes.requestsFor('/v1/supporter/lookup')).toEqual([
+                    expect.objectContaining({ input: { code: put.code }, token: null }),
+                ]);
+            }
+            currentCode = put.code;
+            localFacts = put.facts ?? null;
+            return { body: { record: { ...pending, ...localFacts, code: currentCode } } };
+        } });
+        homes.answer(cloudId, 'POST /v1/supporter/lookup', { select: (input, request) => {
+            expect(new Headers(request.init?.headers).get('authorization')).toBeNull();
+            return restoredAs && (input as { code: string }).code === restoredAs
+                ? { body: facts } : { status: 404, body: { error: 'not_found' } };
+        } });
+        storeSdk.restorePurchases.mockImplementation(async () => {
+            restoredAs = storeIdentity;
+            expect(currentCode).toEqual(restoredAs);
+            return { ...restoredCustomer, originalAppUserId: restoredAs };
+        });
+        try {
+            const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+            try {
+                await vi.waitFor(() => expect(screen.findAllByTestId('plan-restore-purchases').length).toBeGreaterThan(0));
+                expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
+                expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
+                await screen.pressByTestIdAsync('plan-restore-purchases');
+                await vi.waitFor(() => expect(localFacts).toEqual(facts));
+                expect(SupporterCodeV1Schema.safeParse(restoredAs).success).toBe(true);
+                expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
+                expect(homes.requestsFor('/v1/account/supporter').filter((request) => request.method === 'PUT')).toHaveLength(2);
+                await vi.waitFor(() => expect(screen.findAllByTestId('plan-supporter-block').length).toBeGreaterThan(0));
+            } finally {
+                await screen.unmount();
+            }
         } finally {
             binding.dispose();
             await homes.reset();

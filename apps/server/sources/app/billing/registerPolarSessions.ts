@@ -4,12 +4,16 @@ import { normalizeVerifiedEmail } from "@happier-dev/protocol/auth/verifiedEmail
 import {
     ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH,
     AccountPlanSwitchEstimateV1Schema,
+    BILLING_PLAN_CHANGE_PATH_V1,
+    BillingPlanChangeInputV1Schema,
+    BillingPlanChangeResultV1Schema,
     BACKUP_VAULT_CHECKOUT_EMAIL_PATH,
     BACKUP_VAULT_CHECKOUT_RETURN_PARAM,
     BackupVaultCheckoutEmailV1Schema,
     BackupVaultCheckoutIdV1Schema,
     PlanCapacityReachedV1Schema,
 } from "@happier-dev/protocol/plans/accountPlanV1";
+import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1, hostedVoicePackOfferIdV1 } from "@happier-dev/protocol/voice/hostedVoice";
 
 import type { Fastify } from "@/app/api/types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
@@ -26,7 +30,7 @@ import { readVoicePacksConfig } from "@/app/voice/voicePacksConfig";
 import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 
 import { type createPolarClient, PolarRequestError, readPolarConfig } from "./polarClient";
-import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch } from "./accountPlanSubscription";
+import { changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
@@ -71,29 +75,58 @@ async function readActiveStorePlan(accountId: string, now: Date) {
         (source === "app_store" || source === "play") && (endsAt === null || endsAt > now));
 }
 
-/** Use the existing Vault subscription when Polar can identify one unambiguous contract. */
-async function changeBackupVaultSubscription(
+/** Find the one live contract both checkout and plan change must respect. */
+async function readBackupVaultSubscription(
     polar: ReturnType<typeof createPolarClient>,
     accountId: string,
     config: BackupVaultConfig,
-    requested: BackupVaultTier,
-): Promise<"none" | "handled" | "unavailable"> {
+) {
     const subscriptions = await polar.listSubscriptionsForRef(accountId);
-    if (subscriptions.length === 0) return "none";
+    if (subscriptions.length === 0) return { status: "none" } as const;
     const previous = await inReadSnapshot(tx => readAccountBackupVaultInTx(tx, accountId, config), { singleStatementRead: true });
     const matches = subscriptions.filter(subscription => previous
         ? isPossibleActiveBackupVaultSubscription(subscription, config, previous)
         : isIdentifiedLiveBackupVaultSubscription(subscription, config));
-    if (matches.length === 0) return "none";
+    if (matches.length === 0) return { status: "none" } as const;
     const [existing, duplicate] = matches;
-    if (!existing || duplicate) return "unavailable";
+    if (!existing || duplicate) return { status: "unavailable" } as const;
     const current = readLiveBackupVaultTier(config, existing)?.tier;
-    if (!current) return "unavailable";
-    if (current.id !== requested.id) {
-        await polar.changeSubscriptionProduct(existing.id, requested.polarProductId,
-            requested.storageBytes < current.storageBytes ? "renewal" : "now");
-    }
-    return "handled";
+    if (!current) return { status: "unavailable" } as const;
+    return { status: "single", subscriptionId: existing.id, tier: current } as const;
+}
+
+function readVaultOffer(env: NodeJS.ProcessEnv, offerId: string) {
+    const vault = readBackupVaultCheckoutCatalog(env);
+    if (!vault.ok) return { status: "unavailable" } as const;
+    const config = vault.config;
+    const tier = config?.tiers.find(tier => offerId === backupVaultCheckoutOfferId(tier));
+    return config && tier ? { status: "offered", config, tier } as const : { status: "none" } as const;
+}
+
+function makeAccountSubscriberAdmission(
+    env: NodeJS.ProcessEnv | undefined,
+    config: PlansConfigV1,
+    selected: PlansConfigV1["plans"][number],
+    productId: string,
+) {
+    if (typeof selected.maxActiveSubscribers !== "number") return undefined;
+    return async (currentProductId: string | undefined) => {
+        const currentPlan = currentProductId === undefined ? undefined
+            : config.plans.find(plan => plan.prices.some(price => price.polarProductId === currentProductId));
+        if (!isNewAccountSubscriberIntake(config.plans, selected.id, currentPlan?.id)) return true;
+        return inReadSnapshot(async tx => {
+            const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
+            if (!effective.ok || !effective.config) throw new PolarRequestError("Plan intake policy unavailable", null);
+            const currentOffer = effective.config.plans.find(plan => plan.id === selected.id);
+            if (!currentOffer?.prices.some(price => price.polarProductId === productId)) {
+                throw new PolarRequestError("Plan offer changed during admission", null);
+            }
+            const availability = await readSubscriberIntakeInTx(tx, [{
+                kind: "account", planId: currentOffer.id, cap: currentOffer.maxActiveSubscribers,
+            }], new Date());
+            return availability.account(currentOffer.id) !== true;
+        });
+    };
 }
 
 export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | undefined, polar: ReturnType<typeof createPolarClient> | null): void {
@@ -178,6 +211,67 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         }
     });
 
+    app.post(BILLING_PLAN_CHANGE_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: {
+            body: BillingPlanChangeInputV1Schema,
+            response: {
+                200: BillingPlanChangeResultV1Schema,
+                404: z.object({ error: z.literal("plan_change_unavailable") }),
+                409: z.union([
+                    z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
+                    z.object({ error: z.literal("polar_subscription_active") }),
+                    PlanCapacityReachedV1Schema,
+                ]),
+                503: billingSessionResponse[503],
+            },
+        },
+    }, async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
+        const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
+        const requestEnv = env ?? await readRequestHomeEnv(request);
+        const { offerId } = request.body;
+        try {
+            if (offerId.startsWith("backup_vault:")) {
+                const vault = readVaultOffer(requestEnv, offerId);
+                if (vault.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+                if (vault.status === "none") return unavailable();
+                const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
+                if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+                if (existing.status === "none") return unavailable();
+                if (existing.tier.id === vault.tier.id) return reply.send({ status: "unchanged" });
+                await polar.changeSubscriptionProduct(existing.subscriptionId, vault.tier.polarProductId,
+                    vault.tier.storageBytes < existing.tier.storageBytes ? "renewal" : "now");
+                return reply.send({ status: "changed" });
+            }
+            const config = readPlansConfig(requestEnv);
+            if (!config.ok) return reply.code(503).send({ error: "provider_unavailable" });
+            if (!config.config) return unavailable();
+            const { plan, productId } = resolveMonthlyPlanPrice(config.config, `plan:${offerId}:month`);
+            if (!plan || !productId) return unavailable();
+            const activeStore = await readActiveStorePlan(request.userId, new Date());
+            if (activeStore) return reply.code(409).send({
+                error: "store_subscription_active",
+                store: activeStore.source === "play" ? "play_store" : "app_store",
+            });
+            const result = await changePolarAccountPlanSubscription(polar, request.userId, config.config, productId, requestEnv,
+                "now", makeAccountSubscriberAdmission(env, config.config, plan, productId));
+            switch (result.status) {
+                case "none": return unavailable();
+                case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
+                case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
+                case "capacity_reached": return reply.code(409).send({ error: "plan_capacity_reached" });
+                case "changed":
+                case "unchanged": return reply.send({ status: result.status });
+            }
+        } catch (error) {
+            if (!(error instanceof PolarRequestError)) throw error;
+            log({ module: "billing", level: "warn" }, "Polar plan change failed");
+            return reply.code(503).send({ error: "provider_unavailable" });
+        }
+    });
+
     app.post("/v1/billing/checkout", {
         preHandler: app.authenticate,
         schema: { body: checkoutRequest, response: {
@@ -209,20 +303,21 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
         let vaultOffer: { config: BackupVaultConfig; tier: BackupVaultTier } | undefined;
         let price: PlanPriceV1 | undefined;
         let plan: PlansConfigV1["plans"][number] | undefined;
-        const isVoicePack = product.startsWith("voice_pack:");
+        const isVoicePack = product.startsWith(HOSTED_VOICE_PACK_OFFER_PREFIX_V1);
         const isBackupVault = product.startsWith("backup_vault:");
         if (isVoicePack) {
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
             const packs = readVoicePacksConfig(requestEnv);
             if (!packs.ok || !readPolarConfig(requestEnv)?.webhookSecret) return reply.code(503).send({ error: "provider_unavailable" });
-            productId = packs.config?.packs.find(pack => product === `voice_pack:${pack.minutes}`)?.polarProductId;
+            productId = packs.config?.packs.find(pack => product === hostedVoicePackOfferIdV1(pack.minutes))?.polarProductId;
         } else if (isBackupVault) {
             if (!returnUrl || !isWebDestination) return reply.code(400).send({ error: "web_checkout_required" });
-            const vault = readBackupVaultCheckoutCatalog(requestEnv);
-            if (!vault.ok) return reply.code(503).send({ error: "provider_unavailable" });
-            const tier = vault.config?.tiers.find(tier => product === backupVaultCheckoutOfferId(tier));
-            if (vault.config && tier) vaultOffer = { config: vault.config, tier };
-            productId = tier?.polarProductId;
+            const vault = readVaultOffer(requestEnv, product);
+            if (vault.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+            if (vault.status === "offered") {
+                vaultOffer = vault;
+                productId = vault.tier.polarProductId;
+            }
         } else {
             const config = readPlansConfig(requestEnv);
             if (!config.ok || !config.config) return reply.code(503).send({ error: "provider_unavailable" });
@@ -260,36 +355,12 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
             let affonsoReferral: string | null = null;
             let discountId: string | undefined;
             if (isPlan && plansConfig) {
-                const selected = plan;
-                const orderedPlans = plansConfig.plans;
-                const admitIntake = selected && typeof selected.maxActiveSubscribers === "number"
-                    ? async (currentProductId: string | undefined) => {
-                        const currentPlan = orderedPlans.find(item =>
-                            currentProductId !== undefined && item.prices.some(price => price.polarProductId === currentProductId));
-                        if (!isNewAccountSubscriberIntake(orderedPlans, selected.id, currentPlan?.id)) return true;
-                        return inReadSnapshot(async tx => {
-                            const effective = readPlansConfig(await readHomeEffectiveEnv({ env, tx }));
-                            if (!effective.ok || !effective.config) {
-                                throw new PolarRequestError("Plan intake policy unavailable", null);
-                            }
-                            const currentOffer = effective.config.plans.find(item => item.id === selected.id);
-                            if (!currentOffer?.prices.some(item => item.polarProductId === productId)) {
-                                throw new PolarRequestError("Plan offer changed during admission", null);
-                            }
-                            const availability = await readSubscriberIntakeInTx(tx, [{
-                                kind: "account", planId: currentOffer.id, cap: currentOffer.maxActiveSubscribers,
-                            }], new Date());
-                            return availability.account(currentOffer.id) !== true;
-                        });
-                    } : undefined;
-                const existing = await changePolarAccountPlanSubscription(
-                    polar, request.userId, plansConfig, productId, requestEnv, 'now', admitIntake,
-                );
-                if (existing.status === 'capacity_reached') return reply.code(409).send({ error: 'plan_capacity_reached' });
-                if (existing.status === "unrecognized") return reply.code(409).send({ error: "polar_subscription_active" });
+                const existing = await readPolarAccountPlanSubscription(polar, request.userId, plansConfig, requestEnv);
                 if (existing.status === 'ambiguous') return reply.code(503).send({ error: 'provider_unavailable' });
-                if (existing.status === 'changed' || existing.status === 'unchanged') {
-                    return reply.header("cache-control", "no-store").send({ url: successUrl });
+                if (existing.status !== "none") return reply.code(409).send({ error: "polar_subscription_active" });
+                const admitIntake = plan && makeAccountSubscriberAdmission(env, plansConfig, plan, productId);
+                if (admitIntake && !await admitIntake(undefined)) {
+                    return reply.code(409).send({ error: "plan_capacity_reached" });
                 }
                 if (returnUrl && isWebDestination && isServerFeatureEnabledForRequest('plans', requestEnv)) {
                     affonsoReferral = await readAccountReferral(request.userId);
@@ -303,9 +374,9 @@ export function registerPolarSessions(app: Fastify, env: NodeJS.ProcessEnv | und
                 discountId = await preparePolarCustomerReferralCredit(polar, request.userId, productId, plansConfig) ?? undefined;
             }
             if (vaultOffer) {
-                const existing = await changeBackupVaultSubscription(polar, request.userId, vaultOffer.config, vaultOffer.tier);
-                if (existing === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
-                if (existing === "handled") return reply.header("cache-control", "no-store").send({ url: successUrl });
+                const existing = await readBackupVaultSubscription(polar, request.userId, vaultOffer.config);
+                if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+                if (existing.status === "single") return reply.code(409).send({ error: "polar_subscription_active" });
                 // Polar substitutes the literal placeholder after a new checkout succeeds.
                 destination.search += `${destination.search ? "&" : "?"}${BACKUP_VAULT_CHECKOUT_RETURN_PARAM}={CHECKOUT_ID}`;
             }

@@ -24,6 +24,12 @@ export function pickBillingPlan(plans: readonly DerivedPlanFacts[], planOrder: r
     }, null);
 }
 
+export function pickActiveProviderBillingPlan(
+    candidates: readonly DerivedPlanFacts[], planOrder: readonly string[], now: Date,
+): DerivedPlanFacts | null {
+    return pickBillingPlan(candidates.filter(candidate => !candidate.endsAt || candidate.endsAt > now), planOrder);
+}
+
 export function combineBillingFacts(facts: readonly DerivedBillingFacts[], planOrder: readonly string[]): DerivedBillingFacts {
     const support = facts.map(({ supporter }) => supporter);
     const earned = support.some((item) => item.earned);

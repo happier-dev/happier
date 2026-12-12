@@ -607,6 +607,9 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 }];
                 return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
             }
+            if (url.pathname === "/v1/subscriptions/" && url.searchParams.get("metadata[team_id]") === applicantTeam.id) {
+                return Response.json({ items: [], pagination: { total_count: 0, max_page: 1 } });
+            }
             if (url.pathname === "/v1/subscriptions/team-subscription" && init?.method === "PATCH") {
                 units = JSON.parse(String(init.body)).units;
                 return Response.json({ units });
@@ -691,6 +694,13 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 .resolves.toMatchObject({ accountId: owner.id, grossCents: -300, relatedEntryId: `polar:order:${orderId}` });
             await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({ paidSeats: 2, planEndsAt: periodEnd });
             expect((await seats(owner.id)).json()).toMatchObject({ freeSeats: 0, paidSeats: 2, checkoutAvailable: false });
+            const applicantSeats = await app.inject({
+                method: "POST", url: "/v1/teams/billing/seats",
+                headers: { "x-test-user-id": applicant.id },
+                payload: { v: 1, teamId: applicantTeam.id },
+            });
+            expect(applicantSeats.statusCode).toBe(200);
+            expect(applicantSeats.json()).toMatchObject({ paidSeats: 0, checkoutAvailable: false });
             const full = await app.inject({
                 method: "POST", url: `/v1/teams/${applicantTeam.id}/billing/checkout`,
                 headers: { "x-test-user-id": applicant.id },

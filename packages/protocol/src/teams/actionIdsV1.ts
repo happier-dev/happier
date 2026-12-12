@@ -10,6 +10,8 @@ export const TEAM_SETUP_RUN_ACTION_ID_V1 = 'teams.setup.run';
 export const TEAM_SEATS_GET_ACTION_ID_V1 = 'teams.seats.get';
 export const TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 = 'teams.seatRequests.decide';
 export const TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'teams.billing.checkout.open';
+export const TEAM_MEMBER_ADD_ACTION_ID_V1 = 'teams.members.add';
+export const TEAM_MEMBER_REMOVE_ACTION_ID_V1 = 'teams.members.remove';
 export const TEAM_USAGE_GET_ACTION_ID_V1 = 'teams.usage.get';
 export const TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 = 'teams.billing.portal.open';
 export const TEAM_BILLING_CANCEL_ACTION_ID_V1 = 'teams.billing.cancel';
@@ -63,11 +65,11 @@ export const TEAM_HOME_ACTION_IDS_V1 = [
   'teams.restore',
   'teams.members.list',
   'teams.members.get',
-  'teams.members.add',
+  TEAM_MEMBER_ADD_ACTION_ID_V1,
   'teams.members.role.set',
   'teams.members.suspend',
   'teams.members.reactivate',
-  'teams.members.remove',
+  TEAM_MEMBER_REMOVE_ACTION_ID_V1,
   'teams.members.leave',
   'teams.members.management.set',
   'teams.members.groups.list',

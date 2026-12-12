@@ -42,7 +42,7 @@ it('refuses an override that changes a plan identity or price', () => {
     expect(result.ok).toBe(false);
 });
 
-it('preserves intake policy when the Cloud editor rebases and resets allowance overrides', () => {
+it('hydrates the legacy intake policy into both snapshots and resets it with the other editable overrides', () => {
     const now = new Date('2027-01-01T00:00:00.000Z');
     const effectiveAt = '2027-02-15T00:00:00.000Z';
     const subscriberCaps = { plans: { lite: 0, plus: null }, team: 18 };
@@ -63,15 +63,16 @@ it('preserves intake policy when the Cloud editor rebases and resets allowance o
     const changed = preparePlanEditorChange(read.state, { changes: [
         { path: 'plans.pro.limits.includedManagedServers', value: 10 },
     ], resetAll: true }, now);
-    expect(changed).toMatchObject({ ok: true, document: { subscriberCaps, scheduled: {
+    expect(changed).toMatchObject({ ok: true, state: { document: { scheduled: {
         effectiveAt, values: { graceDays: 1, plans: { pro: { includedManagedServers: 10 } } },
-    } } });
+    } } } });
     if (!changed.ok) throw new Error(changed.error);
-    const after = readPlansConfig({ ...env, HAPPIER_PLANS__OVERRIDES: JSON.stringify(changed.document) }, new Date(effectiveAt));
-    expect(after).toMatchObject({ ok: true, config: { graceDays: 1, teams: { maxActiveSubscribers: 18 } } });
+    const after = readPlansConfig({ ...env, HAPPIER_PLANS__OVERRIDES: JSON.stringify(changed.state.document) }, new Date(effectiveAt));
+    expect(after).toMatchObject({ ok: true, config: { graceDays: 1 } });
     if (!after.ok || !after.config) throw new Error('Missing effective catalog');
     expect(after.config.plans.map(({ prices }) => prices)).toEqual(HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(({ prices }) => prices));
-    expect(after.config.plans.find(plan => plan.id === 'lite')?.maxActiveSubscribers).toBe(0);
+    expect(after.config.plans.find(plan => plan.id === 'lite')?.maxActiveSubscribers).toBeUndefined();
+    expect(after.config.teams?.maxActiveSubscribers).toBeUndefined();
 });
 
 it('inherits inline caps unless the sparse override supplies an explicit null', () => {

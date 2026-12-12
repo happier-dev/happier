@@ -204,6 +204,67 @@ describe("Home settings routes", () => {
         } finally { vi.unstubAllEnvs(); }
     });
 
+    it('lets the owner preview, schedule and reset subscriber intake against the live Plans catalog', async () => {
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
+        try {
+            const app = createTestApp();
+            const owner = await createAccount('owner');
+            const member = await createAccount('member');
+            const applyPath = '/v1/home/plans/editor/apply';
+            const path = 'plans.pro.maxActiveSubscribers';
+            const teamPath = 'teams.maxActiveSubscribers';
+            const changes = [{ path, value: 0 }, { path: teamPath, value: 12 }];
+            const initial = await post(app, '/v1/home/plans/editor/read', owner.token, {});
+            const read = HomePlansEditorReadV1Schema.parse(initial.json());
+            expect(read.fields).toEqual(expect.arrayContaining([
+                { path, protocolDefault: null, effectiveValue: null, isOverridden: false },
+                { path: teamPath, protocolDefault: null, effectiveValue: null, isOverridden: false },
+            ]));
+
+            const refused = await post(app, applyPath, member.token,
+                { expectedRevision: read.revision, changes: [{ path: 'unrecognized', value: 1 }] });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ error: 'home_governance_forbidden' });
+            vi.stubEnv('HAPPIER_PLANS__OVERRIDES', '{"v":1,"active":{}}');
+            const locked = await post(app, applyPath, owner.token, { expectedRevision: read.revision, changes });
+            expect(locked.statusCode, locked.body).toBe(409);
+            expect(locked.json()).toEqual({ error: 'plans_overrides_deployment_locked' });
+            expect((await post(app, applyPath, member.token, { expectedRevision: read.revision, changes })).statusCode).toBe(403);
+            vi.stubEnv('HAPPIER_PLANS__OVERRIDES', '');
+
+            const preview = await post(app, '/v1/home/plans/editor/preview', owner.token, { changes });
+            expect(preview.statusCode, preview.body).toBe(200);
+            expect(preview.json()).toMatchObject({ candidate: { teams: { maxActiveSubscribers: 12 } },
+                impact: { status: 'ok', affectedAccounts: 0 } });
+
+            const effectiveAt = new Date(Date.now() + 86_400_000).toISOString();
+            const scheduled = await post(app, applyPath, owner.token, { expectedRevision: read.revision, changes, effectiveAt });
+            expect(scheduled.statusCode, scheduled.body).toBe(200);
+            const waiting = HomePlansEditorReadV1Schema.parse(scheduled.json());
+            expect(waiting.scheduled?.fields).toEqual(expect.arrayContaining([
+                { path, protocolDefault: null, effectiveValue: 0, overrideValue: 0, isOverridden: true },
+                { path: teamPath, protocolDefault: null, effectiveValue: 12, overrideValue: 12, isOverridden: true },
+            ]));
+            const env = await readHomeConfigEnv();
+            const readCap = (when: Date) => {
+                const result = readPlansConfig(env, when);
+                if (!result.ok || !result.config) throw new Error('Missing Plans config');
+                return result.config.plans.find(plan => plan.id === 'pro')?.maxActiveSubscribers;
+            };
+            expect(readCap(new Date())).toBeUndefined();
+            expect(readCap(new Date(effectiveAt))).toBe(0);
+
+            const live = await post(app, applyPath, owner.token, { expectedRevision: waiting.revision, changes: [{ path, value: 15 }] });
+            expect(live.statusCode, live.body).toBe(200);
+            const active = HomePlansEditorReadV1Schema.parse(live.json());
+            expect(active.fields.find(field => field.path === path)?.effectiveValue).toBe(15);
+            const reset = await post(app, applyPath, owner.token, { expectedRevision: active.revision, changes: [{ path, reset: true }] });
+            expect(reset.statusCode, reset.body).toBe(200);
+            expect(HomePlansEditorReadV1Schema.parse(reset.json()).fields.find(field => field.path === path))
+                .toEqual({ path, protocolDefault: null, effectiveValue: null, isOverridden: false });
+        } finally { vi.unstubAllEnvs(); }
+    });
+
     it('lets only an owner preview and apply a live Cloud limit while retaining catalog prices', async () => {
         vi.stubEnv('HAPPIER_PLANS__CONFIG', 'cloud');
         try {

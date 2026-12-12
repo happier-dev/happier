@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamBillingCancellationV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
@@ -1036,7 +1036,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.add', approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_MEMBER_ADD_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
     mcp: true,
     approvalPolicy: { uiConfirmation: 'direct' },
     title: TEAM_MEMBER_ADD_TITLE,
@@ -1103,7 +1103,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { fields: [TEAM_ID_FIELD, MEMBERSHIP_ID_FIELD] },
   }),
   homeDomainActionRow({
-    id: 'teams.members.remove', approval: {result: 'required',flow: 'deferred'},
+    id: TEAM_MEMBER_REMOVE_ACTION_ID_V1, approval: {result: 'required',flow: 'deferred'},
     irreversible: true,
     title: 'Remove Team member',
     description: 'End one membership lifetime. Repeating the request answers unchanged rather than failing.',

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 
 // Own testkit modules rather than the barrel: see HomeAdministrationAccountScreen.test.tsx for why the barrel's
 // agent catalog import must not bind the real transports before the Home boundaries are installed.
@@ -19,6 +20,7 @@ import {
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
+import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -525,15 +527,16 @@ describe('the billing sheets', () => {
     ).toEqual([{ accountId: 'ada', target: 'grant', timing: 'now' }]);
   });
 
-  it('says ending a grant drops someone to the Polar plan they pay for, not to Cloud Free (J08)', async () => {
+  it.each(['polar', 'app_store'])('shows the remaining %s plan before ending a grant (J08)', async (source) => {
     const GRANT_ENDS = Date.UTC(2027, 0, 4);
     const home = await addHome({
       person: {
         ...polarPerson(),
         effective: { planId: 'pro', source: 'manual', endsAt: GRANT_ENDS },
         manualGrant: { planId: 'pro', endsAt: GRANT_ENDS },
+        providerPlanAfterGrantEnds: 'lite',
         providerPlans: [
-          { planId: 'lite', source: 'polar', endsAt: RENEWS_AT, renews: true },
+          { planId: 'lite', source, endsAt: RENEWS_AT, renews: true },
         ],
       },
     });
@@ -548,6 +551,26 @@ describe('the billing sheets', () => {
       .findAllByProps({ testID: 'home-billing-cancel-changes' })
       .find((node) => node.props.to?.id !== undefined)!;
     expect([changes.props.from.id, changes.props.to.id]).toEqual(['pro', 'lite']);
+  });
+
+  it('lets an agent propose ending a grant and reaches the Home only after approval', async () => {
+    const serverId = await addHome();
+    const input = { accountId: 'ada', target: 'grant', timing: 'now' };
+    harness.answer(serverId, CANCEL_PATH, { body: { kind: 'grant', revoked: 1, providerRecoveryNeeded: false } });
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    const { classifyHomeActionOutcome } = await import('@/sync/ops/home/homeActionOutcome');
+    const execute = scopedHomeActionExecutor({ serverId, accountId: 'account-admin' });
+    const id = HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1;
+
+    const outcome = classifyHomeActionOutcome(await execute(id, input, { surface: 'agent', authority: 'account_automation' }), id);
+    expect(outcome).toMatchObject({ kind: 'approval_pending' });
+    expect(harness.requestsFor(CANCEL_PATH)).toHaveLength(0);
+    if (outcome.kind !== 'approval_pending') throw new Error('Expected the grant cancellation approval');
+
+    await expect(decideApprovalAsInbox(serverId, outcome.artifactId, 'approve')).resolves.toMatchObject({
+      ok: true, result: { status: 'executed' },
+    });
+    expect(harness.requestsFor(CANCEL_PATH).map(request => request.input)).toEqual([input]);
   });
 
   it('shows no plan change when cancelling a Polar subscription a higher Home grant outranks (J08)', async () => {

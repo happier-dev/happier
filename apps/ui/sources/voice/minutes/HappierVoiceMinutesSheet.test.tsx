@@ -4,6 +4,7 @@ import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { HostedVoiceBalance } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -15,6 +16,7 @@ import {
 } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { HAPPIER_APP_LINK_ORIGIN } from '@/constants/downloadUrls';
 import {
   getAppliedActiveServerSnapshot,
@@ -68,8 +70,10 @@ describe('HappierVoiceMinutesSheet', () => {
     serverId = await homes.addHome({
       name: 'Happier Cloud',
       serverUrl: HAPPIER_CLOUD_SERVER_URL,
-      serverIdentityId: 'srv_cloud',
+      serverIdentityId: 'srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       hostedVoiceEnabled: true,
+      plansEnabled: true,
+      paidPlansEnabled: true,
       accountId: 'account-a',
       credentials: {
         token: createAccountTokenForTests('account-a', {
@@ -79,10 +83,13 @@ describe('HappierVoiceMinutesSheet', () => {
       accountEncryptionMode: 'plain',
       currentAccount: true,
     });
-    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    getStorage().setState({
-      profileScope: { serverId, accountId: 'account-a' },
-    });
+    const snapshot = getActiveServerSnapshot();
+    publishAppliedActiveServerSnapshot(snapshot);
+    const scope = { serverId: snapshot.serverId, accountId: 'account-a' };
+    getStorage().setState({ profileScope: scope, settingsScope: scope });
+    const account = captureActiveServerAccountScopeLifetime();
+    if (!account) throw new Error('Expected the Cloud Account to be active');
+    return account;
   }
 
   beforeEach(async () => {
@@ -105,7 +112,7 @@ describe('HappierVoiceMinutesSheet', () => {
     if (host === 'desktop') {
       vi.stubGlobal('__TAURI_INTERNALS__', createDesktopSecureStorageBoundary());
     }
-    await seedCloudHome();
+    const account = await seedCloudHome();
     let left = 0;
     const checkouts: unknown[] = [];
     homes.answer(serverId, '/v1/voice/balance', {
@@ -125,7 +132,7 @@ describe('HappierVoiceMinutesSheet', () => {
 
     const onClose = vi.fn();
     const screen = await renderScreen(
-      <HappierVoiceMinutesSheet onClose={onClose} accountId="account-a" />,
+      <HappierVoiceMinutesSheet onClose={onClose} account={account} />,
     );
     await act(async () => {
       await Promise.resolve();
@@ -148,7 +155,7 @@ describe('HappierVoiceMinutesSheet', () => {
     await press('voice-minutes-pack-size:240');
     expect(screen.getTextContent()).toContain('€21.95');
     await press('voice-minutes-pay');
-    expect(checkouts).toEqual([
+    expect(checkouts, screen.getTextContent()).toEqual([
       expect.objectContaining({
         product: 'voice_pack:240',
         ...(host === 'desktop' ? { returnUrl: `${HAPPIER_APP_LINK_ORIGIN}/settings/plan` } : {}),
@@ -157,8 +164,11 @@ describe('HappierVoiceMinutesSheet', () => {
     expect(opened).toEqual(['https://polar.example.test/checkout/abc']);
     expect(screen.findAllByTestId('voice-minutes-pending')).not.toHaveLength(0);
 
+    const refreshRequests = () => homes.requests.filter(({ path }) => path === '/v1/billing/refresh');
+
     // Not confirmed yet: Check again says so and stays on the pending step.
     await press('voice-minutes-check-again');
+    expect(refreshRequests()).toHaveLength(1);
     expect(screen.findAllByTestId('voice-minutes-not-yet')).not.toHaveLength(0);
 
     // The server now reports the pack: the result is the difference between the two reads.
@@ -175,13 +185,13 @@ describe('HappierVoiceMinutesSheet', () => {
   });
 
   it('shows when purchased minutes next expire even if checkout is unavailable', async () => {
-    await seedCloudHome();
+    const account = await seedCloudHome();
     const at = '2027-05-24T12:00:00Z';
     homes.answer(serverId, '/v1/voice/balance', {
       body: { ...balance(60), canPurchaseTopUp: false, packNextExpiry: { at, amount: 3600 } },
     });
     homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
-    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={vi.fn()} accountId="account-a" />);
+    const screen = await renderScreen(<HappierVoiceMinutesSheet onClose={vi.fn()} account={account} />);
     await act(async () => { await Promise.resolve(); });
     expect(screen.getTextContent()).toContain(new Intl.DateTimeFormat(undefined, {
       day: 'numeric', month: 'short', year: 'numeric',
@@ -191,7 +201,7 @@ describe('HappierVoiceMinutesSheet', () => {
   it.each(['missing offers', 'empty offers', 'server unavailable', 'native'] as const)(
     'does not offer checkout with %s',
     async (state) => {
-      await seedCloudHome();
+      const account = await seedCloudHome();
       if (state === 'native') Platform.OS = 'ios';
       const current = balance(0);
       if (state === 'missing offers') delete current.packOffers;
@@ -200,7 +210,7 @@ describe('HappierVoiceMinutesSheet', () => {
       homes.answer(serverId, '/v1/voice/balance', { body: current });
       homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
       const screen = await renderScreen(
-        <HappierVoiceMinutesSheet onClose={vi.fn()} accountId="account-a" />,
+        <HappierVoiceMinutesSheet onClose={vi.fn()} account={account} />,
       );
       await act(async () => { await Promise.resolve(); });
       expect(screen.findAllByTestId('voice-minutes-pack-size:75')).toHaveLength(0);

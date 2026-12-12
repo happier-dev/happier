@@ -52,11 +52,12 @@ describe('resolveTeamOverviewDestinationIds', () => {
         const admin = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true, manageMembers: true };
         const member = { ...NO_TEAM_CAPABILITIES_V1, viewTeam: true, viewRoster: true };
 
-        expect(resolveTeamOverviewDestinationIds(owner, { plans: true })).toEqual(['members', 'seats', 'usage', 'groups']);
-        expect(resolveTeamOverviewDestinationIds(admin, { plans: true })).toEqual(['members', 'usage', 'groups']);
-        expect(resolveTeamOverviewDestinationIds(member, { plans: true })).toEqual(['members', 'groups']);
-        // A self-hosted Home sells nothing: no Seats, no Usage.
-        expect(resolveTeamOverviewDestinationIds(owner, { plans: false })).toEqual(['members', 'groups']);
+        const soldPlans = { plans: true, paidPlans: true };
+        expect(resolveTeamOverviewDestinationIds(owner, soldPlans)).toEqual(['members', 'seats', 'usage', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(admin, soldPlans)).toEqual(['members', 'usage', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(member, soldPlans)).toEqual(['members', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(owner, { plans: true, paidPlans: false })).toEqual(['members', 'usage', 'groups']);
+        expect(resolveTeamOverviewDestinationIds(owner)).toEqual(['members', 'groups']);
     });
 
     it('withholds every destination from a viewer the Home would not answer at all', () => {

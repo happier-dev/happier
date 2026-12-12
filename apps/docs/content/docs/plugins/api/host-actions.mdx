@@ -2293,6 +2293,21 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `target` (text): Target
 - `clientId` (text): Client id
 
+## `billing.plan.change`
+
+**Change billed plan** — Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge.
+
+- Safety: `danger`; side effect: `external`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+- `offerId` (text, required): New plan or Vault offer
+- `clientId` (text): Client id
+
 ## `billing.refresh`
 
 **Refresh billing** — Re-check purchases for this account with the billing provider.
@@ -2309,10 +2324,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `billing.restore`
 
-**Restore purchases** — Re-read store purchases on this device. Unsupported on web.
+**Restore purchases** — Restore store purchases on this device. The store can transfer purchases to the current account.
 
-- Safety: `safe`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Safety: `danger`; side effect: `write`.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
@@ -9610,6 +9625,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cursor` (json): Cursor
 - `limit` (integer): Limit
 - `issuesOnly` (boolean): Issues only
+- `issue` (select): Issue
+- `includeCounts` (boolean): Include counts
 
 ## `home.billing.reset.grant`
 
@@ -9647,7 +9664,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `home.billing.resync`
 
-**Resync Billing** — Refresh one person’s plan from configured billing providers.
+**Resync Billing** — Refresh billing from configured providers for one Account or the provider issues in the Billing Queue.
 
 - Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
@@ -9657,7 +9674,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ### Input guidance
 
-- `accountId` (text, required): Account id
+- `accountId` (json): Account id
+- `queue` (json): Queue
 
 ## `home.economics.csv.export`
 

@@ -6,6 +6,8 @@ import {
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { hostedVoicePackOfferIdV1 } from '@happier-dev/protocol/voice/hostedVoice';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
@@ -18,11 +20,9 @@ import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import { ModalCloseButton } from '@/modal/components/card/ModalCloseButton';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import {
-  checkPurchaseAgain,
-  openHappierVoiceMinutesCheckout,
-} from '@/sync/domains/purchases/purchaseFlow';
+import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { refreshHostedVoiceBalance } from '@/sync/domains/voice/hostedVoiceBalanceResource';
+import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { t } from '@/text';
 import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 
@@ -43,7 +43,7 @@ type Step = 'add' | 'pending';
 
 export type HappierVoiceMinutesSheetProps = CustomModalInjectedProps &
   Readonly<{
-    accountId: string;
+    account: ActiveServerAccountScopeLifetime;
     /** From a stopped conversation: the result's action picks it up again. */
     onResume?: () => void;
   }>;
@@ -54,8 +54,9 @@ export type HappierVoiceMinutesSheetProps = CustomModalInjectedProps &
  * owner; "added" is the difference between two authoritative reads, never what the app hoped to buy.
  */
 export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
+  const { account } = props;
   const split = useWindowWidthAtLeast(SPLIT_MIN_WINDOW_PX);
-  const minutes = useHappierVoiceMinutes(true);
+  const minutes = useHappierVoiceMinutes(account.isCurrent());
   const planName = useHappierVoicePlanName();
   const [step, setStep] = React.useState<Step>('add');
   const [selectedPackMinutes, setSelectedPackMinutes] = React.useState<number | null>(null);
@@ -106,41 +107,52 @@ export function HappierVoiceMinutesSheet(props: HappierVoiceMinutesSheetProps) {
   }, []);
 
   const pay = React.useCallback(async () => {
-    if (!offer || !minutes) return;
-    setBusy(true);
-    setError(null);
-    const result = await openHappierVoiceMinutesCheckout({
-      product: { kind: 'pack', minutes: offer.minutes },
-      accountId: props.accountId,
-    });
-    setBusy(false);
-    if (result === 'opened') {
-      setBaseline(minutes?.leftMinutes ?? 0);
-      setChecked(false);
-      setStep('pending');
-    } else {
-      setError(
-        result === 'unavailable'
-          ? t('planSurface.checkoutUnavailable')
-          : t('planSurface.checkoutOpenFailed'),
-      );
-    }
-  }, [minutes, offer, props.accountId]);
-
-  // Check again is the person's recovery after the browser: the billing read-your-own-write, then the balance.
-  const checkAgain = React.useCallback(async () => {
+    if (!account.isCurrent() || !offer || !minutes) return;
     setBusy(true);
     setError(null);
     try {
-      await checkPurchaseAgain();
-      await refreshHostedVoiceBalance();
-      setChecked(true);
+      const checkout = await scopedHomeActionExecutor(account.scope).confirmed(
+        BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+        { offerId: hostedVoicePackOfferIdV1(offer.minutes), interval: 'once' },
+        { surface: 'ui' },
+      );
+      if (!account.isCurrent()) return;
+      if (checkout.ok) {
+        setBaseline(minutes.leftMinutes);
+        setChecked(false);
+        setStep('pending');
+      } else {
+        setError(checkout.errorCode === 'checkout_unavailable'
+          ? t('planSurface.checkoutUnavailable')
+          : t('planSurface.checkoutOpenFailed'));
+      }
     } catch {
-      setError(t('planSurface.checkFailed'));
+      if (account.isCurrent()) setError(t('planSurface.checkoutOpenFailed'));
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [account, minutes, offer]);
+
+  // Check again is the person's recovery after the browser: the billing read-your-own-write, then the balance.
+  const checkAgain = React.useCallback(async () => {
+    if (!account.isCurrent()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const checked = await scopedHomeActionExecutor(account.scope)(BILLING_REFRESH_ACTION_ID_V1, {}, { surface: 'ui' });
+      if (!account.isCurrent()) return;
+      if (!checked.ok) {
+        setError(t('planSurface.checkFailed'));
+        return;
+      }
+      await refreshHostedVoiceBalance(account);
+      if (account.isCurrent()) setChecked(true);
+    } catch {
+      if (account.isCurrent()) setError(t('planSurface.checkFailed'));
+    } finally {
+      setBusy(false);
+    }
+  }, [account]);
 
   const { onClose, onResume } = props;
   const finish = React.useCallback(() => {

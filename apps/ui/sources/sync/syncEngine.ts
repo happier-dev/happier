@@ -489,7 +489,7 @@ import {
 } from './engine/settings/prepareAccountSettingsForDaemonSpawn';
 import { assertAccountSettingsRehydratedVersion } from './engine/settings/accountSettingsRehydration';
 import { registerAccountSettingsDaemonSpawnPreparation } from './ops/accountSettingsDaemonSpawnPreparation';
-import { ensurePurchasesConfiguredAtLaunch, hasNativeStoreOffers, supportsNativeStorePurchases } from './engine/purchases/syncPurchases';
+import { ensurePurchasesConfiguredAtLaunch, readNativeStoreBillingReference, supportsNativeStorePurchases } from './engine/purchases/syncPurchases';
 import { getAccountPlanEntry, invalidateAccountPlan, refreshAccountPlan, retireAccountPlan } from './domains/plans/accountPlanResource';
 import { retireLeavingSessions } from './domains/session/retention/leavingSessionsResource';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -12060,7 +12060,7 @@ class Sync {
         const { status, data } = getAccountPlanEntry();
         await ensurePurchasesConfiguredAtLaunch({
             accountId,
-            storePlansOffered: status === 'ready' && hasNativeStoreOffers(data),
+            storePlansOffered: status === 'ready' && readNativeStoreBillingReference(data) === 'account',
             shouldContinue,
         });
     }

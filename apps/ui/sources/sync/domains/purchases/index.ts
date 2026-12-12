@@ -12,7 +12,4 @@ export type {
     Package
 } from './types';
 
-// Export enums as values since they are used as runtime values
-export { LogLevel } from './types';
-
 export { default as RevenueCat } from './revenueCat';

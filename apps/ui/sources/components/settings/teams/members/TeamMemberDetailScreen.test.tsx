@@ -7,6 +7,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createDeferred } from '@/dev/testkit';
 import { teamCapabilitiesFixture, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -87,14 +88,14 @@ async function renderDetail(serverId: string) {
 
 async function addHome(
     team: ReturnType<typeof teamSummaryFixture>,
-    options: Readonly<{ plansEnabled?: boolean }> = {},
+    options: Readonly<{ plansEnabled?: boolean; paidPlansEnabled?: boolean }> = {},
 ): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
         accountId: 'account-ada',
         teamsEnabled: true,
-        ...(options.plansEnabled ? { plansEnabled: true } : {}),
+        ...options,
     });
     await harness.selectHomes([serverId]);
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
@@ -152,10 +153,13 @@ describe('TeamMemberDetailScreen management source', () => {
         const screen = await renderDetail(serverId);
         await waitForTestId(screen, 'team-member-remove');
         const { Modal } = await import('@/modal');
-        vi.mocked(Modal.confirm).mockClear().mockResolvedValueOnce(false);
+        vi.mocked(Modal.confirm).mockClear();
+        const decision = createDeferred<boolean>();
+        vi.mocked(Modal.confirm).mockReturnValueOnce(decision.promise);
         await screen.pressByTestIdAsync('team-member-remove');
-        expect(Modal.confirm).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(1));
         expect(harness.requestsFor(MEMBER_REMOVE_PATH)).toHaveLength(0);
+        await act(async () => decision.resolve(false));
 
         await screen.pressByTestIdAsync('team-member-remove');
         await vi.waitFor(() => expect(harness.requestsFor(MEMBER_REMOVE_PATH)).toHaveLength(1));
@@ -822,7 +826,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
     const adminTeam = () => teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true }) });
 
     it('says which roles hold a seat, this member’s own use this month, and that leaving frees the seat', async () => {
-        const serverId = await addHome(adminTeam(), { plansEnabled: true });
+        const serverId = await addHome(adminTeam(), { plansEnabled: true, paidPlansEnabled: true });
         harness.answer(serverId, USAGE_PATH, { body: usage });
         harness.answer(serverId, MEMBER_GET_PATH, {
             body: teamMembershipFixture({ role: 'member', accountId: 'account-chloe', capabilities: lifecycle }),
@@ -840,7 +844,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
     });
 
     it('tells a guest’s admin that removing them bills nothing, and reads no Team use for them', async () => {
-        const serverId = await addHome(adminTeam(), { plansEnabled: true });
+        const serverId = await addHome(adminTeam(), { plansEnabled: true, paidPlansEnabled: true });
         harness.answer(serverId, MEMBER_GET_PATH, {
             body: teamMembershipFixture({ role: 'guest', accountId: 'account-eva', capabilities: lifecycle }),
         });
@@ -853,7 +857,7 @@ describe('TeamMemberDetailScreen seats, where the Home sells plans', () => {
     });
 
     it('keeps the page as it was on a Home that sells no plans', async () => {
-        const serverId = await addHome(adminTeam());
+        const serverId = await addHome(adminTeam(), { plansEnabled: true, paidPlansEnabled: false });
         harness.answer(serverId, MEMBER_GET_PATH, {
             body: teamMembershipFixture({ role: 'member', accountId: 'account-chloe', capabilities: lifecycle }),
         });

@@ -17,8 +17,9 @@ export type PlanConfigImpact = output<typeof HomePlansEditorPreviewV1Schema>['im
 type PlanImpact = Extract<PlanConfigImpact, { status: 'ok' }>['plans'][number];
 
 function immutablePlanFacts(config: PlansConfigV1) {
+    const { maxActiveSubscribers: _teamIntake, ...teamFacts } = config.teams ?? {};
     return { v: config.v, plans: config.plans.map(({ id, name, prices }) => ({ id, name, prices })),
-        teams: config.teams, supporter: config.supporter, alwaysOn: config.alwaysOn, portalUrl: config.portalUrl };
+        teams: config.teams && teamFacts, supporter: config.supporter, alwaysOn: config.alwaysOn, portalUrl: config.portalUrl };
 }
 
 /** Read-only preview; the Apply owner can use the same validated candidate and impact facts. */

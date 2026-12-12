@@ -1,16 +1,17 @@
 import { z } from "zod/mini";
-import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingQueueListInputV1Schema, HomeBillingQueueListResultV1Schema, HomeBillingPersonGetInputV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanSetInputV1Schema, HomeBillingPlanSetResultV1Schema, HomeBillingPlanCancelInputV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingCreditsAdjustInputV1Schema, HomeBillingCreditsAdjustResultV1Schema, HomeBillingResyncInputV1Schema, HomeBillingResyncResultV1Schema, HomeBillingResetGrantInputV1Schema, HomeBillingResetGrantResultV1Schema, HomeBillingBulkInputV1Schema, HomeBillingBulkApplyInputV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingBulkApplyResultV1Schema, HomeGovernanceErrorV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
+import { HomeBillingPeopleListInputV1Schema, HomeBillingPeopleListResultV1Schema, HomeBillingQueueListInputV1Schema, HomeBillingQueueListResultV1Schema, HomeBillingPersonGetInputV1Schema, HomeBillingPersonGetResultV1Schema, HomeBillingPlanSetInputV1Schema, HomeBillingPlanSetResultV1Schema, HomeBillingPlanCancelInputV1Schema, HomeBillingPlanCancelResultV1Schema, HomeBillingCreditsAdjustInputV1Schema, HomeBillingCreditsAdjustResultV1Schema, HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, HOME_BILLING_RESYNC_ACTION_ID_V1, HomeBillingResyncActionInputV1Schema, HomeBillingResyncActionResultV1Schema, HomeBillingResetGrantInputV1Schema, HomeBillingResetGrantResultV1Schema, HomeBillingBulkInputV1Schema, HomeBillingBulkApplyInputV1Schema, HomeBillingBulkPreviewResultV1Schema, HomeBillingBulkApplyResultV1Schema, HomeGovernanceErrorV1Schema, homeGovernanceErrorHttpStatusV1 } from '@happier-dev/protocol/home/governance';
 
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
-import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, authorizeHomeBillingPersonInTx, grantHomeBillingResetInTx, hasHomeBillingPolarPayerInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx, setHomeBillingPlanGrantInTx } from '@/app/home/governance/homeGovernanceService';
+import { adjustHomeBillingCreditsInTx, applyHomeBillingBulk, grantHomeBillingResetInTx, hasHomeBillingPolarPayerInTx, listHomeBillingPeopleInTx, listHomeBillingQueueInTx, prepareHomeBillingPlanCancellationInTx, previewHomeBillingBulkInTx, readHomeBillingPersonInTx, setHomeBillingPlanGrantInTx } from '@/app/home/governance/homeGovernanceService';
 import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription } from '@/app/billing/accountPlanSubscription';
 import { createPolarClient, PolarRequestError } from '@/app/billing/polarClient';
 import { createRevenueCatClient, RevenueCatRequestError } from '@/app/billing/revenueCatClient';
 import { readBillingConfig } from '@/app/billing/readBillingConfig';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
+import { resyncHomeBilling } from '@/app/home/governance/resyncHomeBilling';
 import { refundLastVerifiedPolarOrder } from '@/app/billing/refundLastPolarOrder';
 import { recordHomeAdministrationEventInTx } from '@/app/home/audit/homeAdministrationEvents';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
@@ -30,7 +31,7 @@ const billingReadForbiddenResponse = z.union([HomeGovernanceErrorV1Schema, Prese
 
 /** Billing administration enters through the canonical Home Action transport. */
 export function registerHomeBillingRoutes(app: Fastify): void {
-    app.post(homeDomainActionPathForMethod('home.billing.queue.list', 'POST'), {
+    app.post(homeDomainActionPathForMethod(HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: {
             body: HomeBillingQueueListInputV1Schema,
@@ -78,12 +79,12 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         return await reply.send(outcome.result);
     });
 
-    app.post(homeDomainActionPathForMethod('home.billing.resync', 'POST'), {
+    app.post(homeDomainActionPathForMethod(HOME_BILLING_RESYNC_ACTION_ID_V1, 'POST'), {
         preHandler: [app.authenticate], attachValidation: true,
         schema: {
-            body: HomeBillingResyncInputV1Schema,
+            body: HomeBillingResyncActionInputV1Schema,
             response: {
-                200: HomeBillingResyncResultV1Schema,
+                200: HomeBillingResyncActionResultV1Schema,
                 400: HomeGovernanceErrorV1Schema,
                 403: HomeGovernanceErrorV1Schema,
                 404: HomeGovernanceErrorV1Schema,
@@ -95,28 +96,9 @@ export function registerHomeBillingRoutes(app: Fastify): void {
         if (request.validationError) return await reply.code(400).send({ error: 'invalid_home_input' as const });
         const env = await readRequestHomeEnv(request);
         if (!isServerFeatureEnabledForRequest('plans.paid', env)) return await reply.code(404).send({ error: 'home_plans_unavailable' as const });
-        const authorized = await inReadSnapshot((tx) => authorizeHomeBillingPersonInTx(tx, {
-            actorAccountId: request.userId, accountId: request.body.accountId,
-        }));
-        if (authorized.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(authorized.code)).send({ error: authorized.code });
-        const config = readBillingConfig(env);
-        const polar = config.polar ? createPolarClient(config.polar) : null;
-        const revenueCat = config.revenueCat ? createRevenueCatClient(config.revenueCat.secret) : null;
-        let changed: boolean;
-        try {
-            ({ changed } = await reconcileBillingForRef(authorized.result.accountId, { env, polar, revenueCat }));
-        } catch (error) {
-            if (error instanceof PolarRequestError || error instanceof RevenueCatRequestError) {
-                return await reply.code(503).send({ error: 'home_billing_provider_unavailable' as const });
-            }
-            throw error;
-        }
-        await inTx((tx) => recordHomeAdministrationEventInTx(tx, {
-            actor: { kind: 'account', accountId: request.userId },
-            target: { kind: 'account', id: authorized.result.accountId },
-            detail: { action: 'billing.resync', summary: { changed } },
-        }));
-        return await reply.send({ changed });
+        const outcome = await resyncHomeBilling({ actorAccountId: request.userId, env, ...request.body });
+        if (outcome.status === 'rejected') return await reply.code(homeGovernanceErrorHttpStatusV1(outcome.code)).send({ error: outcome.code });
+        return await reply.send(outcome.result);
     });
 
     app.post(homeDomainActionPathForMethod('home.billing.people.get', 'POST'), {

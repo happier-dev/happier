@@ -12,6 +12,9 @@
  * registry can consume them without importing the Action spec module.
  */
 export const HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1 = 'home.economics.overview.read';
+export const HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1 = 'home.billing.plan.cancel';
+export const HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 = 'home.billing.queue.list';
+export const HOME_BILLING_RESYNC_ACTION_ID_V1 = 'home.billing.resync';
 export const HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1 = 'home.economics.analysis.read';
 export const HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1 = 'home.economics.csv.export';
 export const HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1 = 'home.economics.period.read';
@@ -23,7 +26,7 @@ export const HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1 = 'home.economics.fix
 export const HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1 = [
   'home.billing.people.list',
   'home.billing.people.get',
-  'home.billing.queue.list',
+  HOME_BILLING_QUEUE_LIST_ACTION_ID_V1,
   HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1,
   HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1,
   HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
@@ -45,9 +48,9 @@ export const HOME_GOVERNANCE_ACTION_IDS_V1 = [
   'home.accounts.list',
   ...HOME_GOVERNANCE_EXTERNAL_MCP_READ_ACTION_IDS_V1,
   'home.billing.plan.set',
-  'home.billing.plan.cancel',
+  HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1,
   'home.billing.credits.adjust',
-  'home.billing.resync',
+  HOME_BILLING_RESYNC_ACTION_ID_V1,
   'home.billing.reset.grant',
   'home.billing.reset.token.issue',
   'home.billing.bulk.preview',

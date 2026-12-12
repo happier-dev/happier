@@ -1,3 +1,4 @@
+import type { HomeBillingEntitlementIssueV1 } from '@happier-dev/protocol/home/governance';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { Prisma } from '@prisma/client';
 
@@ -129,23 +130,24 @@ type AccountEntitlementSelection = Readonly<{
     now: Date; accountId?: string; afterAccountId?: string;
     planId?: string; source?: string; accountIds?: readonly string[]; nearLimit?: boolean;
     billingQueueIssueAccountIds?: readonly string[];
+    billingQueueEntitlementIssue?: HomeBillingEntitlementIssueV1;
     includeNearLimit?: boolean;
 }>;
 
 function billingQueueSelectionSql(
     table: ResolvedLimitTable, now: Date, effective: ReturnType<typeof effectivePlanColumnsSql>, billingIds: readonly string[],
-    hasTeam: boolean,
+    hasTeam: boolean, selection?: AccountEntitlementSelection['billingQueueEntitlementIssue'],
 ) {
     const { sql, identifier: id } = storageSql();
     const accountId = sql.sql`account.${id('id')}`;
     const ordinaryBillingIssue = billingIds.length
         ? sql.sql`${accountId} IN (${sql.join(billingIds)})` : sql.sql`FALSE`;
-    if (table.plans.size === 0) return { candidate: ordinaryBillingIssue, issue: ordinaryBillingIssue };
+    if (table.plans.size === 0) return { candidate: ordinaryBillingIssue, issue: ordinaryBillingIssue, includeNearLimit: false };
 
     const current = storedInstant(now);
     const planUnavailable = sql.sql`(account.${id('plan')} NOT IN (${sql.join([...table.plans.keys()])}))`;
     const paidPeriodEnded = sql.sql`account.${id('planEndsAt')} <= ${current}`;
-    const candidates = sql.sql`
+    const expiryCandidates = sql.sql`
         SELECT account.${id('id')} FROM ${id('Account')} account
         WHERE account.${id('plan')} IS NOT NULL AND (${planUnavailable} OR ${paidPeriodEnded})
         ${hasTeam ? sql.sql`
@@ -153,15 +155,22 @@ function billingQueueSelectionSql(
             JOIN ${id('TeamMembership')} member ON member.${id('teamId')} = team.${id('id')}
             WHERE team.${id('planEndsAt')} <= ${current} AND team.${id('planEndsAt')} > ${storedInstant(paidTeamGraceCutoff(table, now))}
         ` : sql.sql``}
-        UNION ALL ${nearLimitAccountCandidatesSql(now, hasTeam)}
-        ${billingIds.length ? sql.sql`
-            UNION ALL SELECT account.${id('id')} FROM ${id('Account')} account WHERE ${ordinaryBillingIssue}
-        ` : sql.sql``}
     `;
+    const includeNearLimit = selection === undefined || selection === 'near_limit';
+    const candidates = [
+        ...(selection !== 'near_limit' ? [expiryCandidates] : []),
+        ...(includeNearLimit ? [nearLimitAccountCandidatesSql(now, hasTeam)] : []),
+        ...(billingIds.length ? [sql.sql`SELECT account.${id('id')} FROM ${id('Account')} account WHERE ${ordinaryBillingIssue}`] : []),
+    ];
     // An effective plan with a past deadline is still inside the owner's grace window.
+    const inGrace = sql.sql`${effective.endsAt} <= ${current}`;
     return {
-        candidate: sql.sql`${accountId} IN (${candidates})`,
-        issue: sql.sql`(${ordinaryBillingIssue} OR ${planUnavailable} OR ${effective.endsAt} <= ${current})`,
+        candidate: sql.sql`${accountId} IN (${sql.join(candidates, ' UNION ALL ')})`,
+        includeNearLimit,
+        issue: selection === 'near_limit' ? sql.sql`FALSE`
+            : selection === 'grace' ? inGrace
+                : selection === 'quota_unavailable' ? planUnavailable
+                    : sql.sql`(${ordinaryBillingIssue} OR ${planUnavailable} OR ${inGrace})`,
     };
 }
 
@@ -174,7 +183,7 @@ function accountEntitlementSelectionSql(table: LimitTable, input: AccountEntitle
             ? sql.sql`${effective.planId} IS NULL`
             : sql.sql`${effective.planId} = ${input.planId}`;
     const queue = table.ok && effective && input.billingQueueIssueAccountIds !== undefined
-        ? billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam) : null;
+        ? billingQueueSelectionSql(table, input.now, effective, input.billingQueueIssueAccountIds, hasTeam, input.billingQueueEntitlementIssue) : null;
     return { hasTeam, effective, queue, matchingAccounts: sql.sql`
         FROM ${id('Account')} account ${winningTeamJoinSql(table, input.now)}
         WHERE 1 = 1
@@ -226,7 +235,7 @@ export async function readAccountEntitlementSqlRowsInTx(tx: Tx, input: AccountEn
         nearLimit: boolean | number | bigint | null;
     }>>(sql.sql`
         ${queue ? sql.sql`SELECT * FROM (${projection}) qualified
-            WHERE ${id('billingIssue')} OR ${id('nearLimit')}` : projection}
+            WHERE ${id('billingIssue')} ${queue.includeNearLimit ? sql.sql`OR ${id('nearLimit')}` : sql.sql``}` : projection}
         ORDER BY ${id('accountId')} ASC LIMIT ${input.take}
     `);
     return rows.map(row => ({

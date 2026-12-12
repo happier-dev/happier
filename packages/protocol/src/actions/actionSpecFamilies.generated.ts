@@ -351,7 +351,7 @@ export const ACTION_SPEC_FAMILY_READERS: readonly (() => ActionSpecFamilyRows)[]
 
 /** The ids each family declares, parallel to ACTION_SPEC_FAMILY_READERS. */
 export const ACTION_SPEC_FAMILY_IDS: readonly (readonly string[])[] = [
-  ["machines.alwaysOn.enrollment.set", "machines.maintenance.get", "machines.maintenance.set", "machines.driveReach.get", "machines.driveReach.set", "account.machineDriveReach.get", "account.machineDriveReach.set", "deployments.health.monitorPlacement.set", "billing.alwaysOn.addOns.set", "teams.billing.portal.open", "teams.billing.checkout.open", "account.plan.get", "plans.reset.redeem", "plans.referral.link", "plans.referral.claim", "billing.checkout.open", "billing.manage.open", "billing.restore", "billing.refresh", "supporter.code.apply", "supporter.profile.get", "supporter.profile.update", "supporter.credits.list", "supporter.ring.set", "supporter.github.link", "supporter.ask.close", "github.star.status", "github.star", "app.icon.list", "app.icon.set", "session.retention.leaving.list", "session.retention.leaving.dismiss", "session.retention.summary.get", "session.export"],
+  ["machines.alwaysOn.enrollment.set", "machines.maintenance.get", "machines.maintenance.set", "machines.driveReach.get", "machines.driveReach.set", "account.machineDriveReach.get", "account.machineDriveReach.set", "deployments.health.monitorPlacement.set", "billing.alwaysOn.addOns.set", "teams.billing.portal.open", "teams.billing.checkout.open", "account.plan.get", "plans.reset.redeem", "plans.referral.link", "plans.referral.claim", "billing.checkout.open", "billing.plan.change", "billing.manage.open", "billing.restore", "billing.refresh", "supporter.code.apply", "supporter.profile.get", "supporter.profile.update", "supporter.credits.list", "supporter.ring.set", "supporter.github.link", "supporter.ask.close", "github.star.status", "github.star", "app.icon.list", "app.icon.set", "session.retention.leaving.list", "session.retention.leaving.dismiss", "session.retention.summary.get", "session.export"],
   ["memory.decision.save", "memory.remember", "memory.update", "memory.forget", "memory.read", "memory.list"],
   ["doc.read", "doc.comment.reply", "doc.edit.propose", "doc.edit.accept", "doc.edit.decline"],
   ["projects.pages.list", "projects.trust.list", "projects.trust.revoke", "projects.prepare", "projects.script.run", "projects.compute.exec"],
@@ -557,6 +557,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["account_machine_drive_reach_set", "account.machineDriveReach.set"],
   ["account_plan_get", "account.plan.get"],
   ["billing_checkout_open", "billing.checkout.open"],
+  ["billing_plan_change", "billing.plan.change"],
   ["billing_manage_open", "billing.manage.open"],
   ["billing_restore", "billing.restore"],
   ["billing_refresh", "billing.refresh"],

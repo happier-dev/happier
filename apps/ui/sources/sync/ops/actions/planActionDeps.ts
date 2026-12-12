@@ -1,9 +1,10 @@
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import { TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1, TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/teams';
+import { HOSTED_VOICE_PACK_OFFER_PREFIX_V1 } from '@happier-dev/protocol/voice/hostedVoice';
 
-import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
+import { fetchAccountSupporter, patchSupporterProfile, PlanSurfaceRequestError, postBillingPlanChange, postSupporterAskClose, postSupporterLookup, postTeamBillingCheckout, postTeamBillingPortal, putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { fetchSessionRetentionSummary } from '@/sync/api/session/apiRetentionSummary';
 import { listLeavingSessions } from '@/sync/api/session/apiSessionLeaving';
 import { fetchSupportersWall } from '@/sync/api/supporters/fetchSupportersWall';
@@ -12,11 +13,12 @@ import {
     applySupporterCode,
     claimGithubSponsorship,
     openBillingManage,
-    openBackupVaultCheckout,
+    openHappierVoicePackCheckout,
     openPlanCheckout,
     openSupporterCheckout,
     refreshBilling,
     restorePurchases,
+    openBackupVaultCheckout,
     supportsHostedCheckout,
     usesAccountBilling,
 } from '@/sync/domains/purchases/purchaseFlow';
@@ -56,8 +58,7 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         return active && areServerAccountScopesEqual(active.scope, account.accountLifetime.scope) ? active : null;
     };
 
-    const readFocusedPlan = async () => {
-        const active = captureFocusedAccount();
+    const readFocusedPlan = async (active = captureFocusedAccount()) => {
         if (!active) return null;
         if (!getAccountPlanEntry().data) await refreshAccountPlan();
         account.assertCurrent();
@@ -86,48 +87,79 @@ export function createPlanActionDeps(account: LazyActionAccountContext | undefin
         ...publicAndDeviceActions,
         [TEAM_BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingCheckout, 'checkout_unavailable', 'checkout_open_failed'),
         [TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1]: openTeamBillingLink(postTeamBillingPortal, 'portal_unavailable', 'portal_open_failed'),
-        [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: async ({ input: { offerId, interval, amountMinor, storeProductId } }) => {
-            const plan = await readFocusedPlan();
-            const offers = plan?.offers;
-            if (!offers) return refusal('checkout_unavailable');
-            const { accountId } = account;
-            let result;
-            if (interval === 'month' && amountMinor === undefined && storeProductId === undefined
-                && offers.backupVault?.some((offer) => offer.offerId === offerId)) {
-                result = await openBackupVaultCheckout({ offerId, accountId });
-            } else if (offerId === 'supporter' && offers.supporter && interval !== 'year') {
-                result = await openSupporterCheckout({
-                    offer: offers.supporter, interval: interval === 'month' ? 'monthly' : 'once', accountId, amountMinor, storeProductId,
-                });
-            } else {
-                const offer = offers.plans.find(candidate => candidate.id === offerId);
-                if (!offer || interval === 'once' || amountMinor !== undefined || storeProductId !== undefined) return refusal('checkout_unavailable');
-                result = await openPlanCheckout({ plan: offer, interval, accountId });
+        [BILLING_CHECKOUT_OPEN_ACTION_ID_V1]: ({ input: { offerId, interval, amountMinor, storeProductId }, context }) =>
+            withActionAccountRequestSignal(account, context.signal, async (signal) => {
+                const active = captureFocusedAccount();
+                if (!active) return refusal('checkout_unavailable');
+                const { accountId } = account;
+                const transport = { request: account.request, signal };
+                const fixedPrice = amountMinor === undefined && storeProductId === undefined;
+                let result;
+                if (offerId.startsWith(HOSTED_VOICE_PACK_OFFER_PREFIX_V1)) {
+                    if (interval !== 'once' || !fixedPrice) return refusal('checkout_unavailable');
+                    result = await openHappierVoicePackCheckout({ offerId, accountId }, transport);
+                } else {
+                    const offers = (await readFocusedPlan(active))?.offers;
+                    if (!offers) return refusal('checkout_unavailable');
+                    if (interval === 'month' && fixedPrice && offers.backupVault?.some(offer => offer.offerId === offerId)) {
+                        result = await openBackupVaultCheckout({ offerId, accountId }, transport);
+                    } else if (offerId === 'supporter' && offers.supporter && interval !== 'year') {
+                        try {
+                            result = await openSupporterCheckout({
+                                offer: offers.supporter, interval: interval === 'month' ? 'monthly' : 'once', accountId, amountMinor, storeProductId,
+                            }, transport);
+                        } catch (error) {
+                            if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                            throw error;
+                        }
+                    } else {
+                        const offer = offers.plans.find(candidate => candidate.id === offerId);
+                        if (!offer || interval === 'once' || !fixedPrice) return refusal('checkout_unavailable');
+                        result = await openPlanCheckout({ plan: offer, interval, accountId }, transport);
+                    }
+                }
+                if (result === 'opened') return opened;
+                if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached') return refusal(result);
+                return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
+            }),
+        [BILLING_PLAN_CHANGE_ACTION_ID_V1]: ({ input, context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
+            try {
+                return await postBillingPlanChange(input, account.request, signal);
+            } catch (error) {
+                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                throw error;
             }
-            if (result === 'opened') return opened;
-            if (result === 'store_subscription_active' || result === 'polar_subscription_active' || result === 'plan_capacity_reached') return refusal(result);
-            return refusal(result === 'unavailable' ? 'checkout_unavailable' : 'checkout_open_failed');
-        },
-        'billing.manage.open': async () => {
+        }),
+        [BILLING_MANAGE_OPEN_ACTION_ID_V1]: async () => {
             const plan = await readFocusedPlan();
             if (!plan) return refusal('plans_unavailable');
             return await openBillingManage(plan.offers?.portalUrl ?? null, {
                 accountId: account.accountId, source: plan.plan?.source ?? null,
             }) ? opened : refusal('billing_manage_open_failed');
         },
-        'billing.restore': async () => {
+        [BILLING_RESTORE_ACTION_ID_V1]: async () => {
             if (!await readFocusedPlan()) return refusal('plans_unavailable');
-            return await restorePurchases(account.accountId) ? { restored: true } : refusal('billing_restore_unavailable');
+            try {
+                return await restorePurchases(account.accountId) ? { restored: true } : refusal('billing_restore_unavailable');
+            } catch (error) {
+                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                throw error;
+            }
         },
-        'billing.refresh': async () => {
+        [BILLING_REFRESH_ACTION_ID_V1]: ({ context }) => withActionAccountRequestSignal(account, context.signal, async (signal) => {
             const active = captureFocusedAccount();
-            if (!active || !await readFocusedPlan()) return refusal('plans_unavailable');
-            await refreshBilling(active.isCurrent);
+            if (!active || (!usesAccountBilling() && !await readFocusedPlan(active))) return refusal('plans_unavailable');
+            try {
+                await refreshBilling(active.isCurrent, { request: account.request, signal });
+            } catch (error) {
+                if (error instanceof PlanSurfaceRequestError && error.code) return refusal(error.code);
+                throw error;
+            }
             account.assertCurrent();
             if (!active.isCurrent()) return refusal('action_account_scope_changed');
             return { ok: true };
-        },
-        'supporter.code.apply': async ({ input }) => {
+        }),
+        [SUPPORTER_CODE_APPLY_ACTION_ID_V1]: async ({ input }) => {
             if (!supportsHostedCheckout()) return refusal('supporter_code_invalid');
             if (!await readFocusedPlan()) return refusal('supporter_code_failed');
             if (usesAccountBilling()) return refusal('supporter_code_invalid');

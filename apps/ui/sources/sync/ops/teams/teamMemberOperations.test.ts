@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { createDeferred, standardCleanup, teamGroupFixture, teamMembershipFixture, teamSummaryFixture } from '@/dev/testkit';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -40,6 +42,44 @@ afterEach(() => {
 });
 
 describe('teamMemberOperations', () => {
+    it.each([
+        {
+            id: TEAM_MEMBER_ADD_ACTION_ID_V1,
+            path: MEMBER_ADD_PATH,
+            input: { v: 1, teamId: 'team-1', accountId: 'account-grace', role: 'member', historyAccess: 'from_membership' },
+            result: { outcome: 'seat_pending', requestId: 'seat-request-1' },
+        },
+        {
+            id: TEAM_MEMBER_REMOVE_ACTION_ID_V1,
+            path: '/v1/teams/members/remove',
+            input: { v: 1, teamId: 'team-1', membershipId: 'membership-1' },
+            result: { status: 'removed', membershipId: 'membership-1' },
+        },
+        {
+            id: TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1,
+            path: '/v1/teams/seats/requests/decide',
+            input: { v: 1, teamId: 'team-1', requestId: 'seat-request-1', decision: 'approve' },
+            result: { requestId: 'seat-request-1', status: 'confirmed' },
+        },
+    ] as const)('requires approval for an agent to run $id', async ({ id, path, input, result }) => {
+        const serverId = await addHome();
+        const { scope } = await scopeAndAddress(serverId);
+        harness.answer(serverId, path, { body: result });
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const { classifyHomeActionOutcome } = await import('@/sync/ops/home/homeActionOutcome');
+
+        const execute = scopedHomeActionExecutor(scope);
+        const outcome = classifyHomeActionOutcome(await execute(id, input, { surface: 'agent', authority: 'account_automation' }), id);
+        expect(outcome).toMatchObject({ kind: 'approval_pending' });
+        expect(harness.requestsFor(path)).toHaveLength(0);
+        if (outcome.kind !== 'approval_pending') throw new Error('Expected the Team membership approval');
+
+        await expect(decideApprovalAsInbox(serverId, outcome.artifactId, 'approve')).resolves.toMatchObject({
+            ok: true, result: { status: 'executed' },
+        });
+        expect(harness.requestsFor(path).map(request => request.input)).toEqual([input]);
+    });
+
     it.each(['add', 'role', 'remove', 'leave'] as const)(
         'settles an acknowledged %s while the Team revalidation is pending',
         async (operation) => {
@@ -190,7 +230,7 @@ describe('teamMemberOperations', () => {
 
         expect(outcome).toEqual({
             kind: 'failed',
-            failure: { kind: 'invalid', retryable: false, code: null, httpStatus: 200 },
+            failure: { kind: 'invalid', retryable: false, code: null, httpStatus: 200, requestId: expect.any(String) },
         });
         expect(harness.requestsFor('/v1/teams/get')).toHaveLength(0);
     });

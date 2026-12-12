@@ -362,32 +362,35 @@ function discardPendingRestartWrite(
  * a secret reads only `unset → set`). With `discardPendingRestart` the write is derived from the
  * startup snapshot instead (`discardPendingRestartWrite`) and each key is recorded as a discard.
  */
-export async function setHomeSettingsInTx(
+export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "preparation_refused" }> = never>(
     tx: Tx,
     input: Readonly<{
         actorAccountId: string;
-        write: HomeSettingsSetInputV1;
+        /** Domain-specific preparation runs after the settings owner admits the caller. */
+        write: HomeSettingsSetInputV1 | (() => HomeSettingsSetInputV1 | Refusal);
         registry?: ServerConfigRegistry;
         /** Set only by a domain owner that applies these routed keys itself. */
         routedKeys?: ReadonlySet<string>;
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
     }>,
-): Promise<HomeSettingsSetResult> {
+): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
     const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
         actorAccountId: input.actorAccountId,
         request: { operation: "manage_home_settings" },
     });
     if (authorization.status === "rejected") return { status: "forbidden" };
-    if (input.basisRevision !== undefined && input.write.expectedRevision !== input.basisRevision) {
+    const write = typeof input.write === "function" ? input.write() : input.write;
+    if ("status" in write) return write;
+    if (input.basisRevision !== undefined && write.expectedRevision !== input.basisRevision) {
         return { status: "revision_conflict" };
     }
 
-    const discard = input.write.discardPendingRestart === true;
-    let requested: SettingsWrite = { values: input.write.values, secrets: input.write.secrets };
+    const discard = write.discardPendingRestart === true;
+    let requested: SettingsWrite = { values: write.values, secrets: write.secrets };
     if (discard) {
-        if (Object.keys(input.write.values).length > 0 || Object.keys(input.write.secrets ?? {}).length > 0) {
+        if (Object.keys(write.values).length > 0 || Object.keys(write.secrets ?? {}).length > 0) {
             return { status: "invalid_input" };
         }
         requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry));
@@ -405,7 +408,7 @@ export async function setHomeSettingsInTx(
     }
 
     const current = await readHomeSettingsInTx(tx);
-    if (input.write.expectedRevision !== current.revision) return { status: "revision_conflict" };
+    if (write.expectedRevision !== current.revision) return { status: "revision_conflict" };
 
     const values: Record<string, unknown> = { ...current.values };
     const sealed: Record<string, string> = { ...current.sealedSecrets };

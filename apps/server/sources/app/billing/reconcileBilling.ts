@@ -32,7 +32,7 @@ import {
     schedulePolarReferralCreditsForRenewal,
     settlePolarCustomerReferralCreditsInTx,
 } from './customerReferralRewards';
-import { combineBillingFacts, deriveRevenueCatFacts, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, isMonthlyRevenueCatPlanProduct, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickActiveProviderBillingPlan, pickBillingPlan, qualifiesForSupporterPack } from "./billingFacts";
 import { isOccupyingPolarSubscription, type SubscriberTerm } from "./subscriberIntake";
 import { providerPlanProjectionSelect, readProviderPlanCandidatesInTx, readTeamGraceInTx, rememberTeamGraceInTx, writeProviderPlanCandidatesInTx,
     type QueueProviderFacts, type QueueProviderHealth } from "./providerPlanCandidates";
@@ -331,8 +331,8 @@ export async function reconcileLocalBillingInTx(tx: Tx, accountId: string, input
     }
     const { hasSnapshot, verified, candidates: knownPaidFloor } = await readProviderPlanCandidatesInTx(tx, accountId, now, account);
     const grant = await readActivePlanGrantInTx(tx, accountId, table.planOrder, now);
-    const winner = pickBillingPlan([...knownPaidFloor.filter(candidate => !candidate.endsAt || candidate.endsAt > now),
-        ...(grant ? [grant] : [])], table.planOrder);
+    const paidPlan = pickActiveProviderBillingPlan(knownPaidFloor, table.planOrder, now);
+    const winner = pickBillingPlan([...(paidPlan ? [paidPlan] : []), ...(grant ? [grant] : [])], table.planOrder);
     const teamGrace = winner ? null : await readTeamGraceInTx(tx, accountId);
     const restoredTeamGrace = teamGrace && teamGrace.endsAt > new Date(now.getTime() - table.graceDays * 86_400_000)
         ? { plan: teamGrace.planId, planSource: "team" as const, planEndsAt: teamGrace.endsAt,

@@ -71,7 +71,7 @@ import {
   type TeamOverviewAttentionItem,
 } from './teamOverviewSummary';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperations';
 import { seatRequestRoleWords, seatRequestSubject, showTeamSeatReview } from './plan/TeamSeatReviewSheet';
 import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
@@ -81,6 +81,7 @@ import { useTeamPlanRead } from './plan/useTeamPlanRead';
 /** The Members row shows this many faces before its chevron (lab `tsOverview-A`). */
 const MEMBER_PREVIEW_COUNT = 4;
 const MEMBER_PREVIEW_AVATAR_SIZE = 22;
+const TEAM_OVERVIEW_PLAN_FEATURES = ['plans', 'plans.paid'] as const;
 
 /** Whether this viewer may invite to the Team right now, by the Team's own projected capability. */
 function canInvite(context: TeamSectionContext): boolean {
@@ -387,8 +388,12 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
   const { theme } = useUnistyles();
   const { team, address } = context;
   const capabilities = team.capabilities;
-  const plansEnabled = useFeatureEnabled('plans', { scopeKind: 'spawn', serverId: address.serverId });
-  const destinations = resolveTeamOverviewDestinationIds(capabilities, { plans: plansEnabled });
+  const planFeatures = useFeatureDecisions(TEAM_OVERVIEW_PLAN_FEATURES, { scopeKind: 'spawn', serverId: address.serverId });
+  const plansEnabled = planFeatures.plans?.state === 'enabled';
+  const destinations = resolveTeamOverviewDestinationIds(capabilities, {
+    plans: plansEnabled,
+    paidPlans: planFeatures['plans.paid']?.state === 'enabled',
+  });
   const locale = getPreferredLanguage();
   // Seats are read by the billing owner and the plan's use by Team admins: the Home answers no one else.
   const seats = useTeamPlanRead(context, readTeamSeats, destinations.includes('seats'));

@@ -46,14 +46,6 @@ export interface RevenueCatConfig {
     useAmazon?: boolean;
 }
 
-export enum LogLevel {
-    VERBOSE = 0,
-    DEBUG = 1,
-    INFO = 2,
-    WARN = 3,
-    ERROR = 4
-}
-
 export type PlayOfferSelection = Readonly<{ basePlanId: string; offerId: string }>;
 
 export interface RevenueCatInterface {
@@ -65,5 +57,4 @@ export interface RevenueCatInterface {
     logIn(appUserId: string): Promise<void>;
     restore(): Promise<CustomerInfo>;
     purchasePackage(offeringId: string, productId?: string, shouldContinue?: () => boolean): Promise<PurchaseResult | null>;
-    setLogLevel(level: LogLevel): void;
 }

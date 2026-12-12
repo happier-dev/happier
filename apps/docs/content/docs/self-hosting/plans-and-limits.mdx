@@ -22,11 +22,13 @@ On a 0.3 development Home with Plans enabled, set the catalog and prices in the 
 
 The app shows the paid Plans page when the Home offers a plan with a positive price or a Team seat offer, including on custom domains. With only limits or unpriced tiers, the Supporter page remains available when enabled.
 
-When a Home uses the Cloud catalog, the Plans editor requires at least 30 days before a reduction takes effect. An immediate increase preserves scheduled edits. If the increase would turn a scheduled change into a new reduction, that reduction also needs 30 days' notice. Homes with a custom catalog can choose when changes take effect.
+When a Home uses the Cloud catalog, the Plans editor requires at least 30 days before a reduction in existing allowances takes effect. An immediate increase preserves scheduled edits. If the increase would turn a scheduled change into a new reduction, that reduction also needs 30 days' notice. Homes with a custom catalog can choose when changes take effect.
 
 ### Paid-plan subscriber caps in 0.3 development
 
-Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. Set `subscriberCaps` in `HAPPIER_PLANS__OVERRIDES` to cap new paid subscriptions. For example, a version 1 override can contain `"subscriberCaps": { "plans": { "lite": 100 }, "team": 20 }`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake.
+Home owners can preview and apply subscriber caps for paid Account plans and the paid Team offer in Home Administration → Plans. A cap applies to new intake at its effective date. Set it to zero to close intake or clear it to allow new subscriptions without a cap. Reset restores the catalog default.
+
+Keep `HAPPIER_PLANS__CONFIG=cloud` to retain Cloud product bindings. To control caps from the deployment, set `subscriberCaps` in the `active` object of a version 1 `HAPPIER_PLANS__OVERRIDES` document. For example, use `{"v":1,"active":{"subscriberCaps":{"plans":{"lite":100},"team":20}}}`. Omitted entries inherit the catalog value. Use `null` to clear a cap or `0` to close new intake. Existing deployment overrides with a top-level `subscriberCaps` apply to both the active and scheduled settings.
 
 Before enabling a cap, let Billing reconcile existing paid subscriptions. Active and trialing Accounts and separately billed Teams count once per offer. Unpaid checkouts consume no places. Previously opened checkouts can still complete, so the reconciled total can exceed the cap. Renewals, downgrades and Team seat changes can continue when an offer is full.
 
@@ -84,6 +86,8 @@ recurring subscription has run. The count starts again if the subscription ends
 and you subscribe again. A one-time supporter sees the year they first supported.
 
 In development builds with the public Supporter checkout, a self-hosted server using supporter codes falls back to Happier's monthly and one-time checkout links when you leave the Supporter offer unset. The plan response also supplies Happier's customer portal unless you configure a portal URL.
+
+On iOS and Android development builds configured for native purchases, this fallback offers a one-time purchase from the device's store. The app saves the Account's Supporter code before opening the store and uses that code to check the purchase with Happier Cloud. If your pass has yet to appear after checkout, use **Check again** in the purchase sheet. To recover a previous store purchase, use **Restore purchases** in **Plans & Supporter** on the self-hosted Account you want to use.
 
 Polar Checkout Links copy `reference_id` into checkout, order, and subscription metadata. Use only the opaque Happier reference. Keep full checkout URLs containing a Supporter code out of application logs, analytics, and support messages. Send the code to Happier in the body of `POST /v1/supporter/lookup`. [Polar Checkout Links](https://polar.sh/docs/features/checkout/links#store-attribution-and-reference-metadata)
 

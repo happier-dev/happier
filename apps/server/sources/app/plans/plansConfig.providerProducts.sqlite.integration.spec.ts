@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { BILLING_PLAN_CHANGE_PATH_V1 } from "@happier-dev/protocol";
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -276,6 +277,10 @@ describe("Cloud deployment product mappings at checkout", () => {
                     method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": accountId },
                     payload: { product: `plan:${planId}:month` },
                 });
+                const changePlan = (planId: string) => app.inject({
+                    method: "POST", url: BILLING_PLAN_CHANGE_PATH_V1, headers: { "x-test-user-id": subscriber.id },
+                    payload: { offerId: planId },
+                });
                 expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
                 expect((await checkout(applicant.id, "lite")).statusCode).toBe(200);
                 status = "trialing";
@@ -309,10 +314,12 @@ describe("Cloud deployment product mappings at checkout", () => {
                 const refused = await checkout(applicant.id, "lite");
                 expect(refused.statusCode).toBe(409);
                 expect(refused.json()).toEqual({ error: "plan_capacity_reached" });
-                const upgrade = await checkout(subscriber.id, "plus");
+                const upgrade = await changePlan("plus");
                 expect(upgrade.statusCode).toBe(409);
                 expect(upgrade.json()).toEqual({ error: "plan_capacity_reached" });
-                expect((await checkout(subscriber.id, "lite")).statusCode).toBe(200);
+                const unchanged = await changePlan("lite");
+                expect(unchanged.statusCode).toBe(200);
+                expect(unchanged.json()).toEqual({ status: "unchanged" });
                 expect(created).toBe(2);
 
                 status = "past_due";

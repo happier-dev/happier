@@ -25,13 +25,14 @@ export function supportsNativeStorePurchases(): boolean {
     return Boolean(nativeKey());
 }
 
-export function hasNativeStoreOffers(data: AccountPlanResponseV1 | null | undefined): boolean {
+export function readNativeStoreBillingReference(data: AccountPlanResponseV1 | null | undefined): 'account' | 'supporter_code' | null {
     const offers = data?.offers;
     const store = readNativePurchaseStore();
-    return store !== null && offers?.billingReference === 'account' && Boolean(
-        offers.supporter?.storeOfferingId
-        || offers.plans.some((plan) => plan.prices.some((price) => readPlanStoreProductId(price, store) || price.storeOfferingId)),
-    );
+    if (!store || !offers) return null;
+    if (offers.supporter?.storeOfferingId) return offers.billingReference ?? null;
+    if (offers.billingReference === 'account'
+        && offers.plans.some((plan) => plan.prices.some((price) => readPlanStoreProductId(price, store) || price.storeOfferingId))) return 'account';
+    return null;
 }
 
 function runStoreOperation<T>(scope: PurchaseScope, run: (sdk: RevenueCatInterface) => Promise<T>): Promise<T | null> {
@@ -40,10 +41,9 @@ function runStoreOperation<T>(scope: PurchaseScope, run: (sdk: RevenueCatInterfa
     // Keep the SDK identity bound to each admitted purchase or restore until the store settles it.
     const pending = pendingStoreOperation.then(async () => {
         if (scope.shouldContinue?.() === false) return null;
-        const { RevenueCat, LogLevel } = await import('@/sync/domains/purchases');
+        const { RevenueCat } = await import('@/sync/domains/purchases');
         if (scope.shouldContinue?.() === false) return null;
         if (configuredUser === null) {
-            if (__DEV__) RevenueCat.setLogLevel(LogLevel.DEBUG);
             RevenueCat.configure({ apiKey, appUserID: scope.appUserId });
         } else if (configuredUser !== scope.appUserId) {
             await RevenueCat.logIn(scope.appUserId);
@@ -90,8 +90,13 @@ export async function readSupporterStorePackages(scope: PurchaseScope, offeringI
 }
 
 export async function restorePurchases(scope: PurchaseScope): Promise<boolean> {
-    const customerInfo = await runStoreOperation(scope, (sdk) => sdk.restore());
-    return customerInfo !== null && scope.shouldContinue?.() !== false;
+    try {
+        const customerInfo = await runStoreOperation(scope, (sdk) => sdk.restore());
+        return customerInfo !== null && scope.shouldContinue?.() !== false;
+    } catch {
+        // Native errors may carry an App User ID. Keep the bearer out of Action diagnostics.
+        throw new Error('Store restore failed');
+    }
 }
 
 export async function getManagementURL(scope: PurchaseScope): Promise<string | null> {

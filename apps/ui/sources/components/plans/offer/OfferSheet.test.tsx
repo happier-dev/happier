@@ -2,12 +2,14 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SupporterCodeV1Schema } from '@happier-dev/protocol/plans/supporterV1';
 
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { getAccountPlanEntry, refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
+import { loadSupporterStorePackages } from '@/sync/domains/purchases/purchaseFlow';
 import { HAPPIER_CLOUD_SERVER_URL } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
@@ -31,8 +33,9 @@ vi.mock('@/config', async (importOriginal) => {
 
 const storeSdk = vi.hoisted(() => ({
     LOG_LEVEL: { DEBUG: 'DEBUG' },
-    setLogLevel: vi.fn(),
-    configure: vi.fn(),
+    setLogHandler: vi.fn(),
+    configure: vi.fn<({ appUserID }: { appUserID: string }) => void>(),
+    logIn: vi.fn(async (_id: string) => ({})),
     getOfferings: vi.fn(),
     purchasePackage: vi.fn(),
 }));
@@ -74,11 +77,12 @@ describe('OfferSheet', () => {
 
     async function openCheckoutFixture(supporterOffer: React.ComponentProps<typeof OfferSheet>['offer'],
         supporter: Readonly<{ active: boolean; since: number | null; number: number | null; recurringSince: number | null }>
-            = { active: false, since: null, number: null, recurringSince: null }) {
+            = { active: false, since: null, number: null, recurringSince: null },
+        billingReference: 'account' | 'supporter_code' = 'account') {
         const accountId = 'acct-1';
         installHomeGovernanceBoundaries(homes);
         const serverId = await homes.addHome({
-            name: 'Checkout Home', serverUrl: HAPPIER_CLOUD_SERVER_URL, accountId,
+            name: 'Checkout Home', serverUrl: billingReference === 'account' ? HAPPIER_CLOUD_SERVER_URL : 'https://seller.example.test', accountId,
             accountEncryptionMode: 'plain', currentAccount: true, active: true,
         });
         const binding = await activateStorageAccountScope({ accountId, serverId });
@@ -89,7 +93,7 @@ describe('OfferSheet', () => {
             usage: { pinnedSessions: 0, artifactStorageBytes: null },
             supporter,
             supporterRing: false,
-            offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: supporterOffer, portalUrl: null, billingReference: 'account' },
+            offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: supporterOffer, portalUrl: null, billingReference },
         } });
         const checkouts: unknown[] = [];
         homes.answer(serverId, 'POST /v1/billing/checkout', { select: input => {
@@ -103,7 +107,7 @@ describe('OfferSheet', () => {
     it.each([
         { existing: false, thanks: true },
         { existing: true, thanks: false },
-    ])('hands over to the thank-you only when this checkout makes the person a Supporter (existing=$existing)', async ({ existing, thanks }) => {
+    ])('turns to the thank-you step only when this checkout makes the person a Supporter (existing=$existing)', async ({ existing, thanks }) => {
         const supporter = { active: true, since: 1000, number: 123, recurringSince: null };
         const { checkouts, serverId } = await openCheckoutFixture(offer, existing ? supporter : undefined);
         const onClose = vi.fn();
@@ -127,8 +131,14 @@ describe('OfferSheet', () => {
             offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: offer, portalUrl: null, billingReference: 'account' },
         } });
         await act(async () => refreshAccountPlan());
-        if (thanks) await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-        else expect(onClose).not.toHaveBeenCalled();
+        // The thank-you is the sheet's last step: the sheet stays open and turns the pass over in place.
+        if (thanks) {
+            await vi.waitFor(() => expect(screen.root.findAllByProps({ testID: 'supporter-thanks' }).length).toBeGreaterThan(0));
+            await vi.waitFor(() => expect(homes.requestsFor('/v1/account/supporter/ring')).toHaveLength(1));
+        } else {
+            expect(screen.root.findAllByProps({ testID: 'supporter-thanks' })).toHaveLength(0);
+        }
+        expect(onClose).not.toHaveBeenCalled();
         await screen.unmount();
     });
 
@@ -202,8 +212,9 @@ describe('OfferSheet', () => {
             originalAppUserId: 'acct-1', activeSubscriptions: [], managementURL: null,
             requestDate: new Date().toISOString(), entitlements: { all: {} },
         } });
+        const storePackages = loadSupporterStorePackages(accountOffer, 'acct-1');
         const screen = await renderScreen(
-            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={accountOffer} storePackages={storePackages} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
         );
         const selectedTier = () => screen.root.find((node) =>
             node.props.title === t('planSurface.payOnce', { amount: '$25.00' }) && typeof node.props.onPress === 'function');
@@ -214,6 +225,71 @@ describe('OfferSheet', () => {
         expect(checkouts).toEqual([]);
         expect(opened).toEqual([]);
         await screen.unmount();
+    });
+
+    it('sells the self-hosted pack under the code persisted before the iOS store opens, then settles it through the same code', async () => {
+        Platform.OS = 'ios';
+        const storeOffer = { ...offer, storeOfferingId: 'supporter_once' };
+        const { serverId, checkouts } = await openCheckoutFixture(storeOffer, undefined, 'supporter_code');
+        const cloudId = await homes.addHome({ name: 'Lookup', serverUrl: 'https://api.happier.dev', accountId: null, active: false });
+        const facts = { number: 42, kind: 'supporter_once', grantedAt: 1000, recurringActive: false, revokedAt: null } as const;
+        let currentCode: string | null = null;
+        let localFacts: typeof facts | null = null;
+        let purchasedAs: string | null = null;
+        const pending = { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null };
+        homes.answer(serverId, 'GET /v1/account/supporter', { select: () => ({ body: {
+            record: currentCode ? { ...pending, ...localFacts, code: currentCode } : null,
+        } }) });
+        homes.answer(serverId, 'PUT /v1/account/supporter', { select: (input) => {
+            const put = input as { code: string; facts?: typeof facts };
+            if (currentCode && currentCode !== put.code) return { status: 409, body: { error: 'supporter_record_conflict' } };
+            currentCode = put.code;
+            localFacts = put.facts ?? null;
+            return { body: { record: { ...pending, ...localFacts, code: currentCode } } };
+        } });
+        homes.answer(cloudId, 'POST /v1/supporter/lookup', { select: (input) => ({
+            body: purchasedAs && (input as { code: string }).code === purchasedAs ? facts : { error: 'not_found' },
+            status: purchasedAs && (input as { code: string }).code === purchasedAs ? 200 : 404,
+        }) });
+        let storeIdentity: string | null = null;
+        storeSdk.configure.mockImplementation(({ appUserID }) => { storeIdentity = appUserID; });
+        storeSdk.logIn.mockImplementation(async (id) => { storeIdentity = id; return {}; });
+        const product = { identifier: 'supporter-once-10', currencyCode: 'USD', price: 10,
+            priceString: '$10.00', title: 'Supporter', description: 'One payment' };
+        const storePackage = { identifier: 'once-10', packageType: 'CUSTOM', product };
+        storeSdk.getOfferings.mockResolvedValue({ current: null, all: {
+            supporter_once: { identifier: 'supporter_once', availablePackages: [storePackage] },
+        } });
+        storeSdk.purchasePackage.mockImplementation(async () => {
+            purchasedAs = storeIdentity;
+            expect(currentCode).toEqual(purchasedAs);
+            return { customerInfo: { originalAppUserId: purchasedAs, activeSubscriptions: [], managementURL: null,
+                requestDate: '2026-12-10T00:00:00.000Z', entitlements: { all: {} } } };
+        });
+
+        expect(homes.requestsFor('/v1/account/supporter')).toHaveLength(0);
+        expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(0);
+        const storePackages = loadSupporterStorePackages(storeOffer, 'acct-1');
+        expect(await storePackages).toHaveLength(1);
+        const screen = await renderScreen(
+            <ModalChromeHost>{(setChrome) => <OfferSheet setChrome={setChrome} onClose={() => {}} offer={storeOffer} storePackages={storePackages} accountId="acct-1" allowCodePaste={false} prefilledCode={null} />}</ModalChromeHost>,
+        );
+        try {
+            const selectedTier = () => screen.root.find((node) =>
+                node.props.title === t('planSurface.payOnce', { amount: '$10.00' }) && typeof node.props.onPress === 'function');
+            await vi.waitFor(() => expect(selectedTier()).toBeTruthy());
+            await act(async () => selectedTier().props.onPress());
+            await vi.waitFor(() => expect(localFacts).toEqual(facts));
+            expect(SupporterCodeV1Schema.safeParse(purchasedAs).success).toBe(true);
+            expect(homes.requestsFor('/v1/account/supporter').filter((request) => request.method === 'PUT')).toHaveLength(2);
+            expect(homes.requestsFor('/v1/supporter/lookup')).toHaveLength(1);
+            expect(homes.requestsFor('/v1/supporter/lookup')[0]?.token).toBeNull();
+            expect(homes.requestsFor('/v1/billing/refresh')).toHaveLength(0);
+            expect(checkouts).toEqual([]);
+            expect(opened).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each(['web', 'android', 'ios'] as const)('shows purchase fine print and opens its legal links on %s', async (os) => {

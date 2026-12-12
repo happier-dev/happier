@@ -104,8 +104,9 @@ const MONITOR_HOME_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
 
 /** What an Always-On change's typed outcome says in place; null when there is nothing to say. */
 export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: string): string | null {
-    if (outcome.kind === 'done') return null;
+    if (outcome.kind === 'done' || outcome.kind === 'cancelled') return null;
     if (outcome.kind === 'checkout') return t('alwaysOnLookAfter.checkoutOpened', { home });
+    if (outcome.kind === 'planChangePending') return t('alwaysOnLookAfter.addOnChangePending');
     if (outcome.kind === 'approvalPending') return t('alwaysOnLookAfter.approvalPending');
     if (outcome.kind === 'checkoutUnavailable') return t('planSurface.checkoutUnavailable');
     if (outcome.kind === 'capacityPending') return t('alwaysOnLookAfter.capacityUpdating', { home });

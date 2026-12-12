@@ -185,10 +185,11 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     accountId: string;
     code: string;
     facts: SupporterRecordFactsV1 | null;
-}>): Promise<Readonly<{ changed: boolean }>> {
+}>): Promise<Readonly<{ changed: boolean; record: SupporterRecordRow }> | "conflict"> {
     const existing = await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
+    if (existing && existing.code !== params.code) return "conflict";
     // A code without facts is pending; re-sending the stored code keeps what it already settled.
-    if (!params.facts && existing?.code === params.code) return { changed: false };
+    if (!params.facts && existing) return { changed: false, record: existing };
     const facts = params.facts;
     const next = {
         code: params.code,
@@ -199,13 +200,13 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
         recurringSince: facts?.recurringActive && facts.recurringSince != null ? new Date(facts.recurringSince) : null,
         revokedAt: facts?.revokedAt != null ? new Date(facts.revokedAt) : null,
     };
-    if (existing && sameSupporterRow(existing, next)) return { changed: false };
+    if (existing && sameSupporterRow(existing, next)) return { changed: false, record: existing };
     if (existing) {
         await tx.supporterRecord.update({ where: { id: existing.id }, data: next, select: { id: true } });
     } else {
         await tx.supporterRecord.create({ data: { ...next, accountId: params.accountId }, select: { id: true } });
     }
-    return { changed: true };
+    return { changed: true, record: next };
 }
 
 function sameSupporterRow(left: SupporterRecordRow, right: SupporterRecordRow): boolean {

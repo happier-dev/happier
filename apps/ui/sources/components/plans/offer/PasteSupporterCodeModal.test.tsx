@@ -1,12 +1,13 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import type { CustomModalChromeConfig } from '@/modal';
-import { resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
-import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
-import { resetRuntimeFetch, setRuntimeFetch } from '@/sync/http/client';
+import { refreshAccountPlan, resetAccountPlanResourceForTests } from '@/sync/domains/plans/accountPlanResource';
 
 import { PasteSupporterCodeModal } from './PasteSupporterCodeModal';
 
@@ -15,31 +16,51 @@ const facts = { number: 9, kind: 'supporter_once', grantedAt: 1, recurringActive
 const flush = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 describe('PasteSupporterCodeModal', () => {
+    const homes = createHomeGovernanceHarness();
+    const originalPlatform = Platform.OS;
+    let disposeAccount: (() => void) | undefined;
     let lookups: string[] = [];
     let stored: unknown[] = [];
 
     beforeEach(async () => {
+        Platform.OS = 'web';
         resetAccountPlanResourceForTests();
-        await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
+        installHomeGovernanceBoundaries(homes);
+        const accountId = 'supporter-import-account';
+        const serverId = await homes.addHome({
+            name: 'Self-hosted', serverUrl: 'https://self-hosted.example.test', accountId,
+            accountEncryptionMode: 'plain', currentAccount: true, active: true,
+        });
+        const binding = await activateStorageAccountScope({ accountId, serverId });
+        disposeAccount = binding.dispose;
+        const cloudId = await homes.addHome({ name: 'Cloud lookup', serverUrl: 'https://api.happier.dev', accountId: null, active: false });
+        homes.answer(serverId, 'GET /v1/account/plan', { body: {
+            plan: null,
+            limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null, artifactStorageBytes: null },
+            usage: { pinnedSessions: 0, artifactStorageBytes: null },
+            supporter: { active: false, since: null, number: null, recurringSince: null },
+            supporterRing: false,
+            offers: { baseLimits: null, graceDays: 0, plans: [], teams: null, supporter: null, portalUrl: null, billingReference: 'supporter_code' },
+        } });
         lookups = [];
         stored = [];
-        // Happier Cloud's lookup and this server's own record are the network boundary.
-        setRuntimeFetch(async (input, init) => {
-            const url = String(input);
-            if (url.endsWith('/v1/supporter/lookup')) {
-                const { code } = JSON.parse(String(init?.body)) as { code: string };
-                lookups.push(code);
-                return code === CODE ? Response.json(facts) : Response.json({ error: 'not_found' }, { status: 404 });
-            }
-            if (url.endsWith('/v1/account/supporter') && init?.method === 'PUT') {
-                stored.push(JSON.parse(String(init.body)));
-                return Response.json({ ok: true });
-            }
-            // Reachability probes and anything else the transport asks for.
-            return Response.json({});
-        });
+        homes.answer(cloudId, 'POST /v1/supporter/lookup', { select: input => {
+            const { code } = input as { code: string };
+            lookups.push(code);
+            return code === CODE ? { body: facts } : { body: { error: 'not_found' }, status: 404 };
+        } });
+        homes.answer(serverId, 'PUT /v1/account/supporter', { select: input => {
+            stored.push(input);
+            return { body: { record: { ...facts, code: CODE } } };
+        } });
+        await refreshAccountPlan();
     });
-    afterEach(() => resetRuntimeFetch());
+    afterEach(async () => {
+        Platform.OS = originalPlatform;
+        disposeAccount?.();
+        disposeAccount = undefined;
+        await homes.reset();
+    });
 
     it('applies a pasted code and closes, and says why a wrong one cannot apply without leaving the field', async () => {
         const onClose = vi.fn();
@@ -59,14 +80,17 @@ describe('PasteSupporterCodeModal', () => {
         expect(lookups).toEqual([]);
         expect(onClose).not.toHaveBeenCalled();
 
-        await act(async () => { field().props.onChangeText('cd34'.repeat(8)); });
+        const unknownCode = 'cd34'.repeat(8);
+        await act(async () => { field().props.onChangeText(unknownCode); });
         await pressApply();
         expect(field().props.error).toBeTruthy();
+        expect(lookups).toEqual([unknownCode]);
+        expect(stored).toEqual([]);
         expect(onClose).not.toHaveBeenCalled();
 
         await act(async () => { field().props.onChangeText(CODE); });
         await pressApply();
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
         expect(stored).toEqual([{ code: CODE, facts }]);
-        expect(onClose).toHaveBeenCalledTimes(1);
     });
 });

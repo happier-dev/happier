@@ -17,6 +17,17 @@ export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
 }));
 export type AccountPlanSwitchEstimateV1 = z.infer<typeof AccountPlanSwitchEstimateV1Schema>;
 
+export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
+
+export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
+  offerId: z.string().check(z.trim(), z.minLength(1)),
+}));
+export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Schema>;
+
+export const BillingPlanChangeResultV1Schema = lazyZodSchema(() => z.strictObject({
+  status: z.enum(['changed', 'unchanged']),
+}));
+
 export const CUSTOMER_REFERRAL_LINK_PATH = '/v1/account/referral-link';
 export const CUSTOMER_REFERRAL_CLAIM_PATH = '/v1/account/referral-code';
 export const CUSTOMER_REFERRAL_LINK_PARAM = 'via';
@@ -292,6 +303,10 @@ export type AlwaysOnOfferV1 = z.infer<typeof AlwaysOnOfferV1Schema>;
 /** A finite intake ceiling for a paid plan. Null clears an inherited cap. */
 export const PlanSubscriberCapV1Schema = lazyZodSchema(() => z.nullable(z.int().check(z.minimum(0))));
 
+export function hasPaidPlanPrices(prices: readonly Readonly<{ amountMinor: number }>[]): boolean {
+  return prices.some(price => price.amountMinor > 0);
+}
+
 /**
  * The value of `HAPPIER_PLANS__CONFIG`. Closed: an operator's typo must surface.
  *
@@ -336,7 +351,7 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       ctx.addIssue({ code: 'custom', path: ['plans', index, 'id'], message: `duplicate plan id "${plan.id}"` });
     }
     seen.add(plan.id);
-    if (plan.maxActiveSubscribers !== undefined && !plan.prices.some(price => price.amountMinor > 0)) {
+    if (plan.maxActiveSubscribers !== undefined && !hasPaidPlanPrices(plan.prices)) {
       ctx.addIssue({ code: 'custom', path: ['plans', index, 'maxActiveSubscribers'], message: 'subscriber caps require a paid offer' });
     }
     for (const key of SPEND_BEARING_HOSTED_LIMIT_KEYS_V1) {
@@ -349,7 +364,7 @@ export const PlansConfigV1Schema = lazyZodSchema(() => z.strictObject({
       }
     }
   });
-  if (config.teams?.maxActiveSubscribers !== undefined && !config.teams.seatPrices.some(price => price.amountMinor > 0)) {
+  if (config.teams?.maxActiveSubscribers !== undefined && !hasPaidPlanPrices(config.teams.seatPrices)) {
     ctx.addIssue({ code: 'custom', path: ['teams', 'maxActiveSubscribers'], message: 'subscriber caps require a paid offer' });
   }
   if (config.teams && !seen.has(config.teams.limitsFromPlanId)) {

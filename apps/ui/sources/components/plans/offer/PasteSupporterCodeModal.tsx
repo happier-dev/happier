@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
-import { applySupporterCode } from '@/sync/domains/purchases/purchaseFlow';
+import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 
 import { supporterCodeApplyError } from './supporterCodeApplyCopy';
@@ -22,16 +23,19 @@ export function PasteSupporterCodeModal(props: CustomModalInjectedProps) {
     const [code, setCode] = React.useState('');
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
+    const actions = React.useMemo(() => createDefaultActionExecutor(), []);
 
     const apply = React.useCallback(async () => {
         setBusy(true);
         setError(null);
-        const result = await applySupporterCode(code);
-        setBusy(false);
-        const message = supporterCodeApplyError(result);
-        if (message) setError(message);
-        else onClose();
-    }, [code, onClose]);
+        try {
+            const result = await actions.execute(SUPPORTER_CODE_APPLY_ACTION_ID_V1, { code: code.trim().toLowerCase() }, { surface: 'ui' });
+            if (result.ok) onClose();
+            else setError(supporterCodeApplyError(result.errorCode));
+        } finally {
+            setBusy(false);
+        }
+    }, [actions, code, onClose]);
 
     const chrome = React.useMemo(() => ({
         kind: 'card' as const,

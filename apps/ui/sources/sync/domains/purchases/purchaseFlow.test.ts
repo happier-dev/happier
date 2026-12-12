@@ -13,7 +13,7 @@ import { applySupporterCode, buildCheckoutUrl, checkPurchaseAgain, claimGithubSp
 
 const browserOpen = vi.hoisted(() => vi.fn(async (_url: string) => true));
 const storeSdk = vi.hoisted(() => ({
-    LOG_LEVEL: { DEBUG: 'DEBUG' }, setLogLevel: vi.fn(), configure: vi.fn(),
+    LOG_LEVEL: { DEBUG: 'DEBUG' }, setLogHandler: vi.fn(), configure: vi.fn(),
     getOfferings: vi.fn(async () => ({ current: null, all: {} })),
     getProducts: vi.fn(),
     purchaseSubscriptionOption: vi.fn(),

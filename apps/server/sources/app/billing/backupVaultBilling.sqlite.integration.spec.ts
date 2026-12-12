@@ -87,7 +87,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_100gb", update: null },
         { existing: VAULT_100GB_PRODUCT_ID, selection: "vault_500gb", update: { product_id: VAULT_500GB_PRODUCT_ID, proration_behavior: "prorate" } },
         { existing: VAULT_500GB_PRODUCT_ID, selection: "vault_100gb", update: { product_id: VAULT_100GB_PRODUCT_ID, proration_behavior: "next_period" } },
-    ])("handles $selection on the existing Vault subscription", async ({ existing, selection, update }) => {
+    ])("requires a subscription change to select $selection for an existing Vault", async ({ existing, selection, update }) => {
         const account = await db.account.create({ data: {
             id: randomUUID(), publicKey: `pk-${randomUUID()}`,
         }, select: { id: true } });
@@ -113,12 +113,19 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         billingRoutes(app, { env, fetchImpl });
         try {
             const returnUrl = "https://app.happier.dev/settings/plan";
-            const response = await app.inject({
+            const checkout = await app.inject({
                 method: "POST", url: "/v1/billing/checkout", headers: { "x-test-user-id": account.id },
                 payload: { product: `backup_vault:${selection}`, returnUrl },
             });
+            expect.soft(checkout.statusCode, checkout.body).toBe(409);
+            expect.soft(checkout.json()).toEqual({ error: "polar_subscription_active" });
+            expect(fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH")).toEqual([]);
+            const response = await app.inject({
+                method: "POST", url: "/v1/billing/plan-switch", headers: { "x-test-user-id": account.id },
+                payload: { offerId: `backup_vault:${selection}` },
+            });
             expect(response.statusCode, response.body).toBe(200);
-            expect(response.json()).toEqual({ url: returnUrl });
+            expect(response.json()).toEqual({ status: update ? "changed" : "unchanged" });
             const writes = fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST" || init?.method === "PATCH");
             expect(writes.map(([input, init]) => ({
                 path: new URL(String(input)).pathname, body: JSON.parse(String(init?.body)),

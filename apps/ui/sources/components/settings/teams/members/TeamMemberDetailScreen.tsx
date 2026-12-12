@@ -715,7 +715,7 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                 />
             </ItemGroup>
 
-            <TeamMemberSeatSection context={context} membership={membership} busy={busy} />
+            {seatShown ? <TeamMemberSeatSection context={context} membership={membership} busy={busy} /> : null}
 
             <MemberGroupsSection context={context} groups={groups} />
 

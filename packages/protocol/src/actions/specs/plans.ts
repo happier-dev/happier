@@ -1,13 +1,14 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { AccountPlanResponseV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
+import { AccountPlanResponseV1Schema, BillingPlanChangeInputV1Schema, BillingPlanChangeResultV1Schema, AlwaysOnAddOnSetInputV1Schema, AlwaysOnAddOnSetResultV1Schema,
   AlwaysOnServerEnrollmentSetInputV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema,
   PlanResetRedeemByGrantInputV1Schema, PlanResetRedeemResultV1Schema, CUSTOMER_REFERRAL_LINK_PATH,
   CUSTOMER_REFERRAL_CLAIM_PATH, CustomerReferralLinkV1Schema, CustomerReferralClaimInputV1Schema,
   CustomerReferralClaimResultV1Schema } from '../../plans/accountPlanV1.js';
-import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
+import { ACCOUNT_PLAN_GET_ACTION_ID, ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1, BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1,
   ACCOUNT_MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
+  BILLING_RESTORE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, MACHINE_DRIVE_REACH_GET_ACTION_ID_V1, MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_GET_ACTION_ID_V1,
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1, PLANS_RESET_REDEEM_ACTION_ID, CUSTOMER_REFERRAL_LINK_ACTION_ID, CUSTOMER_REFERRAL_CLAIM_ACTION_ID } from '../actionIds.js';
@@ -371,7 +372,25 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
   {
-    id: 'billing.manage.open',
+    id: BILLING_PLAN_CHANGE_ACTION_ID_V1,
+    title: 'Change billed plan',
+    description: 'Change an active Polar plan or Backup Vault subscription. This changes billing directly and can incur an immediate prorated charge.',
+    safety: 'danger',
+    sideEffectClass: 'external',
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'], uiConfirmation: 'policy' },
+    placements: [],
+    executionPlacement: 'client',
+    requiredAuthority: 'account_automation',
+    surfaces: { ui: true, agent: true, mcp: true, cli: true, voice: false, rpc: false, api: false },
+    bindings: { mcpToolName: 'billing_plan_change' },
+    cli: { acceptsServerId: true, commands: [{ path: ['billing', 'plan', 'change'], visibility: 'canonical' }] },
+    inputSchema: BillingPlanChangeInputV1Schema,
+    outputSchema: BillingPlanChangeResultV1Schema,
+    inputHints: { fields: [{ path: 'offerId', title: 'New plan or Vault offer', widget: 'text', required: true }] },
+  },
+  {
+    id: BILLING_MANAGE_OPEN_ACTION_ID_V1,
     title: 'Manage billing',
     description: 'Open the billing provider’s email-code portal on this device. The result never carries the portal URL.',
     safety: 'safe',
@@ -391,12 +410,13 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     },
   },
   {
-    id: 'billing.restore',
+    id: BILLING_RESTORE_ACTION_ID_V1,
     title: 'Restore purchases',
-    description: 'Re-read store purchases on this device. Unsupported on web.',
-    safety: 'safe',
+    description: 'Restore store purchases on this device. The store can transfer purchases to the current account.',
+    safety: 'danger',
     sideEffectClass: 'write',
-    approval: { result: 'none' },
+    approval: { result: 'required' },
+    approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['agent', 'mcp', 'cli'], uiConfirmation: 'direct' },
     placements: [],
     executionPlacement: 'client',
     requiredAuthority: 'account_automation',
@@ -408,7 +428,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { title: 'Restore purchases', fields: [] },
   },
   {
-    id: 'billing.refresh',
+    id: BILLING_REFRESH_ACTION_ID_V1,
     title: 'Refresh billing',
     description: 'Re-check purchases for this account with the billing provider.',
     safety: 'safe',
@@ -425,7 +445,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     inputHints: { title: 'Refresh billing', fields: [] },
   },
   {
-    id: 'supporter.code.apply',
+    id: SUPPORTER_CODE_APPLY_ACTION_ID_V1,
     title: 'Apply supporter code',
     description: 'Apply a supporter code on this device. Agents never take the code.',
     safety: 'safe',
@@ -435,9 +455,11 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     executionPlacement: 'client',
     surfaces: UI_SURFACES,
     inputSchema: SupporterCodeApplyInputSchema,
+    projectObservationInput: () => ({}),
+    approvalInputCustody: 'live_only',
     inputHints: {
       title: 'Apply supporter code',
-      fields: [{ path: 'code', title: 'Supporter code', widget: 'text', required: true }],
+      fields: [{ path: 'code', title: 'Supporter code', widget: 'secret', required: true }],
     },
   },
   {

@@ -3,7 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { SupporterOfferV1 } from '@happier-dev/protocol';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { SUPPORTER_GITHUB_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -16,9 +17,8 @@ import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SUPPORTER_PASS_STYLE_IDS } from '@/sync/domains/settings/registry/local/supporterPassStyleSetting';
-import { log } from '@/log';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
-import { applySupporterCode, checkPurchaseAgain, loadSupporterStorePackages, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import type { Package } from '@/sync/domains/purchases/types';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -43,6 +43,7 @@ type Step = 'choose' | 'pending';
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
     accountId: string;
+    storePackages?: Promise<Package[]> | null;
     /** Web and desktop on a server other than Happier Cloud: "Already a supporter? Paste your code". */
     allowCodePaste: boolean;
     /** From `happier://settings/plan?supporterCode=…`: prefilled, applied only on a press. */
@@ -96,26 +97,21 @@ export function OfferSheet(props: OfferSheetProps) {
     const claimGitHub = React.useCallback(async () => {
         setGithubPending(true);
         try {
-            const result = await actions.execute('supporter.github.link', {}, { surface: 'ui' });
+            const result = await actions.execute(SUPPORTER_GITHUB_LINK_ACTION_ID_V1, {}, { surface: 'ui' });
             if (!result.ok) setError(t('planSurface.checkFailed'));
         } finally {
             setGithubPending(false);
         }
     }, [actions]);
-    const [storePackages, setStorePackages] = React.useState<Package[] | null>(null);
+    const [storePackages, setStorePackages] = React.useState<Package[] | null>(() => props.storePackages ? null : []);
     React.useEffect(() => {
-        if (hosted) return;
+        if (!props.storePackages) return;
         let current = true;
-        void loadSupporterStorePackages(offer, props.accountId).then((packages) => {
+        void props.storePackages.then((packages) => {
             if (current) setStorePackages(packages);
-        }).catch(() => {
-            if (current) {
-                log.log('[supporter] store offers could not be loaded');
-                setStorePackages([]);
-            }
         });
         return () => { current = false; };
-    }, [hosted, offer, props.accountId]);
+    }, [props.storePackages]);
 
     const supporter = useAccountPlanValue(selectSupporterIdentity);
     // The preview pass carries the number this purchase would give, when the server can say.
@@ -181,23 +177,27 @@ export function OfferSheet(props: OfferSheetProps) {
         setBusy(true);
         setError(null);
         try {
-            await checkPurchaseAgain();
+            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, {}, { surface: 'ui' });
+            if (!result.ok) setError(t('planSurface.checkFailed'));
         } catch {
             setError(t('planSurface.checkFailed'));
         } finally {
             setBusy(false);
         }
-    }, [busy, step]);
+    }, [actions, busy, step]);
 
     const applyCode = React.useCallback(async () => {
         setBusy(true);
         setError(null);
         const joinedAtStart = joined;
-        const result = await applySupporterCode(code);
-        setBusy(false);
-        if (result === 'applied') setPurchaseStartedJoined(joinedAtStart);
-        else setError(supporterCodeApplyError(result));
-    }, [code, joined]);
+        try {
+            const result = await actions.execute(SUPPORTER_CODE_APPLY_ACTION_ID_V1, { code: code.trim().toLowerCase() }, { surface: 'ui' });
+            if (result.ok) setPurchaseStartedJoined(joinedAtStart);
+            else setError(supporterCodeApplyError(result.errorCode));
+        } finally {
+            setBusy(false);
+        }
+    }, [actions, code, joined]);
 
     const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
     const perks = [

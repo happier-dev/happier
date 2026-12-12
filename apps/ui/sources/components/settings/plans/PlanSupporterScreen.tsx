@@ -7,10 +7,10 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
-import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
+import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
+import { buildPlanLadder, formatMinorAmount, formatPlanCheckoutActionError, formatPlanCheckoutError, formatPlanPeriod, formatPlanRestoreActionError, formatRetentionPeriod, formatStorageBytes, formatSupporterNumber, formatSupporterTenure, billedByLabel, includesHostedCustody, monthlyPrice, planCheckoutActionFailure, shownHostedAmount } from '@/components/plans/planSurfaceCopy';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { showSupporterThanks } from '@/components/plans/offer/SupporterThanks';
 import { PlanLadder, planLadderFootnote } from '@/components/plans/offer/PlanLadder';
@@ -49,7 +49,7 @@ import { setClipboardStringSafe, writeResolvedClipboardTextFromUi } from '@/util
 import { useHostActivelyFocusedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { hasSupporterPerks } from '@/sync/domains/plans/supporterPerks';
-import { checkPurchaseAgain, openBillingManage, type CheckoutOpenResult, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
+import { type CheckoutOpenResult, supportsHostedCheckout, supportsStoreCheckout, usesAccountBilling } from '@/sync/domains/purchases/purchaseFlow';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -182,21 +182,20 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     }, [data?.offers?.supporter, openSupporterSheet, props.prefilledSupporterCode, props.showSupporterOffer]);
 
     const startCheckout = React.useCallback(async (
-        chosenId: string, scope = captureActiveServerAccountScopeLifetime(),
-    ): Promise<CheckoutOpenResult> => {
+        chosenId: string, scope = captureActiveServerAccountScopeLifetime(), changeSubscription = false,
+    ): Promise<CheckoutOpenResult | 'changed'> => {
         if (!scope?.isCurrent()) return 'unavailable';
         setBusyPlanId(chosenId);
         setInlineError(null);
         try {
-            const result = await actions.executeConfirmed(
-                BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
-                { offerId: chosenId, interval: 'month' },
-                { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId },
-            );
+            const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
+            const result = changeSubscription
+                ? await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId: chosenId }, context)
+                : await actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId: chosenId, interval: 'month' }, context);
             if (!result.ok) return planCheckoutActionFailure(result.errorCode);
             checkoutStartedRef.current = true;
             setPendingPlanId(chosenId);
-            return 'opened';
+            return changeSubscription ? 'changed' : 'opened';
         } finally {
             setBusyPlanId(null);
         }
@@ -206,27 +205,26 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setChecking(true);
         setInlineError(null);
         try {
-            await checkPurchaseAgain();
+            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, {}, { surface: 'ui' });
+            if (!result.ok) setInlineError(t('planSurface.checkFailed'));
         } catch {
             setInlineError(t('planSurface.checkFailed'));
         } finally {
             setChecking(false);
         }
-    }, []);
+    }, [actions]);
 
     const manage = React.useCallback(async () => {
-        const opened = await openBillingManage(data?.offers?.portalUrl ?? null, {
-            accountId, source: data?.plan?.source ?? null,
-        });
-        if (!opened) setInlineError(t('planSurface.manageOpenFailed'));
-    }, [accountId, data?.offers?.portalUrl, data?.plan?.source]);
+        const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui' });
+        if (!result.ok) setInlineError(t('planSurface.manageOpenFailed'));
+    }, [actions]);
 
     // Restore is the `billing.restore` Action, so the control says the same typed outcome the CLI and agents get.
     const restore = React.useCallback(async () => {
         setChecking(true);
         setInlineError(null);
         try {
-            const result = await actions.execute('billing.restore', {}, { surface: 'ui' });
+            const result = await actions.execute(BILLING_RESTORE_ACTION_ID_V1, {}, { surface: 'ui' });
             if (!result.ok) setInlineError(formatPlanRestoreActionError(result.errorCode));
         } catch {
             setInlineError(t('planSurface.checkFailed'));
@@ -345,8 +343,8 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     const lapsedPlanId = data.plan && data.plan.via === 'account' && !data.plan.renews && data.plan.graceEndsAt !== null
         ? data.plan.id
         : null;
-    const reportCheckout = (result: CheckoutOpenResult) => {
-        if (result !== 'opened') setInlineError(formatPlanCheckoutError(result));
+    const reportCheckout = (result: CheckoutOpenResult | 'changed') => {
+        if (result !== 'opened' && result !== 'changed') setInlineError(formatPlanCheckoutError(result));
     };
     // A plan above the person's opens its upgrade sheet; with no current column to compare, checkout opens directly.
     const choosePlan = (chosenId: string) => {
@@ -357,8 +355,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         }
         const loadEstimate = props.loadSwitchEstimate;
         const checkoutScope = captureActiveServerAccountScopeLifetime();
-        const estimateScope = loadEstimate && hostedCheckout && accountBilling
-            && data.plan?.source === 'polar' && data.plan.via === 'account' ? checkoutScope : null;
+        const changeSubscription = hostedCheckout && accountBilling
+            && data.plan?.source === 'polar' && data.plan.via === 'account' && data.plan.graceEndsAt === null;
+        const estimateScope = loadEstimate && changeSubscription ? checkoutScope : null;
         showPlanUpgradeSheet({
             current: currentColumn,
             target,
@@ -367,7 +366,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                 estimateScope,
                 loadSwitchEstimate: (signal: AbortSignal) => loadEstimate(chosenId, signal),
             } : {}),
-            onConfirm: () => startCheckout(chosenId, checkoutScope),
+            onConfirm: () => startCheckout(chosenId, checkoutScope, changeSubscription),
         });
     };
     const isMember = data.plan !== null;
@@ -473,10 +472,24 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                     backupVault={accountBilling ? offers?.backupVault : undefined}
                     backupVaultReplacement={accountBilling ? data.backupVaultReplacement : undefined}
                     onBackupVault={(offerId) => {
+                        const scope = captureActiveServerAccountScopeLifetime();
+                        const offer = offers?.backupVault?.find(item => item.offerId === offerId);
+                        if (!scope?.isCurrent() || !offer) return;
+                        const context = { surface: 'ui', serverId: scope.scope.serverId, expectedAccountId: scope.scope.accountId } as const;
                         setInlineError(null);
-                        void actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, { surface: 'ui' }).then((result) => {
+                        void actions.executeConfirmed(BILLING_CHECKOUT_OPEN_ACTION_ID_V1, { offerId, interval: 'month' }, context).then(async (checkout) => {
+                            let result = checkout;
+                            if (!checkout.ok && checkout.errorCode === 'polar_subscription_active') {
+                                const amount = formatMinorAmount(offer.amountMinor, offer.currency);
+                                const confirmed = await Modal.confirm(
+                                    t('planSurface.addOnVaultTitle'),
+                                    `${formatStorageBytes(offer.storageBytes)} · ${amount} ${t('planSurface.perMonthShort')}`,
+                                );
+                                if (!confirmed || !scope.isCurrent()) return;
+                                result = await actions.executeConfirmed(BILLING_PLAN_CHANGE_ACTION_ID_V1, { offerId }, context);
+                            }
                             if (!result.ok) setInlineError(formatPlanCheckoutActionError(result.errorCode));
-                        }, () => {
+                        }).catch(() => {
                             setInlineError(t('planSurface.checkoutOpenFailed'));
                         });
                     }}

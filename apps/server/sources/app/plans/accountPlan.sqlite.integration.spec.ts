@@ -513,6 +513,27 @@ describe("Account plan state on a real database", () => {
         } finally { delete process.env.HAPPIER_CANONICAL_SERVER_URL; }
     });
 
+    it("offers public Supporter checkout and management on an unconfigured self-hosted server", async () => {
+        delete process.env.HAPPIER_PLANS__CONFIG;
+        delete process.env.POLAR_ACCESS_TOKEN;
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const response = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
+
+        expect(response.offers).toMatchObject({
+            billingReference: "supporter_code",
+            plans: [],
+            portalUrl: "https://polar.sh/happier/portal",
+            supporter: { storeOfferingId: "supporter_once", checkoutUrls: {
+                monthly: "https://buy.polar.sh/polar_cl_TOkujpwuMQtulowET1d9Qkg7IxKtghB3mArhW1JjzUJ",
+                once: "https://buy.polar.sh/polar_cl_b0CXA76oFRP5D9PGYKY840NDvq16RTIKG6Cji0UZRdx",
+            } },
+        });
+
+        process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "0";
+        const disabled = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
+        expect(disabled.offers).toMatchObject({ portalUrl: null, supporter: null });
+    });
+
     it("projects Account Supporter checkout availability without publishing provider product IDs", async () => {
         const once = randomUUID();
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({

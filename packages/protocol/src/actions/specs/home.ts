@@ -17,8 +17,8 @@ import {
   HomeBillingPlanCancelResultV1Schema,
   HomeBillingCreditsAdjustInputV1Schema,
   HomeBillingCreditsAdjustResultV1Schema,
-  HomeBillingResyncInputV1Schema,
-  HomeBillingResyncResultV1Schema,
+  HomeBillingResyncActionInputV1Schema,
+  HomeBillingResyncActionResultV1Schema,
   HomeBillingResetGrantInputV1Schema,
   HomeBillingResetGrantResultV1Schema,
   HomeBillingResetTokenIssueInputV1Schema,
@@ -82,7 +82,8 @@ import { HomePublicProfileModerationInputV1Schema, HomePublicProfileModerationRe
 import { HOME_ECONOMICS_OVERVIEW_READ_ACTION_ID_V1, HOME_ECONOMICS_CSV_EXPORT_ACTION_ID_V1,
   HOME_ECONOMICS_ANALYSIS_READ_ACTION_ID_V1, HOME_ECONOMICS_PERIOD_READ_ACTION_ID_V1,
   HOME_ECONOMICS_RATES_READ_ACTION_ID_V1, HOME_ECONOMICS_RATES_APPLY_ACTION_ID_V1,
-  HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
+  HOME_ECONOMICS_FIXED_COSTS_READ_ACTION_ID_V1, HOME_ECONOMICS_FIXED_COSTS_APPLY_ACTION_ID_V1,
+  HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1, HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, HOME_BILLING_RESYNC_ACTION_ID_V1 } from '../../home/governance/actionIdsV1.js';
 import { HomeEconomicsCsvV1Schema, HomeEconomicsOverviewInputV1Schema, HomeEconomicsOverviewV1Schema,
   HomeEconomicsAnalysisInputV1Schema, HomeEconomicsAnalysisV1Schema,
   HomeEconomicsPeriodInputV1Schema, HomeEconomicsPeriodV1Schema, HomeEconomicsRatesApplyInputV1Schema,
@@ -353,7 +354,7 @@ function createHomeGovernanceActionSpecs() {
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.billing.queue.list', approval: {result: 'required'},
+    id: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, approval: {result: 'required'},
     title: 'List Billing Queue', description: 'Review billing issues and provider recovery for Home Accounts.',
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'billing', 'queue', 'list'], path: '/v1/home/billing/queue/list',
@@ -367,7 +368,7 @@ function createHomeGovernanceActionSpecs() {
     inputSchema: HomeBillingPlanSetInputV1Schema, outputSchema: HomeBillingPlanSetResultV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.billing.plan.cancel', approval: {result: 'required'},
+    id: HOME_BILLING_PLAN_CANCEL_ACTION_ID_V1, approval: {result: 'required'},
     title: 'Cancel Billing Plan', description: 'Cancel one person’s Polar subscription or revoke a Home grant.',
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'plan', 'cancel'], path: '/v1/home/billing/plan/cancel',
@@ -381,11 +382,11 @@ function createHomeGovernanceActionSpecs() {
     inputSchema: HomeBillingCreditsAdjustInputV1Schema, outputSchema: HomeBillingCreditsAdjustResultV1Schema,
   }),
   homeDomainActionRow({
-    id: 'home.billing.resync', approval: {result: 'required'},
-    title: 'Resync Billing', description: 'Refresh one person’s plan from configured billing providers.',
+    id: HOME_BILLING_RESYNC_ACTION_ID_V1, approval: {result: 'required'},
+    title: 'Resync Billing', description: 'Refresh billing from configured providers for one Account or the provider issues in the Billing Queue.',
     safety: 'danger', sideEffectClass: 'write',
     cliPath: ['home', 'billing', 'resync'], path: '/v1/home/billing/resync',
-    inputSchema: HomeBillingResyncInputV1Schema, outputSchema: HomeBillingResyncResultV1Schema,
+    inputSchema: HomeBillingResyncActionInputV1Schema, outputSchema: HomeBillingResyncActionResultV1Schema,
   }),
   homeDomainActionRow({
     id: 'home.billing.reset.grant', approval: {result: 'required'},

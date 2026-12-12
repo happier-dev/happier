@@ -49,6 +49,11 @@ export {
   MACHINE_MAINTENANCE_SET_ACTION_ID_V1,
 } from '../machines/maintenanceWindowV1.js';
 export const BILLING_CHECKOUT_OPEN_ACTION_ID_V1 = 'billing.checkout.open' as const;
+export const BILLING_PLAN_CHANGE_ACTION_ID_V1 = 'billing.plan.change' as const;
+export const BILLING_MANAGE_OPEN_ACTION_ID_V1 = 'billing.manage.open' as const;
+export const BILLING_RESTORE_ACTION_ID_V1 = 'billing.restore' as const;
+export const BILLING_REFRESH_ACTION_ID_V1 = 'billing.refresh' as const;
+export const SUPPORTER_CODE_APPLY_ACTION_ID_V1 = 'supporter.code.apply' as const;
 export const ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1 = 'billing.alwaysOn.addOns.set' as const;
 export const ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1 = 'machines.alwaysOn.enrollment.set' as const;
 export const HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1 = 'deployments.health.monitorPlacement.set' as const;
@@ -595,10 +600,11 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     ACCOUNT_MACHINE_DRIVE_REACH_SET_ACTION_ID_V1,
     HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
     BILLING_CHECKOUT_OPEN_ACTION_ID_V1,
-    'billing.manage.open',
-    'billing.restore',
-    'billing.refresh',
-    'supporter.code.apply',
+    BILLING_PLAN_CHANGE_ACTION_ID_V1,
+    BILLING_MANAGE_OPEN_ACTION_ID_V1,
+    BILLING_RESTORE_ACTION_ID_V1,
+    BILLING_REFRESH_ACTION_ID_V1,
+    SUPPORTER_CODE_APPLY_ACTION_ID_V1,
     'supporter.profile.get',
     'supporter.profile.update',
     'supporter.credits.list',

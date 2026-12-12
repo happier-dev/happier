@@ -72,9 +72,12 @@ function seats(overrides: Record<string, unknown> = {}) {
   };
 }
 
-async function home(capabilities: Parameters<typeof teamCapabilitiesFixture>[0]) {
+async function home(
+  capabilities: Parameters<typeof teamCapabilitiesFixture>[0],
+  paidPlansEnabled = true,
+) {
   const serverId = await harness.addHome({
-    name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled: true,
+    name: 'Happier Cloud', serverUrl: 'https://cloud.example', accountId: 'account-nora', teamsEnabled: true, plansEnabled: true, paidPlansEnabled,
   });
   await harness.selectHomes([serverId]);
   harness.answer(serverId, '/v1/teams/get', { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture(capabilities) }) });
@@ -127,6 +130,33 @@ describe('Team overview on a Home that sells plans', () => {
     expect(ids(screen)).not.toContain('team-overview-usage');
     expect(harness.requestsFor(SEATS_PATH)).toHaveLength(0);
     expect(harness.requestsFor(USAGE_PATH)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('keeps Usage and skips Seats on a Home that only shows plan limits', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true }, false);
+    harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [],
+    } });
+    const screen = await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(harness.requestsFor(USAGE_PATH)).toHaveLength(1));
+    expect(ids(screen)).toContain('team-overview-usage');
+    expect(ids(screen)).not.toContain('team-overview-plan-seats');
+    expect(harness.requestsFor(SEATS_PATH)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('says nobody used the plan yet instead of drawing a header-only By member table', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, ROSTER_PATH, { body: { items: [owner], nextCursor: null } });
+    harness.answer(serverId, USAGE_PATH, { body: {
+      quota: { period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [] }, members: [],
+    } });
+    const screen = await renderScreen(<AppPaneProvider><TeamUsageScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-usage-members-empty'));
+    expect(ids(screen)).not.toContain('team-usage-table');
     await screen.unmount();
   });
 });

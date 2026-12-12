@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const sdk = vi.hoisted(() => ({
     LOG_LEVEL: { DEBUG: 'DEBUG' },
-    setLogLevel: vi.fn(),
+    setLogHandler: vi.fn(),
     configure: vi.fn(),
     getCustomerInfo: vi.fn(),
     getProducts: vi.fn(),

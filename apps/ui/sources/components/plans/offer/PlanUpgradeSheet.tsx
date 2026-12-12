@@ -54,8 +54,8 @@ type PlanUpgradeInput = Readonly<{
     billedBy: string | null;
     loadSwitchEstimate?: LoadSwitchEstimate;
     estimateScope?: ServerAccountScopeLifetime;
-    /** Opens the plan's checkout; the page's pending line takes over once it opened. */
-    onConfirm: () => Promise<CheckoutOpenResult>;
+    /** Opens a new checkout or submits the confirmed change to an existing subscription. */
+    onConfirm: () => Promise<CheckoutOpenResult | 'changed'>;
   }>;
 
 /**
@@ -141,7 +141,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     setError(null);
     const result = await onConfirm();
     setBusy(false);
-    if (result === 'opened') onClose();
+    if (result === 'opened' || result === 'changed') onClose();
     else setError(formatPlanCheckoutError(result));
   }, [onClose, onConfirm]);
 

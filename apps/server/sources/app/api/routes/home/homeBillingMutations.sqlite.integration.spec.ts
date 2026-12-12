@@ -471,7 +471,11 @@ describe("Home billing mutations", () => {
         }
     });
 
-    it.each([false, true])("the owner cancels a manual grant with a live Polar payer: %s", async hasPolar => {
+    it.each([
+        { provider: null, providerPlan: null, effectiveSource: "manual", grant: "pro" },
+        { provider: "polar", providerPlan: "pro", effectiveSource: "polar", grant: "plus" },
+        { provider: "app_store", providerPlan: "plus", effectiveSource: "manual", grant: "pro" },
+    ] as const)("the owner cancels a manual grant with provider $provider", async ({ provider, providerPlan, effectiveSource, grant }) => {
         const saved = process.env.HAPPIER_PLANS__CONFIG;
         process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
         const app = Fastify({ logger: false });
@@ -481,16 +485,17 @@ describe("Home billing mutations", () => {
         enableAuthentication(typed);
         homeGovernanceRoutes(typed);
         try {
-            const owner = await db.account.create({ data: { publicKey: `billing-cancel-owner-${hasPolar}`, homeRole: "owner", encryptionMode: "plain" } });
+            const owner = await db.account.create({ data: { publicKey: `billing-cancel-owner-${provider}`, homeRole: "owner", encryptionMode: "plain" } });
+            const providerEndsAt = new Date(Date.now() + 86_400_000);
             const target = await db.account.create({ data: {
-                publicKey: `billing-cancel-target-${hasPolar}`, encryptionMode: "plain",
-                plan: "pro", planSource: hasPolar ? "polar" : "manual",
-                ...(hasPolar && { planEndsAt: new Date(Date.now() + 86_400_000), planRenews: true }),
+                publicKey: `billing-cancel-target-${provider}`, encryptionMode: "plain",
+                plan: "pro", planSource: effectiveSource,
+                ...(effectiveSource === "polar" && { planEndsAt: providerEndsAt, planRenews: true }),
             } });
-            await db.planGrant.create({ data: { accountId: target.id, planId: hasPolar ? "plus" : "pro", source: "home_admin", startsAt: new Date() } });
-            if (hasPolar) {
+            await db.planGrant.create({ data: { accountId: target.id, planId: grant, source: "home_admin", startsAt: new Date() } });
+            if (provider) {
                 await inTx(tx => writeProviderPlanCandidatesInTx(tx, target.id, [{
-                    planId: "pro", source: "polar", endsAt: target.planEndsAt,
+                    planId: providerPlan, source: provider, endsAt: providerEndsAt,
                     renews: true, voiceBillingBlocked: false,
                 }]));
             }
@@ -504,8 +509,9 @@ describe("Home billing mutations", () => {
             const billingPerson = await readBillingPerson();
             expect(billingPerson.statusCode, billingPerson.body).toBe(200);
             expect(billingPerson.json()).toMatchObject({
-                effective: { planId: "pro", source: hasPolar ? "polar" : "manual" },
-                manualGrant: { planId: hasPolar ? "plus" : "pro", endsAt: null },
+                effective: { planId: "pro", source: effectiveSource },
+                manualGrant: { planId: grant, endsAt: null },
+                ...(provider && { providerPlanAfterGrantEnds: providerPlan }),
             });
             const unsupportedRefund = await app.inject({ method: "POST", url: "/v1/home/billing/plan/cancel",
                 headers: { authorization: `Bearer ${token}` },
@@ -525,7 +531,7 @@ describe("Home billing mutations", () => {
             expect(billingPersonAfterCancellation.json()).toMatchObject({ manualGrant: null });
             const effective = await db.account.findUniqueOrThrow({ where: { id: target.id } });
             expect(effective.planEndsAt).not.toBeNull();
-            if (hasPolar) expect(effective).toMatchObject({ plan: "pro", planSource: "polar", planRenews: true, planEndsAt: target.planEndsAt });
+            if (provider) expect(effective).toMatchObject({ plan: providerPlan, planSource: provider, planRenews: true, planEndsAt: providerEndsAt });
         } finally {
             await app.close();
             if (saved === undefined) delete process.env.HAPPIER_PLANS__CONFIG;

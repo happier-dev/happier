@@ -58,21 +58,22 @@ export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billing
         if (params.billingConfigured) return reply.code(403).send({ error: "billing_configured" });
         const body = request.body as z.infer<typeof AccountSupporterPutRequestV1Schema>;
         try {
-            await inTx(async (tx) => {
-                const { changed } = await writeAccountSupporterRecordInTx(tx, {
+            const result = await inTx(async (tx) => {
+                const write = await writeAccountSupporterRecordInTx(tx, {
                     accountId: request.userId,
                     code: body.code,
                     facts: body.facts ?? null,
                 });
-                if (changed) await markAccountChangedForPlanInTx(tx, request.userId);
+                if (write !== "conflict" && write.changed) await markAccountChangedForPlanInTx(tx, request.userId);
+                return write;
             });
+            if (result === "conflict") return reply.code(409).send({ error: "supporter_record_conflict" });
+            return reply.send({ record: { ...toSupporterFactsV1(result.record), code: result.record.code } });
         } catch (error) {
             // Another Account on this server already holds this code or number.
             if (isPrismaErrorCode(error, "P2002")) return reply.code(409).send({ error: "supporter_record_conflict" });
             throw error;
         }
-        const record = await db.supporterRecord.findUnique({ where: { accountId: request.userId }, select: SUPPORTER_RECORD_SELECT });
-        return reply.send({ record: record ? { ...toSupporterFactsV1(record), code: record.code } : null });
     });
 
     // `supporter.ring.set`: the person's own consent to show the ring to others. Only their own

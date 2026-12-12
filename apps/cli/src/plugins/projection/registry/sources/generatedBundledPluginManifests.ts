@@ -2358,6 +2358,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_ROOTS: Readonly<Record<string, Readonly<
     "secondWords": [
       "always-on",
       "checkout",
+      "plan",
       "manage",
       "restore",
       "refresh"

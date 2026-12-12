@@ -20,6 +20,12 @@ export const defaultHostedVoicePurpose: HostedVoicePurpose = "conversation";
 export const voiceHeartbeatIntervalMs = 15_000;
 export const voiceHeartbeatGraceMs = 2 * voiceHeartbeatIntervalMs;
 
+export const HOSTED_VOICE_PACK_OFFER_PREFIX_V1 = 'voice_pack:';
+
+export function hostedVoicePackOfferIdV1(minutes: number): string {
+    return `${HOSTED_VOICE_PACK_OFFER_PREFIX_V1}${minutes}`;
+}
+
 const usageCounter = z.int().check(z.minimum(0));
 export const hostedVoiceProviderUsageSchema = z.object({
     inputTokens: usageCounter,
@@ -42,10 +48,17 @@ export const emptyHostedVoiceProviderUsage: HostedVoiceProviderUsage = {
     llmUsageIncomplete: false,
 };
 
-export type HostedVoiceStopCause = "voice_balance_depleted" | "voice_lease_expired";
+export const hostedVoiceDeadlineCauseSchema = z.enum([
+    "voice_session_cap_reached",
+    "voice_daily_cap_reached",
+    "voice_global_cap_reached",
+    "voice_lease_expired",
+]);
+export type HostedVoiceDeadlineCause = z.infer<typeof hostedVoiceDeadlineCauseSchema>;
+export type HostedVoiceStopCause = "voice_balance_depleted" | HostedVoiceDeadlineCause;
 
 export function isHostedVoiceStopCause(value: unknown): value is HostedVoiceStopCause {
-    return value === "voice_balance_depleted" || value === "voice_lease_expired";
+    return value === "voice_balance_depleted" || hostedVoiceDeadlineCauseSchema.safeParse(value).success;
 }
 
 const hostedVoiceConversationLimitSchema = z.enum([

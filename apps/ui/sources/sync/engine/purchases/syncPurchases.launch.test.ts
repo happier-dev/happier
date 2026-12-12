@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const sdk = vi.hoisted(() => ({
     configure: vi.fn(),
     logIn: vi.fn(),
-    setLogLevel: vi.fn(),
+    setLogHandler: vi.fn(),
     getOfferings: vi.fn(),
     purchasePackage: vi.fn(),
     getCustomerInfo: vi.fn(),

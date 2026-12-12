@@ -132,6 +132,11 @@ export type PlansActionInputById = {
     } & {
         clientId?: string | undefined;
     };
+    readonly "billing.plan.change": {
+        offerId: string;
+    } & {
+        clientId?: string | undefined;
+    };
     readonly "billing.manage.open": {
         target?: string | undefined;
     } & {
@@ -335,6 +340,9 @@ export type PlansActionResultById = {
     };
     readonly "billing.checkout.open": {
         opened: true;
+    };
+    readonly "billing.plan.change": {
+        status: 'changed' | 'unchanged';
     };
     readonly "billing.manage.open": {
         opened: true;

@@ -4,6 +4,7 @@ import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
+import { HomeBillingQueueIssueV1Schema, homeBillingIssueResyncs, isHomeBillingEvidenceIssue, type HomeBillingQueueCountsV1, type HomeBillingQueueIssueV1, type HomeBillingQueueListResultV1 } from '@happier-dev/protocol/home/governance';
 import { type HomeAuthenticationPolicyProjectionV1, type HomeAuthenticationOptionsV1, type HomeGovernancePolicyProjectionV1, type HomeGovernanceProjectionV1, type HomeGovernanceEligibilityV1, type HomeIdentityDeploymentServicesV1 } from '@happier-dev/protocol/home/governance/projection';
 
 import { deploymentAllowsPrivateIdentityNetwork } from "@/app/auth/providers/managed/managedIdentityNetworkPolicy";
@@ -43,6 +44,7 @@ import { readAccountQuotaSnapshotInTx, resolveAccountQuotaOwner } from "@/app/pl
 import { adjustPrepaidCreditsInTx, readPrepaidBalanceInTx, type PrepaidCreditMeter } from "@/app/plans/creditLedgerFacade";
 import { activePlanGrantWhere, readActivePlanGrantInTx, reconcileLocalBillingInTx } from "@/app/billing/reconcileBilling";
 import { readProviderPlanCandidatesInTx } from "@/app/billing/providerPlanCandidates";
+import { pickActiveProviderBillingPlan } from "@/app/billing/billingFacts";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "@/app/billing/billingQueueFacts";
 import { readPlansConfig } from "@/app/plans/plansConfig";
 import { resolveLimitTable } from "@/app/plans/accountLimits";
@@ -180,53 +182,42 @@ export async function listHomeBillingPeopleInTx(tx: Tx, input: Readonly<{
     } };
 }
 
-/** Selects the Queue in Account cursor order, then hydrates only the returned page. */
-export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string;
+type HomeBillingQueueSelection = Readonly<{
     env: NodeJS.ProcessEnv;
     now: Date;
-    cursor?: string | null;
-    limit?: number;
     issuesOnly?: boolean;
-}>) {
-    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
-    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
-        return { status: "rejected", code: "home_governance_forbidden" } as const;
-    }
-    const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
-    if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) {
-        return { status: "rejected", code: "invalid_home_cursor" } as const;
-    }
-    const queryKey = `home-billing-queue:v1:${input.issuesOnly === true}`;
-    const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
-    const afterId = cursor?.status === "ok" && cursor.parts.length === 1
-        ? readKeysetCursorIdV1(cursor.parts[0]) : null;
-    if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
-    const pageInput = { env: input.env, now: input.now, take: limit + 1,
-        ...(afterId ? { afterAccountId: afterId } : {}) };
-    const issueFacts = input.issuesOnly ? await readBillingQueueIssueFactsInTx(tx, pageInput) : undefined;
-    const page = await readAccountEntitlementPageInTx(tx, {
-        ...pageInput, includeNearLimit: true, billingQueueIssueAccountIds: issueFacts?.map(fact => fact.accountId),
-    });
-    const items = page.slice(0, limit);
-    const accountIds = items.map(item => item.accountId);
-    if (accountIds.length === 0) return { status: "ok" as const, result: { items: [], nextCursor: null } };
+    issue?: HomeBillingQueueIssueV1;
+}>;
 
+async function readHomeBillingQueuePageInTx(tx: Tx, input: HomeBillingQueueSelection & Readonly<{
+    limit: number;
+    afterAccountId?: string;
+}>) {
+    const { issue } = input;
+    const pageInput = { env: input.env, now: input.now, take: input.limit + 1,
+        ...(input.afterAccountId ? { afterAccountId: input.afterAccountId } : {}) };
+    const evidenceIssue = issue && isHomeBillingEvidenceIssue(issue) ? issue : undefined;
+    const entitlementIssue = issue && !isHomeBillingEvidenceIssue(issue) ? issue : undefined;
+    const issueFacts = evidenceIssue || (input.issuesOnly && !issue)
+        ? await readBillingQueueIssueFactsInTx(tx, { ...pageInput, selection: evidenceIssue }) : undefined;
+    const issueAccountIds = issueFacts?.map(fact => fact.accountId) ?? [];
+    const page = await readAccountEntitlementPageInTx(tx, {
+        ...pageInput, includeNearLimit: true,
+        ...(evidenceIssue ? { accountIds: issueAccountIds }
+            : entitlementIssue || input.issuesOnly ? { billingQueueIssueAccountIds: issueAccountIds, billingQueueEntitlementIssue: entitlementIssue }
+                : {}),
+    });
+    const items = page.slice(0, input.limit);
+    const accountIds = items.map(item => item.accountId);
     const factsById = new Map(issueFacts?.map(fact => [fact.accountId, fact]));
-    const [remainingFacts, accounts] = await Promise.all([
-        readBillingQueueFactsInTx(tx, { accountIds: accountIds.filter(id => !factsById.has(id)) }),
-        tx.account.findMany({ where: { id: { in: accountIds } }, select: HOME_BILLING_PERSON_ROW_SELECT }),
-    ]);
+    const remainingFacts = await readBillingQueueFactsInTx(tx, { accountIds: accountIds.filter(id => !factsById.has(id)) });
     for (const fact of remainingFacts) factsById.set(fact.accountId, fact);
-    const byId = new Map(accounts.map(row => [row.id, row]));
-    const last = items.at(-1);
-    return { status: "ok", result: {
+    return {
         items: items.flatMap((item) => {
-            const account = byId.get(item.accountId);
             const fact = factsById.get(item.accountId);
-            if (!account || !fact) return [];
+            if (!fact) return [];
             return [{
-                ...projectHomeBillingPersonV1(account),
+                accountId: item.accountId,
                 provider: fact.provider,
                 vault: fact.vault,
                 graceEndsAt: item.graceEndsAt?.getTime() ?? null,
@@ -240,7 +231,65 @@ export async function listHomeBillingQueueInTx(tx: Tx, input: Readonly<{
                 source: item.effectivePlanSource,
             }];
         }),
-        nextCursor: last && page.length > limit ? encodeKeysetCursorV1({ queryKey, parts: [last.accountId] }) : null,
+        nextAfterId: page.length > input.limit ? items.at(-1)?.accountId : undefined,
+    };
+}
+
+async function countHomeBillingQueueInTx(tx: Tx, input: Pick<HomeBillingQueueSelection, "env" | "now">): Promise<HomeBillingQueueCountsV1> {
+    const byIssue = Object.fromEntries(HomeBillingQueueIssueV1Schema.options.map(issue => [issue, 0])) as HomeBillingQueueCountsV1["byIssue"];
+    let all = 0;
+    let resyncable = 0;
+    let afterAccountId: string | undefined;
+    do {
+        const page = await readHomeBillingQueuePageInTx(tx, {
+            env: input.env, now: input.now, issuesOnly: true, limit: HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, afterAccountId,
+        });
+        for (const item of page.items) {
+            all++;
+            for (const issue of item.issueReasons) byIssue[issue]++;
+            if (item.issueReasons.some(homeBillingIssueResyncs)) resyncable++;
+        }
+        afterAccountId = page.nextAfterId;
+    } while (afterAccountId !== undefined);
+    return { all, byIssue, resyncable };
+}
+
+/** Counts are opt-in and span all issues. Only returned rows need display profiles. */
+export async function listHomeBillingQueueInTx(tx: Tx, input: HomeBillingQueueSelection & Readonly<{
+    actorAccountId: string;
+    cursor?: string | null;
+    limit?: number;
+    includeCounts?: boolean;
+}>): Promise<HomeGovernanceResult<HomeBillingQueueListResultV1>> {
+    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
+    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
+        return { status: "rejected", code: "home_governance_forbidden" } as const;
+    }
+    const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+    if (limit < 1 || limit > HOME_ACCOUNT_PAGE_LIMIT_MAX_V1) {
+        return { status: "rejected", code: "invalid_home_cursor" } as const;
+    }
+    const queryKey = `home-billing-queue:v1:${input.issuesOnly === true || Boolean(input.issue)}`
+        + (input.issue ? `:${input.issue}` : "");
+    const cursor = input.cursor ? decodeKeysetCursorV1(input.cursor, queryKey) : null;
+    const afterId = cursor?.status === "ok" && cursor.parts.length === 1
+        ? readKeysetCursorIdV1(cursor.parts[0]) : null;
+    if (input.cursor && !afterId) return { status: "rejected", code: "invalid_home_cursor" } as const;
+    const page = await readHomeBillingQueuePageInTx(tx, {
+        ...input, limit, ...(afterId ? { afterAccountId: afterId } : {}),
+    });
+    const accounts = page.items.length === 0 ? [] : await tx.account.findMany({
+        where: { id: { in: page.items.map(item => item.accountId) } }, select: HOME_BILLING_PERSON_ROW_SELECT,
+    });
+    const byId = new Map(accounts.map(row => [row.id, row]));
+    const counts = input.includeCounts ? await countHomeBillingQueueInTx(tx, input) : undefined;
+    return { status: "ok", result: {
+        items: page.items.flatMap((item) => {
+            const account = byId.get(item.accountId);
+            return account ? [{ ...projectHomeBillingPersonV1(account), ...item }] : [];
+        }),
+        nextCursor: page.nextAfterId ? encodeKeysetCursorV1({ queryKey, parts: [page.nextAfterId] }) : null,
+        ...(counts ? { counts } : {}),
     } } as const;
 }
 
@@ -266,11 +315,15 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
         readActivePlanGrantInTx(tx, account.accountId, effective.planOrder, input.now),
         readAccountQuotaSnapshotInTx(tx, { accountId: account.accountId, env: input.env, now: input.now }),
     ]);
+    const providerAfterGrant = manualGrant && provider.verified
+        ? pickActiveProviderBillingPlan(provider.candidates, effective.planOrder, input.now)
+        : null;
     return { status: "ok", result: {
         accountId: account.accountId,
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
         manualGrant: manualGrant ? { planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null } : null,
+        ...(providerAfterGrant ? { providerPlanAfterGrantEnds: providerAfterGrant.planId } : {}),
         providerFactsVerified: provider.verified,
         providerPlans: provider.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,
@@ -283,10 +336,10 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
 export async function authorizeHomeBillingPersonInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; accountId: string;
 }>): Promise<HomeGovernanceResult<Readonly<{ accountId: string }>>> {
-    const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
-    if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
-        return { status: "rejected", code: "home_governance_forbidden" };
-    }
+    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        actorAccountId: input.actorAccountId, request: { operation: "manage_home_settings" },
+    });
+    if (authorization.status === "rejected") return authorization;
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
     return target
         ? { status: "ok", result: { accountId: target.id } }

@@ -9,6 +9,8 @@ import type { HomePlans } from '@/sync/api/home/apiHomePlans';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+export { homeBillingIssueResyncs } from '@happier-dev/protocol/home/governance';
+
 export type HomeBillingPerson = HomeBillingPeopleListResultV1['items'][number];
 export type HomeBillingQueueRow = HomeBillingQueueListResultV1['items'][number];
 export type HomeBillingQueueIssue = HomeBillingQueueRow['issueReasons'][number];
@@ -187,16 +189,6 @@ export function homeBillingIssueTone(
     default:
       return 'quiet';
   }
-}
-
-/** A provider-backed state that a fresh read from the provider can clear: the row's one action is Resync. */
-export function homeBillingIssueResyncs(issue: HomeBillingQueueIssue): boolean {
-  return (
-    issue === 'duplicate_subscriptions' ||
-    issue === 'provider_recovery' ||
-    issue === 'past_due' ||
-    issue === 'cancelling'
-  );
 }
 
 export function homeBillingIssueTitle(issue: HomeBillingQueueIssue): string {

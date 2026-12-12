@@ -1,4 +1,5 @@
 import type { AccountLimitsV1, PlanDefinitionV1 } from '@happier-dev/protocol';
+import type { HomeBillingEntitlementIssueV1 } from '@happier-dev/protocol/home/governance';
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AlwaysOnAddOnV1, type AlwaysOnLimitFailureV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { CLOUD_TEAM_MEMBER_LIMITS } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type { Prisma } from '@prisma/client';
@@ -210,9 +211,11 @@ export async function readAccountEntitlementPageInTx(tx: Tx, input: Readonly<{
     afterAccountId?: string;
     take: number;
     planId?: string;
+    accountIds?: readonly string[];
     source?: string;
     nearLimit?: boolean;
     billingQueueIssueAccountIds?: readonly string[];
+    billingQueueEntitlementIssue?: HomeBillingEntitlementIssueV1;
     includeNearLimit?: boolean;
 }>): Promise<Array<{ accountId: string; ownerKind: 'account' | 'team'; ownerId: string;
     inGrace: boolean; graceEndsAt: Date | null; planConfigAvailable: boolean;

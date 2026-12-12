@@ -15,7 +15,7 @@ import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScr
 
 import { resolveLimitTable, UNLIMITED_ACCOUNT_LIMITS } from "./accountLimits";
 import { backupVaultCheckoutOfferId, readBackupVaultCheckoutCatalog } from "./backupVaultConfig";
-import { defaultSupporterOffer } from "./plansConfig";
+import { DEFAULT_SUPPORTER_PORTAL_URL, defaultSupporterOffer } from "./plansConfig";
 import { readAccountQuotaSnapshotInTx } from './planQuotaSnapshot';
 import { readScheduledPlanLowering } from './planEditor';
 
@@ -25,6 +25,10 @@ function withoutStorePrice({
     storeProductId: _product, storeProductIds: _products, storeOfferingId: _offering, ...price
 }: PlanPriceV1): PlanPriceV1 {
     return price;
+}
+
+function publicSupporterOffer({ polarProductIds: _productIds, ...offer }: SupporterOfferV1 & { polarProductIds?: object }): SupporterOfferV1 {
+    return offer;
 }
 
 function withoutStoreSupporter({ storeOfferingId: _offering, ...offer }: SupporterOfferV1): SupporterOfferV1 {
@@ -90,8 +94,19 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             ...(alwaysOnCapacity && { extraAlwaysOnServers: alwaysOnCapacity.managedServers.addOnUnits }) }) : null,
         params.bits.plans ? readSubscriberOffersInTx(tx, config, now, params.accountId) : null,
     ]);
-    const plans = params.bits.plans ? config?.plans ?? [] : [];
-    const supporter = params.bits.supporter ? config?.supporter ?? defaultSupporterOffer() : null;
+    const usesPublicSupporterCheckout = params.bits.supporter && table.ok && config === null && billingReference === "supporter_code";
+    const plans = params.bits.plans ? config?.plans.map((plan) => ({
+        id: plan.id,
+        name: plan.name,
+        limits: plan.limits,
+        full: availability?.account(plan.id),
+        prices: plan.prices
+            .filter((price) => price.interval === "month")
+            .map(({ polarProductId: _productId, ...price }) => revenueCat ? price : withoutStorePrice(price)),
+    })) ?? [] : [];
+    const supporter = params.bits.supporter
+        ? publicSupporterOffer(config?.supporter ?? defaultSupporterOffer(usesPublicSupporterCheckout))
+        : null;
     const customerReferralsAvailable = params.bits.plans && billingReference === 'account' && Boolean(polar)
         && hasCustomerReferralPrice(config);
 
@@ -132,22 +147,23 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         offers: {
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,
-            plans: plans.map((plan) => {
-                const monthly = plan.prices.filter((price) => price.interval === "month");
-                const publicPrices = monthly.map(({ polarProductId: _productId, ...price }) => price);
-                return { id: plan.id, name: plan.name, limits: plan.limits, full: availability?.account(plan.id),
-                    prices: revenueCat ? publicPrices : publicPrices.map(withoutStorePrice) };
-            }),
+            plans,
             teams: params.bits.plans && config?.teams
-                ? { freeSeats: config.teams.freeSeats, full: availability?.team, seatPrices: config.teams.seatPrices.filter((price) => price.interval === "month").map(withoutStorePrice) } : null,
+                ? {
+                    freeSeats: config.teams.freeSeats,
+                    full: availability?.team,
+                    seatPrices: config.teams.seatPrices
+                        .filter((price) => price.interval === "month")
+                        .map(withoutStorePrice),
+                } : null,
             supporter: supporter && {
-                ...(revenueCat ? supporter : withoutStoreSupporter(supporter)),
+                ...(revenueCat || billingReference === "supporter_code" ? supporter : withoutStoreSupporter(supporter)),
                 ...(billingReference === "account" && { accountCheckoutAvailable: {
                     monthly: Boolean(polar && resolvePolarSupporterProduct(config?.supporter, "monthly").productId),
                     once: Boolean(polar && resolvePolarSupporterProduct(config?.supporter, "once").productId),
                 } }),
             },
-            portalUrl: config?.portalUrl ?? null,
+            portalUrl: config?.portalUrl ?? (usesPublicSupporterCheckout ? DEFAULT_SUPPORTER_PORTAL_URL : null),
             billingReference,
             ...(vault?.ok && vault.config && { backupVault: vault.config.tiers.map(tier => ({
                 offerId: backupVaultCheckoutOfferId(tier),

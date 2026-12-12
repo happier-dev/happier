@@ -1,12 +1,11 @@
 import { projectBackupVaultLapse } from "@/app/backupVault/lifecycle";
+import { homeBillingIssueResyncs, type HomeBillingEvidenceIssueV1 } from '@happier-dev/protocol/home/governance';
 import { backupVaultLapseKeyPrefix } from "@/app/backupVault/lapseWindow";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { storageSql } from "@/storage/storageSql";
 
 import { projectProviderQueueFacts, providerPlanCandidatesKeyPrefix, type QueueProviderHealth } from "./providerPlanCandidates";
-
-type BillingIssue = "provider_recovery" | "duplicate_subscriptions" | "past_due" | "cancelling" | "vault_lapsed";
 
 type BillingQueueFacts = Readonly<{
     accountId: string;
@@ -16,7 +15,7 @@ type BillingQueueFacts = Readonly<{
         revenueCat: QueueProviderHealth | null;
     }>;
     vault: ReturnType<typeof projectBackupVaultLapse>;
-    issueReasons: BillingIssue[];
+    issueReasons: HomeBillingEvidenceIssueV1[];
 }>;
 
 type BillingEvidence = Readonly<{
@@ -35,7 +34,7 @@ function projectBillingEvidence(row: BillingEvidence): BillingQueueFacts {
         revenueCat: facts.revenueCat,
     };
     const vault = projectBackupVaultLapse(row.vaultValue);
-    const issues = new Set<BillingIssue>();
+    const issues = new Set<HomeBillingEvidenceIssueV1>();
     if (provider.state === "recovery_needed") issues.add("provider_recovery");
     if (facts.duplicateSubscriptions) issues.add("duplicate_subscriptions");
     for (const health of [provider.polar, provider.revenueCat]) {
@@ -101,6 +100,7 @@ export async function readBillingQueueFactsInTx(tx: Tx, input: Readonly<{
 export async function readBillingQueueIssueFactsInTx(tx: Tx, input: Readonly<{
     afterAccountId?: string;
     take: number;
+    selection?: HomeBillingEvidenceIssueV1 | 'resyncable';
 }>): Promise<BillingQueueFacts[]> {
     if (input.take <= 0) return [];
     // Bound each keyset page so requesting one Queue page never materializes the
@@ -113,7 +113,10 @@ export async function readBillingQueueIssueFactsInTx(tx: Tx, input: Readonly<{
         if (rows.length === 0) break;
         for (const row of rows) {
             const facts = projectBillingEvidence(row);
-            if (facts.issueReasons.length === 0) continue;
+            const matches = input.selection === undefined ? facts.issueReasons.length > 0
+                : input.selection === 'resyncable' ? facts.issueReasons.some(homeBillingIssueResyncs)
+                    : facts.issueReasons.some(issue => issue === input.selection);
+            if (!matches) continue;
             issues.push(facts);
             if (issues.length === input.take) return issues;
         }

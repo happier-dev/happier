@@ -151,11 +151,35 @@ export const HomeBillingPeopleListResultV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type HomeBillingPeopleListResultV1 = z.infer<typeof HomeBillingPeopleListResultV1Schema>;
 
+const BILLING_EVIDENCE_ISSUES = ['provider_recovery', 'duplicate_subscriptions', 'past_due', 'cancelling', 'vault_lapsed'] as const;
+const BILLING_ENTITLEMENT_ISSUES = ['grace', 'near_limit', 'quota_unavailable'] as const;
+export const HomeBillingQueueIssueV1Schema = z.enum([...BILLING_EVIDENCE_ISSUES, ...BILLING_ENTITLEMENT_ISSUES]);
+export type HomeBillingQueueIssueV1 = z.infer<typeof HomeBillingQueueIssueV1Schema>;
+export type HomeBillingEntitlementIssueV1 = (typeof BILLING_ENTITLEMENT_ISSUES)[number];
+export type HomeBillingEvidenceIssueV1 = (typeof BILLING_EVIDENCE_ISSUES)[number];
+export function isHomeBillingEvidenceIssue(issue: HomeBillingQueueIssueV1): issue is HomeBillingEvidenceIssueV1 {
+  return BILLING_EVIDENCE_ISSUES.some(candidate => candidate === issue);
+}
+
+/** These Queue issues may be resolved by refreshing the Account's provider facts. */
+export function homeBillingIssueResyncs(issue: HomeBillingQueueIssueV1): boolean {
+  return issue === 'provider_recovery' || issue === 'duplicate_subscriptions' || issue === 'past_due' || issue === 'cancelling';
+}
+
 export const HomeBillingQueueListInputV1Schema = lazyZodSchema(() => z.strictObject({
   cursor: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1)))),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(HOME_ACCOUNT_PAGE_LIMIT_MAX_V1))),
   issuesOnly: z.optional(z.boolean()),
+  issue: z.optional(HomeBillingQueueIssueV1Schema),
+  includeCounts: z.optional(z.boolean()),
 }));
+const homeBillingQueueCount = () => z.int().check(z.minimum(0));
+const HomeBillingQueueCountsV1Schema = lazyZodSchema(() => z.strictObject({
+  all: homeBillingQueueCount(),
+  byIssue: z.record(HomeBillingQueueIssueV1Schema, homeBillingQueueCount()),
+  resyncable: homeBillingQueueCount(),
+}));
+export type HomeBillingQueueCountsV1 = z.infer<typeof HomeBillingQueueCountsV1Schema>;
 const HomeBillingQueueProviderHealthV1Schema = lazyZodSchema(() => z.strictObject({
   lastVerifiedAt: z.string(), statuses: z.nullable(z.array(z.string())),
   livePlanSubscriptionCount: z.nullable(z.number().check(z.int(), z.minimum(0))),
@@ -176,9 +200,10 @@ export const HomeBillingQueueListResultV1Schema = lazyZodSchema(() => z.strictOb
     }),
     vault: z.strictObject({ state: z.enum(['none', 'lapsed', 'unknown']), lapsedAt: z.nullable(z.string()) }),
     graceEndsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
-    issueReasons: z.array(z.enum(['provider_recovery', 'duplicate_subscriptions', 'past_due', 'cancelling', 'vault_lapsed', 'grace', 'near_limit', 'quota_unavailable'])),
+    issueReasons: z.array(HomeBillingQueueIssueV1Schema),
   })),
   nextCursor: z.nullable(z.string().check(z.minLength(1), z.maxLength(HOME_ACCOUNT_PAGE_CURSOR_MAX_LENGTH_V1))),
+  counts: z.optional(HomeBillingQueueCountsV1Schema),
 }));
 
 export const HomeBillingPersonGetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -194,6 +219,7 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     planId: z.string(),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }))),
+  providerPlanAfterGrantEnds: z.optional(z.string()),
   providerFactsVerified: z.boolean(),
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
@@ -262,6 +288,21 @@ export const HomeBillingResyncInputV1Schema = lazyZodSchema(() => z.strictObject
 export const HomeBillingResyncResultV1Schema = lazyZodSchema(() => z.strictObject({
   changed: z.boolean(),
 }));
+export const HomeBillingQueueResyncResultV1Schema = lazyZodSchema(() => z.strictObject({
+  attempted: homeBillingQueueCount(),
+  changed: homeBillingQueueCount(),
+  failed: homeBillingQueueCount(),
+  recoveryNeeded: homeBillingQueueCount(),
+}));
+export type HomeBillingQueueResyncResultV1 = z.infer<typeof HomeBillingQueueResyncResultV1Schema>;
+export const HomeBillingResyncActionInputV1Schema = lazyZodSchema(() => z.union([
+  HomeBillingResyncInputV1Schema,
+  z.strictObject({ queue: z.literal(true) }),
+]));
+export const HomeBillingResyncActionResultV1Schema = lazyZodSchema(() => z.union([
+  HomeBillingResyncResultV1Schema,
+  HomeBillingQueueResyncResultV1Schema,
+]));
 
 export const HomeBillingResetGrantInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),

@@ -106,6 +106,8 @@ export type HomeGovernanceActionInputById = {
         cursor?: null | string | undefined;
         limit?: number | undefined;
         issuesOnly?: boolean | undefined;
+        issue?: 'cancelling' | 'duplicate_subscriptions' | 'grace' | 'near_limit' | 'past_due' | 'provider_recovery' | 'quota_unavailable' | 'vault_lapsed' | undefined;
+        includeCounts?: boolean | undefined;
     };
     readonly "home.billing.plan.set": {
         accountId: string;
@@ -130,6 +132,8 @@ export type HomeGovernanceActionInputById = {
     };
     readonly "home.billing.resync": {
         accountId: string;
+    } | {
+        queue: true;
     };
     readonly "home.billing.reset.grant": ActionDtoShape_1f9a7a5dcb8b9627;
     readonly "home.billing.reset.token.issue": ActionDtoShape_1f9a7a5dcb8b9627;
@@ -359,6 +363,7 @@ export type HomeGovernanceActionResultById = {
             planId: string;
             endsAt: null | number;
         };
+        providerPlanAfterGrantEnds?: string | undefined;
     };
     readonly "home.economics.overview.read": {
         revenue: ActionDtoShape_c33d625251202152[];
@@ -489,6 +494,11 @@ export type HomeGovernanceActionResultById = {
             issueReasons: ('cancelling' | 'duplicate_subscriptions' | 'grace' | 'near_limit' | 'past_due' | 'provider_recovery' | 'quota_unavailable' | 'vault_lapsed')[];
         }[];
         nextCursor: null | string;
+        counts?: undefined | {
+            all: number;
+            byIssue: Record<'cancelling' | 'duplicate_subscriptions' | 'grace' | 'near_limit' | 'past_due' | 'provider_recovery' | 'quota_unavailable' | 'vault_lapsed', number>;
+            resyncable: number;
+        };
     };
     readonly "home.billing.plan.set": {
         kind: 'grant';
@@ -528,6 +538,11 @@ export type HomeGovernanceActionResultById = {
         balance: number;
     };
     readonly "home.billing.resync": {
+        attempted: number;
+        changed: number;
+        failed: number;
+        recoveryNeeded: number;
+    } | {
         changed: boolean;
     };
     readonly "home.billing.reset.grant": {

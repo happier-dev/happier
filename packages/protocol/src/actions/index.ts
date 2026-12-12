@@ -1,6 +1,7 @@
 export * from './invocationAuthority.js';
 export * from './browserExtensionActions.js';
-export { BILLING_CHECKOUT_OPEN_ACTION_ID_V1 } from './actionIds.js';
+export { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_MANAGE_OPEN_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1,
+  BILLING_RESTORE_ACTION_ID_V1, BILLING_REFRESH_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from './actionIds.js';
 export { requiredMachineRoleForBrowserAction } from './browserMachineRole.js';
 export { BROWSER_EXTENSION_ACTION_IDS, BROWSER_EXTENSION_MUTATION_ACTION_IDS, isBrowserExtensionActionIdV1,
   isBrowserExtensionMutationActionIdV1, type BrowserExtensionActionIdV1 } from './actionIds.js';
