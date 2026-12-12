@@ -6,6 +6,9 @@ import {
   decodePlainArtifactStoredContent,
 } from '@happier-dev/protocol';
 import type { Credentials, StoredCredentials } from '@/persistence';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 
 const { mockGet, mockPost, mockFetchServerFeaturesSnapshot } = vi.hoisted(() => ({
   mockGet: vi.fn(),
@@ -13,9 +16,12 @@ const { mockGet, mockPost, mockFetchServerFeaturesSnapshot } = vi.hoisted(() => 
   mockFetchServerFeaturesSnapshot: vi.fn(),
 }));
 
-vi.mock('axios', () => ({
-  default: { defaults: {}, get: mockGet, post: mockPost },
-}));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  vi.spyOn(actual.default, 'get').mockImplementation(mockGet);
+  vi.spyOn(actual.default, 'post').mockImplementation(mockPost);
+  return actual;
+});
 
 vi.mock('@/configuration', async () => {
   const actual = await vi.importActual<typeof import('@/configuration')>('@/configuration');
@@ -56,14 +62,35 @@ describe('credentialed target-action current-intent wiring', () => {
     });
   });
 
-  it('defers an encrypted public-input request through the default credentialed requester', async () => {
+  it('seals an encrypted approval for the admitted Home of a standalone CLI invocation', async () => {
+    const homeId = 'srv_approval_home';
+    const accountId = 'approval-owner';
+    const secret = new Uint8Array(32).fill(17);
     const credentials: Credentials = {
-      token: 'token-1',
-      encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3, 4]) },
+      token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: { type: 'legacy', secret },
     };
-    // Account mode is read by path, not by call order: the writer admits it more than once.
-    mockGet.mockImplementation(async (url: string) => new URL(url).pathname === '/v1/account/encryption'
-      ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } } : { status: 404, data: null });
+    const recipient = await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret: secret });
+    let storedApproval: Record<string, unknown> | undefined;
+    mockPost.mockImplementation(async (_url: string, payload: { id: string }) => {
+      storedApproval = { ...payload, ownerAccountId: accountId, access: 'owner', publicAudience: 'none',
+        encryptionMode: 'e2ee', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+      return { status: 200, data: { id: payload.id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    mockGet.mockImplementation(async (url: string) => {
+      const { pathname } = new URL(url);
+      if (storedApproval && pathname === `/v1/artifacts/${encodeURIComponent(String(storedApproval.id))}`) {
+        return { status: 200, data: storedApproval };
+      }
+      switch (pathname) {
+        case '/v1/account/encryption': return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        case '/v1/account/encryption/currentness': return { status: 200, data: {
+          ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', pqEnrollmentAvailable: true, accountScopedWriteV2At: 1 }),
+          ...recipient,
+        } };
+        default: return { status: 404, data: null };
+      }
+    });
     const requester = createCredentialedTargetActionCurrentIntent(credentials);
     const result = await requester({
       action: {
@@ -82,11 +109,18 @@ describe('credentialed target-action current-intent wiring', () => {
       },
       fingerprint: 'b'.repeat(64),
       surface: 'cli',
+      executionOriginV1: {
+        v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'selected-qa-profile', serverIdentityId: homeId, accountId,
+        actionId: 'action.invoke', requestId: 'publish-request',
+      },
     });
+    expect(result).toMatchObject({ status: 'deferred' });
     expect(mockPost).toHaveBeenCalledTimes(1);
     const [url, payload] = mockPost.mock.calls[0]!;
     expect(result).toEqual({ status: 'deferred', artifactId: payload.id });
     expect(url).toContain('/v1/artifacts');
+    expect(readEncryptedDataKeyEnvelopeV1Base64Tag(payload.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
     expect(payload).toMatchObject({
       id: expect.any(String), header: expect.any(String), body: expect.any(String), dataEncryptionKey: expect.any(String),
     });

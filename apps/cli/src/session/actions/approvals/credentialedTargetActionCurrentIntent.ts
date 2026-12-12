@@ -17,7 +17,6 @@ export function createCredentialedTargetActionCurrentIntent(
   credentials: StoredCredentials,
   options?: Readonly<{ onApprovalRequested?: CliApprovalRequestedHandler }>,
 ): (request: TargetActionCurrentIntentRequest) => Promise<TargetActionCurrentIntentResult> {
-  const store = createCliApprovalsArtifactStore({ credentials });
   return async currentIntent => {
     const serverUrl = resolveServerHttpBaseUrl();
     const reportUnavailable: NonNullable<typeof currentIntent.reportUnavailable> = currentIntent.reportUnavailable
@@ -26,6 +25,12 @@ export function createCredentialedTargetActionCurrentIntent(
       }));
     const accountId = readAccountIdFromToken(credentials.token);
     const origin = currentIntent.executionOriginV1;
+    const store = createCliApprovalsArtifactStore({
+      credentials,
+      serverId: origin?.serverId,
+      serverIdentityId: origin?.serverIdentityId,
+      serverHttpBaseUrl: serverUrl,
+    });
     // The credentialed publisher owns this Account fact. A contextual Machine
     // does not turn a standalone CLI's private operands into daemon custody.
     const intent = origin?.surface === 'cli' && origin.caller.kind === 'host'
