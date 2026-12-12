@@ -911,10 +911,11 @@ export function applyWorkflowInvocationFactV1(
 ): WorkflowProgressEnvelopeV1 {
   const owned = WorkflowInvocationFactV1Schema.parse(fact);
   const { result, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, sharedConversationInvocationRecordId, workspace, resultProvenance, alertConditionStates, ...fields } = owned;
-  // An approval hold is provisional; its lifecycle owner supplies the native
-  // failure when the approved execution settles. Other retained reasons stay immutable.
+  // An approval hold is provisional: it ends when the approved work goes on (a Code step runs again before it
+  // settles) or settles, so that work's own outcome is what stays recorded. Other retained reasons stay immutable.
   const retiresApprovalHold = observation?.previousLifecycle === 'waiting_for_approval'
-    && observation.lifecycle === 'failed' && currentProgress.reason?.code === 'approval_required';
+    && (observation.lifecycle === 'running' || observation.lifecycle === 'completed' || observation.lifecycle === 'failed')
+    && currentProgress.reason?.code === 'approval_required';
   const failureReason = (retiresApprovalHold ? undefined : currentProgress.reason) ?? (reason === undefined ? undefined : {
     code: reason, ...(reasonMessage !== undefined ? { message: reasonMessage } : {}),
     ...(reasonDetails !== undefined ? { details: reasonDetails } : {}),
@@ -930,8 +931,9 @@ export function applyWorkflowInvocationFactV1(
     ? { startedAt: observedAt } : undefined);
   const terminal = observation && (observation.lifecycle === 'completed' || observation.lifecycle === 'failed' || observation.lifecycle === 'cancelled');
   const wasTerminal = observation && (observation.previousLifecycle === 'completed' || observation.previousLifecycle === 'failed' || observation.previousLifecycle === 'cancelled');
+  const { reason: _retiredReason, ...withoutReason } = currentProgress;
   return WorkflowProgressEnvelopeV1Schema.parse({
-    ...currentProgress, ...definedFields,
+    ...(retiresApprovalHold ? withoutReason : currentProgress), ...definedFields,
     ...(observation && observation.lifecycle !== 'waiting_for_approval' && currentProgress.sessionPermissionPending
       ? { sessionPermissionPending: false } : {}),
     ...(timing ? { timing: { ...timing, ...(observedAt !== undefined && terminal && !wasTerminal && timing.finishedAt === undefined

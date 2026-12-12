@@ -309,6 +309,26 @@ describe('workflow progress v1', () => {
       reason: 'storage_unavailable', failureCause,
     })).toMatchObject({ reason: { code: 'storage_unavailable', failureCause } });
   });
+  it('retires an approval hold when the approved work goes on, so its own outcome is what stays recorded', () => {
+    const held = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'fetch', scope: [] },
+      blockKind: 'code', attempt: '0', logicalInvocationRecordId: 'fetch-invocation',
+      reason: { code: 'approval_required' },
+    });
+    const running = applyWorkflowInvocationFactV1(held, {}, {
+      previousLifecycle: 'waiting_for_approval', lifecycle: 'running', observedAtMs: 1,
+    });
+    expect(running.reason).toBeUndefined();
+    expect(applyWorkflowInvocationFactV1(running, { reason: 'script_failed', reasonMessage: 'The board did not load' }, {
+      previousLifecycle: 'running', lifecycle: 'failed', observedAtMs: 2,
+    }).reason).toEqual({ code: 'script_failed', message: 'The board did not load' });
+    expect(applyWorkflowInvocationFactV1(held, { result: 'done' }, {
+      previousLifecycle: 'waiting_for_approval', lifecycle: 'completed', observedAtMs: 2,
+    }).reason).toBeUndefined();
+    expect(applyWorkflowInvocationFactV1(held, {}, {
+      previousLifecycle: 'waiting_for_approval', lifecycle: 'needs_attention', observedAtMs: 2,
+    }).reason).toEqual({ code: 'approval_required' });
+  });
   it('retires an approval hold with the exact terminal native failure', () => {
     const held = WorkflowProgressEnvelopeV1Schema.parse({
       kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'setup', scope: [] },
