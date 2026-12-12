@@ -11432,6 +11432,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `Режим агента ${mode} переопределяет настройку подтверждений. Сбросьте переопределение режима, чтобы использовать настройку разрешений.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `В режиме по умолчанию используются настройки подтверждения ${agent}.`,
       vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `Режим разрешений ${agent} — ${mode} (только для чтения). ${agent} не передаёт именованные правила в Happier.`,
       nativeSandbox: "Встроенная песочница",
       nativeSandboxOn: "Встроенная песочница включена. Правила подтверждения остаются в силе.",

@@ -37,6 +37,7 @@ export type EffectivePermissionModeReasonCode =
     | 'mcp_sandbox_restrictions_apply_on_spawn'
     | 'native_mode_overrides_permissions'
     | 'native_mode_pending'
+    | 'agent_default_permissions'
     | 'vendor_permission_mode_read_only'
     | 'native_sandbox_on'
     | 'native_sandbox_off'
@@ -70,6 +71,8 @@ function noteForReason(reason: EffectivePermissionModeReason): string {
             return t('agentInput.permissionMode.nativeSandboxUnavailable');
         case 'native_mode_overrides_permissions':
             return t('agentInput.permissionMode.nativeModeOverrides', { mode: reason.params?.mode ?? '' });
+        case 'agent_default_permissions':
+            return t('agentInput.permissionMode.agentDefaultPermissions', { agent: reason.params?.agent ?? '' });
         case 'native_mode_pending':
             return reason.params?.from
                 ? t('agentInput.mode.pendingSwitching', { from: reason.params.from, to: reason.params.to ?? '' })
@@ -135,6 +138,7 @@ export function describeEffectivePermissionMode(_params: {
         ? computeSessionModePickerControl({ agentId, metadata: _params.metadata })
         : null;
     if (permissionMapping?.[selected]) effectiveMode = selected;
+    const nativeModeLabel = nativePolicy?.currentModeId != null ? nativePolicy.currentModeName : null;
     if (nativePolicy?.isExplicitOverride && nativePolicy.requestedModeId) {
         reasons.push({ code: 'native_mode_overrides_permissions', params: { mode: nativePolicy.requestedModeName ?? nativePolicy.requestedModeId } });
         if (nativePolicy.isPending) {
@@ -152,6 +156,10 @@ export function describeEffectivePermissionMode(_params: {
         const mode = vendorMode.options?.find(choice => choice.value === vendorMode.currentValue)?.name
             ?? String(vendorMode.currentValue);
         reasons.push({ code: 'vendor_permission_mode_read_only', params: { agent: t(core.displayNameKey), mode } });
+    }
+
+    if (selected === 'default' && !nativeModeLabel && !nativePolicy?.isExplicitOverride && vendorMode?.currentValue == null) {
+        reasons.push({ code: 'agent_default_permissions', params: { agent: t(core.displayNameKey) } });
     }
 
     if (selected === 'plan' && normalized !== 'plan' && !permissionMapping?.[selected]) {
@@ -186,5 +194,5 @@ export function describeEffectivePermissionMode(_params: {
     }
 
     const notes = reasons.map(noteForReason).filter(Boolean);
-    return { effectiveMode, ...(nativePolicy?.currentModeId != null ? { nativeModeLabel: nativePolicy.currentModeName } : {}), reasons, notes };
+    return { effectiveMode, ...(nativeModeLabel !== null ? { nativeModeLabel } : {}), reasons, notes };
 }

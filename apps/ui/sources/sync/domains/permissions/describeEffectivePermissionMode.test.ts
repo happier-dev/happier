@@ -19,6 +19,16 @@ function buildMetadata(overrides: Partial<Metadata> = {}): Metadata {
 }
 
 describe('describeEffectivePermissionMode', () => {
+    it.each([['claude', 'Claude'], ['codex', 'Codex']] as const)(
+        'identifies %s as the source of an unreported Default permission mode', (agentType, agent) => {
+            const result = describeEffectivePermissionMode({ agentType, selectedMode: 'default', metadata: null, applyTiming: 'immediate' });
+            expect(result.effectiveMode).toBe('default');
+            expect(result.nativeModeLabel).toBeUndefined();
+            expect(result.reasons).toContainEqual({ code: 'agent_default_permissions', params: { agent } });
+            expect(result.notes.some(note => note.includes(agent))).toBe(true);
+        },
+    );
+
     it('reports unavailable native sandbox selection before launch without changing approval intent', () => {
         const res = describeEffectivePermissionMode({
             agentType: 'codex', selectedMode: 'read-only', metadata: null, applyTiming: 'immediate',

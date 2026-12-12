@@ -12651,6 +12651,7 @@ const enAgentInput = {
   },
   permissionMode: {
     nativeModeOverrides: ({ mode }: { mode: string }) => `Agent Mode ${mode} overrides the approval preset. Clear the Mode override to use the permission setting.`,
+    agentDefaultPermissions: ({ agent }: { agent: string }) => `Default uses the approval settings for ${agent}.`,
     vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `${agent} permission mode is ${mode} (read-only). ${agent} doesn’t expose named rules to Happier.`,
     nativeSandbox: "Native sandbox",
     nativeSandboxOn: "Native sandbox on. Approval permissions still apply.",

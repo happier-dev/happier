@@ -11690,6 +11690,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     },
     permissionMode: {
       nativeModeOverrides: ({ mode }: { mode: string }) => `O modo do agente ${mode} substitui a predefinição de aprovação. Remova a substituição do modo para usar a configuração de permissão.`,
+      agentDefaultPermissions: ({ agent }: { agent: string }) => `O modo padrão usa as configurações de aprovação de ${agent}.`,
       vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `O modo de permissões de ${agent} é ${mode} (somente leitura). ${agent} não disponibiliza regras nomeadas para o Happier.`,
       nativeSandbox: "Sandbox nativa",
       nativeSandboxOn: "Sandbox nativa ativada. As permissões de aprovação continuam válidas.",

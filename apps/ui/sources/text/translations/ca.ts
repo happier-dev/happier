@@ -10882,6 +10882,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         },
         permissionMode: {
           nativeModeOverrides: ({ mode }: { mode: string }) => `El Mode de l’agent ${mode} substitueix el preajust d’aprovació. Esborra la substitució del Mode per utilitzar el permís seleccionat.`,
+          agentDefaultPermissions: ({ agent }: { agent: string }) => `El mode per defect utilitza la configuració d’aprovació de ${agent}.`,
           vendorModeReadOnly: ({ agent, mode }: { agent: string; mode: string }) => `El mode de permisos de ${agent} és ${mode} (només lectura). ${agent} no comparteix les regles amb nom amb Happier.`,
           nativeSandbox: "Sandbox natiu",
           nativeSandboxOn: "Sandbox natiu activat. Els permisos d’aprovació continuen vigents.",
