@@ -892,9 +892,8 @@ export const DeploymentEnvironmentDraft = React.memo(
             name: name.trim(),
             ...(props.copyFrom && copyChoices ? { copyFrom: {
               environmentId: props.copyFrom.environment.id, expectedRevision: props.copyFrom.environment.revision,
-              choices: { ...copyChoices, data: [...copyChoices.data.map(choice => choice.kind === 'createEmpty'
-                ? { targetLinkId: choice.targetLinkId, kind: 'createEmpty' as const, provision: provisionDrafts[choice.targetLinkId]! } : choice),
-                ...nativeData.flatMap(row => nativeRestores[row.service] ? [nativeRestores[row.service]!] : [])] },
+              choices: { ...copyChoices, data: copyChoices.data.map(choice => choice.kind === 'createEmpty'
+                ? { targetLinkId: choice.targetLinkId, kind: 'createEmpty' as const, provision: provisionDrafts[choice.targetLinkId]! } : choice) },
             } } : { definition: props.catalogApp ? { from: 'catalogApp', templateRef: props.catalogApp.templateRef }
               : definitionKind === 'image' ? {
               from: 'image', image: imageName.trim(), port: imagePortNumber,
