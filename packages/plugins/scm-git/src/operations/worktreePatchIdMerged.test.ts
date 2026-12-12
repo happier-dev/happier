@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 async function createRepoWithRemoteFixture() {
-    const root = await mkdtemp(join(tmpdir(), 'happier-patch-id-'));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-patch-id-')));
     roots.push(root);
     const remote = join(root, 'remote.git');
     const repo = join(root, 'repo');

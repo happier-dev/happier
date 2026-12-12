@@ -347,6 +347,10 @@ export async function copyWorktreeIncludeFiles(input: Readonly<{
                 refusedPaths.push({ path: ignoredFile, reason: validation.reason });
             }
         }
+    } else {
+        for (const entry of globEntries) {
+            refusedPaths.push({ path: entry.raw, reason: 'copy_failed' });
+        }
     }
 
     const hasExclusiveCopy = Boolean(files.filePublication?.copyFileExclusive);

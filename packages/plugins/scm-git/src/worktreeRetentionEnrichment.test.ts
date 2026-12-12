@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile, utimes } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -41,7 +41,7 @@ it('uses the upstream remote default when different remotes share the same defau
     expect(facts).toMatchObject({ ahead: 0, upstream: 'team/main', mergedIntoDefault: true });
 });
 it('SCM-01: keeps patch-ID-matched unpushed branches visible in retention losses with advisory mergedByPatchId: true', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'happier-worktree-retention-patchid-')); roots.push(root);
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-worktree-retention-patchid-'))); roots.push(root);
     const bare = join(root, 'origin.git');
     const repo = join(root, 'repo');
     const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();

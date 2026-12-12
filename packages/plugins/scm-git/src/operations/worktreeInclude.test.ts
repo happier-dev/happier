@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { runWithBackendRuntimeServices } from '@happier-dev/plugin-sdk/scm/backend';
 import {
+    createRealGitScmBackendRuntimeServices,
     runWithGitScmCommandRunner,
     runWithRealGitScmRuntime,
 } from '../testkit/scmRuntime.test-support.js';
@@ -141,6 +142,43 @@ describe('.worktreeinclude safe copy on worktree creation', () => {
         expect(result.worktreeInclude).toBeUndefined();
         expect(invokedArgs).toHaveLength(1);
         expect(invokedArgs[0]?.slice(0, 2)).toEqual(['worktree', 'add']);
+    });
+
+    it('reports an incomplete ignore listing and still copies independently verified literal entries', async () => {
+        const { root, repo } = await createRepoFixture();
+        await writeFile(join(repo, '.env.local'), 'MODE=local\n');
+        await mkdir(join(repo, 'apps', 'web'), { recursive: true });
+        await writeFile(join(repo, 'apps', 'web', '.env.local'), 'MODE=web\n');
+        await writeFile(join(repo, '.worktreeinclude'), '.env.local\napps/*/.env.local\n');
+        const worktreePath = join(root, 'wt-incomplete-ignore-listing');
+        const gitRuntime = createRealGitScmBackendRuntimeServices();
+
+        const result = await runWithBackendRuntimeServices({
+            ...gitRuntime,
+            async runCommand(input) {
+                if (input.args[0] === 'ls-files' && input.args.includes('--ignored')) {
+                    return { success: false, stdout: '', stderr: '', exitCode: -1, outputLimitExceeded: true };
+                }
+                return await gitRuntime.runCommand(input);
+            },
+        }, () => runGitWorktreeAdd({
+            repoRoot: repo,
+            worktreePath,
+            branchName: 'feat-incomplete-ignore-listing',
+            branchMode: 'new',
+            baseRef: 'main',
+        }));
+
+        expect(result).toMatchObject({
+            success: true,
+            worktreeInclude: {
+                copiedPaths: ['.env.local'],
+                skippedPaths: [],
+                refusedPaths: [{ path: 'apps/*/.env.local', reason: 'copy_failed' }],
+            },
+        });
+        expect(await readFile(join(worktreePath, '.env.local'), 'utf8')).toBe('MODE=local\n');
+        await expect(access(join(worktreePath, 'apps', 'web', '.env.local'))).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
     it('does not copy .worktreeinclude entries when noCheckout is true', async () => {
