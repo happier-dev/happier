@@ -363,7 +363,6 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                 <SettingRow
                     setting={APPEARANCE_SETTINGS.settings.themes}
                     testID="settings-appearance-themeProfiles"
-                    icon={<Icon name="palette" />}
                     subtitle={narrowWindow ? <Text style={styles.themesSummary}>{themesSummary.slots}{'\n'}{themesSummary.count}</Text> : themesSummary.slots}
                     subtitleLines={0}
                     detail={narrowWindow ? undefined : themesSummary.count}
