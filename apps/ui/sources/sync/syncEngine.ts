@@ -3284,7 +3284,9 @@ class Sync {
         if (!isLegacyAuthCredentials(credentials)
             || credentials.custody === 'historical' || credentials.recoveryLocator) return;
         const identity = readScopedAccountEncryptionIdentity(serverId, credentials);
-        if (identity?.mode !== 'e2ee' || identity.pqEnrollmentAvailable || identity.rotatedContentKeyFingerprint) return;
+        if (identity?.mode !== 'e2ee' || identity.signedXWingRecipient || identity.rotatedContentKeyFingerprint) return;
+        // A key-free socket observation can carry the verifier hint without the proof.
+        const verifyExistingRecipient = identity.pqEnrollmentAvailable === true;
 
         const isScopeCurrent = this.createAppliedTransportScopeGuard(appliedServerTarget);
         const schedule = (serverIdentityId: string | null | undefined) => {
@@ -3293,6 +3295,7 @@ class Sync {
                 canonicalServerUrl: serverUrl, endpointUrl: serverUrl, serverId, serverIdentityId,
                 ...(runtimeOrigin ? { runtimeOrigin } : {}),
                 ...(homeCarrier ? { homeCarrier } : {}),
+                ...(verifyExistingRecipient ? { verifyExistingRecipient: true as const } : {}),
                 isCurrent: () => isScopeCurrent() && this.credentials === credentials
                     && getServerProfileById(serverId)?.serverIdentityId === serverIdentityId,
             }, credentials.token);

@@ -16,7 +16,8 @@ import { KeyChallengeV2AuthRequestSchema, KeyChallengeV2IssueResponseSchema, can
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readCliAccountRecoveryContentHistory } from '@/auth/readCliAccountRecoveryContentHistory';
 import { decodePasswordCredentialFieldV1, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
@@ -344,14 +345,20 @@ async function issueExistingAccountRecoveryChallenge(input: Readonly<{
 }
 
 /** Bind an explicit recovery sign-in to the current Home without provisioning an Account. */
-export async function authenticateExistingAccountWithLegacySecret(input: Readonly<{
+type ExistingAccountRecoverySignIn = Readonly<{
   secret: Uint8Array;
   expectedAccountId?: string;
   locator?: Uint8Array;
   serverApiUrl: string;
   serverIdentityId: string;
   signal?: AbortSignal;
-}>): Promise<string> {
+}>;
+
+export async function authenticateExistingAccountWithLegacySecret(input: ExistingAccountRecoverySignIn): Promise<string> {
+  return (await authenticateExistingAccountRecoveryProof(input)).token;
+}
+
+async function authenticateExistingAccountRecoveryProof(input: ExistingAccountRecoverySignIn) {
   const captured: CapturedNativeAttempt = {
     serverId: configuration.activeServerId,
     serverUrl: configuration.serverUrl,
@@ -369,14 +376,16 @@ export async function authenticateExistingAccountWithLegacySecret(input: Readonl
     });
   };
   let token: string;
+  let proofSuite: 'ml-dsa-65' | undefined = 'ml-dsa-65';
   try {
-    token = await redeem('ml-dsa-65');
+    token = await redeem(proofSuite);
   } catch (error) {
     if (input.locator || input.expectedAccountId || !(error instanceof InvalidNativeAccountProof)) throw error;
+    proofSuite = undefined;
     token = await redeem();
   }
   assertStillCaptured(captured);
-  return token;
+  return { token, proofSuite };
 }
 
 export async function handleAuthEmailNativeCommand(args: string[], signal?: AbortSignal): Promise<void> {
@@ -1044,9 +1053,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         phase = 'machine_registration';
         const rePair = keepMachineId ? await (await import('@/ui/auth')).resolveMachineSignInRePairTarget() : undefined;
         phase = 'challenge_redemption';
-        let token: string;
+        let authenticated: Awaited<ReturnType<typeof authenticateExistingAccountRecoveryProof>>;
         try {
-          token = await authenticateExistingAccountWithLegacySecret({
+          authenticated = await authenticateExistingAccountRecoveryProof({
             secret: parsed.bytes,
             locator: parsed.locator,
             serverApiUrl,
@@ -1063,6 +1072,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           }
           return;
         }
+        const { token, proofSuite } = authenticated;
         diagnosticLeases.push(registerSensitiveDiagnosticValues([token]));
         phase = 'home_features';
         const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
@@ -1094,7 +1104,13 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
             legacyContentKey = await recoverNativeOriginalContentKey({
               captured, accountId, token, secret: parsed.bytes, locator: parsed.locator, signal,
             });
-          } else if (!parsed.locator && currentness?.mode === 'e2ee' && !currentness.pqEnrollmentAvailable) {
+          } else if (currentness?.mode === 'e2ee' && currentness.signedXWingRecipient) {
+            contentRoot = deriveAccountContentRootV2(parsed.bytes);
+            await requireOwnAccountSealRecipientV1({
+              signedXWingRecipient: currentness.signedXWingRecipient, homeId: serverIdentityId,
+              own: { accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
+            });
+          } else if (currentness?.mode === 'e2ee') {
             // Enroll while the incumbent secret is still available.
             const { enrollAccountPqWithRecoverySecret } = await import('@/auth/enrollAccountPqFromStoredCredentials');
             await enrollAccountPqWithRecoverySecret({
@@ -1112,7 +1128,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
               acquirePresentUserToken: async () => {
                 const challenge = await issueExistingAccountRecoveryChallenge({ captured, expectedAccountId: accountId, signal });
                 return Buffer.from(await redeemNativePasswordChallenge({
-                  captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret: parsed.bytes, signal,
+                  captured, challenge, expectedAccountId: accountId, credentialKind: 'account', secret: parsed.bytes, proofSuite, signal,
                 }), 'utf8');
               },
             });
@@ -1148,7 +1164,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           await writeCredentialsTokenOnly({ token });
         } else {
           legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
-          contentRoot = deriveAccountContentRootV2(parsed.bytes);
+          contentRoot ??= deriveAccountContentRootV2(parsed.bytes);
           await writeCredentialsDataKey({ token, machineKey: legacyContentKey, contentRoot,
             publicKey: tweetnacl.box.keyPair.fromSecretKey(legacyContentKey).publicKey });
         }
@@ -1192,10 +1208,11 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
   } catch (error) {
     const diagnostic = projectSafeAuthError(error);
     const code = redactBugReportSensitiveText(String(diagnostic.code ?? `recovery_key_${phase}_failed`));
+    const reason = error instanceof AccountRecipientKeyUnavailableError ? error.reason : undefined;
     const message = error instanceof NativeEmailCommandError || error instanceof RestrictedMachineRecoveryKeySignInError
       || error instanceof CliAccountModeDowngradeUnverifiedError
       ? error.message
-      : `Recovery-key login failed during ${phase} (${code}).`;
+      : `Recovery-key login failed during ${phase} (${reason ? `${code}: ${reason}` : code}).`;
     // Only describe the real error's text and actionable fields. Never hand
     // axios config, headers, bodies, argv, or credentials to the logger.
     const stack = typeof error === 'object' && error !== null && 'stack' in error && typeof error.stack === 'string'
@@ -1217,7 +1234,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
     } catch {
       // Diagnostic I/O must not replace the originating failure.
     }
-    if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: { code, message, phase, ...(diagnostic.status ? { status: diagnostic.status } : {}) } });
+    if (jsonRequested || wantsJson(args)) await printJsonEnvelope({ ok: false, kind, error: {
+      code, message, phase, ...(reason ? { reason } : {}), ...(diagnostic.status ? { status: diagnostic.status } : {}),
+    } });
     else {
       console.error(message);
       process.exitCode = 1;

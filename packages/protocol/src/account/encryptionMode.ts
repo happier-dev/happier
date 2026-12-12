@@ -33,6 +33,11 @@ export type AccountRecipientEnvelopeUnavailableReason = z.infer<
   typeof AccountRecipientEnvelopeUnavailableReasonSchema
 >;
 
+export const AccountRecipientKeyUnavailableResponseSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('recipient_key_unavailable'),
+  reason: AccountRecipientEnvelopeUnavailableReasonSchema,
+}));
+
 // A public projection of the server's Account readiness decision, without binding material.
 export const AccountRecipientEnvelopeReadinessSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('available') }),

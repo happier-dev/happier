@@ -1,6 +1,7 @@
 import {
     ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1,
     ACCOUNT_ENCRYPTION_SEAL_RECIPIENT_V1,
+    AccountRecipientKeyUnavailableResponseSchema,
     AccountScopedResealCompletionRequestSchema,
     AccountScopedResealCompletionResponseSchema,
 } from '@happier-dev/protocol/account/encryptionMode';
@@ -268,7 +269,8 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 body: z.union([AccountEncryptionModeUpdateRequestSchema, AccountPqEnrollmentMutationRequestV1Schema]),
                 response: {
                     200: z.union([AccountEncryptionModeResponseSchema, AccountPqEnrollmentMutationResponseV1Schema]),
-                    409: z.strictObject({ error: z.literal("account_pq_enrollment_conflict") }),
+                    409: z.union([z.strictObject({ error: z.literal("account_pq_enrollment_conflict") }),
+                        AccountRecipientKeyUnavailableResponseSchema]),
                     400: z.object({
                         error: z.enum([
                             "invalid-params",
@@ -288,6 +290,9 @@ export function registerAccountEncryptionRoutes(app: Fastify): void {
                 if ("operation" in body) {
                     await getOrCreateServerIdentityId();
                     const result = await inTx(tx => admitAccountPqEnrollmentInTx(tx, request.userId, body));
+                    if (result.status === "encryption_inconsistent") {
+                        return reply.code(409).send({ error: "recipient_key_unavailable", reason: result.status });
+                    }
                     return result.status === "conflict"
                         ? reply.code(409).send({ error: "account_pq_enrollment_conflict" })
                         : reply.send(result);

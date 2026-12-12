@@ -635,15 +635,18 @@ export async function fetchAccountEncryptionMode(
             : sync?.getAccountEncryptionObservationBinding(credentials) ?? null
         : null;
     const capturedIdentity = opts.usage === 'identity' && opts.request !== undefined && opts.readTransport !== undefined;
-    if (binding || capturedIdentity) {
+    const freshIdentity = opts.usage === 'fresh-authority' && opts.includeIdentity === true;
+    if (binding || capturedIdentity || freshIdentity) {
         const read = async () => {
-            const identity = binding ? await binding.read(opts.signal) : await readPendingAccountEncryptionCurrentness(credentials, opts);
+            const identity = binding ? await binding.read(opts.signal)
+                : freshIdentity ? await fetchAccountEncryptionCurrentness(credentials, opts)
+                    : await readPendingAccountEncryptionCurrentness(credentials, opts);
             return { mode: identity.mode, updatedAt: identity.updatedAt,
                 ...(opts.includeIdentity ? { identity: 'version' in identity ? projectAccountEncryptionIdentity(identity) : identity } : {}),
                 ...(identity.pqEnrollmentAvailable ? { pqEnrollmentAvailable: true as const } : {}) };
         };
         try {
-            return !opts.request && !opts.signal && opts.retry !== 'none'
+            return !freshIdentity && !opts.request && !opts.signal && opts.retry !== 'none'
                 ? await readSharedAccountEncryptionMode(credentials, read, opts.onUnavailable)
                 : await read();
         } catch (error) {

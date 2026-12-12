@@ -3536,21 +3536,26 @@ storage format.
 The 0.3 Account enrollment mutation admits the original signing locator, the
 ML-DSA-65 verifier, the X-Wing recipient and the exact signed Machine cohort
 under one Account fence. Fresh E2EE Home provisioning queues this mutation
-once local credentials are committed and the app has painted. Recovery-key
-sign-in for an existing E2EE Account also queues enrollment after local commit
-when the Home accepts the original Ed25519 recovery proof. On its first run,
-an upgraded CLI uses its existing authenticated Account currentness read to
-identify an unenrolled E2EE Account. The app uses the Account identity already
-admitted during cold restore and schedules enrollment after first paint. Both
-clients can enroll only with the original recovery credential held locally for
-that Home. During explicit CLI recovery-key login, an unenrolled E2EE Account
-uses an Account challenge scoped to that Home and Account. The CLI uses the
-resulting present-user credential for PQ enrollment, signs out that Account
-sign-in on the same Home when enrollment settles, and clears the credential
-from memory. If sign-out cannot be confirmed, the CLI reports it beside the
-enrollment result. It persists the terminal credential after enrollment. If the Home's
-cohort changes while either client signs, it can prepare and sign the current
-cohort using the same still-current credential.
+once local credentials are committed and the app has painted. Explicit
+recovery-key sign-in on an existing E2EE Account uses the Home's signed
+recipient binding and checks it against the locally derived recipient. Without
+a verified binding, the app or CLI attempts enrollment with the original
+recovery credential for that Home and Account before completing sign-in.
+The app also uses the Account identity already admitted during cold restore
+and schedules needed enrollment after first paint.
+
+The CLI uses an Account challenge scoped to the same Home and Account and
+signs out the resulting present-user credential on that Home when enrollment
+settles. It clears the credential from memory and reports a failed sign-out
+beside the enrollment outcome. It persists terminal credentials after
+enrollment. The Home can renew missing or invalid attestations for the same
+initial verifier, recipient and immutable predecessor cohort when an original
+signature still verifies that exact binding and the present user proves both
+keys. A contradictory key or an incompatible retained binding returns
+`recipient_key_unavailable` with `encryption_inconsistent`. Retained rotation
+history rules out returning to the initial recipient even if its proof survives.
+When the cohort changes during the first enrollment, a still-current client
+can prepare and sign the new cohort.
 Plain Accounts keep enrollment unavailable. These writes are held during 0.3
 development until the composed activation gate passes.
 

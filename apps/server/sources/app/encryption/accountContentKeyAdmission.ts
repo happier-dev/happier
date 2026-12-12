@@ -4,6 +4,7 @@ import { timingSafeEqual } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 
 import {
     ACCOUNT_CONTENT_KEY_BINDING_SIGNATURE_BYTES_V1,
@@ -14,8 +15,10 @@ import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/a
 import { type ContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import {
+    AccountPqEnrollmentBindingV1Schema,
     AccountPqEnrollmentV1Schema,
     computeAccountPqEnrollmentPredecessorInstallationId,
+    hasRetainedAccountPqEnrollmentAttestationV1,
     verifyAccountPqEnrollmentV1,
     type AccountPqEnrollmentFactsV1,
     type AccountPqEnrollmentV1,
@@ -254,8 +257,20 @@ const accountPqEnrollmentSelect = {
 
 type AccountPqEnrollmentRow = Prisma.AccountGetPayload<{ select: typeof accountPqEnrollmentSelect }>;
 
+// Rotation history retires the initial proof even if the current proof has been lost.
+// Test for its presence in SQL so ordinary recipient reads never load the capsule.
+function accountPqEnrollmentHistoryFilter(): Prisma.AccountWhereInput[] {
+    return [
+        { pqRecoveryHistoryCapsule: null },
+        { pqRecoveryRotationProofV1: { not: getActivePrismaRuntime().AnyNull } },
+    ];
+}
+
 async function readAccountPqEnrollmentStateInTx(tx: Tx, accountId: string) {
-    const account = await tx.account.findUnique({ where: { id: accountId }, select: accountPqEnrollmentSelect });
+    const account = await tx.account.findUnique({
+        where: { id: accountId, OR: accountPqEnrollmentHistoryFilter() },
+        select: accountPqEnrollmentSelect,
+    });
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     return readAccountPqEnrollmentState({ account, homeId, accountId });
 }
@@ -283,15 +298,22 @@ async function readAccountPqEnrollmentState({ account, homeId, accountId }: Read
         && pqEnrollmentPossessionSignature === null && pqEnrollmentPredecessorInstallations === null) {
         return { status: "unenrolled" as const, expected, mode: account.encryptionMode };
     }
-    if (!pqSigningPublicKey || !xWingContentPublicKey || !pqEnrollmentIncumbentSignature || !pqEnrollmentPossessionSignature) return null;
-    const stored = AccountPqEnrollmentV1Schema.safeParse({
-        binding: { v: 1, ...expected, predecessorInstallations: pqEnrollmentPredecessorInstallations,
-            mlDsa65Pk: encodeBase64(pqSigningPublicKey, 'base64url'),
-            xWingDraft11Pk: encodeBase64(xWingContentPublicKey, 'base64url') },
-        incumbentSignature: encodeBase64(pqEnrollmentIncumbentSignature, 'base64url'),
-        possessionSignature: encodeBase64(pqEnrollmentPossessionSignature, 'base64url'),
-    });
-    return stored.success ? { status: "enrolled" as const, expected, enrollment: stored.data, mode: account.encryptionMode } : null;
+    if (!pqSigningPublicKey || !xWingContentPublicKey) return null;
+    const binding = {
+        v: 1 as const, ...expected, predecessorInstallations: pqEnrollmentPredecessorInstallations,
+        mlDsa65Pk: encodeBase64(pqSigningPublicKey, 'base64url'),
+        xWingDraft11Pk: encodeBase64(xWingContentPublicKey, 'base64url'),
+    };
+    const signatures = {
+        incumbentSignature: pqEnrollmentIncumbentSignature && encodeBase64(pqEnrollmentIncumbentSignature, 'base64url'),
+        possessionSignature: pqEnrollmentPossessionSignature && encodeBase64(pqEnrollmentPossessionSignature, 'base64url'),
+    };
+    const stored = AccountPqEnrollmentV1Schema.safeParse({ binding, ...signatures });
+    if (stored.success) return { status: "enrolled" as const, expected, enrollment: stored.data, mode: account.encryptionMode };
+    const retained = AccountPqEnrollmentBindingV1Schema.safeParse(binding);
+    return retained.success
+        ? { status: "incomplete_initial" as const, expected, enrollment: { binding: retained.data, ...signatures }, mode: account.encryptionMode }
+        : null;
 }
 
 /** Read the admitted binding for a current E2EE Account within the caller's Account fence. */
@@ -311,7 +333,7 @@ export async function readCurrentAccountPqBindingInTx(tx: Tx, accountId: string)
 }
 
 async function readAccountPqBindingProof(state: Awaited<ReturnType<typeof readAccountPqEnrollmentState>>) {
-    if (!state || state.status === "unenrolled") return null;
+    if (!state || state.status === "unenrolled" || state.status === "incomplete_initial") return null;
     return state.status === "rotated" ? state.proof : verifyAccountPqCurrentBinding(state.enrollment, state.expected);
 }
 
@@ -357,12 +379,17 @@ export async function readAccountResourceRecipientAdmissionsInTx(
     if (!accountIds.length) return recipients;
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return recipients;
-    for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
+    for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1, fixedBindings: 2 })) {
         const accounts = await tx.account.findMany({
-            where: { id: { in: [...ids] }, encryptionMode: "e2ee" },
+            where: { id: { in: [...ids] }, OR: [{ encryptionMode: { not: "e2ee" } }, ...accountPqEnrollmentHistoryFilter()] },
             select: { id: true, ...accountPqEnrollmentSelect },
         });
+        for (const id of ids) recipients.set(id, { status: "unavailable", reason: "encryption_inconsistent" });
         for (const account of accounts) {
+            if (account.encryptionMode !== "e2ee") {
+                recipients.delete(account.id);
+                continue;
+            }
             const state = await readAccountPqEnrollmentState({ account, homeId, accountId: account.id });
             const proof = await readAccountPqBindingProof(state);
             if (!state || !proof) {
@@ -493,7 +520,7 @@ export async function admitAccountPqEnrollmentInTx(
     tx: Tx,
     accountId: string,
     request: AccountPqEnrollmentMutationRequestV1,
-): Promise<AccountPqEnrollmentMutationResponseV1 | Readonly<{ status: "conflict" }>> {
+): Promise<AccountPqEnrollmentMutationResponseV1 | Readonly<{ status: "conflict" }> | Readonly<{ status: "encryption_inconsistent" }>> {
     try {
         await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
     } catch (error) {
@@ -501,29 +528,43 @@ export async function admitAccountPqEnrollmentInTx(
         throw error;
     }
     const state = await readAccountPqEnrollmentStateInTx(tx, accountId);
-    if (!state || state.status === "rotated") return { status: "conflict" };
-    if (state.mode === "plain") {
-        if (request.operation !== "prepare_pq_enrollment" || state.status !== "enrolled") return { status: "conflict" };
-        const enrollment = await verifyAccountPqEnrollmentV1(state.enrollment, state.expected);
-        return enrollment ? { status: "enrolled", enrollment } : { status: "conflict" };
-    }
+    if (!state) return { status: "encryption_inconsistent" };
+    if (state.status === "rotated") return { status: "conflict" };
     const { expected } = state;
-    if (state.status === "enrolled") {
+    const admitted = state.status === "enrolled" ? await verifyAccountPqEnrollmentV1(state.enrollment, expected) : null;
+    if (state.mode === "plain") {
+        return request.operation === "prepare_pq_enrollment" && admitted
+            ? { status: "enrolled", enrollment: admitted }
+            : { status: "conflict" };
+    }
+    if (admitted) {
         if (request.operation === "enroll_pq") {
-            const { binding } = state.enrollment;
-            if (request.mlDsa65Pk !== binding.mlDsa65Pk || request.xWingDraft11Pk !== binding.xWingDraft11Pk
-                || !await verifyAccountPqEnrollmentV1({ binding, incumbentSignature: request.incumbentSignature,
+            const { binding } = admitted;
+            if (request.mlDsa65Pk !== binding.mlDsa65Pk || request.xWingDraft11Pk !== binding.xWingDraft11Pk) {
+                return { status: "encryption_inconsistent" };
+            }
+            if (!await verifyAccountPqEnrollmentV1({ binding, incumbentSignature: request.incumbentSignature,
                     possessionSignature: request.possessionSignature }, expected)) return { status: "conflict" };
         }
-        return { status: "enrolled", enrollment: state.enrollment };
+        return { status: "enrolled", enrollment: admitted };
     }
-    const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
-    const cohort = await readMachinePredecessorInstallationsInTx(tx, accountId);
-    const predecessorInstallations = [...new Set(cohort.map(({ machineId, installationPublicKey }) =>
-        computeAccountPqEnrollmentPredecessorInstallationId(machineId, installationPublicKey)))].sort();
+    const retained = state.status === "unenrolled" ? null : state.enrollment;
+    let predecessorInstallations: AccountPqEnrollmentFactsV1["predecessorInstallations"];
+    if (retained) {
+        if (!await hasRetainedAccountPqEnrollmentAttestationV1(retained)) return { status: "encryption_inconsistent" };
+        predecessorInstallations = retained.binding.predecessorInstallations;
+    } else {
+        const { readMachinePredecessorInstallationsInTx } = await import('@/app/machines/machinePredecessorInstallations');
+        const cohort = await readMachinePredecessorInstallationsInTx(tx, accountId);
+        predecessorInstallations = [...new Set(cohort.map(({ machineId, installationPublicKey }) =>
+            computeAccountPqEnrollmentPredecessorInstallationId(machineId, installationPublicKey)))].sort();
+    }
     const facts: AccountPqEnrollmentFactsV1 = { ...expected, predecessorInstallations };
     if (request.operation === "prepare_pq_enrollment") return { status: "ready", ...facts };
     const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+    if (retained && (retained.binding.mlDsa65Pk !== mlDsa65Pk || retained.binding.xWingDraft11Pk !== xWingDraft11Pk)) {
+        return { status: "encryption_inconsistent" };
+    }
     const enrollment = await verifyAccountPqEnrollmentV1({
         binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,
     }, expected);

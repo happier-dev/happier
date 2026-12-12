@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { parseRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { encodeBase64 } from '@/encryption/base64';
 import { authenticationErrorMessage } from '@/auth/flows/authenticationErrorMessage';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
@@ -153,6 +154,8 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
                 setError(t('connect.invalidSecretKey'));
             } else if (result.kind === 'home_required') {
                 setError(t('connect.recoveryKeyHomeRequired'));
+            } else if (result.error instanceof AccountRecipientKeyUnavailableError && result.error.reason === 'encryption_inconsistent') {
+                setError(t('status.encryptedRepairNeeded'));
             } else if (result.error instanceof HappyError && result.error.kind === 'auth') {
                 setError(authenticationErrorMessage(result.error, result.home));
                 // A rotated key always belongs to an existing Account, so it never offers a new one.

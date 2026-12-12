@@ -14,6 +14,7 @@ import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, 
 import {
     AccountPqEnrollmentMutationResponseV1Schema,
     computeAccountPqEnrollmentPredecessorInstallationId,
+    createFirstAccountPqEnrollmentFromRecoverySecretV1,
     createAccountPqEnrollmentSigningInput,
     createAccountPqPossessionSigningInput,
     verifyAccountPqEnrollmentV1,
@@ -23,12 +24,17 @@ import { createXWingDraft11Recipient, loadXWingDraft11 } from "@happier-dev/prot
 import { openXWingBoxV1, sealXWingBoxV1 } from "@happier-dev/protocol/crypto/xWingBoxV1";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { getActivePrismaRuntime } from "@/storage/prisma";
 import { eventRouter } from "@/app/events/eventRouter";
 import { UpdateContainerSchema } from "@happier-dev/protocol/updates";
 import { AccountEncryptionCurrentnessResponseSchema } from "@happier-dev/protocol/account/encryptionMode";
 import { publishAccountEncryptionCurrentnessToSocket } from '@/app/encryption/accountEncryptionCurrentness';
 import { admitAccountContentKey } from "@/app/encryption/accountContentKeyAdmission";
-import { readAccountPqRecipientEnrollmentInTx } from "@/app/encryption/accountRecipientEnvelopeReadiness";
+import {
+    readAccountPqRecipientEnrollmentInTx,
+    readAccountSealRecipientInTx,
+    readClassicalRecipientForEnvelopeWriteInTx,
+} from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { completeAccountContentRootUpgradeInTx } from "@/app/encryption/completeAccountContentRootUpgrade";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
@@ -564,6 +570,94 @@ describe("accountRoutes (encryption mode integration)", () => {
                 expect(enrollWhilePlain.statusCode, enrollWhilePlain.body).toBe(409);
                 expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toEqual(plain);
             });
+        },
+    );
+
+    it.each(["unenrolled", "partial", "malformed", "contradicting", "missing recipient", "invalid cohort",
+        "no surviving attestations", "substituted cohort", "rotation history only", "initial proof with retained history",
+        "initial proof with retained history and JSON-null rotation"] as const)(
+        "readmits only matching Account recipient custody from a %s enrollment",
+        async layout => {
+            const hasRetainedHistory = layout === "rotation history only" || layout === "initial proof with retained history"
+                || layout === "initial proof with retained history and JSON-null rotation";
+            const recoverySecret = new Uint8Array(32).fill(60);
+            const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+            const contentPublicKey = tweetnacl.box.keyPair().publicKey;
+            const account = await db.account.create({ data: {
+                publicKey: Buffer.from(incumbent.publicKey).toString("hex"),
+                encryptionMode: "e2ee", contentPublicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: incumbent.secretKey, contentPublicKey }),
+            } });
+            const homeId = await getOrCreateServerIdentityId();
+            const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+                homeId, accountId: account.id, recoverySecret, randomBytes,
+            });
+            const { binding, incumbentSignature, possessionSignature } = proof;
+            const body = { operation: "enroll_pq" as const, mlDsa65Pk: binding.mlDsa65Pk,
+                xWingDraft11Pk: binding.xWingDraft11Pk, incumbentSignature, possessionSignature };
+            const otherRecipient = layout === "contradicting" ? await createXWingDraft11Recipient(new Uint8Array(32).fill(61)) : null;
+            otherRecipient?.secretKey.fill(0);
+            if (hasRetainedHistory) {
+                await db.account.update({ where: { id: account.id }, data: {
+                    pqRecoveryHistoryCapsule: new Uint8Array(1),
+                    ...(layout === "initial proof with retained history and JSON-null rotation"
+                        ? { pqRecoveryRotationProofV1: getActivePrismaRuntime().JsonNull } : {}),
+                } });
+            }
+            if (layout !== "unenrolled" && layout !== "rotation history only") {
+                await db.account.update({ where: { id: account.id }, data: {
+                    pqSigningPublicKey: decodeBase64(binding.mlDsa65Pk, "base64url"),
+                    xWingContentPublicKey: layout === "missing recipient"
+                        ? null : otherRecipient?.publicKey ?? decodeBase64(binding.xWingDraft11Pk, "base64url"),
+                    pqEnrollmentIncumbentSignature: layout === "partial" || layout === "no surviving attestations"
+                        ? null : decodeBase64(incumbentSignature, "base64url"),
+                    pqEnrollmentPossessionSignature: layout === "malformed" || layout === "no surviving attestations"
+                        ? new Uint8Array(1) : decodeBase64(possessionSignature, "base64url"),
+                    pqEnrollmentPredecessorInstallations: layout === "invalid cohort" ? ["not-a-predecessor-id"]
+                        : layout === "substituted cohort" ? [encodeBase64(new Uint8Array(32).fill(17), "base64url")] : [],
+                } });
+            }
+            await withAuthenticatedTestApp(app => accountRoutes(app as any), async app => {
+                const headers = { "x-test-user-id": account.id };
+                const readSeal = () => app.inject({ method: "GET",
+                    url: "/v1/account/encryption/currentness?recipient=seal", headers });
+                const mutate = (payload: AccountPqEnrollmentMutationRequestV1) => app.inject({
+                    method: "PATCH", url: "/v1/account/encryption", headers, payload,
+                });
+                const before = await readSeal();
+                expect(before.statusCode, before.body).toBe(200);
+                expect(before.json()).toMatchObject({ recipientEnvelopeReadiness: { status: "unavailable" } });
+                expect(before.json()).not.toHaveProperty("signedXWingRecipient");
+                const prepared = await mutate({ operation: "prepare_pq_enrollment" });
+                if (layout === "contradicting" || layout === "missing recipient" || layout === "invalid cohort"
+                    || layout === "no surviving attestations" || layout === "substituted cohort"
+                    || hasRetainedHistory) {
+                    for (const refused of [prepared, await mutate(body)]) {
+                        expect(refused.statusCode, refused.body).toBe(409);
+                        expect(refused.json()).toEqual({ error: "recipient_key_unavailable", reason: "encryption_inconsistent" });
+                    }
+                    expect((await readSeal()).json()).toEqual(before.json());
+                    if (otherRecipient) {
+                        const row = await db.account.findUniqueOrThrow({ where: { id: account.id } });
+                        expect(row.xWingContentPublicKey).toEqual(otherRecipient.publicKey);
+                    }
+                    return;
+                }
+                expect(before.json()).toMatchObject({ recipientEnvelopeReadiness: {
+                    reason: layout === "unenrolled" ? "encryption_setup_required" : "encryption_inconsistent",
+                } });
+                expect(prepared.statusCode, prepared.body).toBe(200);
+                expect(prepared.json()).toMatchObject({ status: "ready", accountId: account.id, predecessorInstallations: [] });
+                const written = await mutate(body);
+                expect(written.statusCode, written.body).toBe(200);
+                expect((await readSeal()).json()).toMatchObject({ signedXWingRecipient: proof });
+            });
+            if (hasRetainedHistory) {
+                expect(await inTx(tx => readAccountSealRecipientInTx(tx, account.id))).toEqual({
+                    kind: "unavailable", reason: "encryption_inconsistent",
+                });
+                expect(await inTx(tx => readClassicalRecipientForEnvelopeWriteInTx(tx, account.id))).toBeNull();
+            }
         },
     );
 

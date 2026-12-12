@@ -14,6 +14,7 @@ import {
   formatRecoveryKey,
 } from '@happier-dev/protocol';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, AccountSignInsListOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
+import { AccountPqEnrollmentMutationResponseV1Schema, createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 
@@ -147,8 +148,8 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     }
   }, 300_000);
 
-  it('uses an Account challenge for PQ enrollment and only persists terminal authority', async () => {
-    const testDir = run.testDir('auth-recovery-key-pq-enrollment');
+  it.each(['first', 'partial'] as const)('uses an Account challenge for %s PQ enrollment and only persists terminal authority', async (layout) => {
+    const testDir = run.testDir(`auth-recovery-key-pq-enrollment-${layout}`);
     server = await startServerLight({
       testDir,
       dbProvider: 'sqlite',
@@ -157,13 +158,14 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'e2ee',
       },
     });
-    const { baseUrl } = server;
+    const { baseUrl, databaseUrl } = server;
     const auth = await createTestAuth(baseUrl);
-    const prepare = (token: string) => fetchJson<unknown>(`${baseUrl}/v1/account/encryption`, {
+    const patchEnrollment = (token: string, operation: object) => fetchJson<unknown>(`${baseUrl}/v1/account/encryption`, {
       method: 'PATCH',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ operation: 'prepare_pq_enrollment' }),
+      body: JSON.stringify(operation),
     });
+    const prepare = (token: string) => patchEnrollment(token, { operation: 'prepare_pq_enrollment' });
     const account = await createTestAccountRecoveryAuth(baseUrl, auth);
     const admitted = await prepare(account.token);
     expect(admitted.status).toBe(200);
@@ -172,6 +174,34 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
     const refused = await prepare(terminal.token);
     expect(refused.status).toBe(403);
     expect(refused.data).toMatchObject({ error: 'present_user_required' });
+
+    const facts = AccountPqEnrollmentMutationResponseV1Schema.parse(admitted.data);
+    if (facts.status !== 'ready') throw new Error('Expected initial enrollment facts');
+    const { binding, incumbentSignature, possessionSignature } = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId: facts.homeId, accountId: facts.accountId, recoverySecret: auth.accountSigningSeed,
+      randomBytes,
+    });
+    if (layout === 'partial') {
+      expect((await patchEnrollment(account.token, {
+        operation: 'enroll_pq', mlDsa65Pk: binding.mlDsa65Pk,
+        xWingDraft11Pk: binding.xWingDraft11Pk, incumbentSignature, possessionSignature,
+      })).status).toBe(200);
+      if (!databaseUrl) throw new Error('Expected the test Home SQLite URL');
+      const db = await createServerLightDatabaseClient('sqlite', databaseUrl);
+      try {
+        expect(await db.$transaction(tx => tx.$executeRawUnsafe(
+          'UPDATE "Account" SET "pqEnrollmentIncumbentSignature" = NULL WHERE id = ?', facts.accountId,
+        ))).toBe(1);
+      } finally { await db.$disconnect(); }
+      const before = await fetchJson<unknown>(`${baseUrl}/v1/account/encryption/currentness`, {
+        headers: { Authorization: `Bearer ${terminal.token}` },
+      });
+      expect(before.status).toBe(200);
+      expect(AccountEncryptionCurrentnessResponseSchema.parse(before.data)).toMatchObject({
+        mode: 'e2ee', pqEnrollmentAvailable: true,
+      });
+      expect(AccountEncryptionCurrentnessResponseSchema.parse(before.data).signedXWingRecipient).toBeUndefined();
+    }
 
     const readAccountSignInIds = async () => {
       const response = await fetchJson<unknown>(`${baseUrl}${ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1}`, {
@@ -213,14 +243,14 @@ describe('core e2e: key-challenge test auth content-key binding', () => {
         });
         child.stdin?.end(JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }));
       });
-      expect(login).toMatchObject({ ok: true, data: { accountId: expect.any(String) } });
+      expect(login).toMatchObject({ ok: true, data: { accountId: facts.accountId } });
       const { token } = JSON.parse(await readFile(join(cliHome, 'servers', profileId, 'access.key'), 'utf8')) as { token: string };
       const currentness = await fetchJson<unknown>(`${baseUrl}/v1/account/encryption/currentness`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       expect(currentness.status).toBe(200);
       expect(AccountEncryptionCurrentnessResponseSchema.parse(currentness.data)).toMatchObject({
-        mode: 'e2ee', pqEnrollmentAvailable: true,
+        mode: 'e2ee', pqEnrollmentAvailable: true, signedXWingRecipient: { binding },
       });
       const storedAuthority = await prepare(token);
       expect(storedAuthority.status).toBe(403);

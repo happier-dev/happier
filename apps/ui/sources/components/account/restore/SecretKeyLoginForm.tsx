@@ -140,7 +140,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             });
             if (!allowed || !isCurrent()) return { kind: 'cancelled' };
 
-            let incumbentHomeId: string | undefined;
+            let originalHomeId: string | undefined;
             let rotatedHomeId: string | undefined;
             const authenticated = await authGetTokenAtEndpoint({
                 ...target, secret: input.secret, locator: input.locator, proofSuite: 'discover', signal: cancellation.signal, isCurrent,
@@ -148,17 +148,27 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 // person's explicit "Create a new Account instead" resubmits through the sign-up path.
                 ...(input.createAccount ? {} : { requireExistingAccount: true as const }),
                 onRedeemedKeyProof: proof => {
-                    if (proof.suite === 'ed25519') incumbentHomeId = proof.homeId;
-                    if (input.locator && proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;
+                    if (!input.locator) originalHomeId = proof.homeId;
+                    else if (proof.suite === 'ml-dsa-65') rotatedHomeId = proof.homeId;
                 },
             });
             if (!isCurrent()) return { kind: 'cancelled' };
             const request = createServerFetchAtEndpoint({ ...target, credentials: authenticated });
-            const { mode } = await fetchAccountEncryptionMode(authenticated, {
+            const recoveryHomeId = input.createAccount ? undefined : originalHomeId;
+            const { mode, identity } = await fetchAccountEncryptionMode(authenticated, {
                 request: (path, init) => request(path, { ...init, signal: cancellation.signal }, { includeAuth: false, retry: 'none' }),
+                ...(recoveryHomeId ? { usage: 'fresh-authority' as const, includeIdentity: true as const } : {}),
             });
             let legacyContentKey: string | undefined;
-            if (input.locator && mode === 'e2ee') {
+            if (recoveryHomeId && mode === 'e2ee' && identity) {
+                const { ensureRecoveryAccountPqRecipientAtHome } = await import('@/auth/flows/enrollCreatedAccountPq');
+                await ensureRecoveryAccountPqRecipientAtHome(
+                    (path, init, consume) => request(path, init, { retry: 'none' }, consume),
+                    { homeId: recoveryHomeId, accountId: parseToken(authenticated.token), recoverySecret: input.secret,
+                        signedRecipient: identity.signedXWingRecipient, credentialIsCurrent: async () => isCurrent(),
+                        signal: cancellation.signal },
+                );
+            } else if (input.locator && mode === 'e2ee') {
                 if (!rotatedHomeId) throw new Error('Authenticated Home is unavailable');
                 const { readOriginalRecoveryContentKey } = await import('@/auth/encryption/readOriginalRecoveryContentKey');
                 const assertCurrent = () => {
@@ -190,12 +200,12 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
                 },
             });
             if (!completed || !isCurrent()) return { kind: 'cancelled' };
-            if (mode === 'e2ee' && !input.locator && incumbentHomeId) {
+            if (mode === 'e2ee' && input.createAccount && originalHomeId) {
                 scheduleCreatedAccountPqEnrollment({
                     endpointUrl: target.endpointUrl,
                     canonicalServerUrl: home,
-                    serverId: persistenceTarget.serverId ?? incumbentHomeId,
-                    serverIdentityId: incumbentHomeId,
+                    serverId: persistenceTarget.serverId ?? originalHomeId,
+                    serverIdentityId: originalHomeId,
                     runtimeOrigin: target.runtimeOrigin,
                     homeCarrier: target.homeCarrier,
                 }, credentials.token);

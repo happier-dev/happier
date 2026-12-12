@@ -3,7 +3,7 @@ import axios from '@/api/client/credentialAxios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
-import { verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -41,10 +41,12 @@ afterEach(async () => {
 describe('CLI recovery-key login PQ enrollment', () => {
   it.each([
     { description: 'enrolls before persisting dataKey credentials', refusesEnrollment: false, refusesLogout: false },
+    { description: 'repairs unverified enrollment before persisting dataKey credentials', refusesEnrollment: false, refusesLogout: false, existingVerifier: true },
+    { description: 'preserves a conflicting recipient refusal', refusesEnrollment: true, refusesLogout: false, existingVerifier: true },
     { description: 'preserves a Home refusal to enroll', refusesEnrollment: true, refusesLogout: false },
     { description: 'preserves enrollment success when sign-out fails', refusesEnrollment: false, refusesLogout: true },
     { description: 'preserves a typed enrollment refusal when sign-out fails', refusesEnrollment: true, refusesLogout: true },
-  ])('$description', async ({ refusesEnrollment, refusesLogout }) => {
+  ])('$description', async ({ refusesEnrollment, refusesLogout, existingVerifier }) => {
     const secret = randomBytes(32);
     const accountId = 'acc-recovery-login-pq';
     const homeId = 'srv_recovery_login_pq';
@@ -103,10 +105,13 @@ describe('CLI recovery-key login PQ enrollment', () => {
       if (method === 'POST' && path === '/v1/auth') {
         const body = JSON.parse(String(config.data)) as { proofSuite?: string; credentialKind?: 'terminal'; expectedAccountId?: string };
         if (body.credentialKind === 'terminal') {
-          if (body.proofSuite === 'ml-dsa-65') return reply(401, { error: 'Invalid signature' });
+          if (body.proofSuite !== (existingVerifier ? 'ml-dsa-65' : 'ed25519')) {
+            return reply(401, { error: 'Invalid signature' });
+          }
           return reply(200, { success: true, token });
         }
         expect(body.expectedAccountId).toBe(accountId);
+        expect(body.proofSuite).toBe(existingVerifier ? 'ml-dsa-65' : 'ed25519');
         temporarySignInActive = true;
         return reply(200, { success: true, token: enrollmentToken });
       }
@@ -121,7 +126,9 @@ describe('CLI recovery-key login PQ enrollment', () => {
       if (method === 'GET' && path === '/v1/account/encryption/currentness') {
         return reply(200, createAccountEncryptionCurrentnessFixture({
           mode: 'e2ee',
-          ...(enrolled ? { pqEnrollmentAvailable: true as const } : {}),
+          ...(enrolled || existingVerifier ? { pqEnrollmentAvailable: true as const } : {}),
+          recipientEnvelopeReadiness: { status: 'unavailable',
+            reason: existingVerifier ? 'encryption_inconsistent' : 'encryption_setup_required' },
         }));
       }
       if (method === 'PATCH' && path === '/v1/account/encryption') {
@@ -132,11 +139,14 @@ describe('CLI recovery-key login PQ enrollment', () => {
         patchOps.push(body.operation);
         expect(config.headers.get('Authorization')).toBe(`Bearer ${enrollmentToken}`);
         if (body.operation === 'prepare_pq_enrollment') {
-          return refusesEnrollment
+          return refusesEnrollment && !existingVerifier
             ? reply(403, { error: 'present_user_required' })
             : reply(200, { status: 'ready', ...facts });
         }
         expect(body.operation).toBe('enroll_pq');
+        if (existingVerifier && refusesEnrollment) {
+          return reply(409, { error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
+        }
         const enrollment = {
           binding: { v: 1, ...facts, mlDsa65Pk: body.mlDsa65Pk!, xWingDraft11Pk: body.xWingDraft11Pk! },
           incumbentSignature: body.incumbentSignature!,
@@ -159,9 +169,11 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     if (refusesEnrollment) {
       expect(JSON.parse(chunks.join(''))).toMatchObject({ ok: false, error: {
-        code: 'present_user_required', status: 403, phase: 'account_pq_enrollment',
+        ...(existingVerifier ? { code: 'recipient_key_unavailable', status: 409, reason: 'encryption_inconsistent' }
+          : { code: 'present_user_required', status: 403 }),
+        phase: 'account_pq_enrollment',
       } });
-      expect(patchOps).toEqual(['prepare_pq_enrollment']);
+      expect(patchOps).toEqual(existingVerifier ? ['prepare_pq_enrollment', 'enroll_pq'] : ['prepare_pq_enrollment']);
       expect(writeDataKey).not.toHaveBeenCalled();
       return;
     }
@@ -175,16 +187,21 @@ describe('CLI recovery-key login PQ enrollment', () => {
   });
 
   it.each([
-    { mode: 'e2ee', custody: 'absent' },
+    { mode: 'e2ee', custody: 'absent', recipientMatches: true },
+    { mode: 'e2ee', custody: 'absent', recipientMatches: false },
     { mode: 'plain', custody: 'absent' },
     { mode: 'plain', custody: 'active' },
     { mode: 'plain', custody: 'historical' },
-  ] as const)('uses the reported $mode mode with $custody custody', async ({ mode, custody }) => {
+  ] as const)('uses $mode with $custody custody (recipient matches: $recipientMatches)', async ({ mode, custody, ...variant }) => {
     const secret = randomBytes(32);
     const accountId = `acc-recovery-${mode}`;
     const homeId = `srv_recovery_${mode}`;
     const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
     const previousToken = `${token}-previous`;
+    const recipientMatches = 'recipientMatches' in variant ? variant.recipientMatches : undefined;
+    const enrollment = mode === 'e2ee' ? await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId, recoverySecret: recipientMatches ? secret : randomBytes(32), randomBytes,
+    }) : undefined;
     const serverUrl = configuration.serverUrl;
     const origin = new URL(serverUrl).origin;
 
@@ -231,7 +248,8 @@ describe('CLI recovery-key login PQ enrollment', () => {
       if (method === 'GET' && path === '/v1/account/encryption/currentness') {
         return reply(200, createAccountEncryptionCurrentnessFixture({
           mode,
-          ...(mode === 'e2ee' ? { pqEnrollmentAvailable: true as const } : {}),
+          ...(enrollment ? { pqEnrollmentAvailable: true as const, signedXWingRecipient: enrollment,
+            recipientEd25519Pk: enrollment.binding.ed25519Pk } : {}),
         }));
       }
       if (method === 'PATCH' && path === '/v1/account/encryption') {
@@ -245,6 +263,13 @@ describe('CLI recovery-key login PQ enrollment', () => {
 
     expect(patchCalls).toEqual([]);
     const stored = await persistence.readStoredCredentialCustodyForServerId(configuration.activeServerId);
+    if (recipientMatches === false) {
+      expect(JSON.parse(modeChunks.join(''))).toMatchObject({
+        ok: false, error: { code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' },
+      });
+      expect(stored).toBeNull();
+      return;
+    }
     if (custody === 'active') {
       expect(JSON.parse(modeChunks.join(''))).toMatchObject({
         ok: false, error: { code: 'account_mode_downgrade_unverified' },

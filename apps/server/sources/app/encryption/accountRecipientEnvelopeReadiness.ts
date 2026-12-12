@@ -143,10 +143,17 @@ export function isAccountClassicalSealRetired(
  */
 export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): Promise<AccountSealRecipient> {
     const account = await tx.account.findUnique({
-        where: { id: accountId },
+        where: {
+            id: accountId,
+            OR: [
+                { encryptionMode: "plain" },
+                { accountScopedWriteV2At: { not: null } },
+                classicalRecipientEnvelopeWriteFilter(),
+            ],
+        },
         select: {
             publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true,
-            accountScopedWriteV2At: true, pqRecoveryRotationProofV1: true,
+            accountScopedWriteV2At: true,
         },
     });
     if (!account) return { kind: "unavailable", reason: "encryption_inconsistent" };
@@ -155,7 +162,6 @@ export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): P
         return readiness.reason === "plain_account" ? { kind: "plain" } : { kind: "unavailable", reason: readiness.reason };
     }
     if (account.accountScopedWriteV2At === null) {
-        if (isAccountClassicalSealRetired(account)) return { kind: "unavailable", reason: "encryption_inconsistent" };
         return { kind: "legacy", binding: readiness.binding };
     }
     const current = await readCurrentAccountPqBindingInTx(tx, accountId);
@@ -166,7 +172,10 @@ export async function readAccountSealRecipientInTx(tx: Tx, accountId: string): P
 
 /** Legacy envelopes may only be written to Accounts whose classical binding is current. */
 function classicalRecipientEnvelopeWriteFilter() {
-    return { pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull } };
+    return {
+        pqRecoveryRotationProofV1: { equals: getActivePrismaRuntime().DbNull },
+        pqRecoveryHistoryCapsule: null,
+    };
 }
 
 /**

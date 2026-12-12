@@ -93,6 +93,35 @@ export function createAccountPqPossessionSigningInput(binding: AccountPqEnrollme
   return createEnrollmentSigningInput('happier:account-pq-possession:v1', AccountPqEnrollmentBindingV1Schema.parse(binding));
 }
 
+async function verifyIncumbentSignature(binding: AccountPqEnrollmentBindingV1, signature: string): Promise<boolean> {
+  const { default: nacl } = await import('tweetnacl');
+  return nacl.sign.detached.verify(
+    createEnrollmentSigningInput('happier:account-pq-enrollment:v1', binding),
+    decodeBase64(signature, 'base64url'),
+    decodeBase64(binding.ed25519Pk, 'base64url'),
+  );
+}
+
+function verifyPossessionSignature(binding: AccountPqEnrollmentBindingV1, signature: string): Promise<boolean> {
+  return verifyAccountMlDsa65(
+    createEnrollmentSigningInput('happier:account-pq-possession:v1', binding),
+    decodeBase64(signature, 'base64url'),
+    decodeBase64(binding.mlDsa65Pk, 'base64url'),
+  );
+}
+
+/** Prove the exact retained binding for initial repair. Admission still requires both new signatures. */
+export async function hasRetainedAccountPqEnrollmentAttestationV1({ binding, incumbentSignature, possessionSignature }: Readonly<{
+  binding: AccountPqEnrollmentBindingV1;
+  incumbentSignature: string | null;
+  possessionSignature: string | null;
+}>): Promise<boolean> {
+  const incumbent = AccountPqEnrollmentProofsV1Schema.shape.incumbentSignature.safeParse(incumbentSignature);
+  if (incumbent.success && await verifyIncumbentSignature(binding, incumbent.data)) return true;
+  const possession = AccountPqEnrollmentProofsV1Schema.shape.possessionSignature.safeParse(possessionSignature);
+  return possession.success && await verifyPossessionSignature(binding, possession.data);
+}
+
 /** Verifies both signatures against the independently admitted Home, Account and locator. */
 export async function verifyAccountPqEnrollmentV1(
   enrollment: unknown,
@@ -104,17 +133,8 @@ export async function verifyAccountPqEnrollmentV1(
   if (binding.homeId !== expected.homeId || binding.accountId !== expected.accountId || binding.ed25519Pk !== expected.ed25519Pk) {
     return null;
   }
-  const { default: nacl } = await import('tweetnacl');
-  if (!nacl.sign.detached.verify(
-    createEnrollmentSigningInput('happier:account-pq-enrollment:v1', binding),
-    decodeBase64(incumbentSignature, 'base64url'),
-    decodeBase64(binding.ed25519Pk, 'base64url'),
-  )) return null;
-  return await verifyAccountMlDsa65(
-    createEnrollmentSigningInput('happier:account-pq-possession:v1', binding),
-    decodeBase64(possessionSignature, 'base64url'),
-    decodeBase64(binding.mlDsa65Pk, 'base64url'),
-  ) ? parsed.data : null;
+  return await verifyIncumbentSignature(binding, incumbentSignature) && await verifyPossessionSignature(binding, possessionSignature)
+    ? parsed.data : null;
 }
 
 type AccountPqEnrollmentCustodyV1 = Readonly<{

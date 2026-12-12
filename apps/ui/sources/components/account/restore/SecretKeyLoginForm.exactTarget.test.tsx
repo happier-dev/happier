@@ -24,6 +24,8 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountSigningPublicKey } from '@/auth/flows/challenge';
+import { AccountPqEnrollmentMutationRequestV1Schema, verifyAccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 
 installTokenStorageWebPlatformMocks();
@@ -150,6 +152,7 @@ it.each(['plain', 'e2ee'] as const)('commits exact Home B %s credentials before 
                 audience: { origin: homeB.serverUrl, serverIdentityId: 'srv_home_b' } }));
         }
         if (path === '/v1/auth') { redemptionStarted = true; await responseGate; return new Response(JSON.stringify({ token: fixture.token })); }
+        if (path === '/v1/account/encryption/currentness') return new Response(null, { status: 404 });
         if (path === '/v1/account/encryption') return new Response(JSON.stringify({ mode, updatedAt: 0 }));
         throw new Error(`Unexpected request: ${path}`);
     });
@@ -289,6 +292,78 @@ it.each([
     expect(screen.findByTestId('restore-manual-secret-input')?.props.value).toBe('A'.repeat(43));
     expect(onAuthenticated).not.toHaveBeenCalled();
     expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual(previous);
+});
+
+it.each(['partial', 'unenrolled', 'contradicting'] as const)(
+    'handles a %s recipient binding before completing an exact Home recovery sign-in',
+    async (layout) => {
+    const fixture = createDirectoryHttpFixture();
+    const home = await adoptHomeProfile({ descriptor: fixture.home.connectionDescriptor,
+        source: 'account-directory', descriptorAuthority: 'current_connection_observation' });
+    const homeId = fixture.home.homeServerIdentityId;
+    await TokenStorage.removeCredentialsForServerUrl(home.serverUrl, { serverId: homeId });
+    const recoverySecret = new Uint8Array(32).fill(25);
+    const facts = { homeId, accountId: 'account-home',
+        ed25519Pk: encodeBase64(deriveAccountSigningPublicKey(recoverySecret), 'base64url'), predecessorInstallations: [] };
+    const ops: string[] = [];
+    boundary.request.mockImplementation(async (endpoint: string, path: string, init?: RequestInit) => {
+        if (path === '/v1/auth/ping') return Response.json({});
+        expect(endpoint).toBe(home.serverUrl);
+        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+            capabilities: { auth: { keyChallenge: { v2: true } }, serverIdentity: { serverIdentityId: homeId },
+                server: { canonicalServerUrl: home.serverUrl } },
+        }));
+        if (path === '/v1/auth/challenge') return Response.json({ challengeId: 'repair-account', nonce: 'nonce',
+            issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 60_000).toISOString(),
+            audience: { origin: home.serverUrl, serverIdentityId: homeId } });
+        if (path === '/v1/auth') {
+            const body = JSON.parse(String(init?.body));
+            expect(body).toMatchObject({ expectedAccountId: facts.accountId });
+            if (layout === 'unenrolled' && body.proofSuite === 'ml-dsa-65') {
+                return Response.json({ error: 'Invalid signature' }, { status: 401 });
+            }
+            expect(body.proofSuite).toBe(layout === 'unenrolled' ? 'ed25519' : 'ml-dsa-65');
+            return Response.json({ token: fixture.token });
+        }
+        if (path === '/v1/account/encryption/currentness') {
+            ops.push('currentness');
+            return Response.json({ ...createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret }),
+                ...(layout !== 'unenrolled' ? { pqEnrollmentAvailable: true } : {}) });
+        }
+        if (path === '/v1/account/encryption' && init?.method === 'GET') return Response.json({ mode: 'e2ee', updatedAt: 0 });
+        if (path === '/v1/account/encryption' && init?.method === 'PATCH') {
+            expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${fixture.token}`);
+            expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toBeNull();
+            const body = AccountPqEnrollmentMutationRequestV1Schema.parse(JSON.parse(String(init.body)));
+            ops.push(body.operation);
+            if (layout === 'contradicting') {
+                return Response.json({ error: 'recipient_key_unavailable', reason: 'encryption_inconsistent' }, { status: 409 });
+            }
+            if (body.operation === 'prepare_pq_enrollment') return Response.json({ status: 'ready', ...facts });
+            const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = body;
+            const enrollment = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+            expect(await verifyAccountPqEnrollmentV1(enrollment, facts)).not.toBeNull();
+            return Response.json({ status: 'enrolled', enrollment });
+        }
+        throw new Error(`Unexpected request: ${init?.method} ${path}`);
+    });
+    const onAuthenticated = vi.fn();
+    screen = await renderScreen(<AuthProvider initialCredentials={null}><SecretKeyLoginForm
+        target={{ endpointUrl: home.serverUrl, canonicalServerUrl: home.serverUrl, serverId: homeId,
+            serverIdentityId: homeId, expectedAccountId: facts.accountId, requireKeyChallengeV2: true }}
+        onAuthenticated={onAuthenticated} /></AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', formatRecoveryKey(recoverySecret)); });
+    await act(async () => { await screen!.findByTestId('restore-manual-submit')!.props.onPress(); });
+    if (layout === 'contradicting') {
+        await vi.waitFor(() => expect(Boolean(screen!.findByTestId('restore-manual-secret-error'))).toBe(true));
+        expect(ops).toEqual(['currentness', 'prepare_pq_enrollment']);
+        expect(onAuthenticated).not.toHaveBeenCalled();
+        expect(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: homeId })).toBeNull();
+        expect(screen.findByTestId('restore-manual-secret-error')?.props.children).toBe(t('status.encryptedRepairNeeded'));
+    } else {
+        await vi.waitFor(() => expect(onAuthenticated).toHaveBeenCalledOnce());
+        expect(ops).toEqual(['currentness', 'prepare_pq_enrollment', 'enroll_pq']);
+    }
 });
 
 it('refuses an unknown recovery key on a signup-enabled Home and creates an Account only when the person chooses to', async () => {

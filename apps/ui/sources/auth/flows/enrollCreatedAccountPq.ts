@@ -5,6 +5,11 @@ import {
     type AccountPqEnrollmentMutationResponseV1,
 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
@@ -18,6 +23,7 @@ export type CreatedAccountHome = Pick<Parameters<typeof createServerFetchAtEndpo
         serverId: string;
         serverIdentityId: string;
         isCurrent?: () => boolean;
+        verifyExistingRecipient?: true;
     }>;
 
 type AccountPqEnrollmentHomeRequest = (
@@ -36,9 +42,40 @@ export function requestAccountPqEnrollmentAtHome(
         body: JSON.stringify(body),
         signal,
     }, async response => {
-        if (response.status === 409 && (await response.json().catch(() => null))?.error === 'account_pq_enrollment_conflict') return null;
+        if (response.status === 409) {
+            const body = await response.json().catch(() => null);
+            const refusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(body);
+            if (refusal.success) throw new AccountRecipientKeyUnavailableError(refusal.data.reason);
+            if (body?.error === 'account_pq_enrollment_conflict') return null;
+        }
         if (!response.ok) throw new Error(`Account proof enrollment returned HTTP ${response.status}`);
         return AccountPqEnrollmentMutationResponseV1Schema.parse(await response.json());
+    });
+}
+
+export async function ensureRecoveryAccountPqRecipientAtHome(
+    request: AccountPqEnrollmentHomeRequest,
+    input: Omit<Parameters<typeof enrollAccountFromRecoverySecretV1>[0], 'mutate' | 'randomBytes'> & Readonly<{
+        signal?: AbortSignal;
+        signedRecipient?: AccountPqCurrentBindingProof;
+    }>,
+): Promise<void> {
+    if (input.signedRecipient) {
+        const contentRoot = deriveAccountContentRootV2(input.recoverySecret);
+        try {
+            await requireOwnAccountSealRecipientV1({
+                homeId: input.homeId, signedXWingRecipient: input.signedRecipient,
+                own: { accountId: input.accountId, xWingPublicKey: await deriveAccountXWingDraft11PublicKey(contentRoot) },
+            });
+        } finally {
+            contentRoot.fill(0);
+        }
+        return;
+    }
+    await enrollAccountFromRecoverySecretV1({
+        ...input,
+        randomBytes: getRandomBytes,
+        mutate: body => requestAccountPqEnrollmentAtHome(request, body, input.signal),
     });
 }
 
@@ -55,14 +92,17 @@ export async function enrollCreatedAccountPq(home: CreatedAccountHome, token: st
         ...(home.runtimeOrigin ? { runtimeOrigin: home.runtimeOrigin } : {}),
         ...(home.homeCarrier ? { homeCarrier: home.homeCarrier } : {}),
     });
-    const mutate = (body: AccountPqEnrollmentMutationRequestV1) => requestAccountPqEnrollmentAtHome(
-        (path, init, consume) => request(path, init, { retry: 'none' }, consume), body,
-    );
-
+    let signedRecipient: AccountPqCurrentBindingProof | undefined;
+    if (home.verifyExistingRecipient) {
+        const { fetchAccountEncryptionCurrentness } = await import('@/sync/api/account/apiAccountEncryptionMode');
+        const currentness = await fetchAccountEncryptionCurrentness(credentials, { request });
+        if (currentness.mode !== 'e2ee' || currentness.rotatedContentKeyFingerprint) return;
+        signedRecipient = currentness.signedXWingRecipient;
+    }
     const recoverySecret = decodeBase64(credentials.secret, 'base64url');
     try {
-        await enrollAccountFromRecoverySecretV1({
-            homeId: home.serverIdentityId, accountId, recoverySecret, randomBytes: getRandomBytes, mutate,
+        await ensureRecoveryAccountPqRecipientAtHome((path, init, consume) => request(path, init, { retry: 'none' }, consume), {
+            homeId: home.serverIdentityId, accountId, recoverySecret, signedRecipient,
             credentialIsCurrent: async () => {
                 const current = await readCredential();
                 return home.isCurrent?.() !== false && current?.token === token && 'secret' in current

@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { registerSensitiveDiagnosticValues } from '@happier-dev/protocol/bugs/reports/redaction';
+import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import {
     AccountPqEnrollmentMutationResponseV1Schema,
     enrollAccountFromRecoverySecretV1,
@@ -56,6 +58,12 @@ export async function enrollAccountPqWithRecoverySecret(input: Readonly<{
                     timeout: configuration.sessionControlHttpTimeoutMs,
                     validateStatus: () => true,
                 });
+                if (response.status === 409) {
+                    const refusal = AccountRecipientKeyUnavailableResponseSchema.safeParse(response.data);
+                    if (refusal.success) {
+                        throw Object.assign(new AccountRecipientKeyUnavailableError(refusal.data.reason), { status: response.status });
+                    }
+                }
                 if (response.status === 409 && body.operation === 'enroll_pq' && response.data !== null
                     && typeof response.data === 'object' && 'error' in response.data
                     && response.data.error === 'account_pq_enrollment_conflict') return null;
