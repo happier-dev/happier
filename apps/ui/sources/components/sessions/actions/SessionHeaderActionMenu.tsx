@@ -1,6 +1,7 @@
 import { openSessionTagsEditor, useSessionOrganizationEditors } from '@/components/sessions/organization/useSessionOrganizationEditors';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID, SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID } from './sessionActionIds';
+import { SESSION_EXPORT_MENU_ID, SESSION_INFO_SAME_SETUP_ACTION_ID, SESSION_INFO_SESSION_LOG_ACTION_ID, SESSION_INFO_MACHINE_ACTION_ID, SESSION_INFO_ALL_AUTOMATIONS_ACTION_ID } from './sessionActionIds';
+import { getSessionStorageKind } from '@/sync/domains/session/sessionStorageKind';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { useOpenBotTemplate } from '@/components/sessions/bots/templates/openBotTemplate';
 import { useDeleteBotTemplate } from '@/components/sessions/bots/templates/useDeleteBotTemplate';
@@ -849,6 +850,10 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     }
 
     if (sessionServerId) {
+      if (getSessionStorageKind(session) === 'persisted') {
+        push('open', { id: SESSION_EXPORT_MENU_ID, title: t('transcriptExport.session'),
+          icon: <Icon name="file-arrow-down" size={16} color={iconColor} /> });
+      }
       push('open', { id: SESSION_INFO_SESSION_LOG_ACTION_ID, title: resolveSessionActionTitle(getSessionActionMetadata(SESSION_INFO_SESSION_LOG_ACTION_ID)!),
         icon: <Icon name="file-text" size={16} color={iconColor} /> });
       if (reachableMachineId) push('open', { id: SESSION_INFO_MACHINE_ACTION_ID, title: resolveSessionActionTitle(getSessionActionMetadata(SESSION_INFO_MACHINE_ACTION_ID)!),
@@ -964,6 +969,14 @@ function SessionHeaderActionMenuRows(props: SessionHeaderMenuRowsProps) {
     }
     if (actionId === SESSION_INFO_SESSION_LOG_ACTION_ID) {
       router.push(buildScopedSessionRouteHref({ sessionId: props.sessionId, serverId: sessionServerId, suffix: '/log' }) as never);
+      return;
+    }
+    if (actionId === SESSION_EXPORT_MENU_ID && sessionServerId) {
+      setOpen(false);
+      const { sessionId } = props;
+      fireAndForget(import('@/components/sessions/export/ExportSheet').then(({ showExportSheet }) => {
+        showExportSheet({ sessionId, serverId: sessionServerId, initialScope: 'session' });
+      }), { tag: 'SessionHeaderActionMenu.exportSession' });
       return;
     }
     if (actionId === SESSION_INFO_MACHINE_ACTION_ID) {

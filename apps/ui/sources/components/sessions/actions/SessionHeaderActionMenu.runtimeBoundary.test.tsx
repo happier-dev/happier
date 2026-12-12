@@ -542,6 +542,18 @@ describe('SessionHeaderActionMenu real runtime boundaries', () => {
         expect(vi.mocked(router.push)).not.toHaveBeenCalled();
     });
 
+    it('opens the export sheet on this Session and its own Home from the Session menu', async () => {
+        const session = storage.getState().sessions.sess_1!;
+        const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={session.id} session={session} />);
+        const menu = screen.findByType(DropdownMenu);
+        const item = menu.props.items.find((row: { title: string }) => row.title === t('transcriptExport.session'));
+        expect(item).toBeDefined();
+        await act(async () => { menu.props.onSelect(item!.id); });
+        await vi.waitFor(() => expect(modalShow).toHaveBeenCalledWith(expect.objectContaining({
+            props: { sessionId: session.id, serverId: homes.homes.projection!.id, initialScope: 'session' },
+        })));
+    });
+
     // REAL-USER-PASS-2 G9: Give a copy… closed the menu and showed nothing for 5–10 s while the draft was made.
     it('keeps Give a copy… open with its pending row until the template draft settles', async () => {
         const serverId = homes.homes.projection!.id;
