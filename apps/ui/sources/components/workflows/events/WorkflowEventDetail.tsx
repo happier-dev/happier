@@ -250,6 +250,12 @@ export function useWorkflowEventIntents(
   const fact = !active || presentation === null ? null : presentation.fact;
   const pluginEvent = fact?.kind === 'pluginEvent' ? fact : null;
   const scope = options?.scope;
+  const pluginEventKey = pluginEvent?.key;
+  const pluginPresentation = React.useRef<object | null>(null);
+  React.useLayoutEffect(() => {
+    pluginPresentation.current = pluginEventKey === undefined ? null : {};
+    return () => { pluginPresentation.current = null; };
+  }, [pluginEventKey, scope?.serverId, scope?.accountId]);
   const draftIntent = fact === null ? null : readWorkflowEventDraftIntent(fact);
   const automatable = draftIntent !== null;
   useAccountInventoryDemand(['authoringMemory'], automatable);
@@ -285,12 +291,13 @@ export function useWorkflowEventIntents(
     return true;
   }, [fact, title, readPlacement, router, match]);
   const openPluginDraft = React.useCallback(async (signal?: AbortSignal) => {
+    const presented = pluginPresentation.current;
     const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!pluginEvent || !lifetime || !areServerAccountScopesEqual(scope, lifetime.scope) || signal?.aborted) return false;
+    if (!presented || !pluginEvent || !lifetime || !areServerAccountScopesEqual(scope, lifetime.scope) || signal?.aborted) return false;
     const [seed] = await sync.getAutomationPluginEventEditSeeds([
       { automationId: pluginEvent.automationId, triggerId: pluginEvent.cause.triggerId },
     ], signal) ?? [];
-    if (!seed || signal?.aborted) return false;
+    if (!seed || signal?.aborted || pluginPresentation.current !== presented) return false;
     const intent = readWorkflowPluginEventDraftIntent(pluginEvent, seed);
     const route = intent && prepareWorkflowSentenceEditorEntry({ name: title, ...intent }, lifetime);
     if (!route) return false;
@@ -298,8 +305,10 @@ export function useWorkflowEventIntents(
     return true;
   }, [pluginEvent, scope, title, router]);
   const automatePluginEvent = React.useCallback(() => {
+    const presented = pluginPresentation.current;
     void openPluginDraft().catch(() => false).then(opened => {
-      if (!opened && areServerAccountScopesEqual(scope, captureActiveServerAccountScopeLifetime()?.scope)) {
+      if (!opened && presented !== null && pluginPresentation.current === presented
+        && areServerAccountScopesEqual(scope, captureActiveServerAccountScopeLifetime()?.scope)) {
         void Modal.alert(t('workflows.events.automatePluginEvent'), t('workflows.events.eventDraftUnavailable'));
       }
     });

@@ -1047,6 +1047,65 @@ describe('canonical Run page occurrence target', () => {
         expect(harness.requestsFor(DETAIL_PATH)).toHaveLength(0);
     });
 
+    it('drops a pending Event draft when its selection changes', async () => {
+        const { createWorkflowAutomationDetailFixture, createWorkflowAutomationTriggerDetailFixture } =
+            await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { useWorkflowEventIntents } = await import('../events/WorkflowEventDetail');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const scope = captureActiveServerAccountScopeLifetime()?.scope;
+        if (!scope) throw new Error('Expected the active Event feed Account');
+        const body = privateDetail(run({ updatedAt: 12 }));
+        if (body.cause.kind !== 'trigger' || body.cause.triggerKind !== 'pluginEvent') throw new Error('Expected Event cause');
+        const { eventRef } = body.cause.evidence;
+        const definitionRead = createDeferred<void>();
+        const allowRead = createDeferred<void>();
+        const trigger = createWorkflowAutomationTriggerDetailFixture(body.automationId, {
+            triggerId: body.cause.triggerId, trigger: { kind: 'pluginEvent', enabled: true, eventRef,
+                sourceInstanceId: 'repository-acme-example', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Repository',
+                maximumObservationAgeMs: null, filter: null, observationTransport: { kind: 'socket', watcherMaterializationRef: {
+                    machineId: 'machine-1', pluginId: eventRef.pluginId, materializationId: 'repo-watcher',
+                } } },
+        }, body.cause.triggerRevision);
+        if (trigger.kind !== 'pluginEvent') throw new Error('Expected configured Event source');
+        const evidence = { v: 1, kind: 'pluginEvent', eventRef, sourceSelectorId: trigger.sourceSelectorId,
+            occurredAt: body.cause.occurredAt, occurrenceId: 'repository-issue-42', payload: { number: 42 } } as const;
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence });
+        const detailPath = `/v3/automations/${body.automationId}`;
+        harness.answer(serverId, detailPath, { select: async () => {
+            definitionRead.resolve();
+            await allowRead.promise;
+            return { body: { ...createWorkflowAutomationDetailFixture({ id: body.automationId, revision: body.revision }),
+                triggers: [trigger] } };
+        } });
+        const presentation = {
+            fact: { kind: 'pluginEvent', key: 'event:a', coverage: 'retained' as const,
+                cause: { ...body.cause, occurrenceKey, evidence: { eventRef, sourceSelectorId: trigger.sourceSelectorId } },
+                occurredAt: body.cause.occurredAt, automationId: body.automationId, runId: body.id, sourceRevision: body.revision },
+            title: 'Repository event', subtitle: null, glyph: 'lightning', agentId: null, rowTitle: null,
+            needsYou: false, lines: [], open: null, runsStarted: [],
+        } as const;
+        function ObservedEvent({ active }: { active: boolean }) {
+            const intents = useWorkflowEventIntents(presentation, active, { scope });
+            return intents.automatePluginEvent ? <RoundButton testID="automate-pending-event" title="Automate"
+                onPress={intents.automatePluginEvent} /> : null;
+        }
+        const screen = await renderScreen(<ObservedEvent active />);
+        await screen.pressByTestIdAsync('automate-pending-event');
+        try {
+            await definitionRead.promise;
+            await screen.update(<ObservedEvent active={false} />);
+        } finally {
+            allowRead.resolve();
+        }
+        await act(async () => {});
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(modalAlertSpy).not.toHaveBeenCalled();
+        await screen.update(<ObservedEvent active />);
+        await screen.pressByTestIdAsync('automate-pending-event');
+        await waitForHomeGovernance(() => expect(routerPushSpy).toHaveBeenCalledTimes(1));
+    });
+
     it('previews the edited filter against the exact retained Event without running the Workflow', async () => {
         const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
