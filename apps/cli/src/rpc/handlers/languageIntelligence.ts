@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { z } from 'zod/mini';
-import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { getLanguageServerHost, type LanguageServerHost } from '@/lsp/languageServerHost';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import {
@@ -34,7 +34,8 @@ export function registerLanguageIntelligenceHandlers(
     method: string,
     schema: z.ZodMiniType<Request>,
     paths: (request: Request) => readonly string[],
-    invoke: (host: LanguageServerHost, request: Request, context: Parameters<LanguageServerHost['sync']>[1]) => Promise<Response>,
+    invoke: (host: LanguageServerHost, request: Request, context: Parameters<LanguageServerHost['sync']>[1],
+      rpcContext?: RpcHandlerContext) => Promise<Response>,
   ): void {
     effectRegistrar.registerHandler<unknown, Response | TransportFailure>(method, async (raw, context) => {
       const parsed = schema.safeParse(raw);
@@ -54,7 +55,7 @@ export function registerLanguageIntelligenceHandlers(
           ? await options?.resolveHomeServerIdentityId?.(context.signal) : undefined;
         const result = await invoke(options?.host ?? getLanguageServerHost(), { ...parsed.data, rootPath: root.resolvedPath }, {
           signal: context?.signal, requesterWorkAttributionV1: projectRpcRequesterWorkAttribution(context, homeServerIdentityId ?? undefined),
-        });
+        }, context);
         context?.signal.throwIfAborted();
         return result;
       } catch (error) {
@@ -67,8 +68,8 @@ export function registerLanguageIntelligenceHandlers(
     ({ op }) => op.op === 'external' ? op.paths : op.op === 'close' ? [] : [op.path],
     (host, request, context) => host.sync(request, context));
   register(RPC_METHODS.DAEMON_LSP_QUERY, DaemonLspQueryRequestSchema, (request) => [request.path],
-    (host, request, context) => request.kind === 'ai.inlineSuggest' || request.kind === 'ai.nextEdit'
-      ? inlineSuggestionQuery(request, options?.machineId, context?.signal)
+    (host, request, context, rpcContext) => request.kind === 'ai.inlineSuggest' || request.kind === 'ai.nextEdit'
+      ? inlineSuggestionQuery(request, options?.machineId, context?.signal, rpcContext)
       : host.query(request, context));
   register(RPC_METHODS.DAEMON_LSP_WATCH, DaemonLspWatchRequestSchema, () => [],
     (host, request, context) => host.watch(request, context));

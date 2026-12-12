@@ -214,6 +214,12 @@ describe('Machine inline suggestion policy', () => {
       } } : {}),
     } });
     return { requests, requestPaths, rootPath,
+      callAs: (actorAccountId: string) => handlers.get(RPC_METHODS.DAEMON_LSP_QUERY)!({ rootPath, path: 'a.ts',
+        kind: 'ai.inlineSuggest', version: 2, position: { line: 0, character: 5 }, languageId: 'typescript',
+        inlineSuggestion: { connectionId: 'pc_local', modelId: 'base', prefix: 'const', suffix: '' } }, {
+        signal: new AbortController().signal, machineAdmission: { actorAccountId, custodianAccountId: 'alice', machineId: 'machine',
+          installationId: 'installation', role: actorAccountId === 'alice' ? 'manage' : 'use', encryptionMode: 'plain' },
+        verifyMachineAdmissionCurrent: async () => true }),
       callNext: (path = 'a.ts', signal?: AbortSignal) => handlers.get(RPC_METHODS.DAEMON_LSP_QUERY)!({ rootPath, path,
         kind: 'ai.nextEdit', version: 2, position: { line: 0, character: 16 }, languageId: 'typescript',
         nextEdit: { connectionId: 'pc_local', modelId: options.model?.id ?? 'base', document: 'function renamed() {}\r\nold();\r\n',
@@ -275,6 +281,17 @@ describe('Machine inline suggestion policy', () => {
       expect(await f.configureAllowance(0)).toMatchObject({ ok: true });
       expect(await f.call()).toEqual({ status: 'error', errorCode: 'model_unavailable' });
       expect(f.requests).toHaveLength(initialRequests + 1);
+    } finally { await f.close(); }
+  });
+
+  it('spends the installed Account connection for its owner on another device, never for a guest', async () => {
+    const f = await fixture();
+    try {
+      expect(await f.callAs('alice')).toMatchObject({ status: 'ok', kind: 'ai.inlineSuggest' });
+      expect(f.requests).toHaveLength(1);
+      expect(await f.callAs('bob')).toMatchObject({ status: 'error', errorCode: 'provider_error',
+        error: { code: 'provider_authorization_changed' } });
+      expect(f.requests).toHaveLength(1);
     } finally { await f.close(); }
   });
 

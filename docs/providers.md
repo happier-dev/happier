@@ -885,6 +885,10 @@ of language servers and coding Agents. Account policy `filesEditorAiSuggestionsV
 owns opt-in, the exact connection/model, excluded paths and disabled languages.
 The Machine checks that policy before Provider preparation, credentials and dispatch,
 then checks current policy and source authority again before returning a result.
+The installed Provider settings are available to their Account from another
+device. A guest receives `provider_authorization_changed` before the daemon
+opens those settings. Workspace language-server queries retain their existing
+workspace admission.
 The request supplies only the active buffer's prefix/suffix, path, language, caret
 and version; it cannot supply an upstream URL, header or key. It is a typing aid,
 not a `code.*` Action, transcript event or automatic file write.

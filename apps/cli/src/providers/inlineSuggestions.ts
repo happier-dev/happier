@@ -4,7 +4,7 @@ import { resolveFilesEditorAiSuggestionPolicy, resolveFilesEditorAiSuggestionMod
 import type { DaemonLspQueryRequest, DaemonLspQueryResponse } from '@happier-dev/protocol/machines/languageIntelligence';
 import { encodeNextEditRewriteWindow, decodeNextEditRewriteWindow } from '@happier-dev/protocol/machines/languageIntelligence';
 import type { ProviderInlineCompletionOperationV1 } from '@happier-dev/protocol/providers/contributions';
-import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { normalizeProviderCredentialHeaderName, normalizeProviderQueryParameterName } from '@happier-dev/protocol/providers/credential-headers';
 import { getActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -12,6 +12,8 @@ import { openPinnedHttpStream, type PinnedHttpStreamTransport } from '@/network/
 import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import type { RpcHandlerContext } from '@/api/rpc/types';
+import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import type { ResolveSharedManagedProviderGatewayBinding } from '@/plugins/runtime/invocation/services/managedServicesAdapter';
 import { resolveProviderContributionRegistryView } from './registry/contributions';
@@ -137,11 +139,15 @@ function decodeResponse(operation: ProviderInlineCompletionOperationV1, body: st
 
 /** Machine-side editor inference. No language-server session or Agent identity is created. */
 export function createProviderInlineSuggestionQuery(dependencies: ProviderInlineSuggestionDependencies = {}) {
-  return async (request: DaemonLspQueryRequest, machineId: string | undefined, signal?: AbortSignal): Promise<DaemonLspQueryResponse> => {
+  return async (request: DaemonLspQueryRequest, machineId: string | undefined, signal?: AbortSignal,
+    context?: Pick<RpcHandlerContext, 'machineAdmission' | 'callerInputAuthorization'>): Promise<DaemonLspQueryResponse> => {
     const isNextEdit = request.kind === 'ai.nextEdit';
     if ((!isNextEdit && request.kind !== 'ai.inlineSuggest') || !request.languageId || !machineId) return failure('model_unavailable');
     const input = isNextEdit ? request.nextEdit : request.inlineSuggestion;
     if (!input) return failure('model_unavailable');
+    if (!hasInstalledRuntimeAccountCustody(context?.machineAdmission, context?.callerInputAuthorization)) {
+      return providerFailure(createProviderErrorV1('provider_authorization_changed', { connectionId: input.connectionId, machineId }));
+    }
     const getSnapshot = createAccountBoundProviderSnapshotReader(getActiveAccountSettingsSnapshot);
     const policy = (snapshot: ActiveAccountSettingsSnapshot | null): InlineError | null => {
       if (!snapshot) return 'model_unavailable';
