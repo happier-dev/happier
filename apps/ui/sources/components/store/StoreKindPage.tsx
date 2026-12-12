@@ -66,7 +66,7 @@ import { projectStoreThemeCard, storeThemeSummary, themeSummaryMatchesMode, type
 import { STORE_THEME_CARD_MIN_WIDTH, useStoreThemeCardAnatomy } from './storeThemeCardAnatomy';
 import { getThemeRegistryLifecycle } from '@/theme/profiles/themeTryOnRuntime';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { StoreThemeCardView } from './storeThemeViewTypes';
@@ -802,6 +802,7 @@ function RegistryDirectory(
     list: RegistryList;
     query: string;
     browsing: boolean;
+    scope?: ServerAccountScope;
     isAdded?: (item: RegistryCatalogItemSummary) => boolean;
     showEmptyState?: boolean;
     /** Narrows this page to one catalog: a long catalog section's All N ›. */
@@ -811,7 +812,7 @@ function RegistryDirectory(
   const open = useOpenRegistryItem();
   const add = useAddRegistryItem();
   const openCategory = useOpenStoreCategory();
-  const { sources, sourceTitle } = useSourceCatalog();
+  const { sources, sourceTitle } = useSourceCatalog(props.scope);
   const curated = React.useMemo(() => ({ items: props.list.items, curation: props.list.curation, sources,
     ...(props.browsing ? { curatedKind: props.kind } : {}) }), [props.list.items, props.list.curation, sources, props.browsing, props.kind]);
   const { rows, groups } = useRegistryRows(curated, open, sourceTitle, props.isAdded,
@@ -853,6 +854,7 @@ export const StoreRegistryItemSelectContext = React.createContext<((item: Regist
  */
 export function StoreRegistryItemPicker(props: Readonly<{
   presented: boolean;
+  lifetime?: ServerAccountScopeLifetime;
   machine?: ReturnType<typeof useStoreMachineScope>;
   initialFilters?: SettingsCollectionFilter;
   onSelect: (item: RegistryCatalogItemSummary) => void;
@@ -860,19 +862,21 @@ export function StoreRegistryItemPicker(props: Readonly<{
 }>): React.ReactNode {
   const demand = React.useMemo(() => ({ presented: props.presented }), [props.presented]);
   return <StoreMachineScopeContext.Provider value={props.machine}>
-  <StoreDiscover demand={demand} project={null} sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}>{({ curation, complete }) =>
-    <PickerQuery demand={demand} presented={props.presented} curation={curation.curation} curationComplete={complete}
+  <StoreDiscover demand={demand} lifetime={props.lifetime} project={null} sections={REGISTRY_SOURCE_PROJECTION_SECTIONS}>{({ curation, complete, presented }) =>
+    <PickerQuery demand={demand} lifetime={props.lifetime} presented={presented} curation={curation.curation} curationComplete={complete}
       initialFilters={props.initialFilters} onSelect={props.onSelect} testID={props.testID} />
   }</StoreDiscover>
   </StoreMachineScopeContext.Provider>;
 }
 
 const PickerQuery = React.memo(function PickerQuery(props: Readonly<{ demand: Readonly<{ presented: boolean }>; presented: boolean;
+  lifetime?: ServerAccountScopeLifetime;
   curation: RegistryCuration['curation']; curationComplete: boolean; initialFilters?: SettingsCollectionFilter;
   onSelect: (item: RegistryCatalogItemSummary) => void; testID: string }>) {
-  const fields = useStoreFilterFields(props.curation, props.presented);
+  const scope = props.lifetime?.scope;
+  const fields = useStoreFilterFields(props.curation, props.presented, scope);
   const copy = kindCopy('app');
-  return <StoreSearch kind="app" demand={props.demand} fields={fields} curation={props.curation}
+  return <StoreSearch kind="app" demand={props.demand} lifetime={props.lifetime} fields={fields} curation={props.curation}
     curationComplete={props.curationComplete} {...(props.initialFilters ? { initialFilters: props.initialFilters } : {})}>
     {state => {
       const visible = new Set(state.rows);
@@ -885,7 +889,7 @@ const PickerQuery = React.memo(function PickerQuery(props: Readonly<{ demand: Re
                 onChangeText={state.setQuery} placeholder={copy.search} trailing={state.filter.filterButton} />
               {state.filter.tokenRow ? <View style={styles.tokenRow}>{state.filter.tokenRow}</View> : null}
               {state.lists.app ? <RegistryDirectory kind="app" list={{ ...state.lists.app, curation: [...props.curation, ...state.lists.app.curation],
-                items: state.lists.app.items.filter(item => visible.has(item)) }} query={state.query} browsing={false} />
+                items: state.lists.app.items.filter(item => visible.has(item)) }} query={state.query} browsing={false} scope={scope} />
                 : <SkeletonRows testID={`${props.testID}.loading`} rows={5} accessibilityLabel={t('common.loading')} />}
             </View>
           </StoreRegistryItemSelectContext.Provider>

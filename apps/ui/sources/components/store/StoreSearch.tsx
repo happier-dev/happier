@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import { useSettingsColumnFilter, type SettingsColumnFilterField } from '@/components/settings/shell/useSettingsColumnFilter';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useRegistrySources } from '@/registries/useRegistrySources';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
 import type { RegistryCuration } from '@/registries/useRegistrySuggestions';
@@ -24,6 +25,8 @@ export type StoreSearchState = Readonly<{
 }>;
 type StoreSearchProps = Readonly<{
     demand: StoreDemand;
+    /** The embedded app picker borrows the Environment's exact Home and Account. */
+    lifetime?: ServerAccountScopeLifetime;
     kind?: StoreKind;
     sourceIds?: readonly string[];
     softwareTarget?: StoreListInput['softwareTarget'];
@@ -43,9 +46,9 @@ type StoreSearchProps = Readonly<{
 const EMPTY_CURATION: RegistryCuration['curation'] = [];
 
 /** All Store directories compile catalog conditions before admitting registry reads. */
-export function useStoreDirectorySources(filters: SettingsCollectionFilter, presented: boolean, allowed?: readonly string[]) {
-    const sources = useRegistrySources(undefined, presented);
-    const pluginSources = usePluginThemeSources(presented && filters.source !== undefined);
+export function useStoreDirectorySources(filters: SettingsCollectionFilter, presented: boolean, allowed?: readonly string[], scope?: ServerAccountScope) {
+    const sources = useRegistrySources(undefined, presented, scope);
+    const pluginSources = usePluginThemeSources(presented && filters.source !== undefined && scope === undefined);
     const sourceIds = React.useMemo(() => {
         if (filters.source === undefined) return allowed;
         const allowedSet = allowed === undefined ? null : new Set(allowed);
@@ -69,7 +72,8 @@ export function StoreDirectory(props: Omit<StoreSearchProps, 'draft' | 'initialQ
 
 /** Data/control composition only. S40-UI supplies the shared Collection and all visual slots. */
 export function StoreSearch(props: StoreSearchProps): React.ReactNode {
-    const lifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = props.lifetime ?? activeLifetime;
     const key = lifetime ? JSON.stringify([lifetime.scope.serverId, lifetime.scope.accountId]) : 'unavailable';
     return <StoreSearchScope key={key} {...props} demand={{ presented: props.demand.presented && !!lifetime?.isCurrent() }} />;
 }
@@ -80,7 +84,8 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
     const { query, setQuery, filters, setFilters } = props.draft ?? {
         query: localQuery, setQuery: setLocalQuery, filters: localFilters, setFilters: setLocalFilters,
     };
-    const sources = useStoreDirectorySources(filters, props.demand.presented, props.sourceIds);
+    const scope = props.lifetime?.scope;
+    const sources = useStoreDirectorySources(filters, props.demand.presented, props.sourceIds, scope);
     const { sourceIds } = sources;
     const kinds = React.useMemo(() => {
         const matchesKind = compileStoreDemandMatcher(filters, ['kind']);
@@ -88,7 +93,7 @@ function StoreSearchScope(props: StoreSearchProps): React.ReactNode {
         return STORE_KIND_ORDER.filter(kind => (!props.kind || props.kind === kind) && matchesKind({ kind: [kind] })
             && (kind !== 'provider' && kind !== 'software' || allowsNullSource));
     }, [props.kind, filters.kind, filters.source, sourceIds]);
-    const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget }), [query, sourceIds, props.softwareTarget]);
+    const input = React.useMemo<StoreListInput>(() => ({ query, sourceIds, softwareTarget: props.softwareTarget, scope }), [query, sourceIds, props.softwareTarget, scope]);
     const render = (lists: StoreSearchLists) => <StoreSearchResults {...props} query={query} setQuery={setQuery}
         draft={{ filters, setFilters }} lists={lists}
         corpusIncomplete={sources.loading || !sources.hasValue || sources.error !== null} />;

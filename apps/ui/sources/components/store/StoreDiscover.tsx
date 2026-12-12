@@ -3,7 +3,7 @@ import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/wor
 import { useRegistryCuration, type RegistryCuration } from '@/registries/useRegistrySuggestions';
 import { matchRegistryProjectSuggestions, type RegistryProjectSuggestion } from '@/registries/registryProjectSuggestions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import type { StoreDemand } from './catalog/storeKinds';
@@ -27,6 +27,7 @@ export function StoreDiscover(props: Readonly<{
     demand: StoreDemand;
     sourceIds?: readonly string[];
     sections?: readonly string[];
+    lifetime?: ServerAccountScopeLifetime;
     project: QualifiedProjectKeyV1 | null;
     children: (state: Readonly<{ curation: RegistryCuration;
         suggestions: readonly RegistryProjectSuggestion[];
@@ -35,12 +36,13 @@ export function StoreDiscover(props: Readonly<{
         /** Every admitted catalog read settled without a failure: the one completeness decision Store pages read. */
         complete: boolean }>) => React.ReactNode;
 }>): React.ReactNode {
-    const lifetime = useActiveServerAccountScopeLifetime();
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = props.lifetime ?? activeLifetime;
     const focused = useIsFocused();
     const visible = useLayoutPresentationActive();
     const presented = props.demand.presented && focused && visible && !!lifetime?.isCurrent();
     const { project } = useAdmittedStoreProject(presented ? props.project : null);
-    const curation = useRegistryCuration({ sourceIds: props.sourceIds }, presented);
+    const curation = useRegistryCuration({ sourceIds: props.sourceIds, scope: props.lifetime?.scope }, presented);
     const mappings = curation.curation.some(page => (page.discovery.suggestions?.length ?? 0) > 0);
     const refs = useProjectAccountRows(rows => lifetime?.isCurrent()
         && areServerAccountScopesEqual(rows?.scope, lifetime.scope)

@@ -26,7 +26,8 @@ import { widgetProjectionEntry } from '@/dev/testkit/fixtures/pluginWidgetProjec
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { StoreRegistryItemPicker } from './StoreKindPage';
+import { Directory, StoreRegistryItemPicker } from './StoreKindPage';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 vi.mock('socket.io-client', async original =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -41,6 +42,47 @@ afterEach(async () => {
     const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
     await serverScopedRpcSocketPool.stopAll();
     installDisconnectedServerSocketBoundary();
+});
+
+it('lists database templates from the pinned Environment Home when another Home is active', async () => {
+    const sourceId = 'home-databases';
+    const makeHome = (key: string, title: string) => {
+        const catalogUrl = `https://${key}-db-catalog.test/catalog.json`;
+        const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
+            value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Home databases',
+                format: 'happier-catalog', kinds: ['app'], url: catalogUrl, enabled: true, addedAt: 0 }] } }] });
+        return { key, title, catalogUrl, catalog, serverUrl: `https://${key}-db-home.test`,
+            serverIdentityId: `srv_${key}_db_home`, accountId: `${key}-db-account`, accountMode: 'plain' as const };
+    };
+    const pinned = makeHome('pinned', 'Pinned Home database');
+    const active = makeHome('active', 'Active Home database');
+    const homes = await serveAccountHomes({ homes: [pinned, { ...active, currentAccount: true }],
+        route: async request => (await (request.home === pinned.key ? pinned : active).catalog.handle(request.path)) ?? undefined });
+    const account = await captureLazyActionAccountContext(homes.homes.pinned!.id);
+    setRuntimeFetch(async (url, init) => {
+        const address = String(url);
+        const source = [pinned, active].find(home => home.catalogUrl === address);
+        if (source) return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: {
+            sourceId, kind: 'app', itemId: 'postgresql', title: source.title,
+        } }] });
+        if ([pinned, active].some(home => new URL(address).origin === home.serverUrl)) return homes.fetch(url, init);
+        return new Response(null, { status: 503 });
+    });
+    let tree: Awaited<ReturnType<typeof renderWithAppProviders>> | undefined;
+    try {
+        await waitForHomeGovernance(() => expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe(active.accountId));
+        tree = await renderWithAppProviders(<StoreRegistryItemPicker presented lifetime={account.accountLifetime}
+            initialFilters={{ source: { include: [sourceId], exclude: [] } }}
+            onSelect={() => { throw new Error('Listing must not add a database'); }} testID="pinned-database-picker" />);
+        const titles = () => tree!.tree.root.findAllByType(Directory).flatMap(node => node.props.rows)
+            .map((row: { title: string }) => row.title);
+        await waitForHomeGovernance(() => expect(titles()).toContain(pinned.title));
+        expect(titles()).not.toContain(active.title);
+    } finally {
+        if (tree) await act(async () => tree.unmount());
+        account.dispose();
+        await homes.dispose();
+    }
 });
 
 it.each([false, true])('opens the cold database picker with bundled PostgreSQL and a scoped marketplace failure (full declaration: %s)', async fullDeclaration => {

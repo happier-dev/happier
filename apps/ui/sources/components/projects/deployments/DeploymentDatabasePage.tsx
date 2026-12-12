@@ -869,7 +869,7 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
     return (
       <View testID="project-deployments.add.choose" style={deploymentSheetStyles.body}>
         {props.managedEntry}
-        <StoreRegistryItemPicker presented initialFilters={props.catalogFilters} onSelect={select}
+        <StoreRegistryItemPicker presented lifetime={props.lifetime} initialFilters={props.catalogFilters} onSelect={select}
           machine={machineScope}
           testID="project-deployments.add.picker" />
       </View>

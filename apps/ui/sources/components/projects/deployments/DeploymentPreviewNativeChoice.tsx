@@ -55,7 +55,7 @@ export function DeploymentPreviewNativeChoice(props: Props & CustomModalInjected
   return <StoreMachineScopeContext.Provider value={machine}>
     {selection ? <NativeListing key={JSON.stringify(selection)} {...props} selection={selection}
       onChooseTemplate={() => setSelection(null)} />
-      : <StoreRegistryItemPicker presented machine={machine} initialFilters={DEPLOYMENT_DATABASE_CATALOG_FILTER}
+      : <StoreRegistryItemPicker presented lifetime={props.lifetime} machine={machine} initialFilters={DEPLOYMENT_DATABASE_CATALOG_FILTER}
         onSelect={item => setSelection({ sourceId: item.sourceId, itemId: item.itemId, version: item.version })}
         testID={`${props.testID}.picker`} />}
   </StoreMachineScopeContext.Provider>;

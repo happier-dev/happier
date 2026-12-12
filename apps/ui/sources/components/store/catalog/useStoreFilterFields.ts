@@ -8,11 +8,12 @@ import { storeKinds, type StoreKind } from './storeKinds';
 import { kindCopy } from './storeKindCopy';
 import { useAppShellPluginUiProjection, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginThemeSources } from '@/theme/profiles/usePluginThemeList';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 /** Labels for the shared condition owner, from the admitted sources and editorial facts. */
-export function useStoreFilterFields(curation: RegistryCuration['curation'], presented: boolean): Readonly<Record<StoreColumnField, SettingsColumnFilterField>> {
-    const sources = useRegistrySources(undefined, presented).sources;
-    const pluginSources = usePluginThemeSources(presented);
+export function useStoreFilterFields(curation: RegistryCuration['curation'], presented: boolean, scope?: ServerAccountScope): Readonly<Record<StoreColumnField, SettingsColumnFilterField>> {
+    const sources = useRegistrySources(undefined, presented, scope).sources;
+    const pluginSources = usePluginThemeSources(presented && scope === undefined);
     const contributedKinds = useAppShellPluginUiProjection(value => value.pluginUiProjection?.storeKindsById);
     const localize = useProjectedPluginLocalizedTextResolver();
     const sourceLabel = t('capabilities.store.catalogLabel');
