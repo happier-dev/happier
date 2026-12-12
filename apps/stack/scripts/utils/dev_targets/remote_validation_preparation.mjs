@@ -12,5 +12,13 @@ export const { prepareRemoteValidationWorkspace, resolveRemoteValidationPreparat
 
 const entryPath = String(process.argv[1] ?? '').trim();
 if (entryPath && pathToFileURL(resolve(entryPath)).href === import.meta.url) {
-  await implementation.runRemoteValidationPreparationCli();
+  try {
+    await implementation.runRemoteValidationPreparationCli();
+  } catch (error) {
+    if (error instanceof SyntaxError || error?.code === 'ERR_MODULE_NOT_FOUND'
+      || error?.name === 'WorkspacePackageBuildError' || Array.isArray(error?.errors)) {
+      console.error('[preferred-execution] If another lane’s uncommitted source caused this error, retry from a sparse lane worktree with hstack-exec --repo. See docs/testing.md#routed-development-worktrees.');
+    }
+    throw error;
+  }
 }
