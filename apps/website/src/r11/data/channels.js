@@ -1396,6 +1396,10 @@ export default {
           'Every conversation has an explicit allowed-senders list, optional 8-character pairing codes (with QR), and per-room permission ceilings. Shared destinations always land paused until you review them, and email verifies DMARC, DKIM, or Exchange headers before routing.',
         ],
         [
+          'Can linked conversations use different Approval Profiles?',
+          'In 0.3 development builds, choose a Home Approval Profile for a linked Session or thread router. External / Restricted is the default. A profile already saved on the Session takes precedence.',
+        ],
+        [
           'Which commands can I send right inside a chat thread?',
           'On linked Sessions, you can send <code>/stop</code>, <code>/allow &lt;id&gt;</code>, <code>/deny &lt;id&gt;</code>, <code>/answer &lt;id&gt;</code>, <code>/new [prompt]</code>, and <code>/resume</code>. A room can allow one request at a time or the whole Session. Approvals from chat stay off until you turn them on for a room, while questions stay answerable. People prove who they are with <code>/pair</code> and the pairing code. Discussion and Workflow targets refuse Session commands, and forwarded messages stay plain text.',
         ],

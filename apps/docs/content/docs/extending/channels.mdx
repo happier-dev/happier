@@ -107,6 +107,15 @@ those messages in the same target, with replies sent to the original thread.
 A thread router creates a separate Session and child binding for each thread.
 It ignores top-level channel messages that have no child-thread identity.
 
+In 0.3 development, open a linked Session or thread router's binding and
+choose **Approval profile** under **Messages**. Choose a saved profile from the
+same Home, keep **External / Restricted**, or choose **Account settings**. Save
+the binding to apply the choice to later deliveries. A linked Session's own
+saved profile takes precedence. A new child Session uses the thread router's
+choice when its recipe leaves the profile unset. An owner can use **Trust
+thread** in the Session to change its profile for later actions. Approval
+requests that are already waiting stay in **Needs you**.
+
 In the same unreleased source, a Discussion groups each external thread under
 its first message. Later messages appear as replies, including messages with
 files. Discussion attachments use the Discussion's normal encryption and file

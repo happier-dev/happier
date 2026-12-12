@@ -3459,6 +3459,25 @@ or resume the Session. Native dismissal or Account retirement cancels through
 the existing selection lifecycle. The separate `executionRunLaunch` projection
 retains its credential-only result and existing execution-target admission.
 
+In unreleased 0.3 source, a mounted plugin surface can select a profile from
+its current Home with the existing input selection host method:
+
+```ts
+const selection = await host.selectActionInput({
+    hostAction: { action: 'session.approval_profile.set', projection: 'approvalProfile' },
+    approvalProfileId: currentProfileId,
+});
+if (selection.kind === 'approvalProfile') {
+    updateDraft(selection.profileId, selection.label);
+}
+```
+
+A successful selection returns the profile ID and the selected label. A null
+ID means Account settings. Cancellation leaves the draft unchanged. The picker
+opens within the mounted Account lifetime and grants no permission to update a
+Session or a Channel binding. Submit confirmed changes through the Action that
+owns the draft's destination.
+
 The unreleased notification destination selection uses the same finite form
 owner: `selectActionInput({hostAction:{action:'notifications.notify_me',
 projection:'notificationDestination'},channelId?,target?})`. Without `channelId`, the
