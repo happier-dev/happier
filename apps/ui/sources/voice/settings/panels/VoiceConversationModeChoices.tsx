@@ -200,6 +200,7 @@ export function HappierVoicePersonaField(
           detailFormatter: () => happierVoicePersonas[selected].displayName,
           showSelectedSubtitle: false,
           field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
+          itemProps: { accessoryLayout: 'stacked' },
         }}
         items={PERSONA_IDS.map((id) => ({
           id,
@@ -260,6 +261,7 @@ export function ExternalVoiceServiceField(props: Readonly<{
         showSelectedSubtitle: false,
         ...(selected?.disabled ? { subtitle: selected.description } : {}),
         field: { leading: selected?.mark, invalid: selected?.disabled === true },
+        itemProps: { accessoryLayout: 'stacked' },
       }}
       items={props.services.map((service) => ({
         id: service.providerId,
