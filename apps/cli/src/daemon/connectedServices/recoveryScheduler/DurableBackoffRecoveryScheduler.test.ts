@@ -25,76 +25,8 @@ type TestIntent = Readonly<{
   terminalAtMs?: number | null;
 }>;
 
-type SchedulerModule = Readonly<{
-  DurableBackoffRecoveryScheduler: new <TIntent>(deps: {
-    nowMs: () => number;
-    baseBackoffMs?: number;
-    maxBackoffMs?: number;
-    jitterMs?: () => number;
-	    store?: {
-	      read: (sessionId: string) => unknown | null;
-	      readAll?: () => ReadonlyArray<readonly [string, unknown]>;
-	      write: (sessionId: string, intent: TIntent) => Promise<void> | void;
-	      remove?: (sessionId: string) => Promise<void> | void;
-	      prune?: (predicate: (entry: Readonly<{ sessionId: string; value: unknown }>) => boolean) => Promise<ReadonlyArray<string>> | ReadonlyArray<string>;
-	    };
-    normalizeIntent: (value: unknown) => TIntent | null;
-    getStatus: (intent: TIntent) => TestStatus;
-    getNextRetryAtMs: (intent: TIntent) => number | null;
-    getAttemptCount: (intent: TIntent) => number;
-    getMaxAttempts: (intent: TIntent) => number;
-    terminalRecordRetentionMs?: number;
-    getTerminalPruneReferenceMs?: (intent: TIntent) => number | null;
-    markChecking: (intent: TIntent, attemptCount: number) => TIntent;
-    markWaiting: (intent: TIntent, input: { nextRetryAtMs: number; lastError: string | null }) => TIntent;
-    markCancelled: (intent: TIntent) => TIntent;
-    markExhausted: (intent: TIntent, input: { lastError: string | null }) => TIntent;
-    recover: (intent: TIntent, context: { sessionId: string; reason: string }) => Promise<
-      | { status: 'success'; intent?: TIntent }
-      | { status: 'wait'; nextRetryAtMs?: number | null; lastError?: string | null; intent?: TIntent }
-      | { status: 'terminal'; lastError?: string | null; intent?: TIntent }
-      | { status: 'exhausted'; lastError?: string | null; intent?: TIntent }
-      | { status: 'superseded'; reason?: string | null }
-    >;
-    gate?: (input: { sessionId: string; intent: TIntent }) =>
-      | { status: 'open' }
-      | { status: 'delayed'; retryAtMs: number; reason: string };
-	    onSuccess?: (input: { sessionId: string; intent: TIntent }) => Promise<void> | void;
-	    clearOnSuccess?: boolean;
-	    onDelayed?: (input: { sessionId: string; intent: TIntent; retryAtMs: number; reason: string }) => void;
-    onExhausted?: (input: { sessionId: string; intent: TIntent; lastError: string | null }) => void;
-    onSuperseded?: (input: { sessionId: string; intent: TIntent; reason: string | null }) => void;
-    exhaustAfterWait?: boolean;
-    honorTimerNotBefore?: boolean;
-  }) => {
-    upsert: (input: { sessionId: string; intent: TIntent }) => Promise<TIntent>;
-	    upsertMerged: (input: {
-      sessionId: string;
-      intent: TIntent;
-      merge: (previous: TIntent | null, next: TIntent) => TIntent;
-	    }) => Promise<TIntent>;
-    transact: <TResult>(input: {
-      sessionId: string;
-      transaction: (current: TIntent | null) => { intent: TIntent | null; result: TResult };
-      schedule?: boolean;
-    }) => Promise<TResult>;
-    read: (sessionId: string, options?: Readonly<{ schedule?: boolean }>) => TIntent | null;
-    hydrate: (options?: Readonly<{ schedule?: boolean }>) => ReadonlyArray<TIntent>;
-	    wake: (input: { sessionId: string; reason: string; expectedCurrent?: (intent: TIntent) => boolean }) => Promise<{ status: string }>;
-	    cancel: (input: { sessionId: string }) => Promise<TIntent | null>;
-	    clear: (input: { sessionId: string }) => Promise<TIntent | null>;
-    rearmAfterConfirmedEffectOwnerLoss: (input: {
-      sessionId: string;
-      authorization: 'fresh_user_action_after_owner_loss';
-    }) => Promise<TIntent | null>;
-	    dispose: () => void;
-		  };
-}>;
-
-async function loadModule(): Promise<SchedulerModule> {
-  const loaded = await import('./DurableBackoffRecoveryScheduler').catch(() => null);
-  expect(loaded).not.toBeNull();
-  return loaded as SchedulerModule;
+async function loadModule() {
+  return import('./DurableBackoffRecoveryScheduler');
 }
 
 function intent(overrides: Partial<TestIntent> = {}): TestIntent {
@@ -124,9 +56,13 @@ function normalizeIntent(value: unknown): TestIntent | null {
   return record as TestIntent;
 }
 
-function strategy(overrides: {
+type SchedulerCallbacks = Pick<
+  ConstructorParameters<typeof DurableBackoffRecoveryScheduler<TestIntent>>[0],
+  'recover' | 'onSuccess' | 'onDelayed' | 'onExhausted' | 'onSuperseded'
+>;
+
+function strategy(overrides: Partial<SchedulerCallbacks> & {
   nowMs?: () => number;
-  recover?: ConstructorParameters<typeof DurableBackoffRecoveryScheduler<TestIntent>>[0]['recover'];
   jitterMs?: () => number;
 	  store?: {
 	    read: (sessionId: string) => unknown | null;
@@ -141,10 +77,6 @@ function strategy(overrides: {
   gate?: (input: { sessionId: string; intent: TestIntent }) =>
     | { status: 'open' }
     | { status: 'delayed'; retryAtMs: number; reason: string };
-  onSuccess?: ReturnType<typeof vi.fn>;
-  onDelayed?: ReturnType<typeof vi.fn>;
-  onExhausted?: ReturnType<typeof vi.fn>;
-  onSuperseded?: ReturnType<typeof vi.fn>;
   exhaustAfterWait?: boolean;
   honorTimerNotBefore?: boolean;
 } = {}) {
