@@ -567,7 +567,7 @@ describe('runRemoteHomeEnrollmentFlow', () => {
     let approved = false;
     const request = { kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
       publicKey: PUBLIC_KEY, homeServerIdentityId: descriptor.homeServerIdentityId,
-      pairing,
+      pairing, machineId: 'candidate-machine', installationId: 'candidate-installation',
       supportsTokenOnly: true, pairingRequirement: 'v3', remoteProfileId: 'remote-home-profile' };
     const completion = { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
       homeServerIdentityId: descriptor.homeServerIdentityId, machineId: 'remote-machine',
@@ -586,7 +586,10 @@ describe('runRemoteHomeEnrollmentFlow', () => {
     };
     const result = await runRemoteHomeEnrollmentFlow({ executor, processIO: 'buffered',
       homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
-      approvePairingRequest: async () => { approved = true; }, });
+      approvePairingRequest: async request => {
+        expect(request).toMatchObject({ machineId: 'candidate-machine', installationId: 'candidate-installation' });
+        approved = true;
+      }, });
     expect(seen[0]!.args).toEqual(['auth', 'request', '--json', '--remote-enrollment', '--home-target-stdin',
       '--server-url', descriptor.canonicalServerUrl, '--no-persist']);
     expect(JSON.parse(seen[0]!.input!)).toEqual(parseHomeTargetInput({ kind: 'descriptor', descriptor, authority: 'trusted_enrollment' }));

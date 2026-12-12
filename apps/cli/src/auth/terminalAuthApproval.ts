@@ -273,6 +273,7 @@ export async function approveTerminalAuthRequest(params: Readonly<{
   /** Explicit operator consent to copy this credential's current qualifying evidence. */
   authorizeUnattendedTeamAccess?: boolean;
   presentPhoneApproval?: (link: string) => void;
+  submitApproval?: (payload: Readonly<{ publicKey: string; response: string; responseKind: SealedProvisioningResponseKind }>) => Promise<void>;
   signal?: AbortSignal;
 }>): Promise<void> {
   params.signal?.throwIfAborted();
@@ -344,7 +345,10 @@ export async function approveTerminalAuthRequest(params: Readonly<{
     });
     params.signal?.throwIfAborted();
     try {
-      await axios.post(
+      if (params.submitApproval) {
+        await params.submitApproval({ publicKey: encodePublicKeyBase64(recipientPk),
+          response: material.response, responseKind: material.kind });
+      } else await axios.post(
         `${runtimeOrigin}/v1/auth/response`,
         {
           publicKey: encodePublicKeyBase64(recipientPk),

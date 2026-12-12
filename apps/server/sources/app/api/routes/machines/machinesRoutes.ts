@@ -85,6 +85,7 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
+import { revokeUnboundManagedPairingSignInInTx } from '@/app/machines/managed/managedRead';
 import { requiresLegacyMachineRegistrationRePairInTx } from "@/app/machines/machineContentRootReadiness";
 import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
@@ -428,7 +429,20 @@ export function machinesRoutes(app: Fastify) {
     }, async (request, reply) => {
         const requestHomeEnv = await readRequestHomeEnv(request);
         const userId = request.userId;
+        const terminalCredential = request.authTerminalCredential;
+        const pendingManagedEnrollment = terminalCredential?.pendingManagedEnrollment;
+        const pendingManagedSignInId = pendingManagedEnrollment ? terminalCredential?.signInId : undefined;
+        const rejectPendingManagedRegistration = async (statusCode: 403 | 409) => {
+            if (pendingManagedEnrollment && pendingManagedSignInId) {
+                await inTx(async tx => {
+                    await acquireMachineRegistrationAccountsInTx(tx, { accountId: userId, machineId: pendingManagedEnrollment.machineId });
+                    await revokeUnboundManagedPairingSignInInTx(tx, { accountId: userId, signInId: pendingManagedSignInId });
+                });
+            }
+            return reply.code(statusCode).send({ error: statusCode === 403 ? 'credential_scope_denied' : 'enrollment_retired' });
+        };
         if (!('metadata' in request.body)) {
+            if (pendingManagedEnrollment) return rejectPendingManagedRegistration(403);
             const { id, installationId, installationBinding, installationProof, managedEnrollment } = request.body;
             const scope = request.authRestrictedMachine;
             if (!scope || scope.machineId !== id || scope.installationId !== installationId) {
@@ -468,6 +482,17 @@ export function machinesRoutes(app: Fastify) {
             contentPublicKeyFingerprint,
             managedEnrollment,
         } = request.body;
+        if (pendingManagedEnrollment) {
+            if (!managedEnrollment) return rejectPendingManagedRegistration(409);
+            if (!('managedId' in managedEnrollment)
+                || managedEnrollment.homeId !== pendingManagedEnrollment.homeId
+                || managedEnrollment.managedId !== pendingManagedEnrollment.managedId
+                || managedEnrollment.requestId !== pendingManagedEnrollment.requestId
+                || id !== pendingManagedEnrollment.machineId
+                || installationId !== pendingManagedEnrollment.installationId) {
+                return rejectPendingManagedRegistration(403);
+            }
+        }
         const restricted = request.authRestrictedMachine;
         if (restricted?.managedEnrollment && managedEnrollment && (!('managedId' in managedEnrollment)
             || restricted.managedEnrollment.managedId !== managedEnrollment.managedId
@@ -754,7 +779,6 @@ export function machinesRoutes(app: Fastify) {
             machineId: id,
             accountSigningPublicKey: accountStorageState.pqSigningPublicKey,
         });
-        const terminalCredential = request.authTerminalCredential;
         const mayDiscardStaleBinding = (current: NonNullable<typeof machine>): boolean => {
             const identity = installationRegistration.identity;
             return !!bindingHomeId && !!identity && !!accountStorageState.pqSigningPublicKey
@@ -771,6 +795,10 @@ export function machinesRoutes(app: Fastify) {
         const verifiedInstallationIdentity = installationRegistration.identity && verifiedInstallationBinding !== undefined
             ? { ...installationRegistration.identity, installationBinding: verifiedInstallationBinding }
             : installationRegistration.identity;
+        if (pendingManagedEnrollment
+            && verifiedInstallationIdentity?.installationId !== pendingManagedEnrollment.installationId) {
+            return rejectPendingManagedRegistration(403);
+        }
         if (restricted && (!verifiedInstallationIdentity?.installationBinding
             || verifiedInstallationIdentity.installationId !== restricted.installationId
             || verifiedInstallationIdentity.installationBinding.homeId !== restricted.homeId)) {
@@ -811,8 +839,9 @@ export function machinesRoutes(app: Fastify) {
             legacySignIn: request.authLegacySignIn,
             tokenEpoch: request.authTokenEpoch,
             currentSignInId: request.authSignInId,
-            signInId: request.authLegacySignIn || (terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment)
-                ? undefined : request.authSignInId ?? terminalCredential?.signInId,
+            signInId: pendingManagedEnrollment ? pendingManagedSignInId
+                : request.authLegacySignIn || (terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment)
+                    ? undefined : request.authSignInId ?? terminalCredential?.signInId,
             ...(rePairSignIn && verifiedInstallationIdentity ? { rePairInstallation: verifiedInstallationIdentity } : {}),
         };
 

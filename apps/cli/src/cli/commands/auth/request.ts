@@ -93,14 +93,15 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
     const pairingSecretB64Url = Buffer.from(pairing.secret).toString('base64url');
 
     const publicKeyB64 = encodeBase64(keypair.publicKey);
+    const installationBindingCandidate = await buildTerminalInstallationBindingCandidate({
+      pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: serverIdentityId,
+    });
     const response = await createTerminalAuthRequest({
       runtime: acquired.runtime,
       publicKey: publicKeyB64,
       supportsV2: true,
       claimSecretHash,
-      installationBindingCandidate: await buildTerminalInstallationBindingCandidate({
-        pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: serverIdentityId,
-      }),
+      installationBindingCandidate,
       headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       ...(signal ? { signal } : {}),
     });
@@ -161,6 +162,8 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
 
     const remotePairingContext = {
       publicKey: publicKeyB64,
+      machineId: installationBindingCandidate.machineId,
+      installationId: installationBindingCandidate.installationId,
       serverIdentityId,
       pairing: {
         secretB64Url: pairingSecretB64Url,
@@ -179,6 +182,7 @@ export async function handleAuthRequest(args: string[], signal?: AbortSignal, in
       signal?.throwIfAborted();
       await writeJsonStdout({ kind: 'remote_home_enrollment_pairing_request', protocolVersion: 1,
         publicKey: publicKeyB64, homeServerIdentityId: serverIdentityId,
+        machineId: installationBindingCandidate.machineId, installationId: installationBindingCandidate.installationId,
         pairing: remotePairingContext.pairing, supportsTokenOnly: true, pairingRequirement: 'v3',
         remoteProfileId: prepared!.profileId });
       return;

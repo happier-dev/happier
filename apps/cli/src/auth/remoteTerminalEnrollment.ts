@@ -47,6 +47,8 @@ function enrollmentError(code: 'AUTH_ENROLL_REMOTE_CANCELLED' | 'AUTH_ENROLL_REM
 
 export type RemoteTerminalEnrollmentPairingRequest = Readonly<{
   publicKey: string;
+  machineId?: string;
+  installationId?: string;
   homeServerIdentityId: string;
   pairing: Readonly<{
     secretB64Url: string;
@@ -207,14 +209,15 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     });
     const publicKey = encodeBase64(keypair.publicKey);
 
+    const installationBindingCandidate = await buildTerminalInstallationBindingCandidate({
+      pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: verified.homeServerIdentityId,
+    });
     const response = await createTerminalAuthRequest({
       runtime: acquired.runtime,
       publicKey,
       supportsV2: true,
       claimSecretHash,
-      installationBindingCandidate: await buildTerminalInstallationBindingCandidate({
-        pairingSecret: pairing.secret, terminalPublicKey: keypair.publicKey, homeServerIdentityId: verified.homeServerIdentityId,
-      }),
+      installationBindingCandidate,
       headers: buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       timeoutMs: remainingMs(deadlineMs),
       signal: params.signal,
@@ -222,6 +225,8 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     pairing = applyTerminalAuthRequestExpiry(pairing, response);
     await params.onPairingRequest({
       publicKey,
+      machineId: installationBindingCandidate.machineId,
+      installationId: installationBindingCandidate.installationId,
       homeServerIdentityId: verified.homeServerIdentityId,
       pairing: {
         secretB64Url: Buffer.from(pairing.secret).toString('base64url'),

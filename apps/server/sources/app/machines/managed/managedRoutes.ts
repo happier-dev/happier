@@ -1,12 +1,12 @@
 import type { Prisma } from '@prisma/client';
+import { decodeBase64, encodeHex } from 'privacy-kit';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { reportManagedResize } from './managedMutations';
-import { MANAGED_EXEC_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedEnrollmentRecoveryChildV1, MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_EXEC_ACTION_ID_V1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_HTTP_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { FastifyRequest, FastifyReply } from "fastify";
 import { z } from 'zod/mini';
 import type { Fastify } from "@/app/api/types";
@@ -14,7 +14,7 @@ import { resolveMachineAdmissionInTx, resolveEffectiveMachineRoleInTx } from '@/
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readExternalActionManagedAcquireAdmission } from '@/app/auth/externalActionManagedAdmission';
 import { refuseExternalActionExecutionRequest } from '@/app/auth/externalActionExecutionAuthorization';
-import { ManagedAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedEnrollmentCorrelationV1Schema, ManagedControllerContextInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedBootstrapCredentialCreateV1Schema, ManagedControllerSubmitInputV1Schema, ManagedControllerMachineOutputV1Schema, resolveManagedAcquireReviewV1, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, MANAGED_CONTROL_ACTION_IDS_V1, MachineSetupResolveInputV1Schema, MachineSetupResolveResultV1Schema, MachineSetupReportInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionInputV1Schema, ManagedControllerCurrentnessV1Schema, ManagedControllerCurrentInputV1Schema, ManagedControllerReportV1Schema, ManagedEnrollmentCorrelationV1Schema, ManagedControllerContextInputV1Schema, ManagedControllerContextOutputV1Schema, ManagedBootstrapCredentialCreateV1Schema, ManagedControllerSubmitInputV1Schema, ManagedControllerMachineOutputV1Schema, resolveManagedAcquireReviewV1, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, managedMachineActionEndpointPathV1, ManagedControlAdmissionInputV1Schema, ManagedControllerIntentReportV1Schema, MachineSetupResolveInputV1Schema, MachineSetupResolveResultV1Schema, MachineSetupReportInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedWakeTargetsReadRequestV1Schema, ManagedWakeTargetsReadResultV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ManagedPolicyAdmissionInputV1Schema, ManagedPolicyAdmissionOutputV1Schema, MANAGED_POLICY_PROOF_HEADER, decodeManagedPolicyProofV1, isManagedCreationCleanupV1, managedPolicyDigestV1, managedPolicyPurposeDigestV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema, ManagedPresetRunBindInputV1Schema, ManagedPresetTargetBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_CONTROLLER_STOPPED_OBSERVATION_PATH_V1, ManagedControllerStoppedObservationV1Schema, ManagedControllerStoppedObservationOutputV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -24,8 +24,8 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { readTeamOperationAuthenticationFromRequest } from "@/app/teams/actorContext";
 import { admitManagedAcquire } from "./managedAcquire";
 import { submitManagedAcquire, reportManagedAcquire, createManagedBootstrapCredential, requireManagedEnrollmentRowInTx, admitManagedControl, submitManagedIntent, reportManagedIntent, admitManagedPolicy, prepareManagedPolicy, reportManagedStoppedObservationInTx } from "./managedMutations";
-import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment } from "./managedRows";
-import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx } from "./managedRead";
+import { ManagedControllerDeclarationError, ManagedMachineError, readManagedMachineInTx, requireCurrentManagedMachineInTx, requireCurrentManagedMachineRowInTx, projectManagedMachine, requireManagedControllerInTx, sameManagedInput, readManagedCurrentRequestId, readManagedAdmissionState, readManagedEnrollmentAccountId, readManagedOpaquePresetContent, readManagedOpaquePresetContentOverride, projectManagedControllerAccess, inManagedMachinePublicationTx, requireReviewedManagedOneOffEnrollment, readManagedJsonEqualityOperand, resolveManagedRowDeclarationInTx, type ManagedPairingBinding } from "./managedRows";
+import { getManagedMachine, getManagedMachineBatch, listManagedMachines, cancelManagedCreation, admitsManagedTargetInTx, hasManagedRequesterRepositoryCacheInTx, readManagedPairingBinding } from "./managedRead";
 import { bindPresetAcquiredMachineToAutomationRunInTx, bindPresetAcquiredMachineToWebhookDeliveryInTx, readAdmittedManagedWakeTargetsInTx, readManagedWakeTargets } from './managedWake';
 import { markPendingActivationFailed } from '@/app/session/pending/pendingMessageService';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
@@ -45,10 +45,15 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isManagedPresentUser, resolveSignedManagedAccountExecutorInTx } from './managedRequestAuthority';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
-
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrenceReportV1Schema,
     ManagedMachineSignInOccurrencesV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
+import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { auth } from '@/app/auth/auth';
+import { hasFullControllerInTx } from '@/app/automations/automationArmingGrant';
+import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure } from '@/app/api/routes/auth/completeTerminalAuthRequest';
+import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { issueRestrictedControllerEnrollmentInTx, issueRestrictedControllerMachineEnrollmentInTx, readRestrictedControllerEnrollmentInTx } from './restrictedControllerEnrollment';
 import { listPendingManagedMachineSignInOccurrences, reportManagedMachineSignInOccurrence } from './managedSignInOccurrence';
@@ -63,13 +68,19 @@ export function requireManagedControllerProof(request: ControllerProof, controll
     if (!effects.includes(request.externalActionEffectActionId ?? "")) throw new ManagedMachineError("permission_denied", "effect_family");
     return { requestId: request.externalActionExecutionRequestId, custodianAccountId: request.externalActionExecutionCustodianAccountId };
 }
-const effects = ["machines.managed.acquire", "machines.managed.inspect", "machines.managed.bootstrap.retry", "machines.managed.cancel", ...MANAGED_CONTROL_ACTION_IDS_V1];
+const effects = MANAGED_HTTP_EFFECT_ACTION_IDS_V1.controller;
 function managedRequestAuthority(request: FastifyRequest): 'creation' | 'intent' {
     return request.externalActionEffectActionId === 'machines.managed.acquire' || request.externalActionEffectActionId === 'machines.managed.bootstrap.retry'
         ? 'creation' : 'intent';
 }
 function requireManagedPresentUser(request: FastifyRequest): void {
     if (!isManagedPresentUser(request)) throw new ManagedMachineError('permission_denied');
+}
+
+type TerminalApprovalFailure = Exclude<Awaited<ReturnType<typeof completeTerminalAuthRequestInTx>>, { status: 'success' }>;
+/** Refusals roll back the pairing binding together with terminal completion. */
+class ManagedPairingApprovalError extends Error {
+    constructor(readonly outcome: TerminalApprovalFailure) { super(outcome.status); }
 }
 
 /** Intent admission uses Account roles; native execution keeps row-bound proof or present-user custody. */
@@ -147,6 +158,27 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
     };
     return options.snapshot ? verify(options.snapshot) : inReadSnapshot(verify);
 }
+
+/** Both enrollment issuers consume the exact signed acquisition or its admitted Retry. */
+async function requireSignedManagedEnrollmentInTx(tx: Tx, request: FastifyRequest,
+    correlation: z.infer<typeof ManagedEnrollmentCorrelationV1Schema>) {
+    const proof = await requireManagedOperationRequest(request, correlation,
+        MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry, { snapshot: tx });
+    const binding = request.externalActionExecutionAuthorizationBinding;
+    const retry = request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+        && binding?.managedAdmission?.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
+        && binding.managedAdmission.input.managedId === correlation.managedId
+        && binding.managedAdmission.input.homeId === correlation.homeId;
+    if (!binding || request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'
+        || (request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? !retry : proof.requestId !== correlation.requestId)
+        || request.userId !== proof.row.custodianAccountId) {
+        throw new ManagedMachineError('permission_denied');
+    }
+    const row = await requireManagedEnrollmentRowInTx(tx, proof.row, correlation,
+        { controllerCustodianAccountId: proof.custodianAccountId });
+    return { row, binding };
+}
+
 /** Same installation identity authenticates policy-owned HTTP effects; it never mints a public Action envelope. */
 export async function requireManagedPolicyRequest(request: FastifyRequest, path: string, input: Readonly<{ homeId: string; managedId: string; requestId?: string }>, phase: 'admit' | 'current' | 'submit' | 'report' | 'reconcile' | 'read' | 'activation-failure' | 'observe-stop' | 'report-workspace-cli', publicationTx?: Tx) {
     const raw = request.headers[MANAGED_POLICY_PROOF_HEADER];
@@ -236,6 +268,10 @@ async function requireSignedManagedPolicyControllerInTx(tx: Tx, input: Pick<
 async function respond(reply: FastifyReply, execute: () => Promise<unknown>) {
     try { return reply.send(await execute()); }
     catch (error) {
+        if (error instanceof ManagedPairingApprovalError) {
+            const { statusCode, ...body } = terminalAuthCompletionFailure(error.outcome);
+            return reply.code(statusCode).send(body);
+        }
         if (!(error instanceof ManagedMachineError || error instanceof ManagedControllerDeclarationError)) throw error;
         const status = error.code === "permission_denied" ? 403 : error.code === "managed_not_found" ? 404 : 409;
         if (!(error instanceof ManagedMachineError) || !error.authorizationRefusal) return reply.code(status).send({ code: error.code });
@@ -263,7 +299,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
     app.post('/v1/machines/setup/resolve', { preHandler: app.authenticate,
         schema: { body: MachineSetupResolveInputV1Schema, response: { 200: MachineSetupResolveResultV1Schema } } },
         async (request, reply) => respond(reply, async () => {
-            const { custodianAccountId } = requireManagedControllerProof(request, request.body.machineId, ['machines.setup.apply', 'machines.setup.plan']);
+            const { custodianAccountId } = requireManagedControllerProof(request, request.body.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.setupPlanOrApply);
             return resolveMachineSetup({ actorAccountId: request.userId, custodianAccountId,
                 admittedMachineRole: request.externalActionExecutionAuthorizationBinding?.admittedMachineRole,
                 authentication: readTeamOperationAuthenticationFromRequest(request), input: request.body,
@@ -284,7 +320,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
                         ? binding.managedAdmission.input.managedId : undefined;
                 return reportMachineSetup({ actorAccountId: request.userId, custodianAccountId, input: request.body, creationManagedId });
             }
-            const { custodianAccountId } = requireManagedControllerProof(request, request.body.machineId, ['machines.setup.apply']);
+            const { custodianAccountId } = requireManagedControllerProof(request, request.body.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.setupApply);
             return reportMachineSetup({ actorAccountId: request.userId, custodianAccountId, input: request.body,
                 admittedMachineRole: request.externalActionExecutionAuthorizationBinding?.admittedMachineRole,
                 creationManagedId: request.externalActionExecutionAuthorizationBinding?.managedContinuation?.managedId });
@@ -293,7 +329,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         schema: { body: ManagedMachineActionInputSchemasV1['machines.managed.setup.skip'],
             response: { 200: ManagedMachineActionOutputSchemasV1['machines.managed.setup.skip'] } } },
         async (request, reply) => respond(reply, async () => {
-            await requireManagedOperationRequest(request, request.body, ['machines.managed.setup.skip'], { creationMutation: true });
+            await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.setupSkip, { creationMutation: true });
             return skipManagedMachineSetup({ actorAccountId: request.userId, input: request.body });
         }));
     app.post('/v1/machines/managed/controller/policies', { preHandler: app.authenticate, schema: { body: ManagedPolicyCensusInputV1Schema, response: { 200: ManagedPolicyCensusOutputV1Schema } } }, async (request, reply) => respond(reply, async () => {
@@ -560,7 +596,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
                 ...(binding && isSessionSpawnNewActionIdV1(binding.actionId) ? { enrolledMachineId: binding.machineId } : {}) });
     }));
     app.post(managedMachineActionEndpointPathV1("machines.managed.cancel"), { preHandler: app.authenticate, schema: { body: ManagedMachineActionInputSchemasV1["machines.managed.cancel"], response: { 200: ManagedMachineActionOutputSchemasV1["machines.managed.cancel"] } } }, async (request, reply) => respond(reply, async () => {
-        await requireManagedOperationRequest(request, request.body, ['machines.managed.cancel'], { creationMutation: true });
+        await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.cancel, { creationMutation: true });
         return cancelManagedCreation({ actorAccountId: request.userId, input: request.body },
             request.externalActionExecutionAuthorizationBinding?.managedAdmission?.actionId === 'machines.managed.cancel'
                 && request.externalActionExecutionAuthorizationBinding.managedAdmission.authority === 'creator_recovery'
@@ -569,7 +605,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
     app.post("/v1/machines/managed/controller/admit", { preHandler: app.authenticate, schema: { body: ManagedAdmissionInputV1Schema } }, async (request, reply) => respond(reply, async () => {
         const controller = resolveManagedAcquireReviewV1(request.body.input).controller;
         let authority: Readonly<{ requestId: string; custodianAccountId: string }>;
-        if (controller) authority = requireManagedControllerProof(request, controller.machineId, ['machines.managed.acquire']);
+        if (controller) authority = requireManagedControllerProof(request, controller.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
         else if (request.externalActionExecutionAuthorized === true) {
             const machine = await inReadSnapshot(async tx => {
                 const candidate = request.externalActionExecutionMachineId ? await tx.machine.findUnique({
@@ -580,7 +616,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
                 if (!executor) throw new ManagedMachineError('permission_denied');
                 return executor;
             });
-            authority = requireManagedControllerProof(request, machine.id, ['machines.managed.acquire']);
+            authority = requireManagedControllerProof(request, machine.id, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
         } else { requireManagedPresentUser(request); authority = { requestId: request.body.requestId, custodianAccountId: request.userId }; }
         const rootBinding = request.externalActionExecutionAuthorizationBinding;
         const reviewedAcquire = request.externalActionReviewedChildAdmission;
@@ -704,7 +740,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         return await inReadSnapshot(async tx => {
             const proof = request.headers[MANAGED_POLICY_PROOF_HEADER] !== undefined
                 ? await requireManagedPolicyRequest(request, '/v1/machines/managed/controller/current', request.body, 'current', tx)
-                : await requireManagedOperationRequest(request, request.body, [...effects, 'machines.managed.credentials.install'], { snapshot: tx });
+                : await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.controllerWithCredentialInstall, { snapshot: tx });
             const requestAuthority = 'requestAuthority' in proof ? proof.requestAuthority : managedRequestAuthority(request);
             const row = await requireCurrentManagedMachineRowInTx(tx, proof.row, request.body,
                 { requestAuthority, allowInactiveCurrentIntent: requestAuthority === 'intent' });
@@ -719,7 +755,7 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         });
     }));
     app.post("/v1/machines/managed/controller/submit", { preHandler: app.authenticate, schema: { body: ManagedControllerSubmitInputV1Schema } }, async (request, reply) => respond(reply, async () => {
-        await requireManagedOperationRequest(request, request.body, ['machines.managed.acquire', 'machines.managed.bootstrap.retry']);
+        await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry);
         return await submitManagedAcquire(request.body);
     }));
     app.post("/v1/machines/managed/controller/report", { preHandler: app.authenticate, schema: { body: z.union([
@@ -727,13 +763,13 @@ export function registerManagedMachineRoutes(app: Fastify): void {
     ]) } }, async (request, reply) => respond(reply, async () => {
         if ('signInOccurrence' in request.body) {
             const proof = requireManagedControllerProof(request, request.body.controller?.machineId,
-                [MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1]);
+                MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry);
             if (request.externalActionEffectActionId === MANAGED_ACQUIRE_ACTION_ID_V1
                 && proof.requestId !== request.body.requestId) throw new ManagedMachineError('request_conflict');
             return await reportManagedMachineSignInOccurrence(request.body, request.userId, proof.custodianAccountId);
         }
         if ('credentialDelivery' in request.body) {
-            const { custodianAccountId, requestId: actionRequestId } = requireManagedControllerProof(request, request.body.controller?.machineId, ['machines.managed.credentials.install']);
+            const { custodianAccountId, requestId: actionRequestId } = requireManagedControllerProof(request, request.body.controller?.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.credentialInstall);
             const correlation = request.body;
             const root = request.externalActionExecutionAuthorizationBinding?.managedAdmission;
             const delivery = correlation.credentialDelivery;
@@ -790,30 +826,90 @@ export function registerManagedMachineRoutes(app: Fastify): void {
         return await reportManagedAcquire(request.body, { requestAuthority: proof.requestAuthority });
     }));
     app.post("/v1/machines/managed/controller/create-bootstrap-credential", { preHandler: app.authenticate, schema: { body: ManagedBootstrapCredentialCreateV1Schema } }, async (request, reply) => respond(reply, async () => {
-        await requireManagedOperationRequest(request, request.body, ['machines.managed.acquire', 'machines.managed.bootstrap.retry']);
+        await requireManagedOperationRequest(request, request.body, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquireOrRetry);
         return await createManagedBootstrapCredential(request.body);
     }));
     app.post("/v1/machines/managed/controller/enrollment-context", { preHandler: app.authenticate,
-        schema: { body: z.union([ManagedEnrollmentCorrelationV1Schema, ManagedRestrictedEnrollmentActionV1Schema]) } }, async (request, reply) => respond(reply, async () => {
+        schema: { body: z.union([ManagedEnrollmentCorrelationV1Schema, ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalActionV1Schema]) } }, async (request, reply) => respond(reply, async () => {
         const body = request.body;
+        if ('pairingApproval' in body) {
+            reply.header('Cache-Control', 'no-store');
+            const { pairingApproval, ...correlation } = body;
+            let publicKey: Uint8Array;
+            try { publicKey = decodeBase64(pairingApproval.publicKey); }
+            catch { throw new ManagedMachineError('invalid_request'); }
+            if (publicKey.length !== 32) throw new ManagedMachineError('invalid_request');
+            const publicKeyHex = encodeHex(publicKey);
+            const requestHomeEnv = await readRequestHomeEnv(request);
+            const terminalAuthPolicy = resolveTerminalAuthRequestPolicyFromEnv(requestHomeEnv);
+            const isTerminalAuthExpired = (createdAt: Date) => Date.now() > terminalAuthRequestExpiresAt(createdAt, terminalAuthPolicy);
+            return await inTx(async tx => {
+                const { row, binding } = await requireSignedManagedEnrollmentInTx(tx, request, correlation);
+                if (readManagedEnrollmentAccountId(row) !== request.userId) throw new ManagedMachineError('permission_denied');
+                if (row.enrolledMachineId || row.desired === 'delete') throw new ManagedMachineError('enrollment_retired');
+                const approvingSignInId = request.externalActionBoundMachineSignInId?.trim() || '';
+                if (row.controllerMachineId !== binding.machineId || row.controllerInstallationId !== binding.installationId
+                    || !approvingSignInId
+                    || !await hasFullControllerInTx(tx, request.userId, binding.machineId, binding.installationId)
+                    || !await auth.isSignedCredentialCurrent(tx, {
+                        accountId: request.userId, tokenEpoch: request.authTokenEpoch, signInId: approvingSignInId,
+                        terminal: request.authTerminalCredential, legacySignIn: request.authLegacySignIn,
+                    })) throw new ManagedMachineError('permission_denied');
+                const declaration = await resolveManagedRowDeclarationInTx(tx, row);
+                // Opaque presets keep their billing facts sealed; the Account's
+                // Restricted default cannot authorize Full material without them.
+                if (!declaration || declaration.billing.location === 'cloud') {
+                    const account = await tx.account.findUniqueOrThrow({ where: { id: request.userId },
+                        select: { cloudMachineDefaultAccess: true } });
+                    if (account.cloudMachineDefaultAccess === 'restricted') throw new ManagedMachineError('permission_denied');
+                }
+                await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
+                const terminal = await tx.terminalAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });
+                if (!terminal) throw new ManagedPairingApprovalError({ status: 'not_found' });
+                if (isTerminalAuthExpired(terminal.createdAt)) throw new ManagedPairingApprovalError({ status: 'expired' });
+                if (!terminal.supportsV2 || !terminal.claimSecretHash || terminal.deploymentAppEnrollment !== null) {
+                    throw new ManagedPairingApprovalError({ status: 'update_required' });
+                }
+                const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(terminal.installationBindingCandidate);
+                if (!candidate.success || candidate.data.machineId !== pairingApproval.machineId
+                    || candidate.data.installationId !== pairingApproval.installationId) {
+                    throw new ManagedMachineError('enrollment_retired');
+                }
+                const retained = readManagedPairingBinding(row.admittedInput);
+                if (retained && (retained.requestId !== correlation.requestId || retained.terminalAuthRequestId !== terminal.id
+                    || retained.machineId !== pairingApproval.machineId || retained.installationId !== pairingApproval.installationId)) {
+                    throw new ManagedMachineError('enrollment_retired');
+                }
+                if (!retained) {
+                    const managedPairingBinding = {
+                        requestId: correlation.requestId, terminalAuthRequestId: terminal.id,
+                        machineId: pairingApproval.machineId, installationId: pairingApproval.installationId, publicKeyHex,
+                        approvingControllerMachineId: binding.machineId, approvingControllerInstallationId: binding.installationId,
+                        approvingSignInId,
+                    } satisfies ManagedPairingBinding;
+                    const admittedInput = readManagedJsonEqualityOperand(row.admittedInput);
+                    const updated = await tx.managedMachine.updateMany({ where: {
+                        id: row.id, admittedActionRequestId: correlation.requestId, intentRevision: correlation.expectedIntentRevision,
+                        creationState: 'active', allocation: 'bound', desired: { not: 'delete' }, archivedAt: null, enrolledMachineId: null,
+                        admittedInput: { equals: admittedInput },
+                    }, data: { admittedInput: { ...readManagedAdmissionState(row.admittedInput), managedPairingBinding } } });
+                    if (updated.count !== 1) throw new ManagedMachineError('enrollment_retired');
+                }
+                const completion = await completeTerminalAuthRequestInTx(tx, {
+                    accountId: request.userId, publicKeyHex, response: pairingApproval.response, responseKind: pairingApproval.responseKind,
+                    restricted: false, requestedUnattendedAccess: false, submittedInstallationBinding: pairingApproval.installationBinding,
+                    bindingHomeId: row.homeId, requestHomeEnv, authenticationEvidence: request.authTokenAuthenticationEvidence,
+                    isTerminalAuthExpired, signInMethod: 'managed_pairing',
+                });
+                if (completion.status !== 'success') throw new ManagedPairingApprovalError(completion);
+                return completion.receipt;
+            });
+        }
         if ('restrictedEnrollment' in body) {
             reply.header('Cache-Control', 'no-store');
             const { restrictedEnrollment, ...correlation } = body;
             const conduct = async (tx: Tx) => {
-                const proof = await requireManagedOperationRequest(request, correlation,
-                    [MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1], { snapshot: tx });
-                const binding = request.externalActionExecutionAuthorizationBinding;
-                const retry = request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
-                    && binding?.managedAdmission?.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
-                    && binding.managedAdmission.input.managedId === correlation.managedId
-                    && binding.managedAdmission.input.homeId === correlation.homeId;
-                if (!binding || request.externalActionExecutionAuthorized !== true || proof.requestAuthority !== 'creation'
-                    || (request.externalActionEffectActionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 ? !retry : proof.requestId !== correlation.requestId)
-                    || request.userId !== proof.row.custodianAccountId) {
-                    throw new ManagedMachineError('permission_denied');
-                }
-                const row = await requireManagedEnrollmentRowInTx(tx, proof.row, correlation,
-                    { controllerCustodianAccountId: proof.custodianAccountId });
+                const { row, binding } = await requireSignedManagedEnrollmentInTx(tx, request, correlation);
                 if (restrictedEnrollment.kind !== 'prepare') await acquireAccountSessionOwnerMetadataFenceInTx(tx, row.custodianAccountId, 'content');
                 const context = await readRestrictedControllerEnrollmentInTx(tx, row, correlation.requestId,
                     { machineId: binding.machineId, installationId: binding.installationId });

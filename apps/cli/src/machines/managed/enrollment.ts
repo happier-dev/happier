@@ -1,3 +1,4 @@
+import type { SealedProvisioningResponseKind } from '@/auth/terminalAuthApproval';
 import { randomUUID } from 'node:crypto';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -40,6 +41,8 @@ export type ManagedMachineEnrollmentInput = Readonly<{
   homeCorrelation: ManagedEnrollmentCorrelationV1;
   target: ResolvedHomeTarget;
   carrier: unknown;
+  approveManagedPairing?: (payload: Readonly<{ publicKey: string; machineId?: string; installationId?: string;
+    response: string; responseKind: SealedProvisioningResponseKind }>) => Promise<void>;
   guestHostPublicKey?: string;
   /** The creating Action owns both the task question and its transient requester delivery. */
   operationId?: string;
@@ -71,11 +74,14 @@ export function runManagedMachineEnrollment(input: ManagedMachineEnrollmentInput
 export async function runManagedMachineEnrollment(input: ManagedMachineEnrollmentInput | DeploymentAppMachineEnrollmentInput,
   deps: Partial<ManagedMachineEnrollmentDependencies>): Promise<Readonly<{ machineId: string }>> {
   const invocationAuthority = input.invocationAuthority ?? 'account_automation';
-  const approveLocalAuthRequest: PortableEnrollmentDependencies['approveLocalAuthRequest'] = async ({ publicKey, pairing, supportsTokenOnly, signal }) => {
+  const approveLocalAuthRequest: PortableEnrollmentDependencies['approveLocalAuthRequest'] = async ({ publicKey, machineId, installationId, pairing, supportsTokenOnly, signal }) => {
     input.signal?.throwIfAborted();
     const { approveTerminalAuthRequest } = await import('@/auth/terminalAuthApproval');
+    const approveManagedPairing = 'source' in input ? undefined : input.approveManagedPairing;
     await approveTerminalAuthRequest({ publicKey, pairing, supportsTokenOnly, target: input.target,
       accountCredentials: input.accountCredentials, invocationAuthority, signal,
+      ...(approveManagedPairing
+        ? { submitApproval: payload => approveManagedPairing({ ...payload, machineId, installationId }) } : {}),
       ...(invocationAuthority === 'present_user' && !configuration.isDaemonProcess && !('source' in input)
         ? { presentPhoneApproval: presentPhoneApprovalInTerminal } : {}),
     });

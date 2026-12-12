@@ -596,7 +596,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
             }
             // Ordinary HTTP registration binds the issued App credential before it opens a live stream.
-            if (verified.terminalCredential?.pendingDeploymentAppEnrollment) {
+            if (verified.terminalCredential?.pendingDeploymentAppEnrollment || verified.terminalCredential?.pendingManagedEnrollment) {
                 observeHandshakeStage('error');
                 return rejectHandshake({ statusCode: 401, error: 'invalid-token' });
             }

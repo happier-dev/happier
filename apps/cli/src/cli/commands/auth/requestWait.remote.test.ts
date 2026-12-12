@@ -56,6 +56,7 @@ describe('buffered normal auth request/wait', () => {
       let response = '';
       let statusReads = 0;
       let registration: unknown;
+      let installationCandidate: unknown;
       const httpResult = (data: unknown) => ({ data, status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
       vi.spyOn(axios, 'get').mockImplementation(async (url) => {
         if (String(url).endsWith('/v1/auth/request/status')) {
@@ -68,6 +69,7 @@ describe('buffered normal auth request/wait', () => {
         throw new AxiosError('not found', 'ERR_BAD_REQUEST', undefined, undefined, { ...httpResult({}), status: 404 });
       });
       vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (String(url).endsWith('/v1/auth/request')) installationCandidate = (body as { installationBindingCandidate?: unknown }).installationBindingCandidate;
         if (String(url).endsWith('/claim')) return httpResult({ state: 'authorized', serverIdentityId: descriptor.homeServerIdentityId,
           token: 'full-account-bearer', response });
         if (String(url).endsWith('/v1/machines')) {
@@ -98,6 +100,9 @@ describe('buffered normal auth request/wait', () => {
       expect(outputs[0]).not.toContain(deploymentAppBinding.serviceName);
       expect(outputs[0]).not.toContain('claimSecret');
       expect(outputs[0]).not.toContain('managedId' in enrollment ? enrollment.managedId : enrollment.deploymentId);
+      expect(installationCandidate).toMatchObject({ machineId: request.machineId, installationId: request.installationId });
+      expect(request.machineId).toEqual(expect.any(String));
+      expect(request.installationId).toEqual(expect.any(String));
       response = Buffer.from(sealTerminalProvisioningV3TokenOnlyPayload({
         terminalEphemeralPublicKey: Buffer.from(request.publicKey, 'base64'),
         pairingSecret: Buffer.from(request.pairing.secretB64Url, 'base64url'),

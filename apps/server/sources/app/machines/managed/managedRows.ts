@@ -147,8 +147,21 @@ export const StoredPrivateProvisionBrokerSchema = z.strictObject({
     receipt: PrivateProvisionBrokerOperationReceiptV1Schema,
 });
 
+const ManagedPairingBindingSchema = z.strictObject({
+    requestId: z.string().check(z.minLength(1)),
+    terminalAuthRequestId: z.string().check(z.minLength(1)),
+    machineId: z.string().check(z.minLength(1)),
+    installationId: z.string().check(z.minLength(1)),
+    publicKeyHex: z.string().check(z.minLength(1)),
+    approvingControllerMachineId: z.string().check(z.minLength(1)),
+    approvingControllerInstallationId: z.string().check(z.minLength(1)),
+    approvingSignInId: z.string().check(z.minLength(1)),
+});
+export type ManagedPairingBinding = z.infer<typeof ManagedPairingBindingSchema>;
+
 const StoredManagedAdmissionSchema = z.strictObject({
     privateProvisionBroker: z.optional(StoredPrivateProvisionBrokerSchema),
+    managedPairingBinding: z.optional(ManagedPairingBindingSchema),
     guestCli: z.optional(GuestCliIdentityV1Schema),
     /** Home-selected declaration when acquisition has no reviewed snapshot. */
     acquireProvisioner: z.optional(z.strictObject({ provisioner: MachineProvisionerContributionV1Schema, accountAcquire: z.boolean() })),

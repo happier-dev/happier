@@ -16,5 +16,5 @@ export async function requireMachineEnrollmentInTx(tx: Tx, input: Readonly<{
 export async function linkMachineEnrollmentInTx(tx: Tx, input: MachineEnrollmentCorrelationV1, accountId: string,
     machineId: string, declarationBodies?: ManagedDeclarationBodies, signInId?: string): Promise<void> {
     if (isDeploymentAppEnrollmentCorrelationV1(input)) await linkDeploymentAppEnrollmentInTx(tx, input, accountId, machineId, signInId);
-    else await linkManagedEnrollmentInTx(tx, input, accountId, machineId, declarationBodies);
+    else await linkManagedEnrollmentInTx(tx, input, accountId, machineId, declarationBodies, signInId);
 }

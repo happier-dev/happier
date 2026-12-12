@@ -63,10 +63,11 @@ const RestrictedRunEnrollmentBindingV1Schema = lazyZodSchema(() => z.strictObjec
   installationBinding: MachineInstallationBindingV1Schema,
   restrictedRunGrant: ManagedRestrictedRunDeliveryV1Schema,
 }));
-/** Private native registration of a Machine provisioned and credential-bound by Home. */
+/** Private native registration handed to the guest by the provision broker. */
 export const ManagedHostedRestrictedEnrollmentRegistrationV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('hosted'),
   installationBinding: MachineInstallationBindingV2Schema,
+  privateProvisionTrust: z.optional(z.strictObject({ accountMlDsa65Pk: AccountPqEnrollmentBindingV1Schema.shape.mlDsa65Pk })),
   token: id(),
 }));
 export type ManagedHostedRestrictedEnrollmentRegistrationV1 = z.infer<typeof ManagedHostedRestrictedEnrollmentRegistrationV1Schema>;
@@ -119,3 +120,16 @@ export const ManagedRestrictedEnrollmentContextV1Schema = lazyZodSchema(() => z.
   }),
 ]));
 export const ManagedRestrictedEnrollmentCredentialV1Schema = lazyZodSchema(() => z.strictObject({ token: id() }));
+
+/** Full controller pairing stays bound to one admitted guest enrollment. */
+export const ManagedPairingApprovalActionV1Schema = lazyZodSchema(() => {
+  const operation = { pairingApproval: z.strictObject({
+    publicKey: z.string(), machineId: id(), installationId: id(), response: z.string(),
+    responseKind: z.enum(['tokenOnly', 'dataKey', 'rotatedContent']), installationBinding: z.optional(z.unknown()),
+  }) };
+  return z.union([
+    z.strictObject({ ...ManagedEnrollmentFullCorrelationV1Schema.shape, ...operation }),
+    z.strictObject({ ...z.omit(ManagedEnrollmentFullCorrelationV1Schema, { resource: true }).shape, ...operation }),
+  ]);
+});
+export type ManagedPairingApprovalActionV1 = z.infer<typeof ManagedPairingApprovalActionV1Schema>;

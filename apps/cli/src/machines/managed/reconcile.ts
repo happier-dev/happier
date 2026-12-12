@@ -1,3 +1,4 @@
+import { TerminalApprovalSuccessSchema } from '@happier-dev/protocol/auth/terminalApproval';
 import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import { resolveRetainedMachineProvisioner } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { createExternalActionRequesterServerRequestHeaders } from '@/api/externalActionExecutionAuthorization';
@@ -932,6 +933,14 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
             }
         }
         const enrollment = await runManagedMachineEnrollment({ correlation, homeCorrelation, target, carrier, signal, bootstrapRegistration,
+            ...(authorization && authorization.binding.accountId === machine.custodianAccountId
+                && (authorization.binding.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || authorization.binding.actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)
+                && (params.action === MANAGED_ACQUIRE_ACTION_ID_V1 || params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1)
+                && readManagedMachineRequesterEnrollmentAccountIdV1(machine) === undefined && homeCorrelation.controller
+                ? { approveManagedPairing: async pairingApproval => {
+                    await params.client.post('/v1/machines/managed/controller/enrollment-context',
+                        { ...homeCorrelation, pairingApproval }, TerminalApprovalSuccessSchema, signal);
+                } } : {}),
             supportsAgentNativeSandbox: readMachineProvisionerAgentNativeSandboxSupportV1(contribution.definition, machine.launch.choices),
             ...(params.action === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 && !enrollmentInput.resumeSetup
                 ? { replacePayload: true, guestCli: params.guestCli } : {}),

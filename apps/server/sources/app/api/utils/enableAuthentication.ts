@@ -414,6 +414,7 @@ export function enableAuthentication(app: Fastify) {
             if (proof.sessionRouteTarget || verified.sessionSnapshotBatchAdmitted) request.externalActionSessionAccessAdmitted = true;
             request.externalActionExecutionAuthorizationBinding = verified.binding;
             request.externalActionManagedGuestActivity = verified.managedGuestActivity;
+            request.externalActionBoundMachineSignInId = verified.boundMachineSignInId;
             request.externalActionDeploymentChildMachineRead = verified.deploymentChildMachineRead;
             request.externalActionDeploymentChildSigner = verified.deploymentChildSigner;
             request.externalActionDeploymentChildAdmission = verified.deploymentChildAdmission;

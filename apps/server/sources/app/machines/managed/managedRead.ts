@@ -17,15 +17,37 @@ import { isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-
 import { listMachineCandidatesInTx, resolveEffectiveMachineAccessForMachinesInTx } from "@/app/machines/machineAccess";
 import {
     ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
-    invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine,
+    invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine, type ManagedPairingBinding,
     inManagedMachinePublicationTx,
     projectManagedControllerAccess,
     readManagedAdmissionState,
+    readManagedEnrollmentAccountId,
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
     resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
     withoutHostedTeardownCopyDataKey,
 } from "./managedRows";
 import { hasUniqueManagedNativeResourceInTx, readManagedNativeResourceCommitmentStatusInTx } from './nativeResourceIdentity';
+
+/** Pairing approval retains one tuple for claim, registration and lifecycle revocation. */
+export function readManagedPairingBinding(admittedInput: unknown): ManagedPairingBinding | null {
+    return readManagedAdmissionState(admittedInput).managedPairingBinding ?? null;
+}
+
+/** Callers hold the registration Account lock; installed Machine credentials survive pending cleanup. */
+export async function revokeUnboundManagedPairingSignInInTx(tx: Tx, input: Readonly<{ accountId: string; signInId: string }>): Promise<void> {
+    if (await tx.machine.findUnique({ where: { signInId: input.signInId }, select: { id: true } })) return;
+    await tx.accountSignIn.deleteMany({ where: { id: input.signInId, accountId: input.accountId } });
+}
+
+/** Retiring creation withdraws its unconsumed pairing, never the installed guest's sign-in. */
+export async function revokePendingManagedPairingInTx(tx: Tx,
+    row: Pick<StoredManagedMachine, 'admittedInput' | 'custodianAccountId' | 'enrolledMachineId'>): Promise<void> {
+    if (row.enrolledMachineId) return;
+    const binding = readManagedPairingBinding(row.admittedInput);
+    if (binding) await revokeUnboundManagedPairingSignInInTx(tx, {
+        accountId: readManagedEnrollmentAccountId(row), signInId: binding.terminalAuthRequestId,
+    });
+}
 
 type ManagedResourceDependencyTarget =
     | Readonly<{ kind: "account"; accountId: string }>
@@ -457,6 +479,7 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
                 : { cleanup: { disposition: "pending", reason: "creation_canceled" } }),
         } });
         if (changed.count !== 1 && !options.onlyIfUnsubmitted) throw new ManagedMachineError("intent_changed");
+        if (changed.count === 1) await revokePendingManagedPairingInTx(tx, row);
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, current);
         return { machine: await projectManagedMachineForActorInTx(tx, current, params.actorAccountId) };

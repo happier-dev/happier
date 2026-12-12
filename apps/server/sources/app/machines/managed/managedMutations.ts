@@ -1,7 +1,8 @@
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
-import { projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx } from './managedRead';
+import { admitsManagedTargetInTx, projectManagedMachineReadForActorInTx, requireManagedCreationAccessInTx,
+    readManagedPairingBinding, revokePendingManagedPairingInTx } from './managedRead';
 import { isManagedMetadataControlActionIdV1, isManagedResizeActionIdV1, MANAGED_POWER_SET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { type ManagedControllerResizeReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { digestManagedControllerPresetContentV1, type ManagedControllerSubmitInputV1, type ManagedControllerCurrentnessV1, type ManagedControllerReportV1, type ManagedEnrollmentCorrelationV1, type ManagedBootstrapCredentialCreateV1, type ManagedControlAdmissionInputV1, type ManagedControllerIntentReportV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -228,6 +229,7 @@ async function readOrAdmitManagedPolicy(params: Readonly<{ custodianAccountId: s
                 admittedInput: { ...admitted, currentAdmission },
                 ...(intent === 'delete' ? { cleanup: { disposition: 'pending', reason: 'delete_requested' } } : {}) } });
         if (changed.count !== 1) throw new ManagedMachineError('intent_changed');
+        if (intent === 'delete') await revokePendingManagedPairingInTx(tx, row);
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, current);
         return { ...projectManagedAdmissionCarrier(current), requestId: readManagedCurrentRequestId(current), replayed: false };
@@ -463,6 +465,9 @@ export async function admitManagedControl(params: Readonly<{
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: expected,
             controllerMachineId: row.controllerMachineId, controllerInstallationId: row.controllerInstallationId, admittedInput: { equals: readManagedJsonEqualityOperand(row.admittedInput) } }, data });
         if (changed.count !== 1) throw new ManagedMachineError("intent_changed");
+        if (request.action === 'machines.managed.retire' || data.desired === 'delete') {
+            await revokePendingManagedPairingInTx(tx, row);
+        }
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
         await invalidateManagedMachineInTx(tx, row);
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
@@ -1196,12 +1201,17 @@ export async function requireManagedEnrollmentRowInTx(tx: Tx, retained: StoredMa
 }
 
 export async function linkManagedEnrollmentInTx(tx: Tx, input: ManagedEnrollmentCorrelationV1, accountId: string, machineId: string,
-    declarationBodies?: ManagedDeclarationBodies): Promise<void> {
+    declarationBodies?: ManagedDeclarationBodies, signInId?: string): Promise<void> {
     const row = await requireManagedMachineRegistrationInTx(tx, { accountId, machineId, enrollment: input, declarationBodies });
     const machine = await tx.machine.findUnique({ where: { id: machineId } }).then(decodeMachineStoredContent);
     if (!machine || machine.accountId !== readManagedEnrollmentAccountId(row) || classifyMachineAvailabilityState(machine) !== "available") throw new ManagedMachineError("enrollment_retired");
     if (machine.id === row.controllerMachineId || machine.installationId === row.controllerInstallationId) throw new ManagedMachineError("resource_mismatch");
     if (row.enrolledMachineId && row.enrolledMachineId !== machineId) throw new ManagedMachineError("resource_mismatch");
+    const pairing = readManagedPairingBinding(row.admittedInput);
+    if (pairing && (pairing.terminalAuthRequestId !== signInId || pairing.requestId !== input.requestId
+        || pairing.machineId !== machineId || pairing.installationId !== machine.installationId)) {
+        throw new ManagedMachineError('enrollment_retired');
+    }
     const admitted = readManagedAdmissionState(row.admittedInput);
     const { replacementEnrollment, ...retainedAdmission } = admitted;
     if (replacementEnrollment && replacementEnrollment.machineId !== machineId) {

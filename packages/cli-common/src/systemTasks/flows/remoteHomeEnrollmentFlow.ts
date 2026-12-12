@@ -18,6 +18,8 @@ import { projectRemoteHomeEnrollmentFailure, projectGuestHomeReachabilityFailure
 
 export type RemoteHomeEnrollmentPairingRequest = Readonly<{
   publicKey: string;
+  machineId?: string;
+  installationId?: string;
   homeServerIdentityId: string;
   pairing: Readonly<{
     secretB64Url: string;
@@ -91,6 +93,8 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
       'kind',
       'protocolVersion',
       'publicKey',
+      'machineId',
+      'installationId',
       'homeServerIdentityId',
       'pairing',
       'supportsTokenOnly',
@@ -99,6 +103,9 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
     ])) {
     return null;
   }
+  const machineId = value.machineId === undefined ? undefined : readNonEmptyString(value.machineId);
+  const installationId = value.installationId === undefined ? undefined : readNonEmptyString(value.installationId);
+  if (machineId === null || installationId === null) return null;
   const publicKey = readNonEmptyString(value.publicKey);
   const remoteProfileId = value.remoteProfileId === undefined ? undefined : readNonEmptyString(value.remoteProfileId);
   const homeServerIdentityId = normalizeServerIdentityIdCapability(value.homeServerIdentityId);
@@ -123,6 +130,8 @@ function parsePairingRequest(value: unknown): RemoteHomeEnrollmentPairingRequest
   }
   return {
     publicKey,
+    ...(machineId === undefined ? {} : { machineId }),
+    ...(installationId === undefined ? {} : { installationId }),
     homeServerIdentityId,
     pairing: { secretB64Url, createdAtMs, expiresAtMs },
     supportsTokenOnly: true,

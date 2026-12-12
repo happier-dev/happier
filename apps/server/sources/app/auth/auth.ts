@@ -1,3 +1,5 @@
+import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
+    type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx } from "./accountSignIns";
 import type { MachineDrivePolicy } from "@/app/machines/machineDriveReach";
@@ -160,6 +162,7 @@ type DecodedAuthToken = Readonly<{
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
     restrictedMachine?: RestrictedMachineCredentialScopeV1;
+    managedEnrollment?: ManagedTerminalEnrollmentScope;
     signInId?: string;
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn: boolean;
@@ -178,7 +181,7 @@ export type CreateTokenOptions = Readonly<{
     signIn: "new"
         | { replaces: Readonly<{ signInId?: string; tokenEpoch?: number }> }
         | { none: "readiness" | "ephemeral_runner" }
-        | { existing: string };
+        | { existing: string; record?: Readonly<{ id: string; accountId: string; kind: string }> | null };
     signInMethod?: string;
     kind: AuthTokenKind;
     authority: AuthTokenAuthority;
@@ -208,7 +211,9 @@ export type ExternalActionExecutionAuthorizationMintInput =
 
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null; machineId: string | null; machineDriveReach?: MachineDrivePolicy };
-    terminalCredential?: CurrentTerminalCredential;
+    terminalCredential?: CurrentTerminalCredential & Readonly<{
+        pendingManagedEnrollment?: ManagedTerminalEnrollmentScope;
+    }>;
     predecessorMachine?: PredecessorMachineCredentialScopeV1;
     legacySignIn?: true;
 }>;
@@ -232,7 +237,7 @@ export type VerifiedAuthToken = Readonly<{
     legacySignIn?: true;
     userId: string;
     /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
-    terminalCredential?: CurrentTerminalCredential;
+    terminalCredential?: SignedCredentialCurrentness["terminalCredential"];
     /** Verified signed credential revocation selector; PATs have their own row lifecycle. */
     tokenEpoch?: number;
     extras?: unknown;
@@ -1746,10 +1751,15 @@ class AuthModule {
         let sid: string | undefined;
         if (signIn !== "new" && "existing" in signIn) {
             const existing = signIn.existing;
-            if (!await tx.accountSignIn.findUnique({
+            // A claim may already have loaded this row in the same transaction
+            // to classify its enrollment. Reuse it for the ordinary mint check.
+            const record = signIn.record !== undefined ? signIn.record : await tx.accountSignIn.findUnique({
                 where: { id: existing, accountId: userId, ...(directoryPublisher ? { kind: "account_directory" } : restrictedMachine ? { kind: "terminal" } : {}) },
-                select: { id: true },
-            })) {
+                select: { id: true, accountId: true, kind: true },
+            });
+            if (!record || record.id !== existing || record.accountId !== userId
+                || directoryPublisher && record.kind !== "account_directory"
+                || restrictedMachine && record.kind !== "terminal") {
                 throw new AccountSignInMissingError();
             }
             sid = existing;
@@ -2320,8 +2330,21 @@ class AuthModule {
                     accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
                     legacySignIn: decoded.legacySignIn, predecessorMachine: decoded.predecessorMachine,
                 });
+                if (!current) return null;
+                const managedEnrollment = decoded.managedEnrollment;
+                if (managedEnrollment) {
+                    if (!current.signIn) return null;
+                    if (current.signIn.machineId !== null) return current.signIn.machineId === managedEnrollment.machineId ? current : null;
+                    if (!await pendingManagedTerminalEnrollmentIsCurrentInTx(tx, {
+                        accountId: decoded.userId, signInId: current.signIn.id, scope: managedEnrollment,
+                    })) return null;
+                    return { ...current, terminalCredential: {
+                        signInId: current.signIn.id, pendingDeploymentAppEnrollment: false,
+                        pendingManagedEnrollment: managedEnrollment,
+                    } };
+                }
                 const scope = decoded.restrictedMachine;
-                if (!scope || !current) return current;
+                if (!scope) return current;
                 if (!current.signIn) return null;
                 if (current.signIn.machineId === null) return current;
                 if (current.signIn.machineId !== scope.machineId) return null;
@@ -2335,7 +2358,7 @@ class AuthModule {
                 });
                 return machine ? current : null;
             },
-            { readOnly: true, singleStatementRead: !requiresTerminalLookup && !decoded.restrictedMachine },
+            { readOnly: true, singleStatementRead: !requiresTerminalLookup && !decoded.restrictedMachine && !decoded.managedEnrollment },
         );
         if (!currentCredential) {
             return decoded.provenance.kind === "ephemeral_session_runner"
@@ -2645,6 +2668,10 @@ class AuthModule {
             ? RestrictedMachineCredentialScopeV1Schema.safeParse(publicExtras.restrictedMachine)
             : undefined;
         if (restrictedMachine && (!restrictedMachine.success || sid === undefined || readinessProbe === true)) return null;
+        const managedEnrollment = publicExtras.managedEnrollment === undefined
+            ? undefined : ManagedTerminalEnrollmentScopeSchema.safeParse(publicExtras.managedEnrollment);
+        if (managedEnrollment && (!managedEnrollment.success || legacy || sid === undefined
+            || readinessProbe === true || provenance.kind !== "terminal")) return null;
         const legacySignIn = sid === undefined && (legacy || readinessProbe !== true)
             && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
         return {
@@ -2653,6 +2680,7 @@ class AuthModule {
             ...(sid !== undefined ? { signInId: sid } : {}),
             ...(predecessorMachine?.success ? { predecessorMachine: predecessorMachine.data } : {}),
             ...(restrictedMachine?.success ? { restrictedMachine: restrictedMachine.data } : {}),
+            ...(managedEnrollment?.success ? { managedEnrollment: managedEnrollment.data } : {}),
             legacySignIn,
             extras: this.withoutProvenance(
                 this.withoutTokenEpoch(publicExtras),

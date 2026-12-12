@@ -1,5 +1,6 @@
+import { resolveManagedTerminalClaimInTx } from "@/app/auth/managedTerminalEnrollment";
+import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure, verifyApprovedInstallationBinding } from "./completeTerminalAuthRequest";
 import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
-import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
 import { createHash } from "node:crypto";
@@ -7,7 +8,7 @@ import { AccountPqCurrentBindingProofSchema } from "@happier-dev/protocol/crypto
 import { MachineAccessClassV1Schema } from "@happier-dev/protocol/machines/machineAccessV1";
 import { readCurrentAccountPqBindingInTx } from "@/app/encryption/accountContentKeyAdmission";
 import { acquireAccountSessionOwnerMetadataFenceInTx } from "@/app/encryption/accountSessionOwnerMetadataFence";
-import { TerminalApprovalSuccessSchema, type TerminalApprovalSuccess } from "@happier-dev/protocol/auth/terminalApproval";
+import { TerminalApprovalSuccessSchema } from "@happier-dev/protocol/auth/terminalApproval";
 import { AccountRecipientKeyUnavailableResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { db } from "@/storage/db";
 import { AccountSignInMissingError, auth } from "@/app/auth/auth";
@@ -20,21 +21,16 @@ import {
     requirePairingPresentUserSignIn,
 } from "@/app/api/utils/requirePresentUser";
 import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
-import { evaluateProvisioningResponsePolicy, inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
+import { inspectProvisioningResponseKind } from "./provisioningResponsePolicy";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import {
     parseAuthenticationEvidenceSnapshot,
     resolveCurrentAuthenticationEvidenceInTx,
 } from "@/app/auth/authenticationEvidence";
-import { AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import { type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { deploymentAppTerminalEnrollmentIsActiveInTx } from '@/app/deployments/deploymentAppEnrollment';
 import {
-    MachineInstallationBindingV1Schema,
     MachineInstallationPairingCandidateV1Schema,
-    selectMachineInstallationBindingPayloadV1,
-    verifyMachineInstallationBindingV1,
-    type MachineInstallationBindingV1,
 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 
 const BASE64_URL_REGEX = /^[A-Za-z0-9_-]+$/;
@@ -119,28 +115,6 @@ function buildTerminalAuthAuthorizedPayload(params: {
     };
 }
 
-/**
- * Admit a signature only over the relayed installation facts for the approving
- * Account. Before the Account has post-quantum keys nothing can be restricted,
- * so the pairing completes Full and the receipt omits `installationBinding`.
- */
-async function verifyApprovedInstallationBinding(input: Readonly<{
-    binding: unknown;
-    candidate: unknown;
-    homeId: string;
-    accountId: string;
-    accountSigningPublicKey: Uint8Array | null;
-}>): Promise<MachineInstallationBindingV1 | "account_not_enrolled" | null> {
-    if (!input.accountSigningPublicKey) return "account_not_enrolled";
-    const expected = selectMachineInstallationBindingPayloadV1({
-        candidate: input.candidate, homeId: input.homeId, accountId: input.accountId,
-    });
-    if (!expected) return null;
-    return await verifyMachineInstallationBindingV1({
-        binding: input.binding, expected,
-        accountMlDsa65Pk: Buffer.from(input.accountSigningPublicKey).toString("base64url"),
-    });
-}
 
 export function registerTerminalAuthRequestRoutes(
     app: Fastify,
@@ -417,6 +391,13 @@ export function registerTerminalAuthRequestRoutes(
 
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
         const tokenResult = await inTx(async (tx) => {
+            const signIn = await tx.accountSignIn.findUnique({
+                where: { id: authRequest.id, accountId: responseAccountId },
+                select: { id: true, accountId: true, kind: true, method: true },
+            });
+            const managed = await resolveManagedTerminalClaimInTx(tx, { accountId: responseAccountId,
+                homeId: serverIdentityId, authRequest, signInMethod: signIn?.method ?? null });
+            if (managed.status === "consumed" || managed.status === "evidence_unavailable") return managed;
             const provisioningKind = inspectProvisioningResponseKind(response, true, true);
             const restricted = provisioningKind === "restricted";
             const restrictedCustody = restricted ? await (async () => {
@@ -452,17 +433,18 @@ export function registerTerminalAuthRequestRoutes(
 
             // Minting failure rolls back the claim. Pairing provenance requires
             // a consumed, hardened claim carrying the Account's active content custody.
-            const terminalPairingClaimConsumedV1 = authRequest.deploymentAppEnrollment === null
+            const terminalPairingClaimConsumedV1 = managed.status === "ordinary" && authRequest.deploymentAppEnrollment === null
                 && (provisioningKind === "dataKey" || provisioningKind === "rotatedContent");
             const token = await auth.createTokenInTx(tx, responseAccountId, {
                 session: authRequest.id,
+                ...(managed.status === "current" ? { managedEnrollment: managed.scope } : {}),
                 ...(authRequest.deploymentAppEnrollment !== null
                     ? { deploymentAppEnrollment: authRequest.deploymentAppEnrollment }
                     : {}),
                 ...(terminalPairingClaimConsumedV1 ? { terminalPairingClaimConsumedV1: true } : {}),
                 ...(restrictedCustody ? { restrictedMachine: restrictedCustody.scope } : {}),
             }, {
-                signIn: { existing: authRequest.id },
+                signIn: { existing: authRequest.id, record: signIn },
                 kind: restrictedCustody ? "restricted_machine" : "terminal",
                 authority: "account_automation",
                 ...(resolved.evidence.length > 0 ? { authenticationEvidence: resolved.evidence } : {}),
@@ -545,132 +527,17 @@ export function registerTerminalAuthRequestRoutes(
         if (restricted !== (responseKind === "restricted") || (restricted && requestedUnattendedAccess)) {
             return reply.code(409).send({ error: "provisioning_kind_mismatch" });
         }
-        const capturesApprovalEpoch = requestedUnattendedAccess || restricted;
         const submittedInstallationBinding = request.body.installationBinding;
         const bindingHomeId = submittedInstallationBinding === undefined ? null : await getOrCreateServerIdentityId(process.env);
-        const approved = (hasEvidenceSnapshot: boolean, bindingStored: boolean) => {
-            const receipt: TerminalApprovalSuccess = {
-                success: true,
-                ...(requestedUnattendedAccess && !hasEvidenceSnapshot ? { unattendedTeamAccess: "authentication_evidence_unavailable" as const } : {}),
-                ...(bindingStored ? { installationBinding: "stored" as const } : {}),
-            };
-            return { status: "success", receipt } as const;
-        };
         const outcome = await inTx(async (tx) => {
             const approver = await admitPairingApproverInTx(tx, request);
-            if (approver !== "admitted") return { status: approver } as const;
-            const authRequest = await tx.terminalAuthRequest.findUnique({
-                where: { publicKey: publicKeyHex },
+            if (approver === "invalid_token") return { status: approver } as const;
+            if (approver === "present_user_required") return { status: approver } as const;
+            return completeTerminalAuthRequestInTx(tx, {
+                accountId: request.userId, publicKeyHex, response: request.body.response, responseKind,
+                restricted, requestedUnattendedAccess, submittedInstallationBinding, bindingHomeId,
+                requestHomeEnv, authenticationEvidence: request.authTokenAuthenticationEvidence, isTerminalAuthExpired,
             });
-            if (!authRequest) return { status: "not_found" } as const;
-            if (isTerminalAuthExpired(authRequest.createdAt)) {
-                await tx.terminalAuthRequest.deleteMany({ where: { id: authRequest.id } });
-                return { status: "expired" } as const;
-            }
-            if (!authRequest.supportsV2) return { status: "update_required" } as const;
-            if (authRequest.deploymentAppEnrollment !== null && !await deploymentAppTerminalEnrollmentIsActiveInTx(
-                tx, authRequest.deploymentAppEnrollment, request.userId)) return { status: 'enrollment_unavailable' } as const;
-
-            const account = await tx.account.findUnique({
-                where: { id: request.userId },
-                select: {
-                    publicKey: true,
-                    encryptionMode: true,
-                    contentPublicKey: true,
-                    contentPublicKeySig: true,
-                    pqRecoveryRotationProofV1: true,
-                    pqSigningPublicKey: true,
-                    tokenEpoch: true,
-                },
-            });
-            if (!account) return { status: "material_unavailable" } as const;
-            const candidate = MachineInstallationPairingCandidateV1Schema.safeParse(authRequest.installationBindingCandidate);
-            if (restricted) {
-                if (!authRequest.claimSecretHash || authRequest.deploymentAppEnrollment !== null
-                    || candidate.data?.supportsRestrictedMachine !== true) return { status: "update_required" } as const;
-                if (!MachineInstallationBindingV1Schema.safeParse(submittedInstallationBinding).success) {
-                    return { status: "installation_binding_invalid" } as const;
-                }
-            }
-            const policy = await evaluateProvisioningResponsePolicy({
-                tx, accountId: request.userId, account,
-                responseBase64: request.body.response,
-                responseKind,
-                allowRotatedTerminal: authRequest.claimSecretHash !== null && authRequest.deploymentAppEnrollment === null,
-                allowAccountSigningKeyPin: !restricted && submittedInstallationBinding !== undefined
-                    && candidate.data?.supportsAccountSigningKeyPin === true,
-                allowRestrictedMachine: restricted,
-            });
-            if (policy.status === "rejected") {
-                return { status: "policy_rejected", reason: policy.reason } as const;
-            }
-            if (policy.status === "recipient_key_unavailable") return policy;
-            const verifiedBinding = submittedInstallationBinding === undefined || bindingHomeId === null
-                ? null
-                : await verifyApprovedInstallationBinding({
-                    binding: submittedInstallationBinding,
-                    candidate: authRequest.installationBindingCandidate,
-                    homeId: bindingHomeId,
-                    accountId: request.userId,
-                    accountSigningPublicKey: account.pqSigningPublicKey,
-                });
-            if ((submittedInstallationBinding !== undefined && verifiedBinding === null)
-                || (restricted && verifiedBinding === "account_not_enrolled")) {
-                return { status: "installation_binding_invalid" } as const;
-            }
-            const installationBinding = verifiedBinding === "account_not_enrolled" ? null : verifiedBinding;
-
-            if (authRequest.response !== null || authRequest.responseAccountId !== null) {
-                const existingAuthorized = authRequest.approvalTokenEpoch !== null;
-                return authRequest.response === request.body.response
-                    && authRequest.responseAccountId === request.userId
-                    && existingAuthorized === capturesApprovalEpoch
-                    ? approved(authRequest.authenticationEvidence !== null, authRequest.installationBinding !== null)
-                    : { status: "already_completed" } as const;
-            }
-            const evidence = requestedUnattendedAccess
-                ? await resolveCurrentAuthenticationEvidenceInTx(tx, {
-                    env: requestHomeEnv,
-                    accountId: request.userId,
-                    evidence: request.authTokenAuthenticationEvidence,
-                })
-                : [];
-            const evidenceSnapshot = evidence.length > 0
-                ? AuthTokenAuthenticationEvidenceSnapshotV1Schema.parse({ v: 1, evidence })
-                : null;
-            const completed = await tx.terminalAuthRequest.updateMany({
-                where: {
-                    id: authRequest.id,
-                    response: null,
-                    responseAccountId: null,
-                },
-                data: {
-                    response: request.body.response,
-                    responseAccountId: request.userId,
-                    authenticationEvidence: evidenceSnapshot,
-                    approvalTokenEpoch: capturesApprovalEpoch ? account.tokenEpoch : null,
-                    ...(installationBinding === null ? {} : { installationBinding }),
-                },
-            });
-            if (completed.count === 1) {
-                await createAccountSignInInTx(tx, {
-                    id: authRequest.id,
-                    accountId: request.userId,
-                    kind: "terminal",
-                    method: authRequest.deploymentAppEnrollment ? "deployment_app" : "terminal_pairing",
-                    notify: true,
-                });
-                return approved(evidenceSnapshot !== null, installationBinding !== null);
-            }
-            const raced = await tx.terminalAuthRequest.findUnique({
-                where: { id: authRequest.id },
-                select: { response: true, responseAccountId: true, approvalTokenEpoch: true, authenticationEvidence: true, installationBinding: true },
-            });
-            return raced?.response === request.body.response
-                && raced.responseAccountId === request.userId
-                && (raced.approvalTokenEpoch !== null) === capturesApprovalEpoch
-                ? approved(raced.authenticationEvidence !== null, raced.installationBinding !== null)
-                : { status: "already_completed" } as const;
         });
 
         if (outcome.status === "present_user_required") return reply.code(403).send({ error: outcome.status });
@@ -678,25 +545,7 @@ export function registerTerminalAuthRequestRoutes(
         if (outcome.status === "success") {
             return reply.send(outcome.receipt);
         }
-        if (outcome.status === "expired") {
-            return reply.code(404).send({ error: "Request not found" });
-        }
-        if (outcome.status === "not_found") return reply.code(404).send({ error: "Request not found" });
-        if (outcome.status === "update_required") {
-            return reply.code(426).send({ error: "terminal_provisioning_update_required" });
-        }
-        if (outcome.status === "material_unavailable") {
-            return reply.code(409).send({ error: "provisioning_material_unavailable" });
-        }
-        if (outcome.status === "recipient_key_unavailable") {
-            return reply.code(409).send({ error: outcome.status, reason: outcome.reason });
-        }
-        if (outcome.status === "already_completed") {
-            return reply.code(409).send({ error: "already_completed" });
-        }
-        if (outcome.status === 'enrollment_unavailable') return reply.code(409).send({ error: 'enrollment_unavailable' });
-        if (outcome.status === "installation_binding_invalid") return reply.code(409).send({ error: "installation_binding_invalid" });
-        const statusCode = outcome.reason === "invalid_provisioning_response" ? 400 : 409;
-        return reply.code(statusCode).send({ error: outcome.reason });
+        const { statusCode, ...body } = terminalAuthCompletionFailure(outcome);
+        return reply.code(statusCode).send(body);
     });
 }

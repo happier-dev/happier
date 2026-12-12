@@ -210,6 +210,7 @@ declare module 'fastify' {
         externalActionExecutionCustodianAccountId?: string;
         /** Home-derived retained guest scope; only verified controller signatures stamp it. */
         externalActionManagedGuestActivity?: Readonly<{ machineId: string; installationId: string; encryptionMode: 'plain' | 'e2ee' }>;
+        externalActionBoundMachineSignInId?: string;
         /** Exact original-requester codec read; the authenticated principal is unchanged. */
         externalActionDeploymentChildMachineRead?: DeploymentChildMachineRead;
         /** Installed receiver identity for the closed finite phase, never the original principal. */

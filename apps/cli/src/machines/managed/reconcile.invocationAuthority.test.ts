@@ -30,6 +30,7 @@ type HarnessOptions = Readonly<{
     requesterAccountId?: string;
     enrollmentAccountId?: string;
     sessionCaller?: Readonly<{ sessionId: string }>;
+    pairingApprovalRefusal?: 'present_user_required';
 }>;
 
 async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
@@ -51,10 +52,13 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
         authority: 'trusted_enrollment',
     });
     const publicKey = Buffer.alloc(32, 7).toString('base64');
+    const enrolledMachineId = 'enrolled-guest-1';
     const pairingRequest = {
         kind: 'remote_home_enrollment_pairing_request',
         protocolVersion: 1,
         publicKey,
+        machineId: enrolledMachineId,
+        installationId: 'guest-installation-1',
         homeServerIdentityId: homeId,
         pairing: {
             secretB64Url: Buffer.alloc(32, 9).toString('base64url'),
@@ -65,7 +69,6 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
         pairingRequirement: 'v3',
         remoteProfileId: 'managed-home',
     };
-    const enrolledMachineId = 'enrolled-guest-1';
     let authenticated = false;
     let running = false;
     const nativeResults: Record<string, unknown> = {};
@@ -250,6 +253,7 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
     } satisfies ExternalActionExecutionAuthorizationV1;
 
     const authPosts: Array<Readonly<{ ceiling: string | undefined; authorization: string | undefined }>> = [];
+    const pairingApprovals: unknown[] = [];
     await writeFile(join(root, 'happier'), '#!/bin/sh\nexit 0\n');
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', root);
     vi.spyOn(configuration, 'isDaemonProcess', 'get').mockReturnValue(true);
@@ -303,8 +307,36 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
             controller: row.controller!,
         }),
         row: async () => readMachine(),
-        post: async (path, _body, schema) => {
-            if (path === '/v1/machines/managed/controller/enrollment-context') return schema.parse({ kind: 'full' });
+        post: async (path, body, schema) => {
+            if (path === '/v1/machines/managed/controller/enrollment-context') {
+                expect(body).toMatchObject({
+                    homeId,
+                    managedId: baseMachine.id,
+                    requestId: 'acquire-request-1',
+                    expectedIntentRevision: baseMachine.intentRevision,
+                    controller,
+                });
+                if (isRecord(body) && 'pairingApproval' in body) {
+                    expect(requesterAccountId).toBe(custodianAccountId);
+                    expect(body).not.toHaveProperty('restrictedEnrollment');
+                    expect(body.pairingApproval).toEqual({
+                        publicKey,
+                        machineId: enrolledMachineId,
+                        installationId: pairingRequest.installationId,
+                        response: expect.any(String),
+                        responseKind: 'tokenOnly',
+                    });
+                    pairingApprovals.push(body.pairingApproval);
+                    // Controller admission owns authority; model its refusal at this transport boundary.
+                    if (options.pairingApprovalRefusal) {
+                        throw { response: { status: 403, data: { error: options.pairingApprovalRefusal } } };
+                    }
+                    authenticated = true;
+                    return schema.parse({ success: true });
+                }
+                expect(body).toHaveProperty('restrictedEnrollment', { kind: 'prepare' });
+                return schema.parse({ kind: 'full' });
+            }
             if (onReportPost) return schema.parse(onReportPost(path));
             throw new Error(`Unexpected controller post: ${path}`);
         },
@@ -347,6 +379,7 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
         authorization,
         actionCaller,
         authPosts,
+        pairingApprovals,
         readMachine,
         execGuestCommand,
         setAuthenticated(value: boolean) {
@@ -392,9 +425,11 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
     });
 
     it.each(['present_user', 'account_automation'] as const)(
-        'threads host-stamped %s authority into same-Account managed guest pairing approval',
+        'handles controller pairing approval for host-stamped %s authority',
         async authority => {
-            const harness = await createReconcileAuthorityHarness();
+            const harness = await createReconcileAuthorityHarness({
+                ...(authority === 'account_automation' ? { pairingApprovalRefusal: 'present_user_required' } : {}),
+            });
             try {
                 const run = reconcileManagedMachine({
                     input: harness.createInput(),
@@ -419,20 +454,21 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
 
                 if (authority === 'present_user') {
                     await expect(run).resolves.toBeNull();
-                    expect(harness.authPosts.map(post => post.ceiling)).toEqual([undefined]);
+                    expect(harness.isAuthenticated()).toBe(true);
                 } else {
                     await expectPresentUserApprovalFailure(run);
-                    expect(harness.authPosts.map(post => post.ceiling)).toEqual(['account_automation']);
                     expect(harness.isAuthenticated()).toBe(false);
                 }
+                expect(harness.pairingApprovals).toHaveLength(1);
+                expect(harness.authPosts).toEqual([]);
             } finally {
                 await harness.dispose();
             }
         },
     );
 
-    it('sends account_automation ceiling and fails closed when context omits authority', async () => {
-        const harness = await createReconcileAuthorityHarness();
+    it('fails closed on controller present-user refusal when context omits authority', async () => {
+        const harness = await createReconcileAuthorityHarness({ pairingApprovalRefusal: 'present_user_required' });
         try {
             const run = reconcileManagedMachine({
                 input: harness.createInput(),
@@ -455,7 +491,8 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
             });
 
             await expectPresentUserApprovalFailure(run);
-            expect(harness.authPosts.map(post => post.ceiling)).toEqual(['account_automation']);
+            expect(harness.pairingApprovals).toHaveLength(1);
+            expect(harness.authPosts).toEqual([]);
             expect(harness.isAuthenticated()).toBe(false);
         } finally {
             await harness.dispose();
@@ -473,6 +510,7 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                 action: MANAGED_ACQUIRE_ACTION_ID_V1,
             })).rejects.toMatchObject({ code: 'admission_unavailable' });
             expect(harness.authPosts).toEqual([]);
+            expect(harness.pairingApprovals).toEqual([]);
 
             const correlation = {
                 homeId: harness.homeId,
@@ -522,15 +560,17 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                 },
             }));
             expect(harness.authPosts.map(post => post.ceiling)).toEqual(['account_automation']);
+            expect(harness.pairingApprovals).toEqual([]);
             expect(harness.isAuthenticated()).toBe(false);
         } finally {
             await harness.dispose();
         }
     });
 
-    it('sends account_automation ceiling and fails closed for an Agent Session requester', async () => {
+    it('fails closed on controller present-user refusal for an Agent Session requester', async () => {
         const harness = await createReconcileAuthorityHarness({
             sessionCaller: { sessionId: 'agent-session-1' },
+            pairingApprovalRefusal: 'present_user_required',
         });
         try {
             const run = reconcileManagedMachine({
@@ -556,7 +596,8 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
             });
 
             await expectPresentUserApprovalFailure(run);
-            expect(harness.authPosts.map(post => post.ceiling)).toEqual(['account_automation']);
+            expect(harness.pairingApprovals).toHaveLength(1);
+            expect(harness.authPosts).toEqual([]);
             expect(harness.isAuthenticated()).toBe(false);
         } finally {
             await harness.dispose();
@@ -648,6 +689,7 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
                 enrollmentAccountId: 'requester-account-2',
             });
             expect(harness.authPosts).toEqual([]);
+            expect(harness.pairingApprovals).toEqual([]);
         } finally {
             await harness.dispose();
         }
@@ -678,6 +720,7 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
 
             await expect(run).rejects.toMatchObject({ code: 'admission_unavailable' });
             expect(harness.authPosts).toEqual([]);
+            expect(harness.pairingApprovals).toEqual([]);
             expect(harness.isAuthenticated()).toBe(false);
         } finally {
             await harness.dispose();
@@ -765,6 +808,7 @@ describe('reconcileManagedMachine same-Account invocationAuthority threading', (
             await expect(run).rejects.toMatchObject({ code: 'cancelled' });
             expect(refusals).toEqual(['delivery:permission_denied', 'answer:permission_denied']);
             expect(harness.authPosts).toEqual([]);
+            expect(harness.pairingApprovals).toEqual([]);
             expect(harness.isAuthenticated()).toBe(false);
         } finally {
             await harness.dispose();

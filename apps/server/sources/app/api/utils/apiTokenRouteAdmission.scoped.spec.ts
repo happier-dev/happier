@@ -18,6 +18,22 @@ const principal = {
 };
 
 describe("scoped API-token route admission", () => {
+    it("confines a pending managed enrollment to bootstrap HTTP surfaces", () => {
+        const authTerminalCredential = { pendingDeploymentAppEnrollment: false,
+            pendingManagedEnrollment: { homeId: 'home', managedId: 'managed', requestId: 'request',
+                machineId: 'machine', installationId: 'installation' } };
+        const pending = { authTokenKind: 'terminal', authTerminalCredential };
+        for (const url of ['/v1/features/authenticated', '/v1/account/encryption/currentness']) {
+            expect(isRestrictedAuthTokenDeniedForRoute({ ...pending, method: 'GET', routeOptions: { url } })).toBe(false);
+        }
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...pending, method: 'POST', routeOptions: { url: '/v1/machines' } })).toBe(false);
+        for (const url of ['/v1/features', '/v1/account/profile', '/v1/machines', '/v1/sessions']) {
+            expect(isRestrictedAuthTokenDeniedForRoute({ ...pending, method: 'GET', routeOptions: { url } })).toBe(true);
+        }
+        expect(isRestrictedAuthTokenDeniedForRoute({ ...pending, method: 'POST', routeOptions: { url: '/v1/auth/response' } })).toBe(true);
+        expect(isRestrictedAuthTokenDeniedForRoute({ authTokenKind: 'terminal', method: 'GET', routeOptions: { url: '/v1/sessions' } })).toBe(false);
+    });
+
     it("keeps Account Follow route registrations outside Runner admission", async () => {
         const app = Fastify() as HappierFastify;
         app.decorate("authenticate", async () => {});

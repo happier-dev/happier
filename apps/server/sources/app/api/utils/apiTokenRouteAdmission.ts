@@ -245,6 +245,7 @@ type AuthenticatedRouteRequest = Readonly<{
     authTokenLegacy?: unknown;
     authMachineId?: string | null;
     authRestrictedMachine?: VerifiedAuthToken["restrictedMachine"];
+    authTerminalCredential?: VerifiedAuthToken["terminalCredential"];
     restrictedMachineRunAdmission?: RestrictedMachineRunAdmission;
     restrictedMachineSessionAdmission?: RestrictedMachineSessionAdmission;
     userId?: unknown;
@@ -595,6 +596,11 @@ export function isLegacyHomeCredentialDeniedForRoute(
 export function isRestrictedAuthTokenDeniedForRoute(
     request: AuthenticatedRouteRequest,
 ): boolean {
+    if (request.authTerminalCredential?.pendingManagedEnrollment) {
+        const path = request.routeOptions?.url;
+        return !(request.method === "GET" && (path === "/v1/features/authenticated" || path === "/v1/account/encryption/currentness")
+            || request.method === "POST" && path === "/v1/machines");
+    }
     const runRoute = readRestrictedMachineRunRoute(request);
     if (runRoute && readRecord(request.body)?.restrictedRunGrant !== undefined && request.authTokenKind !== "restricted_machine") {
         return true;
