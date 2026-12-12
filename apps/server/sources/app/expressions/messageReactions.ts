@@ -87,37 +87,36 @@ export class MessageReactionWakeAdmissionError extends Error {
     }
 }
 
-/** Apply one admitted actor's edit. Its target owner holds the resource fence and publishes only changes. */
-export async function mutateMessageReactionInTx(tx: Tx, input: Readonly<{
-    identity: Pick<ReactionFactV1, 'targetKind' | 'targetId' | 'actorId'>;
+type ReactionIdentity = Pick<ReactionFactV1, 'targetKind' | 'targetId' | 'actorId'>;
+type ReactionEdit = Readonly<{
+    identity: ReactionIdentity;
     mode: SessionEncryptionMode;
     request: MessageReactionMutationV1;
     wake?: ReactionWakeMutation;
-}>): Promise<Readonly<{
-    ok: false; error: MessageReactionMutationError;
-}> | Readonly<{
-    ok: true; changed: boolean; value: MessageReactionMutationResponseV1;
-}>> {
+}>;
+type StoredReaction = Readonly<{ fact: ReactionFactV1; wakeLocalId?: string | null }>;
+type ReactionRows = Readonly<{
+    list(): Promise<readonly StoredReaction[]>;
+    create(fact: ReactionFactV1, wakeLocalId: string | undefined): Promise<unknown>;
+    remove(equalityToken: string): Promise<unknown>;
+}>;
+type ReactionEditResult<T> =
+    | Readonly<{ ok: false; error: MessageReactionMutationError }>
+    | Readonly<{ ok: true; changed: boolean; value: T }>;
+
+/** Apply one admitted actor's edit. Its target owner holds the resource fence and publishes only changes. */
+async function editMessageReactionInTx(input: ReactionEdit, rows: ReactionRows): Promise<ReactionEditResult<MessageReactionMutationResponseV1>> {
     const { identity, request, wake } = input;
-    const { targetKind, targetId, actorId } = identity;
     const expectedContent = resolveStoredContentKindForSessionEncryptionMode(input.mode);
-    const rows = await tx.messageReaction.findMany({
-        where: { targetKind, targetId },
-        orderBy: [{ actorId: 'asc' }, { equalityToken: 'asc' }],
-        select: { ...reactionFactSelect, wakeLocalId: true },
-    });
-    const admittedRows = rows.flatMap(({ wakeLocalId, ...rawFact }) => {
-        const parsed = ReactionFactV1Schema.safeParse(rawFact);
-        return parsed.success && parsed.data.encryptedPayload.t === expectedContent ? [{ fact: parsed.data, wakeLocalId }] : [];
-    });
+    const admittedRows = (await rows.list()).filter(({ fact }) => fact.encryptedPayload.t === expectedContent);
     const facts = admittedRows.map(row => row.fact);
-    const owned = (token: string) => admittedRows.find(row => row.fact.actorId === actorId && row.fact.equalityToken === token);
+    const owned = (token: string) => admittedRows.find(row => row.fact.actorId === identity.actorId && row.fact.equalityToken === token);
     const existing = owned(request.equalityToken);
 
     const remove = async (row: typeof admittedRows[number]) => {
         const { equalityToken } = row.fact;
         const wakeStatus = wake && row.wakeLocalId ? await wake.withdraw(row.wakeLocalId) : undefined;
-        await tx.messageReaction.delete({ where: { targetKind_targetId_actorId_equalityToken: { ...identity, equalityToken } } });
+        await rows.remove(equalityToken);
         return wakeStatus;
     };
 
@@ -147,15 +146,36 @@ export async function mutateMessageReactionInTx(tx: Tx, input: Readonly<{
     const withdrawal = replaced ? await remove(replaced) : undefined;
     const admission = await wake?.add(fact, replaced?.fact);
     if (admission?.status === 'rejected') throw new MessageReactionWakeAdmissionError(admission.failure);
-    await tx.messageReaction.create({ data: {
-        ...fact,
-        ...(admission?.status === 'queued' ? { wakeLocalId: admission.localId } : {}),
-    } });
+    await rows.create(fact, admission?.status === 'queued' ? admission.localId : undefined);
     const wakeStatus = withdrawal === 'delivery_unknown' ? withdrawal : admission?.status;
     return { ok: true, changed: true, value: {
         facts: [...facts.filter(value => value !== replaced?.fact), fact],
         ...(wakeStatus ? { wakeStatus } : {}),
     } };
+}
+
+export function mutateMessageReactionInTx(tx: Tx, input: ReactionEdit) {
+    const { identity } = input;
+    const { targetKind, targetId } = identity;
+    return editMessageReactionInTx(input, {
+        async list() {
+            const rows = await tx.messageReaction.findMany({
+                where: { targetKind, targetId },
+                orderBy: [{ actorId: 'asc' }, { equalityToken: 'asc' }],
+                select: { ...reactionFactSelect, wakeLocalId: true },
+            });
+            return rows.flatMap(({ wakeLocalId, ...rawFact }) => {
+                const parsed = ReactionFactV1Schema.safeParse(rawFact);
+                return parsed.success ? [{ fact: parsed.data, wakeLocalId }] : [];
+            });
+        },
+        create: (fact, wakeLocalId) => tx.messageReaction.create({
+            data: { ...fact, ...(wakeLocalId === undefined ? {} : { wakeLocalId }) },
+        }),
+        remove: equalityToken => tx.messageReaction.delete({
+            where: { targetKind_targetId_actorId_equalityToken: { ...identity, equalityToken } },
+        }),
+    });
 }
 
 /** Batch-read anonymous public-share guest reactions scoped to review Discussion messages. */
@@ -213,80 +233,40 @@ export function projectPublicShareReviewReactions(input: Readonly<{
     return reactions.length ? { reactions } : {};
 }
 
-/** Apply one admitted public-share guest's reaction edit using the canonical reaction codec and equality rules. */
+/** Apply a guest edit through the same rules, then project both tables for this viewer. */
 export async function mutatePublicShareGuestReactionInTx(tx: Tx, input: Readonly<{
     targetId: string;
     guestGrantId: string;
     mode: SessionEncryptionMode;
     request: MessageReactionMutationV1;
-}>): Promise<Readonly<{
-    ok: false; error: MessageReactionMutationError;
-}> | Readonly<{
-    ok: true; changed: boolean; value: PublicShareReviewReactionMutationResponseV1;
-}>> {
-    const { targetId, guestGrantId, request } = input;
+}>): Promise<ReactionEditResult<PublicShareReviewReactionMutationResponseV1>> {
+    const { targetId, guestGrantId, mode, request } = input;
     if (request.operation === 'add' && request.wake !== undefined) {
         return { ok: false, error: 'reaction_invalid_content' };
     }
-    const expectedContent = resolveStoredContentKindForSessionEncryptionMode(input.mode);
-    const accountFactsByTarget = await readMessageReactionsForTargetsInTx(tx, 'discussion_message', [targetId]);
-    const guestFactsByTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, [targetId]);
-    const accountFacts = (accountFactsByTarget.get(targetId) ?? []).filter(fact => fact.encryptedPayload.t === expectedContent);
-    const guestFacts = (guestFactsByTarget.get(targetId) ?? []).filter(fact => fact.encryptedPayload.t === expectedContent);
-    const owned = (token: string) => guestFacts.find(fact => fact.actorId === guestGrantId && fact.equalityToken === token);
-    const existing = owned(request.equalityToken);
-
-    const projectFacts = (updatedGuestFacts: readonly ReactionFactV1[]): PublicShareReviewReactionMutationResponseV1 => ({
-        facts: projectPublicShareReviewReactions({
-            accountFacts,
-            guestFacts: updatedGuestFacts,
-            contentKind: expectedContent,
-            viewerGuestGrantId: guestGrantId,
-        }).reactions ?? [],
-    });
-
-    if (request.operation === 'remove') {
-        if (!existing) return { ok: true, changed: false, value: projectFacts(guestFacts) };
-        await tx.publicShareGuestReaction.delete({
-            where: { targetId_guestGrantId_equalityToken: { targetId, guestGrantId, equalityToken: existing.equalityToken } },
-        });
-        return { ok: true, changed: true, value: projectFacts(guestFacts.filter(fact => fact !== existing)) };
-    }
-
-    const fact: ReactionFactV1 = {
-        targetKind: 'discussion_message',
-        targetId,
-        actorId: guestGrantId,
-        equalityToken: request.equalityToken,
-        encryptedPayload: request.encryptedPayload,
-    };
-    const invalid = classifyReactionRepresentation(fact, input.mode);
-    if (invalid) return { ok: false, error: invalid };
-    const replaced = request.replacesEqualityToken !== undefined && request.replacesEqualityToken !== request.equalityToken
-        ? owned(request.replacesEqualityToken) : undefined;
-    if (existing) {
-        if (replaced) return { ok: false, error: 'reaction_replacement_target_exists' };
-        return { ok: true, changed: false, value: projectFacts(guestFacts) };
-    }
-    if (request.replacesEqualityToken !== undefined && !replaced) {
-        return { ok: false, error: 'reaction_replacement_source_missing' };
-    }
-    if (replaced) {
-        await tx.publicShareGuestReaction.delete({
-            where: { targetId_guestGrantId_equalityToken: { targetId, guestGrantId, equalityToken: replaced.equalityToken } },
-        });
-    }
-    await tx.publicShareGuestReaction.create({
-        data: {
-            targetId,
-            guestGrantId,
-            equalityToken: fact.equalityToken,
-            encryptedPayload: fact.encryptedPayload,
+    const identity = { targetKind: 'discussion_message', targetId, actorId: guestGrantId } as const;
+    const edited = await editMessageReactionInTx({ identity, mode, request }, {
+        async list() {
+            const byTarget = await readPublicShareGuestReactionsForTargetsInTx(tx, [targetId]);
+            return (byTarget.get(targetId) ?? []).map(fact => ({ fact }));
         },
+        create: ({ equalityToken, encryptedPayload }) => tx.publicShareGuestReaction.create({
+            data: { targetId, guestGrantId, equalityToken, encryptedPayload },
+        }),
+        remove: equalityToken => tx.publicShareGuestReaction.delete({
+            where: { targetId_guestGrantId_equalityToken: { targetId, guestGrantId, equalityToken } },
+        }),
     });
+    if (!edited.ok) return edited;
+
+    const accountFactsByTarget = await readMessageReactionsForTargetsInTx(tx, identity.targetKind, [targetId]);
     return {
-        ok: true,
-        changed: true,
-        value: projectFacts([...guestFacts.filter(value => value !== replaced), fact]),
+        ...edited,
+        value: { facts: projectPublicShareReviewReactions({
+            accountFacts: accountFactsByTarget.get(targetId),
+            guestFacts: edited.value.facts,
+            contentKind: resolveStoredContentKindForSessionEncryptionMode(mode),
+            viewerGuestGrantId: guestGrantId,
+        }).reactions ?? [] },
     };
 }

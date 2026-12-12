@@ -13,7 +13,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
-import type { MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import type { MessageReactionMutationV1, MessageReactionV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -278,17 +278,15 @@ describe('public-share guest review comment reactions (real SQLite)', () => {
                 fire,
                 null,
             );
-            const replaced = await app.inject({
-                method: 'PUT',
-                url: `${url}/comments/${commentId}/reactions`,
-                headers: guestA,
-                payload: {
-                    operation: 'add',
-                    equalityToken: fireToken,
-                    replacesEqualityToken: thumbsUpToken,
-                    encryptedPayload: { t: 'plain', v: fire },
-                },
-            });
+            const putGuestReaction = (request: MessageReactionMutationV1) =>
+                app.inject({ method: 'PUT', url: `${url}/comments/${commentId}/reactions`, headers: guestA, payload: request });
+            const fireAdd = { operation: 'add', equalityToken: fireToken,
+                encryptedPayload: { t: 'plain', v: fire } } as const;
+            const foreignSource = await putGuestReaction({ ...fireAdd, replacesEqualityToken: ownerToken });
+            expect(foreignSource.statusCode, foreignSource.body).toBe(409);
+            expect(foreignSource.json()).toStrictEqual({ error: 'reaction_replacement_source_missing' });
+
+            const replaced = await putGuestReaction({ ...fireAdd, replacesEqualityToken: thumbsUpToken });
             expect(replaced.statusCode, replaced.body).toBe(200);
             expect(replaced.json().facts.some((f: { equalityToken: string }) => f.equalityToken === thumbsUpToken)).toBe(false);
             expect(replaced.json().facts).toEqual(expect.arrayContaining([
