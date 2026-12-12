@@ -51,8 +51,8 @@ function makeWorkspaceRef(overrides?: Partial<WorkspaceRefV1>): WorkspaceRefV1 {
 }
 
 describe('ProjectShellHeader Publish / live-address control (Plan 60 P60-R7)', () => {
-  beforeEach(() => {
-    homes.reset();
+  beforeEach(async () => {
+    await homes.reset();
     modalShowSpy.mockReset();
   });
 
