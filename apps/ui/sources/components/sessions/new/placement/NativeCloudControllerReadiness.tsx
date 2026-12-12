@@ -84,7 +84,8 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
             : status === 'installRequired' ? props.installLabel
                 : status === 'updateRequired' ? props.updateLabel
                     : status === 'signInRequired' ? props.signInLabel
-                        : t(`newSession.codexCloud.${status}`);
+                        : status === 'unavailable' ? t('newSession.cloudWhere.readinessUnavailable')
+                            : t(`newSession.cloudWhere.${status}`);
     return (
         <View testID={props.testID} style={styles.section}>
             <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{statusLabel}</Text>
@@ -92,9 +93,9 @@ export function NativeCloudControllerReadiness(props: AgentCloudControllerProps 
             {outcome && props.payerScopeLabel
                 ? <Text variant="meta" style={styles.copy} accessibilityLiveRegion="polite">{props.payerScopeLabel(outcome.item?.cloudPayerScope)}</Text>
                 : null}
-            {fixable ? <RoundButton size="small" display="inverted" title={t('newSession.codexCloud.openAgentSetup')}
+            {fixable ? <RoundButton size="small" display="inverted" title={t('newSession.cloudWhere.openAgentSetup')}
                 onPress={props.openAgentSetup} /> : null}
-            {status === 'readinessUnknown' ? <RoundButton size="small" display="inverted" title={t('newSession.codexCloud.check')}
+            {status === 'readinessUnknown' ? <RoundButton size="small" display="inverted" title={t('newSession.cloudWhere.check')}
                 onPress={() => setAttempt(current => current + 1)} /> : null}
         </View>
     );
