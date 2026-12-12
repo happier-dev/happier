@@ -7033,6 +7033,10 @@ Input precedence has one rule: `--input-json` supplies the base object, distinct
 field flags and positionals overlay it, and a second source for the same field is
 rejected in either order rather than silently winning.
 
+When `actions invoke --input-json` receives a JSON object rejected by the
+Action schema, its JSON failure carries the Action error code and repair details.
+CLI syntax failures use `invalid_arguments`.
+
 In current 0.3 development source, generic `actions invoke` accepts the CLI-owned
 `--wait` flag for deployment deploy/rollback/promote/teardown and
 `action.operations.get`. It never becomes deployment input. Direct operation

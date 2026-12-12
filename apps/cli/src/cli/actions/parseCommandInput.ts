@@ -16,6 +16,8 @@ import type { ActionCliField, CompiledActionCliCommand } from './compileSingleCo
 export type ActionCliParseFailure = Readonly<{
   ok: false;
   code: 'invalid_arguments' | 'invitation_token_expected';
+  /** Canonical Action refusal for callers submitting a whole Action input. */
+  actionErrorCode?: ReturnType<typeof actionInputValidationFailure>['errorCode'];
   message: string;
   details?: unknown;
 }>;
@@ -58,13 +60,14 @@ function parseInputBeforeSecretPreparation(
 function schemaFailure(error: z.core.$ZodError): ActionCliParseFailure {
   const refusal = actionInputValidationFailure(error);
   if (refusal.details === undefined) {
-    return { ok: false, code: 'invitation_token_expected', message: refusal.error };
+    return { ok: false, code: 'invitation_token_expected', actionErrorCode: refusal.errorCode, message: refusal.error };
   }
   const messages = refusal.details.issues.map(issue => {
     const path = issue.path.join('.');
     return path ? `${path}: ${issue.message}` : issue.message;
   });
-  return { ok: false, code: 'invalid_arguments', message: [...new Set(messages)].join('; '), details: refusal.details };
+  return { ok: false, code: 'invalid_arguments', actionErrorCode: refusal.errorCode,
+    message: [...new Set(messages)].join('; '), details: refusal.details };
 }
 
 /**

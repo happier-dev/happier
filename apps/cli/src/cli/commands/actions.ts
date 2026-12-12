@@ -178,7 +178,8 @@ export function resolveInvokeActionInput(
         output: wantsJson(args) ? 'json' : 'human',
       },
     });
-    if (!composed.ok) throwActionFailure({ ok: false, errorCode: composed.code,
+    if (!composed.ok) throwActionFailure({ ok: false,
+      errorCode: (parsed.canonicalBase !== null ? composed.actionErrorCode : undefined) ?? composed.code,
       error: `${composed.message}\n${invokeUsage(supportsWait)}`, ...(composed.details === undefined ? {} : { details: composed.details }) });
     return composed.input;
   }

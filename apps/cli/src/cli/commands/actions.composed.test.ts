@@ -201,7 +201,7 @@ describe('public Action failure evidence', () => {
     }), '--json']);
 
     expect(JSON.parse(output)).toMatchObject({ ok: false, error: {
-      code: 'invalid_arguments',
+      code: 'invalid_parameters',
       message: expect.stringContaining('connected account or group owned by the Account'),
       details: { issues: [{
         code: 'managed_purpose_bindings_invalid',
@@ -265,11 +265,28 @@ describe('public Action failure evidence', () => {
     });
     await handleActionsCommand(['invoke', actionId, '--input-json', JSON.stringify(input), '--json']);
     expect(JSON.parse(output)).toMatchObject({ ok: false, error: {
-      code: 'invalid_arguments', message: expect.stringContaining(missing),
+      code: 'invalid_parameters', message: expect.stringContaining(missing),
       details: { issues: expect.arrayContaining([expect.objectContaining({
         code: actionId === 'deployments.teardown' ? 'invalid_value' : 'invalid_type', path: [missing],
       })]) },
     } });
+  });
+
+  it('preserves canonical Action input diagnostics for a malformed Workflow projection', async () => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const readCredentialsFn = vi.fn();
+    await handleActionsCommand(['invoke', 'workflow.run.list', '--input-json', '{"projection":"unsupported"}', '--json'], { readCredentialsFn });
+    expect(JSON.parse(output)).toMatchObject({ ok: false, error: {
+      code: 'invalid_parameters',
+      details: { issues: expect.arrayContaining([expect.objectContaining({ path: ['projection'] })]) },
+    } });
+    expect(readCredentialsFn).not.toHaveBeenCalled();
   });
 
   it.each([
