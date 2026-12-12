@@ -378,15 +378,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
     if (!names.has(name)) names.set(name, findExportName(file, name, new Set()));
     return names.get(name);
   };
-  const hasWorkspaceTypeSource = specifier => {
+  const workspaceExport = specifier => {
     const name = packageName(specifier);
     const exports = sourceExports.get(name);
-    if (!exports) return false;
+    if (!exports) return undefined;
     const subpath = specifier.length === name.length ? '.' : `.${specifier.slice(name.length)}`;
-    const match = matchPackageExport(exports, subpath);
-    // Catch missing public subpaths in source-owned packages. Existing
-    // declaration-only exports are judged by the compiler after generation.
-    return !match || match.declaration == null || hasSource(match.declaration);
+    return matchPackageExport(exports, subpath);
   };
   // Imports that must resolve, with the named bindings they read from their module.
   const importsOf = (file, warnOnParseError) => {
@@ -646,9 +643,17 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk, observe) 
           continue;
         }
         const local = specifier.startsWith('.') || specifier.startsWith('@/');
-        if (localOnly && !local && (!typeNames || !hasWorkspaceTypeSource(specifier))) {
-          if (checkUncommitted) additionalProbes.push({ specifier, names });
-          continue;
+        if (localOnly && !local) {
+          const match = workspaceExport(specifier);
+          if (match === null || (match && match.declaration == null)) {
+            resolved.push({ specifier, names: [], target: { kind: 'missing' } });
+            continue;
+          }
+          // Declaration-only exports still need the compiler and generated outputs.
+          if (!typeNames || !match || !hasSource(match.declaration)) {
+            if (checkUncommitted) additionalProbes.push({ specifier, names });
+            continue;
+          }
         }
         resolved.push({ specifier, names: localOnly && !local ? typeNames : names, target: resolveImport(file, specifier) });
       }

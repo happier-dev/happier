@@ -173,6 +173,30 @@ test('d808cd39052: an alias and a relative import cannot resolve a checkout-only
   assert.equal((await runCommitGate({ repo, base, tree: commit(failure) })).verdict, 'pass');
 });
 
+test('publication refuses new runtime imports of unexported workspace subpaths', async t => {
+  const { repo, write, commit } = await fixture(t);
+  const cli = 'apps/cli/src/agentRuntime.ts';
+  const subpath = '@happier-dev/agents/runtime/identity/agent';
+  const badSubpath = '@happier-dev/agents/agent';
+  await write('packages/agents/package.json', JSON.stringify({
+    name: '@happier-dev/agents',
+    exports: {
+      './runtime/identity/*': { 'happier-source': './src/identity/*.ts' },
+      './generated': { default: './dist/generated.js' },
+    },
+  }));
+  await write('packages/agents/src/identity/agent.ts', 'export function agent() { return 1; }');
+  await write(cli, 'export const original = 1;');
+  const base = commit('apps', 'packages');
+  await write(cli, `import { agent } from '${badSubpath}'; export const started = agent();`);
+  const broken = await runCommitGate({ repo, base, tree: commit(cli) });
+  assert.equal(broken.verdict, 'refused');
+  assert.deepEqual(broken.findings, [`missing module: ${cli} -> ${badSubpath}`]);
+
+  await write(cli, `export { agent } from '${subpath}'; export * from '@happier-dev/agents/generated';`);
+  assert.equal((await runCommitGate({ repo, base, tree: commit(cli) })).verdict, 'pass');
+});
+
 test('the commit gate checks erased imports against workspace source exports', async t => {
   const { repo, write, commit } = await fixture(t);
   const known = 'packages/protocol/src/roles/artifact.ts';
