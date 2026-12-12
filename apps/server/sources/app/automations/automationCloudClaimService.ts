@@ -74,6 +74,7 @@ const cloudRunSelect = {
 } as const;
 
 function readCloudSeoDeployment(raw: string | null) {
+    if (raw === null) return null;
     const outer = validateAutomationStoredContentEnvelopeOuterForMode({ raw, mode: 'plain' });
     if (outer.kind !== 'available' || outer.envelope.t !== 'plain') return null;
     const evidence = AutomationPluginEventOccurrenceEvidenceV1Schema.safeParse(outer.envelope.v);
