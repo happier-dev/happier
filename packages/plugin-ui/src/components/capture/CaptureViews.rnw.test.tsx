@@ -3,6 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DatabaseCaptureEndpointV1, DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 import { CaptureEndpoints, CaptureLogs, CaptureQueries, CaptureQueryDetail, CaptureTraces, requestLabelOf } from '@happier-dev/plugin-ui/components';
 
+import { HappierUiPlatformProvider } from '../../environment/context.js';
+import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
+import { readHitAreaReach } from '../../presentation/interaction/hitArea.testSupport.js';
 import { PluginUiProvider } from '../PluginUiProvider.js';
 import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
@@ -95,6 +98,34 @@ describe('the public capture renderers', () => {
       expect(find('telemetry.capture.log.traced.open')!.contains(link)).toBe(false);
       act(() => { link!.click(); });
       expect(openTrace).toHaveBeenCalledExactlyOnceWith(traced);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('keeps each trace link\'s hit area inside its own line, so a tap never lands on the neighbouring line\'s trace', () => {
+    const lines = ['a', 'b', 'c'].map((id, at) => ({ id, worktree: 'worktree', kind: 'log', source: 'otlp', at, serviceName: 'api',
+      traceId: `${at}bf92f3577b34da6a3ce929d0e0e4736`, bodyPrefix: `Line ${id}`, bodyPrefixTruncated: false } satisfies DatabaseCaptureSummaryV1));
+    const context = createSurfaceContext();
+    const view = mountThroughReactNativeWeb(
+      <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+          <CaptureLogs items={lines} loading={false} locale="en-GB" onOpenTrace={vi.fn()} readBody={async () => null} />
+        </HappierUiPlatformProvider>
+      </PluginUiProvider>,
+    );
+    try {
+      for (const line of lines) {
+        const link = view.container.querySelector<HTMLElement>(`[data-testid="telemetry.capture.log.${line.id}.trace"]`)!;
+        // The browser measures the drawn link (jsdom has no layout), so the hit area reaches for the touch target.
+        const measure = Reflect.get(link, '__reactLayoutHandler') as (event: unknown) => void;
+        act(() => measure({ nativeEvent: { layout: { x: 0, y: 0, width: 64, height: 16 } } }));
+        // Lines stack at the log row's own rhythm, so a link may take half of it on each side and no more.
+        const reach = readHitAreaReach(link);
+        expect(reach, 'a finger gets a hit area on this link').not.toBeNull();
+        expect(reach!.top).toBeLessThanOrEqual(HAPPIER_SPACE_STEPS.s2);
+        expect(reach!.bottom).toBeLessThanOrEqual(HAPPIER_SPACE_STEPS.s2);
+      }
     } finally {
       view.unmount();
     }

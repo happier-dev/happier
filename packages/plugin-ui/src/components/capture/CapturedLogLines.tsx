@@ -5,8 +5,11 @@ import { projectPluginActionRejectionV1 } from '../../hostApi/executeAction.js';
 import { HappierDisclosureChevron } from '../../presentation/collection/DisclosureChevron.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierPressable } from '../../presentation/interaction/Pressable.js';
+import { HappierTextLinkButton } from '../../presentation/interaction/TextLinkButton.js';
 import { HAPPIER_PAGE_METRICS } from '../../presentation/layout/pageMetrics.js';
+import type { HappierPortableStyle } from '../../presentation/portableTypes.js';
 import { HappierStateDetails } from '../../presentation/state/InfoState.js';
+import { HappierText } from '../../presentation/text/Text.js';
 import { Row, Stack } from '../Layout.js';
 import { LogLine } from '../LogLine.js';
 import { usePluginTheme, usePluginTranslation } from '../PluginUiProvider.js';
@@ -25,8 +28,16 @@ type BodyState =
 
 /** The trace control beside a line: the line keeps the room it needs, and the control wraps under it where the row is short. */
 const CAPTURE_LOG_LINE_GROW = Object.freeze({ flexBasis: '75%', minWidth: 0 });
-/** One step of air before the control, the row's own step; wrapped under its line it stays against that line. */
-const CAPTURE_LOG_TRACE_LINK = Object.freeze({ paddingLeft: HAPPIER_SPACE_STEPS.s12, paddingBottom: HAPPIER_SPACE_STEPS.s2 });
+/**
+ * One step of air before the control, the row's own step; wrapped under its line it stays against that line. Above and
+ * below it the control keeps the lines' own rhythm: that free space is all its hit area may take, so a finger on one
+ * line's trace never lands on the next line's.
+ */
+const CAPTURE_LOG_TRACE_LINK = Object.freeze({ paddingLeft: HAPPIER_SPACE_STEPS.s12, paddingVertical: HAPPIER_SPACE_STEPS.s2 });
+
+function TraceLinkText(props: Readonly<{ children: React.ReactNode; style: HappierPortableStyle }>): React.ReactElement {
+  return <HappierText variant="code" tone="secondary" style={props.style}>{props.children}</HappierText>;
+}
 
 /** The log card keeps the sheet's row insets; its lines stack at the code line height, as the lab's log block. */
 const CAPTURE_LOG_LINES_INSET = Object.freeze({
@@ -181,15 +192,20 @@ function CapturedLogLine({
       {onOpenTrace && traceLabel !== null ? (
         <Row align="flex-start" gap="none" wrap>
           <Stack grow style={CAPTURE_LOG_LINE_GROW}>{lineControl}</Stack>
-          <HappierPressable
-            testID={testID ? `${testID}.trace` : undefined}
-            accessibilityRole="link"
-            accessibilityLabel={text('plugins.telemetry.capture.openTraceA11y', 'Open the trace of this line')}
-            onPress={onOpenTrace}
-            style={CAPTURE_LOG_TRACE_LINK}
-          >
-            <Text variant="code" tone="secondary" value={traceLabel} />
-          </HappierPressable>
+          <Stack gap="none" style={CAPTURE_LOG_TRACE_LINK}>
+            <HappierTextLinkButton
+              testID={testID ? `${testID}.trace` : undefined}
+              presentation="inline"
+              label={traceLabel}
+              accessibilityLabel={text('plugins.telemetry.capture.openTraceA11y', 'Open the trace of this line')}
+              onPress={onOpenTrace}
+              Text={TraceLinkText}
+              labelStyle={{ lineHeight: theme.typography.code.lineHeight }}
+              verticalReach={HAPPIER_SPACE_STEPS.s2}
+              hoverColor={theme.colors.text}
+              focusColor={theme.colors.focus}
+            />
+          </Stack>
         </Row>
       ) : lineControl}
       {body?.kind === 'unavailable' ? (

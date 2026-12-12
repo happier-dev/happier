@@ -46,6 +46,15 @@ const ENDPOINTS = [
 ];
 
 const worktree = 'environment:environment-staging';
+/** One W3C trace id (32 hex digits) per request, as a collector keeps them. */
+const TRACE_ID = {
+  checkout: '4bf92f3577b34da6a3ce929d0e0e4736',
+  invoice: '0af7651916cd43dd8448eb211c80319c',
+  cart: '5b8efff798038103d269b633813fc60c',
+  summarize: 'e2a1c0d94b7f4a6b8c3d5e7f9a1b2c3d',
+  stripeWebhook: '7d3f9a1e5c2b4086a9d1e3f5b7c92a40',
+  report: 'b91c4e7a2d6f4038951a7c3e5b9d1f62',
+} as const;
 const span = (
   id: string,
   at: number,
@@ -58,7 +67,7 @@ const span = (
   source: 'otlp' as const,
   at,
   durationMs,
-  traceId: 'trace-checkout',
+  traceId: TRACE_ID.checkout,
   spanId: id,
   serviceName: 'billing-api',
   ...extra,
@@ -69,6 +78,7 @@ const query = (
   durationMs: number,
   parentSpanId: string,
   shape: string,
+  traceId: string = TRACE_ID.checkout,
 ) => ({
   id,
   worktree,
@@ -76,7 +86,7 @@ const query = (
   source: 'otlp' as const,
   at,
   durationMs,
-  traceId: 'trace-checkout',
+  traceId,
   parentSpanId,
   serviceName: 'billing-api',
   shape,
@@ -88,13 +98,14 @@ const log = (
   severityNumber: number,
   bodyPrefix: string,
   bodyPrefixTruncated = false,
+  traceId: string = TRACE_ID.checkout,
 ) => ({
   id,
   worktree,
   kind: 'log' as const,
   source: 'otlp' as const,
   at,
-  traceId: 'trace-checkout',
+  traceId,
   serviceName: 'billing-api',
   severityNumber,
   bodyPrefix,
@@ -155,28 +166,28 @@ const TRACES = [
     endpointMethod: 'GET',
     endpointRoute: '/invoices/:id',
     httpStatusCode: 200,
-    traceId: 'trace-2',
+    traceId: TRACE_ID.invoice,
   }),
   span('r3', NOW - 31 * SECOND, 43, {
     spanKind: 2,
     endpointMethod: 'GET',
     endpointRoute: '/api/cart',
     httpStatusCode: 200,
-    traceId: 'trace-3',
+    traceId: TRACE_ID.cart,
   }),
   span('r4', NOW - 52 * SECOND, 2910, {
     spanKind: 2,
     endpointMethod: 'POST',
     endpointRoute: '/api/assist/summarize',
     httpStatusCode: 200,
-    traceId: 'trace-4',
+    traceId: TRACE_ID.summarize,
   }),
   span('r5', NOW - 75 * SECOND, 21, {
     spanKind: 2,
     endpointMethod: 'POST',
     endpointRoute: '/webhooks/stripe',
     httpStatusCode: 200,
-    traceId: 'trace-5',
+    traceId: TRACE_ID.stripeWebhook,
     serviceName: 'billing-worker',
   }),
   span('r6', NOW - 98 * SECOND, 1180, {
@@ -184,7 +195,7 @@ const TRACES = [
     endpointMethod: 'GET',
     endpointRoute: '/reports/:id',
     httpStatusCode: 200,
-    traceId: 'trace-6',
+    traceId: TRACE_ID.report,
   }),
 ];
 
@@ -197,12 +208,14 @@ const LOGS = [
   ),
   log('l-2', NOW + 441, 13, 'customer cus_311 has no billing profile'),
   log('l-3', NOW + 104, 9, 'checkout start cart=c_8812'),
-  log('l-4', NOW - 14 * SECOND, 9, 'invoice inv_2041 rendered in 88 ms'),
+  log('l-4', NOW - 14 * SECOND, 9, 'invoice inv_2041 rendered in 88 ms', false, TRACE_ID.invoice),
   log(
     'l-5',
     NOW - 75 * SECOND,
     9,
     'stripe webhook payment_intent.succeeded pi_3Q8 handled',
+    false,
+    TRACE_ID.stripeWebhook,
   ),
 ];
 
@@ -223,6 +236,7 @@ const QUERIES = [
     12,
     'r2',
     'SELECT * FROM invoice_lines WHERE invoice_id = $1',
+    TRACE_ID.invoice,
   ),
 ];
 
@@ -232,7 +246,7 @@ const HOUR = 60 * MINUTE;
 /** The app's own model calls (lab p7Cost-env): each a retained span with the model and token fields the collector kept. */
 const llmCall = (id: string, at: number, durationMs: number, modelId: string, provider: string, input: number, output: number,
   reported: number | null) => span(id, at, durationMs, {
-  traceId: 'trace-checkout', spanKind: 3, shape: `chat ${modelId}`, serviceVersion: 'v1.43',
+  traceId: TRACE_ID.checkout, spanKind: 3, shape: `chat ${modelId}`, serviceVersion: 'v1.43',
   genAi: { provider, modelId, requestedModel: modelId, operation: 'chat',
     tokens: { input, output, total: input + output, reasoning: null, cacheRead: null, cacheWrite: null }, tokenCategories: null,
     reportedCost: reported === null ? null : { amount: reported, currency: 'USD' } },
@@ -403,7 +417,7 @@ export function createTelemetryCaptureFixtureInvoke(
       return {
         ok: true,
         source,
-        traceId: 'trace-checkout',
+        traceId: TRACE_ID.checkout,
         summaries: CHECKOUT_TRACE,
         repeatedQueries: [],
         slowChildSpans: [],
