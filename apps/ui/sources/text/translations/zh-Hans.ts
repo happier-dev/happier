@@ -7042,6 +7042,7 @@ export const zhHans: TranslationStructure = {
     pendingRequests: "待处理请求",
     activity: "活动",
     thinking: "思考中",
+    thinkingGroupCount: ({ count }: { count: number }) => `思考 ×${count}`,
     thinkingSince: "思考开始时间",
     thinkingLevel: "思考级别",
     peerReportFrom: ({ name }: { name: string }) => `来自${name}的报告`,

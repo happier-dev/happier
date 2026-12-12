@@ -46,6 +46,12 @@ describe('resolveAgentUiBehaviorFromFlavor', () => {
         expect(behavior?.sessionUsage?.contextUsageBadge).toBe('reportedOnly');
     });
 
+    it('restricts agy context usage badges to explicitly reported usage_update occupancy', () => {
+        const behavior = resolveAgentUiBehaviorFromFlavor('agy');
+
+        expect(behavior?.sessionUsage?.contextUsageBadge).toBe('reportedOnly');
+    });
+
     it('projects pending delivery presentation through the Claude provider behavior', () => {
         expect(resolveAgentUiBehaviorFromFlavor('claude')?.pendingDelivery?.resolveLabelKey).toBeTypeOf('function');
         expect(resolveAgentUiBehaviorFromFlavor('codex')?.pendingDelivery?.resolveLabelKey).toBeUndefined();

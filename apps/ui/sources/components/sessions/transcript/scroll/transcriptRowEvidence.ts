@@ -46,7 +46,7 @@ export function resolveTranscriptRowViewportRelation(params: Readonly<{
  * position maintenance can compensate for.
  */
 export function resolveTranscriptRowContentCount(item: TranscriptRowShellItem): number | undefined {
-    if (item.kind === 'message') return 1;
+    if (item.kind === 'message') return item.thinkingGroupMessageIds?.length ?? 1;
     if (item.kind === 'pending-user-action') return 1;
     // N2c stable virtualization units: each unit row renders exactly one content entry,
     // so tool-group growth becomes between-row insertion and row-mutated events ~ 0.

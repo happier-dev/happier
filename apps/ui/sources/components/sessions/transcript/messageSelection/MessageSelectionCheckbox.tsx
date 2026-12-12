@@ -9,12 +9,13 @@ import { Icon } from '@/components/ui/icons/Icon';
 
 export function MessageSelectionCheckbox(props: Readonly<{
     messageId: string;
+    memberMessageIds?: readonly string[];
     role: TranscriptSelectableMessageRole;
     previewText: string;
     testID?: string;
 }>): React.ReactElement | null {
     const { theme } = useUnistyles();
-    const row = useOptionalTranscriptSelectionRow(props.messageId);
+    const row = useOptionalTranscriptSelectionRow(props.memberMessageIds ?? props.messageId);
     if (!row.isSelectionMode) return null;
 
     const accessibilityLabel = formatMessageSelectionRowAccessibilityLabel({
@@ -27,7 +28,7 @@ export function MessageSelectionCheckbox(props: Readonly<{
             testID={props.testID}
             onPress={row.toggle}
             accessibilityRole="checkbox"
-            accessibilityState={{ checked: row.isSelected }}
+            accessibilityState={{ checked: row.isPartiallySelected ? 'mixed' : row.isSelected }}
             accessibilityLabel={accessibilityLabel}
             hitSlop={10}
             style={({ pressed }) => [
@@ -37,7 +38,7 @@ export function MessageSelectionCheckbox(props: Readonly<{
             ]}
         >
             <Icon
-                name={row.isSelected ? 'check-square' : 'square'}
+                name={row.isPartiallySelected ? 'minus-square' : row.isSelected ? 'check-square' : 'square'}
                 size={16}
                 color={row.isSelected ? theme.colors.state.active.foreground : theme.colors.text.secondary}
             />

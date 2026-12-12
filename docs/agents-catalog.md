@@ -93,8 +93,12 @@ delegation retain their existing semantics.
 The session-control compatibility reader derives an implicit Plan request from
 legacy permission metadata only when the advertised or static options actually
 contain that mode. Explicit requested modes retain their pending state even when
-discovery is unavailable. ACP usage notifications remain the authority for live
-context counts; a mode descriptor or model name cannot supply usage telemetry.
+discovery is unavailable.
+
+In development, Antigravity's composer reports active context from ACP
+`usage_update` occupancy. The transcript reducer keeps that reading when ACP
+sends turn totals in the prompt response or in a session update. Those totals
+remain available as token usage.
 
 ### ACP startup failures (development source)
 
@@ -721,7 +725,8 @@ requires exact runtime identity and refresh-selection resync. The shared predict
 policy retains suppression or turn-boundary deferral for descriptors that do not
 support in-turn application, and predictive switching cannot fall back to a restart.
 Quota suppression and request-failure reasons use the existing default-on daemon
-quota diagnostic file log.
+quota diagnostic file log. Claude runtime quota snapshots use the event's timestamp
+when supplied and fall back to receipt time for untimestamped evidence.
 
 Claude OAuth profile normalization belongs to
 `packages/protocol/src/providers/claude/oauthProfile.ts`; the agents package
