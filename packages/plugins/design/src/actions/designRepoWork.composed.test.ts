@@ -14,6 +14,7 @@ import { isExternalActionRequestWithinLimit } from '../../../../protocol/src/act
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
+import { designRepoMarkup } from '../artifacts/designMarkup.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import * as design from '../manifest.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
@@ -124,6 +125,52 @@ it('opens a populated Work in two reads, then saves consecutive frame edits with
     expect(reopened.work.frames.Frame?.frameRevision).toBe(saved.frameRevisions.Frame);
     expect(reopened.repoSaveBasis.files[manifest.frames.Frame!.file]).toBe(computeSha256HexDigest(frameBytes));
     expect(reopened.media?.assets.get(image.assetId)?.bytes).toEqual(Buffer.from(image.bytes));
+});
+
+it('reads one demanded batch for Studio-authored files and one exact follow-up batch for an external asset reference', async () => {
+    const { port, reads, listings, writes } = await checkout();
+    const externallyReferenced = createDesignPackageAssetV1('image/png', new Uint8Array([1]));
+    const unused = createDesignPackageAssetV1('image/png', new Uint8Array([2]));
+    await copyDesignWorkToRepo(port, { ref, title: 'Launch',
+        work: { ...work, assets: [image.assetId, externallyReferenced.assetId, unused.assetId] },
+        media: { assets: [image, externallyReferenced, unused] } });
+    const manifestBytes = await readFile(join(root, ref.path));
+    const manifest = decodeDesignRepoManifest(manifestBytes).value;
+    const demanded = [
+        ...Object.values(manifest.frames).flatMap(entry => [folder + entry.file, folder + entry.stylesheetFile!]),
+        folder + manifest.assets[image.assetId]!.file,
+    ];
+    const framePath = join(root, folder + manifest.frames.Frame!.file);
+    const externalAssetPath = folder + manifest.assets[externallyReferenced.assetId]!.file;
+    const binding = designRepoMarkup.assetBindingAttribute;
+    const source = decode.decode(await readFile(framePath));
+    expect(source).toContain(`${binding}="${image.assetId}"`);
+
+    const kit = await createPluginTestkit({ manifest: design.manifest, module: design,
+        services: { worktreeEnvironment: { admitCheckout: async () => port,
+            readDotenv: async () => undefined, listDotenv: async () => undefined } } });
+    try {
+        const open = async () => DesignRepoReadResultSchema.parse(await kit.invokeAction(
+            DESIGN_ACTION_IDS.repoRead, { ref, includeAssets: 'scene' }, { surface: 'plugin' },
+        ));
+        reads.length = writes.length = 0;
+        const before = await open();
+        expect(before.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: image.assetId });
+        expect(reads).toEqual([[ref.path], demanded]);
+
+        await writeFile(framePath, source.replace(`${binding}="${image.assetId}"`, `${binding}="${externallyReferenced.assetId}"`));
+        reads.length = 0;
+        const after = await open();
+        expect(after.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: externallyReferenced.assetId });
+        expect(after.repoSaveBasis.files[manifest.assets[externallyReferenced.assetId]!.file])
+            .toBe(computeSha256HexDigest(externallyReferenced.bytes));
+        expect(reads).toEqual([[ref.path], demanded, [externalAssetPath]]);
+        expect(writes).toEqual([]);
+        expect(listings).toEqual([]);
+        expect(await readFile(join(root, ref.path))).toEqual(manifestBytes);
+    } finally {
+        await kit.dispose();
+    }
 });
 
 it('refuses a concurrent stylesheet edit during a single-file save with the manifest unchanged', async () => {
