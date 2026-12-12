@@ -2056,9 +2056,14 @@ compare-and-set. Host-owned file custody and plugin-owned provider identity stay
 at their existing boundaries.
 
 [Codex 0.166.0 owns compressed reads and append-time materialisation](https://github.com/openai/codex/blob/rust-v0.166.0/codex-rs/rollout/src/compression.rs).
-Happier does not decode rollouts during reachability checks. Raw-byte transcript
-paging, diagnostics and prefix-based handoff still require plain JSONL; this
-continuation correction does not add a separate compressed reader for them.
+Happier checks reachability without decoding rollouts. Transcript paging,
+content discovery and native accounting share a private seekable view of each
+compressed rollout version they read. A process decompresses a version once
+and reuses it across pages. After a source change, new readers use a fresh view
+and existing readers can finish with the old one. The temporary directory owner
+removes views on normal process exit and reclaims abandoned views on the next
+allocation for this purpose when it can verify the creator is gone. Readers
+leave the Codex source file intact.
 
 ### Where the id lives, for an Agent with no flat vendor key
 

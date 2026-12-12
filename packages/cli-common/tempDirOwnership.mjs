@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { lstat, rm, unlink } from 'node:fs/promises';
 import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -38,14 +38,46 @@ export function getHappierTempDirOwnerPath(directory) { return `${directory}.own
 export function removeHappierTempDir(directory) {
   rmSync(directory, { recursive: true, force: true });
   rmSync(getHappierTempDirOwnerPath(directory), { force: true });
+  forgetProcessDirectory(directory);
 }
 
 export async function removeHappierTempDirAsync(directory) {
   await rm(directory, { recursive: true, force: true });
   await rm(getHappierTempDirOwnerPath(directory), { force: true });
+  forgetProcessDirectory(directory);
 }
 
-export function createHappierTempDir({ purpose, root }, { platform = process.platform, windowsAcl } = {}) {
+const processDirectories = new Set();
+
+function forgetProcessDirectory(directory) {
+  if (processDirectories.delete(directory) && processDirectories.size === 0) {
+    process.off('exit', removeProcessDirectories);
+  }
+}
+
+function reportTempDirCleanupFailure(error) {
+  process.stderr.write(`[happier] Temporary directory cleanup failed (${error?.code ?? 'unknown'})\n`);
+}
+
+function removeProcessDirectories() {
+  for (const directory of processDirectories) {
+    try { removeHappierTempDir(directory); }
+    catch (error) { reportTempDirCleanupFailure(error); }
+  }
+}
+
+function reapAbandonedPurposeDirectories(parent, purpose) {
+  for (const entry of readdirSync(parent, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith(`${purpose}-`)) continue;
+    const directory = join(parent, entry.name);
+    const owner = readHappierTempDirOwnerForDirectory(directory);
+    if (owner?.purpose !== purpose || readHappierTempDirOwnerLiveness(owner) !== 'gone') continue;
+    try { removeHappierTempDir(directory); }
+    catch (error) { reportTempDirCleanupFailure(error); }
+  }
+}
+
+export function createHappierTempDir({ purpose, root, lifetime }, { platform = process.platform, windowsAcl } = {}) {
   validateHappierTempDirPurpose(purpose);
   if (platform === 'win32' && !windowsAcl) throw new Error('Happier temporary root requires Windows ACL protection');
   let parent = getHappierTempRoot(root);
@@ -66,12 +98,17 @@ export function createHappierTempDir({ purpose, root }, { platform = process.pla
     if (createdParent) rmSync(parent, { recursive: true, force: true });
     throw error;
   }
+  if (lifetime === 'process') reapAbandonedPurposeDirectories(parent, purpose);
   const directory = mkdtempSync(join(parent, `${purpose}-`));
   try {
     if (windowsAcl) windowsAcl.applyAndVerify({ path: directory, kind: 'directory' });
     else chmodSync(directory, 0o700);
     const owner = { v: 1, purpose, pid: process.pid, processInstanceFingerprint: readProcessInstanceFingerprintSync(process.pid) };
     writeExclusiveSecureFileSync(getHappierTempDirOwnerPath(directory), JSON.stringify(owner), windowsAcl);
+    if (lifetime === 'process') {
+      if (processDirectories.size === 0) process.once('exit', removeProcessDirectories);
+      processDirectories.add(directory);
+    }
     return directory;
   } catch (error) {
     removeHappierTempDir(directory);

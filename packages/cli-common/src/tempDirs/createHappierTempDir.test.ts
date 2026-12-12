@@ -100,6 +100,60 @@ describe('Happier temporary directory ownership', () => {
     } finally { rmSync(fixture, { recursive: true, force: true }); }
   });
 
+  it('reaps abandoned directories for the requested purpose and preserves live directories', async () => {
+    if (process.platform === 'win32' || !readProcessInstanceFingerprintSync(process.pid)) return;
+    const root = mkdtempSync(join(tmpdir(), 'happier-temp-reap-test-'));
+    const allocate = new URL('../../tempDirOwnership.mjs', import.meta.url).href;
+    try {
+      const dead = spawn(process.execPath, ['--input-type=module', '-e', `
+        import { createHappierTempDir } from ${JSON.stringify(allocate)};
+        for (const purpose of ['fixture', 'other']) {
+          console.log(createHappierTempDir({ purpose, root: process.argv[1] }));
+        }
+        setInterval(() => {}, 1000);
+      `, root]);
+      const exited = once(dead, 'exit');
+      let output = '';
+      for await (const chunk of dead.stdout) {
+        output += chunk;
+        if (output.trimEnd().split('\n').length === 2) {
+          dead.kill('SIGKILL');
+          break;
+        }
+      }
+      await exited;
+      const [abandoned, other] = output.trimEnd().split(/\r?\n/u);
+      const live = createHappierTempDir({ purpose: 'fixture', root });
+      const witness = readHappierTempDirOwner(abandoned);
+      expect(witness).not.toBeNull();
+      createHappierTempDir({ purpose: 'fixture', root, lifetime: 'process' });
+      expect(() => statSync(abandoned)).toThrow();
+      expect(() => statSync(getHappierTempDirOwnerPath(abandoned))).toThrow();
+      expect(statSync(live).isDirectory()).toBe(true);
+      expect(statSync(other).isDirectory()).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('removes a process-lifetime directory and its marker on normal exit', async () => {
+    if (process.platform === 'win32') return;
+    const root = mkdtempSync(join(tmpdir(), 'happier-temp-exit-test-'));
+    const allocate = new URL('../../tempDirOwnership.mjs', import.meta.url).href;
+    try {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', `
+        import { createHappierTempDir } from ${JSON.stringify(allocate)};
+        console.log(createHappierTempDir({ purpose: 'fixture', root: process.argv[1], lifetime: 'process' }));
+      `, root]);
+      const exited = once(child, 'exit');
+      let output = '';
+      for await (const chunk of child.stdout) output += chunk;
+      expect((await exited)[0]).toBe(0);
+      const directory = output.trim();
+      expect(dirname(directory)).toBe(getHappierTempRoot(root));
+      expect(() => statSync(directory)).toThrow();
+      expect(() => statSync(getHappierTempDirOwnerPath(directory))).toThrow();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('recognizes a real creator process that has exited', async () => {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
     await once(child, 'spawn');

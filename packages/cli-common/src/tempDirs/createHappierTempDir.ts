@@ -5,7 +5,7 @@ export { getHappierTempRoot, getHappierTempDirOwnerPath, readHappierTempDirOwner
   prepareHappierTempDirOwnerCleanup, removeHappierTempDir, removeHappierTempDirAsync,
   type HappierTempDirOwnerV1, type HappierTempDirOwnerLiveness } from '../../tempDirOwnership.mjs';
 
-export type HappierTempDirInput = Readonly<{ purpose: string; root?: string }>;
+export type HappierTempDirInput = Parameters<typeof allocate>[0];
 
 export function createHappierTempDir(input: HappierTempDirInput, boundary: SecureFileBoundarySync = {}): string {
   const platform = boundary.platform ?? process.platform;
