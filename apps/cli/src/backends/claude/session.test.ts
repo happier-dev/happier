@@ -1011,6 +1011,39 @@ describe('Session', () => {
     }
   });
 
+  it.each([true, false])('accepts earlier native session rows only when the resumed history is linked: %s', async (linked) => {
+    const configDir = mkdtempSync(join(tmpdir(), 'happier-claude-resume-'));
+    vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+    const sessionId = '789e105f-ae33-486d-9271-0696266f072d';
+    const transcriptDir = join(configDir, 'projects', 'recorded-project');
+    const transcriptPath = join(transcriptDir, `${sessionId}.jsonl`);
+    const metadata = createMetadataStub({ claudeSessionId: sessionId, claudeTranscriptPath: transcriptPath });
+    const session = createSession(createSessionClientStub({ getMetadataSnapshot: () => metadata }), ['--resume', sessionId]);
+
+    try {
+      const fixture = fs.readFileSync(new URL('./utils/__fixtures__/1-continue-run-ls-tool.jsonl', import.meta.url), 'utf8');
+      const rows = fixture.trimEnd().split('\n');
+      if (!linked) {
+        const firstResumedRow = JSON.parse(rows[2]);
+        rows[2] = JSON.stringify({ ...firstResumedRow, parentUuid: null });
+      }
+      mkdirSync(transcriptDir, { recursive: true });
+      writeFileSync(transcriptPath, `${rows.join('\n')}\n`);
+
+      if (linked) {
+        await session.prepareRecordedResumeTranscript();
+        expect(session.getResumableSessionIdentity()).toEqual({ sessionId, transcriptPath: fs.realpathSync(transcriptPath) });
+      } else {
+        await expect(session.prepareRecordedResumeTranscript()).rejects.toMatchObject({
+          code: 'claude_resume_session_unavailable', providerSessionId: sessionId,
+        });
+      }
+    } finally {
+      session.cleanup();
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps a hook-observed session id provisional for remote resume until its transcript materializes', async () => {
     const tempDir = mkdtempSync(join(tmpdir(), 'happier-claude-session-'));
     vi.stubEnv('CLAUDE_CONFIG_DIR', tempDir);

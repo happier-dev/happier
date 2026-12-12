@@ -36,6 +36,7 @@ export async function hasClaudeTranscriptSessionProof(input: Readonly<{
   allowIncompleteTail?: boolean;
 }>): Promise<boolean> {
   let hasMatchingRecord = false;
+  let copiedHistoryTip: string | null = null;
   let offsetBytes = 0;
   try {
     while (true) {
@@ -51,7 +52,17 @@ export async function hasClaudeTranscriptSessionProof(input: Readonly<{
       for (const item of page.items) {
         const rowSessionId = readClaudeTranscriptRecordSessionId(item.value);
         if (!rowSessionId) continue;
-        if (rowSessionId !== input.sessionId) return false;
+        if (rowSessionId !== input.sessionId || (!hasMatchingRecord && copiedHistoryTip !== null)) {
+          // Claude can copy conversation rows from an earlier session. The current
+          // conversation must continue that main chain before its identity is proven.
+          const record = item.value as Record<string, unknown>;
+          const uuid = record.uuid;
+          if (hasMatchingRecord || (record.type !== 'user' && record.type !== 'assistant')
+            || record.isSidechain === true || typeof uuid !== 'string' || !uuid
+            || record.parentUuid !== copiedHistoryTip || uuid === copiedHistoryTip) return false;
+          copiedHistoryTip = uuid;
+          if (rowSessionId !== input.sessionId) continue;
+        }
         hasMatchingRecord = true;
       }
       if (page.reachedEnd) return hasMatchingRecord;
