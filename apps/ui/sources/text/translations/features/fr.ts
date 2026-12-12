@@ -20566,6 +20566,9 @@ const fr: VoiceSettingsPagesCopy = {
     },
     minutes: {
       minLeft: ({ minutes }) => `${minutes} min restantes`,
+      perConversation: ({ minutes }) => `${minutes} min par conversation`,
+      dailyCapReached: "Vous avez atteint la limite quotidienne de Happier Voice. Réessayez demain.",
+      leaseExpired: "Cette connexion vocale a expiré. Lancez une nouvelle conversation ou une dictée.",
       atATime: ({ count }) => count === 1 ? '1 conversation à la fois' : `${count} conversations à la fois`,
       monthLegend: ({ left, total }) => `${left} sur ${total} ce mois-ci`,
       packLegend: ({ minutes }) => `${minutes} d’un pack, utilisées ensuite`,

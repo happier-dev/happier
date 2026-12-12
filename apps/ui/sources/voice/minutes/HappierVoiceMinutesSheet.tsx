@@ -303,7 +303,6 @@ function MinutesStage(
         formatHappierVoicePackExpiry(minutes.packNextExpiry),
       ]
         .filter((part): part is string => part !== null)
-        .join(' · ')
     : null;
   const out = minutes !== null && minutes.leftMinutes === 0;
   return (
@@ -343,10 +342,10 @@ function MinutesStage(
             style={[
               styles.stageTele,
               props.split ? styles.stageTeleRule : null,
-              out ? styles.attention : null,
             ]}
           >
-            {tele}
+            <Text style={out ? styles.attention : null}>{tele[0]}</Text>
+            {tele.slice(1).map((part) => ` · ${part}`).join('')}
           </Text>
         ) : null}
       </View>
@@ -381,7 +380,7 @@ function AddMinutesPane(
       {offer && props.minutes ? (
         <>
           <View style={styles.column} testID="voice-minutes-pack">
-            <View style={styles.columnHead}>
+            <View>
               <Text style={styles.columnTitle}>
                 {t('settingsVoice.pages.minutes.packTitle')}
               </Text>
@@ -438,6 +437,7 @@ function AddMinutesPane(
             testID="voice-minutes-pay"
             size="normal"
             title={t('settingsVoice.pages.minutes.pay', { amount: formatMinorAmount(offer.amountMinor, offer.currency) })}
+            trailing={<Icon name="arrow-square-out" size={14} color={theme.colors.button.primary.tint} />}
             loading={props.busy}
             disabled={props.busy}
             onPress={props.onPay}
@@ -765,18 +765,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
     paddingVertical: theme.space.s16,
   },
-  columnHead: {
-    flexDirection: 'row',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: theme.space.s12,
-  },
   columnTitle: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
   },
   columnPrice: {
-    ...Typography.variant('heading'),
+    ...Typography.variant('title', 'semiBold'),
     color: theme.colors.text.primary,
     fontVariant: ['tabular-nums'],
   },

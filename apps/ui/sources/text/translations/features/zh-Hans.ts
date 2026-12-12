@@ -20366,6 +20366,9 @@ const zhHans: VoiceSettingsPagesCopy = {
     },
     minutes: {
       minLeft: ({ minutes }) => `剩余 ${minutes} 分钟`,
+      perConversation: ({ minutes }) => `每次对话 ${minutes} 分钟`,
+      dailyCapReached: "已达到 Happier Voice 的每日上限。请明天再试。",
+      leaseExpired: "此语音连接已过期。请开始新的对话或听写。",
       atATime: ({ count }) => `同时 ${count} 个对话`,
       monthLegend: ({ left, total }) => `本月 ${total} 分钟中剩 ${left} 分钟`,
       packLegend: ({ minutes }) => `套餐包 ${minutes} 分钟，随后使用`,

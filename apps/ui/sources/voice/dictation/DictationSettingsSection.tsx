@@ -356,13 +356,15 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
     readiness,
     machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
   }), [executionMachine.machineLabel, executionMachine.selectedMachineId, pipelineStt.localNeuralExecution, pipelineStt.providerId, pipelineStt.title, readiness]);
-  // The hosted balance is read only while this page presents a Happier Voice choice.
+  // Happier Voice's minutes, read while this page is presented: its row says what the plan includes, and at a
+  // confirmed 0 the chosen row offers the one way to add more, when the server sells it.
   const hostedOffered = engineOptions.some((option) => option.id === 'hosted');
   const minutes = useHappierVoiceMinutes(useLayoutPresentationActive() && hostedOffered);
-  const hostedHasMinutes = minutes === null ? null : minutes.leftMinutes > 0;
-  const hostedSubtitle = minutes === null ? t('settingsVoice.pages.minutes.managed')
-    : hostedHasMinutes ? t('settingsVoice.pages.minutes.minLeft', { minutes: minutes.leftMinutes })
-    : t('settingsVoice.pages.minutes.noMinutesMeta');
+  const planName = useHappierVoicePlanName();
+  const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitMinutes !== undefined || minutes.leftMinutes > 0;
+  const hostedSubtitle = hostedHasMinutes === null || planName === null ? t('settingsVoice.pages.minutes.managed')
+    : hostedHasMinutes ? t('settingsVoice.pages.minutes.includedWith', { plan: planName })
+    : t('settingsVoice.pages.minutes.noMinutesManaged', { plan: planName });
 
   const router = useRouter();
   const cleanupOn = useSetting('voiceCleanupRunnerV1') != null;

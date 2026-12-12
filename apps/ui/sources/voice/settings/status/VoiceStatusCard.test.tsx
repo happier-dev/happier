@@ -1,5 +1,6 @@
 import '@/dev/testkit/harness/syncSingletonLoader';
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -31,6 +32,8 @@ import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegi
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { getStorage } = await import('@/sync/domains/state/storage');
+const { resetAccountPlanResourceForTests } =
+  await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 const { VoiceStatusCard } = await import('./VoiceStatusCard');
 
@@ -54,19 +57,56 @@ function balance(overrides: Partial<HostedVoiceBalance>): HostedVoiceBalance {
     resetsAt: '2027-01-01T00:00:00Z',
     planId: 'plus',
     canPurchaseTopUp: true,
+    packOffers: [{ minutes: 75, amountMinor: 875, currency: 'EUR' }],
     status: 'ready',
     ...overrides,
   };
 }
 
+function plan(name: string | null) {
+  return {
+    plan: name
+      ? {
+          id: name.toLowerCase(),
+          name,
+          via: 'account',
+          source: null,
+          endsAt: null,
+          renews: false,
+          graceEndsAt: null,
+          overdue: false,
+        }
+      : null,
+    limits: {
+      sessionRetentionDays: 60,
+      subagentRetentionDays: 7,
+      toolOutputRetentionDays: null,
+      pinnedSessions: 10,
+      artifactStorageBytes: null,
+      voiceConcurrentSessions: 1,
+    },
+    usage: { pinnedSessions: 0, artifactStorageBytes: null },
+    supporter: {
+      active: false,
+      since: null,
+      number: null,
+      recurringSince: null,
+    },
+    supporterRing: false,
+  };
+}
+
 describe('VoiceStatusCard', () => {
+  const originalPlatform = Platform.OS;
   const initialStorage = getStorage().getState();
   const initialApplied = getAppliedActiveServerSnapshot();
   const initialAvailable = isAppliedActiveServerRuntimeAvailable();
   let serverId: string;
 
   beforeEach(async () => {
+    Platform.OS = 'web';
     await homes.reset();
+    resetAccountPlanResourceForTests();
     serverId = await homes.addHome({
       name: 'Voice Home',
       serverUrl: 'https://voice.example.test',
@@ -88,33 +128,61 @@ describe('VoiceStatusCard', () => {
   });
 
   afterEach(async () => {
+    Platform.OS = originalPlatform;
     standardCleanup();
     getStorage().setState(initialStorage, true);
     await homes.reset();
     publishAppliedActiveServerSnapshot(initialApplied, initialAvailable);
   });
 
-  async function render(voice: VoiceSettings, reply: HostedVoiceBalance,
-    facts?: Readonly<{ local?: readonly string[]; external?: readonly string[] }>) {
+  async function render(
+    voice: VoiceSettings,
+    reply: HostedVoiceBalance,
+    planName: string | null,
+    facts?: Readonly<{ local?: readonly string[]; external?: readonly string[] }>,
+  ) {
     homes.answer(serverId, '/v1/voice/balance', { body: reply });
-    const screen = await renderScreen(<VoiceStatusCard voice={voice} facts={facts} />);
-    await act(async () => { await Promise.resolve(); });
-    await act(async () => { await Promise.resolve(); });
+    homes.answer(serverId, '/v1/account/plan', { body: plan(planName) });
+    const screen = await renderScreen(
+      <VoiceStatusCard voice={voice} facts={facts} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
     return screen;
   }
   const text = (screen: Awaited<ReturnType<typeof render>>, testID: string) =>
     (screen.findAllByTestId(testID).find((node) => typeof node.type === 'string')
       ?.findAll((child) => typeof child.type === 'string' && typeof child.props.children === 'string')
-      .map((child) => child.props.children as string) ?? []).join('');
+      .map((child) => child.props.children as string) ?? [])
+      .join('');
 
-  it('shows the balance and both meter segments without reading Plans or selling top-ups', async () => {
-    const screen = await render(voiceIn('hosted'), balance({}));
-    expect(text(screen, 'voice-status-card.facts')).toContain(t('settingsVoice.pages.minutes.minLeft', { minutes: 78 }));
-    expect(screen.findAllByTestId('voice-status-card.meter.month')).not.toHaveLength(0);
-    expect(screen.findAllByTestId('voice-status-card.meter.pack')).not.toHaveLength(0);
-    expect(text(screen, 'voice-status-card.meter')).toContain(t('settingsVoice.pages.minutes.monthLegend', { left: 18, total: 30 }));
-    expect(screen.findAllByTestId('voice-status-card.add-minutes')).toHaveLength(0);
-    expect(homes.requestsFor('/v1/account/plan')).toHaveLength(0);
+  it('in Happier Voice mode shows the minutes, the month and pack meter, and one quiet Add minutes', async () => {
+    const screen = await render(voiceIn('hosted'), balance({}), 'Plus');
+
+    expect(text(screen, 'voice-status-card.facts')).toContain(
+      t('settingsVoice.pages.minutes.minLeft', { minutes: 78 }),
+    );
+    expect(
+      screen.findAllByTestId('voice-status-card.meter.month'),
+    ).not.toHaveLength(0);
+    expect(
+      screen.findAllByTestId('voice-status-card.meter.pack'),
+    ).not.toHaveLength(0);
+    expect(text(screen, 'voice-status-card.meter')).toContain(
+      t('settingsVoice.pages.minutes.monthLegend', { left: 18, total: 30 }),
+    );
+    const actions = screen.root.findAll(
+      (node) =>
+        node.props.testID === 'voice-status-card.add-minutes' &&
+        node.props.title !== undefined,
+    );
+    expect(actions).toHaveLength(1);
+    expect(actions[0]!.props.display).toBe('secondary');
+    expect(screen.findAllByTestId('voice-status-card.quiet')).toHaveLength(0);
   });
 
   it('omits the monthly meter and depletion message for renewable Voice', async () => {
@@ -136,37 +204,154 @@ describe('VoiceStatusCard', () => {
 
   it('shows the next pack expiry in the hosted balance meter', async () => {
     const at = '2027-05-24T12:00:00Z';
-    const screen = await render(voiceIn('hosted'), balance({ packNextExpiry: { at, amount: 3600 } }));
-    expect(text(screen, 'voice-status-card.meter')).toContain(new Intl.DateTimeFormat(undefined, {
-      day: 'numeric', month: 'short', year: 'numeric',
-    }).format(new Date(at)));
+    const screen = await render(
+      voiceIn('hosted'),
+      balance({ packNextExpiry: { at, amount: 3600 } }),
+      'Plus',
+    );
+    expect(text(screen, 'voice-status-card.meter')).toContain(
+      new Intl.DateTimeFormat(undefined, {
+        day: 'numeric', month: 'short', year: 'numeric',
+      }).format(new Date(at)),
+    );
   });
 
-  it('shows the stopped-at-zero recovery copy without a purchase action', async () => {
-    const screen = await render(voiceIn('hosted'), balance({ remainingSeconds: 0, packRemainingSeconds: 0, status: 'depleted' }));
-    expect(text(screen, 'voice-status-card.quiet')).toBe(t('settingsVoice.pages.minutes.stoppedAtZero'));
+  it('at 0 minutes leads with the primary Add minutes, and offers none when the server sells no top-up', async () => {
+    const out = await render(
+      voiceIn('hosted'),
+      balance({
+        remainingSeconds: 0,
+        packRemainingSeconds: 0,
+        status: 'depleted',
+      }),
+      'Plus',
+    );
+    const action = out.root.findAll(
+      (node) =>
+        node.props.testID === 'voice-status-card.add-minutes' &&
+        node.props.title !== undefined,
+    );
+    expect(action).toHaveLength(1);
+    expect(action[0]!.props.display).toBe('default');
+    expect(text(out, 'voice-status-card.quiet')).toBe(
+      t('settingsVoice.pages.minutes.stoppedAtZero'),
+    );
+    standardCleanup();
+
+  });
+
+  it('omits Add minutes at zero when the server sells no top-up', async () => {
+    const unsold = await render(
+      voiceIn('hosted'),
+      balance({
+        remainingSeconds: 0,
+        packRemainingSeconds: 0,
+        status: 'depleted',
+        canPurchaseTopUp: false,
+      }),
+      'Plus',
+    );
+    expect(
+      unsold.root.findAll(
+        (node) => node.props.testID === 'voice-status-card.add-minutes',
+      ),
+    ).toHaveLength(0);
+  });
+
+  it.each([undefined, []])('hides Add minutes when an older or unconfigured backend provides offers %j', async (packOffers) => {
+    const screen = await render(voiceIn('hosted'), balance({ packOffers }), 'Plus');
     expect(screen.findAllByTestId('voice-status-card.add-minutes')).toHaveLength(0);
   });
 
-  it('keeps local facts and quietly shows remaining minutes without inventing a plan name', async () => {
-    const screen = await render(voiceIn('local'), balance({}), { local: ['MacBook Pro'] });
+  it('on Your own stack with minutes left adds one quiet line naming the plan, and no meter or action', async () => {
+    const screen = await render(voiceIn('local'), balance({}), 'Plus', {
+      local: ['MacBook Pro'],
+      external: ['OpenAI Realtime'],
+    });
+
     expect(text(screen, 'voice-status-card.facts')).toBe('MacBook Pro');
-    expect(text(screen, 'voice-status-card.quiet')).toBe(t('settingsVoice.pages.minutes.remaining', { minutes: 78 }));
+    expect(text(screen, 'voice-status-card.quiet')).toBe(
+      t('settingsVoice.pages.minutes.remainingOnPlan', {
+        minutes: 78,
+        plan: 'Plus',
+      }),
+    );
     expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
+    expect(
+      screen.root.findAll(
+        (node) => node.props.testID === 'voice-status-card.add-minutes',
+      ),
+    ).toHaveLength(0);
   });
 
-  it('keeps an external mode quiet about a zero balance', async () => {
-    const screen = await render(voiceIn('external'), balance({ remainingSeconds: 0, monthlyIncludedSeconds: 0,
-      packRemainingSeconds: 0, planId: null, status: 'no_minutes_on_plan', canPurchaseTopUp: false }),
-      { external: ['OpenAI Realtime'] });
+  it('on External Realtime with Free at 0 minutes says nothing about minutes', async () => {
+    const screen = await render(
+      voiceIn('external'),
+      balance({
+        remainingSeconds: 0,
+        monthlyIncludedSeconds: 0,
+        packRemainingSeconds: 0,
+        planId: null,
+        status: 'no_minutes_on_plan',
+        canPurchaseTopUp: false,
+      }),
+      null,
+      { local: ['MacBook Pro'], external: ['OpenAI Realtime'] },
+    );
+
     expect(text(screen, 'voice-status-card.facts')).toBe('OpenAI Realtime');
     expect(screen.findAllByTestId('voice-status-card.quiet')).toHaveLength(0);
     expect(screen.findAllByTestId('voice-status-card.meter')).toHaveLength(0);
+    expect(
+      screen.root.findAll(
+        (node) => node.props.testID === 'voice-status-card.add-minutes',
+      ),
+    ).toHaveLength(0);
   });
 
-  it('reports no included minutes without inventing a Free plan', async () => {
-    const screen = await render(voiceIn('hosted'), balance({ remainingSeconds: 0, monthlyIncludedSeconds: 0,
-      packRemainingSeconds: 0, planId: null, status: 'no_minutes_on_plan', canPurchaseTopUp: false }));
-    expect(text(screen, 'voice-status-card.facts')).toBe(t('settingsVoice.pages.minutes.noMinutesYourPlan'));
+  it('names a plan without minutes only after the plan read succeeds, never "Free" before it', async () => {
+    const screen = await render(
+      voiceIn('hosted'),
+      balance({
+        remainingSeconds: 0,
+        monthlyIncludedSeconds: 0,
+        packRemainingSeconds: 0,
+        planId: null,
+        status: 'no_minutes_on_plan',
+        canPurchaseTopUp: false,
+      }),
+      null,
+    );
+    expect(text(screen, 'voice-status-card.facts')).toBe(
+      t('settingsVoice.pages.minutes.noMinutesOnPlan', {
+        plan: t('planSurface.free'),
+      }),
+    );
+    standardCleanup();
+
+    resetAccountPlanResourceForTests();
+    homes.answer(serverId, '/v1/voice/balance', {
+      body: balance({
+        remainingSeconds: 0,
+        monthlyIncludedSeconds: 0,
+        packRemainingSeconds: 0,
+        planId: null,
+        status: 'no_minutes_on_plan',
+        canPurchaseTopUp: false,
+      }),
+    });
+    homes.answer(serverId, '/v1/account/plan', { status: 503, body: {} });
+    const failed = await renderScreen(
+      <VoiceStatusCard voice={voiceIn('hosted')} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(text(failed, 'voice-status-card.facts')).toBe(
+      t('settingsVoice.pages.minutes.noMinutesYourPlan'),
+    );
   });
 });

@@ -20,8 +20,11 @@ import { t } from '@/text';
 import {
   formatHappierVoicePackExpiry,
   formatHappierVoiceResetDate,
+  happierVoiceAddMinutesLabel,
   happierVoiceMinutesLight,
+  useHappierVoiceConcurrentConversations,
   useHappierVoiceMinutes,
+  useHappierVoicePlanName,
   type HappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
@@ -48,7 +51,7 @@ export type VoiceStatusCardProps = Readonly<{
  * one facts line, the minute meter in Happier Voice mode, and at most one action. Zero upsell: another mode mentions
  * minutes only in one quiet line, and only while some remain.
  *
- * The balance is read while the card is presented; nothing polls.
+ * The balance and plan are read while the card is presented; nothing polls.
  */
 export function VoiceStatusCard(props: VoiceStatusCardProps) {
   const mode = resolveVoiceConversationsMode(
@@ -74,11 +77,15 @@ function VoiceStatusCardBody(
 ) {
   const presented = useLayoutPresentationActive();
   const minutes = useHappierVoiceMinutes(presented);
+  const planName = useHappierVoicePlanName();
+  const concurrent = useHappierVoiceConcurrentConversations();
   return (
     <VoiceStatusCardView
       mode={props.mode}
       facts={props.facts}
       minutes={minutes}
+      planName={planName}
+      concurrent={concurrent}
       testID={props.testID}
     />
   );
@@ -90,10 +97,12 @@ export function VoiceStatusCardView(
     mode: VoiceConversationsMode;
     facts?: VoiceStatusCardFacts;
     minutes: HappierVoiceMinutes | null;
+    planName: string | null;
+    concurrent: number | null;
     testID: string;
   }>,
 ) {
-  const { minutes } = props;
+  const { minutes, planName, concurrent } = props;
   const phone = useDeviceType() === 'phone';
   const hosted = props.mode === 'hosted';
   const left = minutes?.leftMinutes ?? 0;
@@ -105,15 +114,41 @@ export function VoiceStatusCardView(
     (minutes.status === 'low' || minutes.status === 'depleted');
 
   const facts: readonly string[] = hosted
-    ? minutes === null ? [] : noMinutesOnPlan
-      ? [t('settingsVoice.pages.minutes.noMinutesYourPlan')]
-      : [sessionLimit === undefined
-          ? t('settingsVoice.pages.minutes.minLeft', { minutes: left })
-          : t('settingsVoice.pages.minutes.perConversation', { minutes: sessionLimit })]
+    ? minutes === null
+      ? []
+      : noMinutesOnPlan
+        ? [
+            planName
+              ? t('settingsVoice.pages.minutes.noMinutesOnPlan', {
+                  plan: planName,
+                })
+              : t('settingsVoice.pages.minutes.noMinutesYourPlan'),
+          ]
+        : [
+            sessionLimit === undefined
+              ? t('settingsVoice.pages.minutes.minLeft', { minutes: left })
+              : t('settingsVoice.pages.minutes.perConversation', { minutes: sessionLimit }),
+            ...(concurrent !== null && concurrent > 0
+              ? [
+                  t('settingsVoice.pages.minutes.atATime', {
+                    count: concurrent,
+                  }),
+                ]
+              : []),
+          ]
     : props.mode === 'local' ? (props.facts?.local ?? []) : (props.facts?.external ?? []);
   const quiet = hosted
-    ? minutes !== null && minutes.status === 'depleted' ? t('settingsVoice.pages.minutes.stoppedAtZero') : null
-    : left > 0 ? t('settingsVoice.pages.minutes.remaining', { minutes: left }) : null;
+    ? minutes !== null && minutes.status === 'depleted'
+      ? t('settingsVoice.pages.minutes.stoppedAtZero')
+      : null
+    : left > 0
+      ? planName
+        ? t('settingsVoice.pages.minutes.remainingOnPlan', {
+            minutes: left,
+            plan: planName,
+          })
+        : t('settingsVoice.pages.minutes.remaining', { minutes: left })
+      : null;
   // One action, Happier Voice only, and only when the server says a top-up can be bought: the primary at 0, a
   // quiet secondary while minutes remain.
   const action =
@@ -122,7 +157,7 @@ export function VoiceStatusCardView(
         testID={`${props.testID}.add-minutes`}
         size="small"
         display={left === 0 ? 'default' : 'secondary'}
-        title={t('settingsVoice.pages.minutes.addMinutes')}
+        title={happierVoiceAddMinutesLabel(minutes)}
         onPress={() => showHappierVoiceMinutesSheet()}
       />
     ) : null;

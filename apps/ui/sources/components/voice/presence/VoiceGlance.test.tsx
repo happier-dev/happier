@@ -410,6 +410,9 @@ describe('VoiceGlance', () => {
             expect(screen.findByTestId('voice-glance-quota-stop')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpTitle'));
             expect(screen.getTextContent()).toContain(t('settingsVoice.pages.minutes.usedUpBodyShort'));
+            // Dismiss is the corner's named ×, never a worded button competing with the remedies.
+            expect(screen.findByTestId('voice-glance-transport-dismiss')?.props.accessibilityLabel).toBe(t('voicePresence.dismiss'));
+            expect(screen.getTextContent()).not.toContain(t('voicePresence.dismiss'));
 
             await act(async () => { screen!.pressByTestId('voice-glance-switch-own-stack'); });
             expect(voice.onDismissFailedAttempt).not.toHaveBeenCalled();

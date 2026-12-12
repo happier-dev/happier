@@ -35,6 +35,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { VoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import {
   readLocalConversationVoiceSettings,
   voiceSettingsParse,
@@ -226,20 +227,15 @@ function LocalStackPanel(props: LocalConversationSectionProps) {
         </View>
       </FieldCardRowsContext.Provider>
       {privacy ? (
-        <View style={styles.privacy} testID="settings.voice.local.privacy">
-          <Icon name="lock-open" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
-          <Text variant="meta" style={styles.privacyText}>
-            <Text variant="meta" emphasis="medium" style={styles.privacyLead}>
-              {privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybrid')
-                : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.deviceAudio')
-                : t('settingsVoice.pages.conversations.privacyCloudStages', { count: privacy.cloudStages })}
-            </Text>
-            {' '}
-            {privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybridDetail', { place: privacy.audioPlace })
-              : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.devicePolicy')
-              : t('settingsVoice.pages.privacy.servicePolicy')}
-          </Text>
-        </View>
+        <VoiceProcessingLine
+          testID="settings.voice.local.privacy"
+          lead={privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybrid')
+            : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.deviceAudio')
+            : t('settingsVoice.pages.conversations.privacyCloudStages', { count: privacy.cloudStages })}
+          detail={privacy.kind === 'hybrid' ? t('settingsVoice.pages.conversations.privacyHybridDetail', { place: privacy.audioPlace })
+            : privacy.kind === 'device_speech' ? t('settingsVoice.pages.privacy.devicePolicy')
+            : t('settingsVoice.pages.privacy.servicePolicy')}
+        />
       ) : null}
     </View>
   );
@@ -752,7 +748,4 @@ function VoiceCommitModelField(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
   panel: { gap: theme.space.s16, minWidth: 0 },
   form: { gap: theme.space.s16, minWidth: 0 },
-  privacy: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s6 },
-  privacyText: { flexShrink: 1, color: theme.colors.text.secondary },
-  privacyLead: { color: theme.colors.text.primary },
 }));

@@ -20529,6 +20529,9 @@ const ru: VoiceSettingsPagesCopy = {
     },
     minutes: {
       minLeft: ({ minutes }) => `Осталось ${minutes} мин`,
+      perConversation: ({ minutes }) => `${minutes} мин. на разговор`,
+      dailyCapReached: "Достигнут дневной лимит Happier Voice. Попробуйте снова завтра.",
+      leaseExpired: "Срок действия голосового соединения истёк. Начните новый разговор или диктовку.",
       atATime: ({ count }) => `Разговоров одновременно: ${count}`,
       monthLegend: ({ left, total }) => `${left} из ${total} в этом месяце`,
       packLegend: ({ minutes }) => `${minutes} из пакета, расходуются потом`,

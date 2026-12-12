@@ -12,6 +12,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { projectHappierVoiceMinutes } from '@/voice/minutes/happierVoiceMinutes';
 import {
   HappierVoiceMinutesSheetBody,
+  type HappierVoiceMinutesScreen,
 } from '@/voice/minutes/HappierVoiceMinutesSheet';
 import { VoiceStatusCardView } from '@/voice/settings/status/VoiceStatusCard';
 import { resolveVoiceAttemptControl } from '@/components/voice/attempt/resolveVoiceAttemptControl';
@@ -21,11 +22,12 @@ import type { VoiceSurfaceViewModel } from '@/components/voice/surface/useVoiceS
 
 /**
  * Static specimen of the Happier Voice minutes surfaces (lab voice-hosted-plans-v12-1202): the real status card
- * and minutes sheet drawings at fixture balances. `?sheet=ready|zero`. No sign-in.
+ * and minutes sheet drawings at fixture balances. `?sheet=add|pending|added`. No sign-in.
  * It follows the app theme (Appearance setting or the browser's colour scheme) rather than a page-local
  * ScopedTheme: the sheet mounts in the modal host outside this page, so a scoped theme drew a dark page under a
  * light sheet.
  */
+const PACK_OFFERS = [{ minutes: 60, amountMinor: 600, currency: 'USD' }, { minutes: 200, amountMinor: 1800, currency: 'USD' }];
 const RESETS = '2027-01-01T00:00:00Z';
 const BAL = {
   plus: projectHappierVoiceMinutes({
@@ -34,7 +36,8 @@ const BAL = {
     packRemainingSeconds: 60 * 60,
     resetsAt: RESETS,
     planId: 'plus',
-    canPurchaseTopUp: false,
+    canPurchaseTopUp: true,
+    packOffers: PACK_OFFERS,
     status: 'ready',
   }),
   low: projectHappierVoiceMinutes({
@@ -43,7 +46,8 @@ const BAL = {
     packRemainingSeconds: 0,
     resetsAt: RESETS,
     planId: 'plus',
-    canPurchaseTopUp: false,
+    canPurchaseTopUp: true,
+    packOffers: PACK_OFFERS,
     status: 'low',
   }),
   out: projectHappierVoiceMinutes({
@@ -52,7 +56,8 @@ const BAL = {
     packRemainingSeconds: 0,
     resetsAt: RESETS,
     planId: 'plus',
-    canPurchaseTopUp: false,
+    canPurchaseTopUp: true,
+    packOffers: PACK_OFFERS,
     status: 'depleted',
   }),
   free: projectHappierVoiceMinutes({
@@ -61,10 +66,20 @@ const BAL = {
     packRemainingSeconds: 0,
     resetsAt: RESETS,
     planId: null,
-    canPurchaseTopUp: false,
+    canPurchaseTopUp: true,
+    packOffers: PACK_OFFERS,
     status: 'no_minutes_on_plan',
   }),
-
+  added: projectHappierVoiceMinutes({
+    remainingSeconds: 60 * 60,
+    monthlyIncludedSeconds: 30 * 60,
+    packRemainingSeconds: 60 * 60,
+    resetsAt: RESETS,
+    planId: 'plus',
+    canPurchaseTopUp: true,
+    packOffers: PACK_OFFERS,
+    status: 'ready',
+  }),
 };
 const FACTS = {
   local: ['Hybrid · local speech, cloud brain', 'MacBook Pro'],
@@ -105,7 +120,7 @@ export default function VoiceMinutesSpecimenScreen() {
   React.useEffect(() => {
     if (
       enabled &&
-      (sheet === 'ready' || sheet === 'zero')
+      (sheet === 'add' || sheet === 'pending' || sheet === 'added')
     )
       openSheet(sheet);
   }, [enabled, sheet]);
@@ -119,33 +134,45 @@ export default function VoiceMinutesSpecimenScreen() {
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.plus}
+        planName="Plus"
+        concurrent={1}
         testID="card-hosted"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.low}
+        planName="Plus"
+        concurrent={1}
         testID="card-low"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.out}
+        planName="Plus"
+        concurrent={1}
         testID="card-out"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.free}
+        planName="Free"
+        concurrent={null}
         testID="card-free"
       />
       <VoiceStatusCardView
         mode="local"
         facts={FACTS}
         minutes={BAL.plus}
+        planName="Plus"
+        concurrent={1}
         testID="card-local"
       />
       <VoiceStatusCardView
         mode="external"
         facts={FACTS}
         minutes={BAL.free}
+        planName="Free"
+        concurrent={null}
         testID="card-external"
       />
       <ItemGroup title="Live dock · low" surface="none">
@@ -160,21 +187,37 @@ export default function VoiceMinutesSpecimenScreen() {
       </ItemGroup>
       <ItemGroup surface="none">
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          <RoundButton size="small" display="secondary" title="Minutes left" onPress={() => openSheet('ready')} />
-          <RoundButton size="small" display="secondary" title="No minutes" onPress={() => openSheet('zero')} />
+          <RoundButton
+            size="small"
+            display="secondary"
+            title="Add minutes"
+            onPress={() => openSheet('add')}
+          />
+          <RoundButton
+            size="small"
+            display="secondary"
+            title="Finishing checkout"
+            onPress={() => openSheet('pending')}
+          />
+          <RoundButton
+            size="small"
+            display="secondary"
+            title="Minutes added"
+            onPress={() => openSheet('added')}
+          />
         </View>
       </ItemGroup>
     </ItemList>
   );
 }
 
-function openSheet(screen: 'ready' | 'zero') {
+function openSheet(screen: HappierVoiceMinutesScreen) {
   Modal.show({ component: SheetSpecimen, props: { screen } });
 }
 
 function SheetSpecimen(
   props: CustomModalInjectedProps &
-    Readonly<{ screen: 'ready' | 'zero' }>,
+    Readonly<{ screen: HappierVoiceMinutesScreen }>,
 ) {
   const split = useWindowDimensions().width >= 760;
   const chrome = React.useMemo(
@@ -193,8 +236,20 @@ function SheetSpecimen(
   useModalCardChrome(props.setChrome, chrome);
   return (
     <HappierVoiceMinutesSheetBody
-      minutes={props.screen === 'ready' ? BAL.plus : BAL.out}
+      screen={props.screen}
+      added={props.screen === 'added' ? 60 : null}
+      minutes={props.screen === 'added' ? BAL.added : BAL.out}
+      planName="Plus"
       split={split}
+      packMinutes={60}
+      busy={false}
+      error={null}
+      checked={false}
+      resume
+      onPickPack={noop}
+      onPay={noop}
+      onCheckAgain={noop}
+      onFinish={props.onClose}
       onClose={props.onClose}
     />
   );

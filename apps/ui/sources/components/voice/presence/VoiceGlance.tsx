@@ -467,6 +467,8 @@ const VoiceGlanceEnded = React.memo(function VoiceGlanceEnded(
 function VoiceGlanceQuotaActions(props: Readonly<{
   minutes: HappierVoiceMinutes | null;
   sheet: boolean;
+  /** The conversation stopped, so buying leads; while it runs, both remedies stay quieter than the call's controls. */
+  stopped?: boolean;
   testID: string;
   onSwitched?: () => void;
 }>) {
@@ -487,10 +489,11 @@ function VoiceGlanceQuotaActions(props: Readonly<{
   };
   const size = props.sheet ? 'normal' : 'small';
   return (
-    <View style={stylesheet.endedControls}>
+    <View style={props.sheet && props.stopped ? stylesheet.stoppedControlsSheet : stylesheet.endedControls}>
       {props.minutes?.canPurchaseTopUp ? (
         <RoundButton
           testID={`${props.testID}-add-minutes`}
+          display={props.stopped ? 'default' : 'secondary'}
           size={size}
           title={happierVoiceAddMinutesLabel(props.minutes)}
           onPress={() => showHappierVoiceMinutesSheet()}
@@ -499,7 +502,7 @@ function VoiceGlanceQuotaActions(props: Readonly<{
       {ownStack ? (
         <RoundButton
           testID={`${props.testID}-switch-own-stack`}
-          display="secondary"
+          display={props.stopped ? 'secondary' : 'inverted'}
           size={size}
           title={t('settingsVoice.pages.minutes.switchToOwnStack')}
           onPress={switchToOwnStack}
@@ -548,20 +551,17 @@ const VoiceGlanceQuotaStop = React.memo(function VoiceGlanceQuotaStop(
           <Text style={styles.quotaTitle}>{t('settingsVoice.pages.minutes.usedUpTitle')}</Text>
           <Text style={sheet ? styles.captionSheet : styles.caption}>{body}</Text>
         </View>
+        {/* Nothing to retry at 0, so the transport is only its Dismiss: the corner's quiet ×. */}
+        <View style={styles.cornerDismiss}>
+          <VoiceTransport voice={voice} size="pill" testID={`${props.testID}-transport`} />
+        </View>
       </View>
       <VoiceGlanceQuotaActions
+        stopped
         minutes={minutes}
         sheet={sheet}
         testID={props.testID}
         onSwitched={voice.onDismissFailedAttempt}
-      />
-      <VoiceTransport
-        voice={voice}
-        size={sheet ? 'sheet' : 'glance'}
-        turn={props.model}
-        dismissInHostMenu={props.presentation === 'companion'}
-        narrow={props.presentation === 'companion'}
-        testID={`${props.testID}-transport`}
       />
     </View>
   );
@@ -745,6 +745,9 @@ const stylesheet = StyleSheet.create((theme) => ({
     alignItems: 'center',
     gap: theme.space.s8,
   },
+  // The phone sheet stacks the stopped remedies at full width, where the thumb reaches.
+  stoppedControlsSheet: { alignItems: 'stretch', gap: theme.space.s8 },
+  cornerDismiss: { alignSelf: 'flex-start' },
   endedOpen: { flexShrink: 1, minWidth: 0 },
   endedQuiet: { flexShrink: 0 },
   startAgain: { color: theme.colors.text.secondary },

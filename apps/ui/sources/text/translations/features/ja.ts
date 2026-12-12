@@ -20426,6 +20426,9 @@ const ja: VoiceSettingsPagesCopy = {
     },
     minutes: {
       minLeft: ({ minutes }) => `残り ${minutes} 分`,
+      perConversation: ({ minutes }) => `会話あたり ${minutes} 分`,
+      dailyCapReached: "Happier Voice の1日の上限に達しました。明日もう一度お試しください。",
+      leaseExpired: "音声接続の有効期限が切れました。新しい会話または音声入力を開始してください。",
       atATime: ({ count }) => `同時に ${count} 件の会話`,
       monthLegend: ({ left, total }) => `今月 ${total} 分中 ${left} 分`,
       packLegend: ({ minutes }) => `パックの ${minutes} 分（後で使用）`,
