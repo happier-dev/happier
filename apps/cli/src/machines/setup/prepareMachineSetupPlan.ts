@@ -53,7 +53,8 @@ export function createReviewedMachineSetupBackend(params: Readonly<{
   const firewall = params.firewallObservation;
   return { ...native, async observe(step: Parameters<typeof native.observe>[0]): ReturnType<typeof native.observe> {
     if (step.kind !== 'firewall') return native.observe(step);
-    if (!firewall) return { stepId: step.id, status: 'unavailable', reason: 'needs_admin_to_check', facts: {} };
+    if (!firewall) return process.geteuid?.() === 0 ? native.observe(step)
+      : { stepId: step.id, status: 'unavailable', reason: 'needs_admin_to_check', facts: {} };
     const result = await readProtectedMachineFirewall({ machineId: params.machineId, requestId: firewall.requestId,
       signal: params.signal, basis: { kind: 'setup', machineId: params.machineId, desiredRevision: params.desiredRevision },
       step, allowPrompt: false }, firewall.elevation());
@@ -77,7 +78,7 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
   executionSources?: readonly MachineSetupV1[];
   readRecipes?: () => Promise<readonly PluginProjectedMachineRecipeEntryV1[] | undefined>;
   reviewAffectedServices?: (serviceIds: readonly string[]) => Promise<ActionExecuteFailure | undefined>;
-  readAdminAccessObservation?: () => Promise<MachineAdminAccessObservationV1>;
+  readAdminAccessObservation?: () => Promise<Pick<MachineAdminAccessObservationV1, 'daemonUsername' | 'daemonPrimaryGroup'>>;
   firewallObservation?: Readonly<{ requestId: string; elevation: () => MachineElevationDependencies }>;
   signal?: AbortSignal;
   runNative?: (command: MachineSetupNativeCommand) => Promise<MachineSetupNativeCommandResult>;
@@ -138,8 +139,8 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
   const recipePlans: NonNullable<MachineSetupLocalPlanResultV1['recipePlans']> = [];
   let targetFacts: Promise<MachineRecipeTargetFactsV1> | undefined;
   const readTargetFacts = () => targetFacts ??= (async () => {
-    // Reached bindings in setup and removal share one P10 observation.
-    let observation: MachineAdminAccessObservationV1 | undefined;
+    // Reached bindings in setup and removal share one unprivileged P10 identity read.
+    let observation: Awaited<ReturnType<NonNullable<typeof params.readAdminAccessObservation>>> | undefined;
     try { observation = await params.readAdminAccessObservation?.(); }
     catch { throw new MachineRecipeTargetFactUnavailableErrorV1(); }
     params.signal?.throwIfAborted();

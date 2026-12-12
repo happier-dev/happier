@@ -4,15 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { MachineSetupEffectError, readNativeFirewallInputPosture, readNativeFirewallSshSources, parseNativeListenerAddress, readNativeTcpListeners,
   readNativeEffectiveSshPolicy, isMissingNativeFile, type NativeRun } from '@happier-dev/cli-common/machineSetup';
 
-type NativeSecurityUnread = Readonly<{ kind: 'unread'; reason: 'needs_admin_to_check' | 'admin_access_unavailable'
-  | 'ssh_reachability_unobserved' | 'ssh_policy_unobserved' | 'firewall_unobserved' }>;
-type Ssh = NativeSecurityUnread | Readonly<{ kind: 'no_reachable_listener' }> | Readonly<{
-  kind: 'observed'; rootCredentialAllowed: boolean | null; passwordAllowed: boolean | null;
-}>;
-type Firewall = NativeSecurityUnread | Readonly<{ kind: 'effective' | 'ineffective' }>;
-export type NativeMachineSecurityObservation = NativeSecurityUnread | Readonly<{
-  kind: 'observed'; nonLoopbackListener: boolean; ssh: Ssh; firewall: Firewall;
-}>;
+import type { NativeMachineSecurityObservation } from '@happier-dev/cli-common/machineSetup/effectInternalProtocol';
+
+export type { NativeMachineSecurityObservation } from '@happier-dev/cli-common/machineSetup/effectInternalProtocol';
+
+type NativeSecurityUnread = Extract<NativeMachineSecurityObservation, { kind: 'unread' }>;
+type Firewall = Extract<NativeMachineSecurityObservation, { kind: 'observed' }>['firewall'];
 
 const observedUnread = (reason: NativeSecurityUnread['reason']): NativeSecurityUnread => ({ kind: 'unread', reason });
 const noSshListener = { kind: 'no_reachable_listener' } as const;

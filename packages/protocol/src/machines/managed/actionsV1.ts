@@ -1,3 +1,4 @@
+import { MachineSecurityInspectResultV1Schema } from '../security/machineSecurityInspectV1.js';
 import { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 export { ManagedAdmissionPresetContentV1Schema, type ManagedAdmissionPresetContentV1 } from './managedMachinePresetContentCarrierV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -192,6 +193,7 @@ export const MachineSetupPlanInputV1Schema = lazyZodSchema(() => z.strictObject(
   candidatePreset: z.optional(MachineSetupPresetCandidateV1Schema),
   exclusions: z.optional(MachineSetupExclusionsV1Schema), removeItemKeys: z.optional(MachineSetupRemovalKeysV1Schema),
   mode: z.optional(z.enum(['check', 'effects'])),
+  checkAccess: z.optional(z.literal('administrator')),
   appChildren: z.optional(z.array(MachineSetupAppChildV1Schema)),
   updates: z.optional(z.strictObject({
     scope: MachineSetupUpdatesBasisV1Schema.shape.scope,
@@ -203,6 +205,11 @@ export const MachineSetupPlanInputV1Schema = lazyZodSchema(() => z.strictObject(
 { message: 'A candidate replaces one attached preset, without a separate source proposal.' }),
 z.refine(input => input.updates?.hold === undefined || input.mode === 'effects',
 { message: 'A package hold is prepared as an effect.' }),
+z.refine(input => input.checkAccess === undefined || input.mode === 'check'
+  && input.sources === undefined && input.candidatePreset === undefined && input.exclusions === undefined
+  && input.removeItemKeys === undefined && input.appChildren === undefined
+  && input.candidateCheckRecipes === undefined && input.updates === undefined,
+{ message: 'Check as administrator reads protected Security facts for this Machine.' }),
 z.refine(input => input.updates === undefined || input.sources === undefined && input.exclusions === undefined
   && input.removeItemKeys === undefined && input.appChildren === undefined && input.candidateCheckRecipes === undefined,
 { message: 'Updates cannot include setup source changes or app operands.' })));
@@ -306,6 +313,7 @@ export const MachineSetupPlanResultV1Schema = lazyZodSchema(() => z.strictObject
   appChildren: z.optional(z.array(MachineSetupAppChildV1Schema)),
   appReviews: z.optional(z.array(MachineSetupAppReviewV1Schema)),
   review: z.optional(MachineSetupPlanReviewV1Schema),
+  security: z.optional(MachineSecurityInspectResultV1Schema),
   updates: z.optional(z.strictObject({ observation: MachineSetupUpdatesObservationV1Schema, plan: z.optional(MachineSetupEffectPlanV1Schema) })),
 }).check(z.superRefine((value, context) => {
   const { resolvedSources } = value;
@@ -461,7 +469,8 @@ export function deriveMachineSetupAppChildrenV1(params: Readonly<{
 
 export const MachineSetupCombinedPlanInputV1Schema = lazyZodSchema(() => z.strictObject({
   homeId: id(), machineId: id(), selectedMachineId: z.optional(id()), targets: z.array(MachineSetupPlanInputV1Schema).check(z.minLength(1)),
-}).check(z.refine(input => new Set(input.targets.map(target => JSON.stringify([target.homeId, target.machineId]))).size === input.targets.length,
+}).check(z.refine(input => input.targets.every(target => target.checkAccess === undefined),
+  { message: 'Check as administrator requires a single Machine.' }), z.refine(input => new Set(input.targets.map(target => JSON.stringify([target.homeId, target.machineId]))).size === input.targets.length,
   { message: 'Setup targets must be unique.' })));
 export type MachineSetupCombinedPlanInputV1 = z.infer<typeof MachineSetupCombinedPlanInputV1Schema>;
 /** Finite read-only target projection of an unchanged combined setup root. */

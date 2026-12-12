@@ -2236,8 +2236,7 @@ export class ApiMachineClient {
             if (admission.machineId !== this.machine.id || request.data.machineId !== admission.machineId) {
                 return { ok: false, errorCode: 'machine_target_mismatch', error: 'machine_target_mismatch' };
             }
-            const { projectMachineSecurity } = await import('@/machines/security/projectMachineSecurity');
-            const canManage = admission.role === 'manage';
+
             const generation = this.activeTransportGeneration;
             const settled = request.data.observation === 'settled';
             const adminMode = this.machine.metadata?.adminAccess?.mode;
@@ -2257,18 +2256,7 @@ export class ApiMachineClient {
                 this.machineSecurityHostObservation = { transportGeneration: generation, adminMode,
                     adminObservation: this.getMachineAdminAccessRights().observation, reachability, fact: host };
             }
-            const { heldPackages, ...publicUpdates } = updates;
-            const agentUse = this.lifecycleDependencies.readMachineSecurityAgentUse?.();
-            const isolationStatus = agentUse === true ? this.getAgentIsolationSnapshot().status : undefined;
-            const isolation = agentUse === false ? { kind: 'not_applicable' as const }
-                : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
-                    : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
-                        ? { kind: 'ineffective' as const } : undefined;
-            return projectMachineSecurity({
-                machineId: admission.machineId, canManage, host, isolation,
-                updates: canManage && heldPackages ? { ...publicUpdates, heldPackages } : publicUpdates,
-                privateRoutes: this.lifecycleDependencies.readMachineSecurityPrivateRoutes?.(admission),
-            });
+            return this.projectMachineSecurityObservation(admission, host, updates, context.signal);
         });
         this.filesystemAccessPolicy = resolveFilesystemAccessPolicy();
         const resolveWorkspaceMutationActionExecutor = (): RpcActionExecutor | null => this.externalActionIngressOwner && !this.projectionSchedulingClosed ? {
@@ -6346,8 +6334,31 @@ export class ApiMachineClient {
 
     private async inspectMachineSecurityHost(signal: AbortSignal) {
         const { inspectMachineSecurityHost } = await import('@/machines/security/inspectMachineSecurityHost');
-        return inspectMachineSecurityHost({ administrator: this.captureMachineAdminAccess(),
-            native: this.lifecycleDependencies.machineSecurityNative, signal });
+        return inspectMachineSecurityHost({ native: this.lifecycleDependencies.machineSecurityNative, signal });
+    }
+
+    async projectMachineSecurityObservation(
+        admission: NonNullable<RpcHandlerContext['machineAdmission']>,
+        host: import('@/machines/security/observeNativeMachineSecurity').NativeMachineSecurityObservation,
+        updates = this.getMachineSetupObservationSnapshot()?.updates
+            ?? { status: 'unavailable' as const, reason: 'required_fact_unavailable' as const },
+        signal?: AbortSignal,
+    ) {
+        const { projectMachineSecurity } = await import('@/machines/security/projectMachineSecurity');
+        signal?.throwIfAborted();
+        const canManage = admission.role === 'manage';
+        const { heldPackages, ...publicUpdates } = updates;
+        const agentUse = this.lifecycleDependencies.readMachineSecurityAgentUse?.();
+        const isolationStatus = agentUse === true ? this.getAgentIsolationSnapshot().status : undefined;
+        const isolation = agentUse === false ? { kind: 'not_applicable' as const }
+            : isolationStatus?.kind === 'effective' ? { kind: 'effective' as const }
+                : isolationStatus?.kind === 'disabled' || isolationStatus?.kind === 'enable_required'
+                    ? { kind: 'ineffective' as const } : undefined;
+        return projectMachineSecurity({
+            machineId: admission.machineId, canManage, host, isolation,
+            updates: canManage && heldPackages ? { ...publicUpdates, heldPackages } : publicUpdates,
+            privateRoutes: this.lifecycleDependencies.readMachineSecurityPrivateRoutes?.(admission),
+        });
     }
 
     getMachineSetupObservationSnapshot(): import('@happier-dev/protocol').MachineSetupObservationV1 | undefined {
@@ -6408,8 +6419,10 @@ export class ApiMachineClient {
         return getMachineSetupDesiredV1(this.captureMachineMetadataFieldPort());
     }
 
-    /** Setup uses the same captured policy and fresh P10 observer as its routes. */
-    captureMachineAdminAccess(): Readonly<Pick<MachineElevationDependencies, 'readPolicy' | 'observe'>> {
+    /** Setup uses the same captured policy and native identity reader as its routes. */
+    captureMachineAdminAccess(): Readonly<Pick<MachineElevationDependencies, 'readPolicy' | 'observe'> & {
+        readDaemonIdentity: DaemonMachineAdminAccessRoutes['observer']['readDaemonIdentity'];
+    }> {
         const port = this.captureMachineMetadataFieldPort();
         const routes = this.machineAdminAccessRoutes;
         const unavailable = () => Object.assign(new Error('admin_access_unavailable'), { code: 'admin_access_unavailable' });
@@ -6417,6 +6430,10 @@ export class ApiMachineClient {
             if (!routes || this.machineAdminAccessRoutes !== routes || (await port.read()).status !== 'ready') throw unavailable();
         };
         return {
+            readDaemonIdentity: async () => {
+                if (!routes) throw unavailable();
+                return routes.observer.readDaemonIdentity();
+            },
             readPolicy: async () => {
                 await assertCurrent();
                 const current = await getMachineAdminAccessV1(port);

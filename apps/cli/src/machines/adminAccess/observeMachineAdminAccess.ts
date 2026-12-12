@@ -54,6 +54,46 @@ function errorCode(error: unknown): unknown {
   return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
 }
 
+type ExecuteNative = NonNullable<MachineAdminAccessNativeDependencies['execFile']>;
+
+const executeNative: ExecuteNative = async (file, args) => {
+  const result = await execFileWithDeadline(file, args, { encoding: 'utf8' });
+  return { stdout: String(result.stdout) };
+};
+
+async function readId(execute: ExecuteNative, argument: string, user?: string) {
+  try { return (await execute('id', user === undefined ? [argument] : [argument, '--', user])).stdout.trim(); }
+  catch { return null; }
+}
+
+async function readPosixProcessIdentity(platform: NodeJS.Platform, execute: ExecuteNative) {
+  if (platform !== 'linux' && platform !== 'darwin') return { uid: null, username: null, primaryGroup: null, groups: null };
+  let combined: string | null = null;
+  try { combined = (await execute('id', [])).stdout.trim(); } catch { combined = null; }
+  if (combined !== null) {
+    const parsed = parsePosixIdOutput(combined);
+    if (parsed) return parsed;
+  }
+  const [uid, username, primaryGroup, groups] = await Promise.all([
+    readId(execute, '-u'),
+    readId(execute, '-un'),
+    readId(execute, '-gn'),
+    platform === 'linux' ? readId(execute, '-Gn') : null,
+  ]);
+  return { uid, username, primaryGroup, groups };
+}
+
+async function readProcessIdentity(platform: NodeJS.Platform, execute: ExecuteNative) {
+  const { uid, username, primaryGroup, groups } = await readPosixProcessIdentity(platform, execute);
+  const numericUid = uid !== null && /^\d+$/.test(uid) ? Number(uid) : null;
+  return {
+    daemonUid: numericUid !== null && Number.isSafeInteger(numericUid) ? numericUid : null,
+    daemonUsername: username && !/\s/.test(username) ? username : null,
+    daemonPrimaryGroup: primaryGroup && /^[a-z_][a-z0-9_.-]*[$]?$/i.test(primaryGroup) ? primaryGroup : null,
+    groups,
+  };
+}
+
 async function observeDaemonAccount(dependencies: MachineAdminAccessNativeDependencies, daemonUsername: string | null,
   daemonUid: number | null): Promise<NonNullable<MachineAdminAccessObservationV1['daemonAccount']>> {
   const unknown = { passwordLocked: null, loginShell: null };
@@ -126,13 +166,7 @@ async function observeManagedDropIn(dependencies: MachineAdminAccessNativeDepend
 
 export async function observeMachineAdminAccess(dependencies: MachineAdminAccessNativeDependencies = {}): Promise<MachineAdminAccessObservationV1> {
   const platform = dependencies.platform ?? process.platform;
-  const execute = dependencies.execFile ?? (async (file: string, args: readonly string[]) => {
-    const result = await execFileWithDeadline(file, args, { encoding: 'utf8' });
-    return { stdout: String(result.stdout) };
-  });
-  const readId = async (argument: string, user?: string) => {
-    try { return (await execute('id', user === undefined ? [argument] : [argument, '--', user])).stdout.trim(); } catch { return null; }
-  };
+  const execute = dependencies.execFile ?? executeNative;
   const readRootSudo = async (): Promise<MachineAdminAccessObservationV1['passwordlessSudoToRoot']> => {
     if (platform !== 'linux') return 'unknown';
     try {
@@ -155,37 +189,15 @@ export async function observeMachineAdminAccess(dependencies: MachineAdminAccess
     }
     catch { return { authorization: 'unknown' }; }
   };
-  const unix = platform === 'linux' || platform === 'darwin';
   const unsupportedDropIn: Awaited<ReturnType<typeof observeManagedDropIn>> = { state: 'unknown' };
-  const readProcessIdentity = async () => {
-    if (!unix) return { uid: null, username: null, primaryGroup: null, groups: null };
-    let combined: string | null = null;
-    try { combined = (await execute('id', [])).stdout.trim(); } catch { combined = null; }
-    if (combined !== null) {
-      const parsed = parsePosixIdOutput(combined);
-      if (parsed) return parsed;
-    }
-    // If the aggregate command cannot report identity, recover individual facts.
-    const [uid, username, primaryGroup, groups] = await Promise.all([
-      readId('-u'),
-      readId('-un'),
-      readId('-gn'),
-      platform === 'linux' ? readId('-Gn') : null,
-    ]);
-    return { uid, username, primaryGroup, groups };
-  };
-  const [{ uid, username, primaryGroup, groups }, passwordlessSudoToRoot] = await Promise.all([
-    readProcessIdentity(),
+  const [{ daemonUid, daemonUsername, daemonPrimaryGroup, groups }, passwordlessSudoToRoot] = await Promise.all([
+    readProcessIdentity(platform, execute),
     readRootSudo(),
   ]);
-  const numericUid = uid !== null && /^\d+$/.test(uid) ? Number(uid) : null;
-  const daemonUid = numericUid !== null && Number.isSafeInteger(numericUid) ? numericUid : null;
-  const daemonUsername = username && !/\s/.test(username) ? username : null;
-  const daemonPrimaryGroup = primaryGroup && /^[a-z_][a-z0-9_.-]*[$]?$/i.test(primaryGroup) ? primaryGroup : null;
   const [tailscaledOperator, dropIn, accountGroups, daemonAccount, daemonService] = await Promise.all([
     readOperator(daemonUsername),
     platform === 'linux' ? observeManagedDropIn(dependencies, daemonUsername) : unsupportedDropIn,
-    platform === 'linux' && daemonUsername ? readId('-Gn', daemonUsername) : null,
+    platform === 'linux' && daemonUsername ? readId(execute, '-Gn', daemonUsername) : null,
     observeDaemonAccount(dependencies, daemonUsername, daemonUid),
     observeDaemonService(dependencies, daemonUid, execute),
   ]);
@@ -247,6 +259,11 @@ export function createMachineAdminAccessObserver(dependencies: MachineAdminAcces
   };
   return {
     read: (): MachineAdminAccessObservationV1 | null => published,
+    async readDaemonIdentity() {
+      const { daemonUsername, daemonPrimaryGroup } = await readProcessIdentity(dependencies.platform ?? process.platform,
+        dependencies.execFile ?? executeNative);
+      return { daemonUsername, daemonPrimaryGroup };
+    },
     async inspect() {
       pending ??= readAndPublish().finally(() => { pending = undefined; });
       return { observation: await pending, checkedAt: Date.now() };

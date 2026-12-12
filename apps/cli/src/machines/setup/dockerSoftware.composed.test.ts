@@ -162,7 +162,9 @@ async function fixture(family: 'ubuntu' | 'debian' | 'other', engine: 'absent' |
       apiMachine: { getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1({
         read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
         compareAndSwap: async () => { throw new Error('Plan cannot write desired state'); },
-      }), captureMachineAdminAccess: () => ({ observe: async () => observation,
+      }), captureMachineAdminAccess: () => ({ observe: async () => observation, readDaemonIdentity: async () => ({
+        daemonUsername: observation.daemonUsername, daemonPrimaryGroup: null,
+      }),
         readPolicy: async () => ({ version: 1, mode: 'preauthorized' }) }) }, acquirePluginRuntimeRegistryLease: acquire, runNative: run }),
   };
   const executor = createActionExecutor(deps);

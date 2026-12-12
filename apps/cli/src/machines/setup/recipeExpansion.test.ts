@@ -22,6 +22,7 @@ async function authoredPlan(recipe: unknown, runNative: (command: MachineSetupNa
   } }] });
   const actionOptions = { homeId: 'home', machineId: 'guest', runNative,
     apiMachine: { ...(readPolicy ? { captureMachineAdminAccess: () => ({ readPolicy,
+      readDaemonIdentity: async () => { throw new Error('No target facts are requested by this recipe'); },
       observe: async () => { throw new Error('No target facts are requested by this recipe'); } }) } : {}),
       getMachineSetupDesiredSnapshot: () => getMachineSetupDesiredV1({
       read: async () => ({ status: 'ready', metadata: { setup: createEmptyMachineSetupDesiredV1() }, metadataVersion: 0 }),

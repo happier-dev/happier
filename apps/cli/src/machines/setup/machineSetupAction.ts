@@ -1,6 +1,6 @@
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
 import { isRepairAccessRecipeSelection, matchesPrivateRepairBrokerEnrollmentForRepairSetup, projectRepairSetupReceipts } from './repairAccessResult';
-import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { observeMachineSetupInitialPresence } from './initialPresence';
 import { homedir } from 'node:os';
@@ -35,6 +35,7 @@ import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { machineRecipesProjectionFamily, machineSetupPresetsProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
 import type { MachineSetupNativeCommand, MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { resolveMachineEffectCli } from '../adminAccess/machineEffectCli';
+import { checkMachineSecurityAsAdministrator } from './checkMachineSecurityAsAdministrator';
 import { machineSetupTargetUnavailable, requestMachineSetupHome, type MachineSetupInstallation } from './machineSetupHomeRequest';
 import { hasOnlyLocalSetupSources } from './machineSetupPlanHomeSources';
 import { prepareMachineSetupApps, type MachineSetupAppPreparationHost } from './prepareMachineSetupApps';
@@ -163,7 +164,7 @@ function projectMachineSetupPlanResult(result: MachineSetupLocalPlanResultV1,
 export function createMachineSetupPlanAction(params: Readonly<{
   apiMachine: Pick<ApiMachineClient, 'getMachineSetupDesiredSnapshot'> & Partial<Pick<ApiMachineClient,
     'resolveMachineSetupRuntime' | 'captureMachineAdminAccess' | 'refreshMachineSetupUpdates' | 'publishMachineSetupUpdates'
-    | 'getMachineSetupObservationSnapshot'>>;
+    | 'getMachineSetupObservationSnapshot' | 'observeActionExecution' | 'projectMachineSecurityObservation'>>;
   machineId: string; homeId: string;
   installation?: MachineSetupInstallation;
   acquirePluginRuntimeRegistryLease?: () => Promise<PluginRuntimeRegistryLease>;
@@ -176,7 +177,7 @@ export function createMachineSetupPlanAction(params: Readonly<{
     const withAdministratorPrerequisite = async (plan: MachineSetupPlanResultV1 | ActionExecuteFailure): Promise<MachineSetupPlanResultV1 | ActionExecuteFailure> => {
       if ('errorCode' in plan || plan.review?.administratorRequired !== true) return plan;
       // The same captured policy consumed by elevation owns None. Ask remains
-      // usable with attendance. Setup observes protected firewall facts without prompting.
+      // usable with attendance.
       const access = params.apiMachine.captureMachineAdminAccess?.();
       if (!access || (await access.readPolicy()).mode !== 'none') return plan;
       return { ...plan, review: { ...plan.review, administratorUnavailable: { reasonCode: 'mode_none' } } };
@@ -184,6 +185,38 @@ export function createMachineSetupPlanAction(params: Readonly<{
     if ('targets' in input) return fail('target_mismatch');
     if ((signal ?? context.signal)?.aborted) return fail('cancelled');
     if (input.machineId !== params.machineId || input.homeId !== params.homeId) return fail('target_mismatch');
+    if (input.checkAccess === 'administrator') {
+      const admission = context.machineAdmission;
+      if (!admission || admission.role !== 'manage' || admission.machineId !== params.machineId) return fail('machine_access_denied');
+      const { verifyMachineAdmissionCurrent, actionRequestId } = context;
+      if (params.installation?.installationId !== admission.installationId
+        || !verifyMachineAdmissionCurrent || !actionRequestId) return fail('admission_unavailable');
+      const access = params.apiMachine.captureMachineAdminAccess?.();
+      const observe = params.apiMachine.observeActionExecution?.bind(params.apiMachine);
+      const project = params.apiMachine.projectMachineSecurityObservation?.bind(params.apiMachine);
+      if (!access || !observe || !project) return fail('admission_unavailable');
+      const current = await params.apiMachine.getMachineSetupDesiredSnapshot();
+      if (current.status !== 'ready') return fail(`machine_setup_content_${current.status}`);
+      const result = await observe({
+        actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1, input, rpcContext: context, actionContext: context,
+        actionRequestId, response: 'terminal',
+        operation: { version: 1, visibility: 'activity', progress: 'indeterminate', cancellation: 'supported',
+          presentation: { onStart: 'activity' } },
+        execute: async operation => {
+          const lifetime = signal ?? context.signal;
+          const checked = await checkMachineSecurityAsAdministrator({ homeId: input.homeId, admission, context: { ...context, ...operation },
+            elevation: { ...access, ...resolveMachineEffectCli(), installationId: admission.installationId,
+              verifyCurrent: verifyMachineAdmissionCurrent },
+            signal: lifetime ? AbortSignal.any([operation.signal, lifetime]) : operation.signal,
+          });
+          return checked.ok ? { ok: true, result: projectMachineSetupPlanResult({
+            desiredRevision: current.policy.revision, sources: current.policy.sources, exclusions: current.policy.exclusions,
+            support: [], security: await project(admission, checked.host),
+          }) } : checked;
+        },
+      });
+      return result.ok ? result.result : result;
+    }
     if (context.machineAdmission && (context.machineAdmission.machineId !== params.machineId
       || !context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent())) return fail('machine_admission_changed');
     const { sources: wireSources, candidatePreset, ...inputWithoutSources } = input;
@@ -326,8 +359,8 @@ export function createMachineSetupPlanAction(params: Readonly<{
       result = await prepareMachineSetupPlanV1({ input: localInput, current, candidate: candidateScope,
         observation: params.apiMachine.getMachineSetupObservationSnapshot?.(),
         ...(installationId ? { installationId } : {}),
-        ...(administrator ? { readAdminAccessObservation: administrator.observe } : {}),
-        ...(administrator && installationId && requestId ? { firewallObservation: { requestId,
+        ...(administrator ? { readAdminAccessObservation: administrator.readDaemonIdentity } : {}),
+        ...(input.mode === 'effects' && administrator && installationId && requestId ? { firewallObservation: { requestId,
           elevation: () => ({ ...administrator, installationId, ...resolveMachineEffectCli(),
             verifyCurrent: async () => !lifetime?.aborted }),
         } } : {}),
@@ -569,7 +602,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         const readElevation = () => ({ ...administrator, installationId: params.installation.installationId,
           ...resolveMachineEffectCli(), verifyCurrent: isActive });
         let credentialSelection: AccessProviderSelectionV1 | undefined;
-        const planned = await prepareMachineSetupPlanV1({ readAdminAccessObservation: administrator.observe,
+        const planned = await prepareMachineSetupPlanV1({ readAdminAccessObservation: administrator.readDaemonIdentity,
           installationId: params.installation.installationId,
           firewallObservation: { requestId: operationId, elevation: readElevation },
           onCredentialSelection: selection => {

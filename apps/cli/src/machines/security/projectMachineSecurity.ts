@@ -6,6 +6,7 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { SSH_HARDENING_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
+import type { NativeMachineSecurityObservation } from './observeNativeMachineSecurity';
 
 type Projection = MachineSecurityInspectResultV1;
 type Row = Projection['rows'][number];
@@ -20,13 +21,7 @@ export type MachineSecurityPrivateRoutes = Readonly<{
   coverage: 'complete' | 'unread';
 }>;
 
-export type MachineSecurityHostObservation = Readonly<{
-  kind: 'observed';
-  nonLoopbackListener: boolean;
-  firewall: Readonly<{ kind: 'effective' | 'ineffective' }> | Unread;
-  ssh: Readonly<{ kind: 'no_reachable_listener' }>
-    | Readonly<{ kind: 'observed'; rootCredentialAllowed: boolean | null; passwordAllowed: boolean | null }> | Unread;
-}> | Unread;
+export type MachineSecurityHostObservation = NativeMachineSecurityObservation;
 
 export type MachineSecurityIsolationObservation = Readonly<{ kind: 'effective' | 'ineffective' | 'not_applicable' }> | Unread;
 

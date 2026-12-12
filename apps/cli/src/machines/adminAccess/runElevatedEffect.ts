@@ -127,6 +127,7 @@ export type RunElevatedAdminAccessTransitionInput = Readonly<{
 }>;
 
 type ElevatedRequest =
+    | Readonly<{ kind: 'checkSecurity' }>
     | Readonly<{ kind: 'apply'; effect: MachineElevatedEffectV1; firewall?: MachineFirewallStageCallbacks }>
     | Readonly<{ kind: 'nativeApply'; basis: Extract<MachineSetupEffectPlanV1['basis'], { kind: 'adminAccess' | 'reboot' }>; steps: MachineRecipeStepV1[] }>
     | Readonly<{ kind: 'check'; basis: MachineSetupEffectPlanV1['basis']; steps: MachineRecipeStepV1[]; checks?: MachineRecipeCheckV1[] }>
@@ -136,8 +137,10 @@ type ElevatedRequest =
         acceptPlan?: (plan: MachineSetupEffectPlanV1) => Promise<boolean> }>;
 export type MachineRebootElevatedResultV1 = Exclude<MachineElevatedResultV1, { outcome: 'applied' }>
     | Readonly<{ outcome: 'dispatched' }>;
-type ElevatedProcessResult = MachineElevatedResultV1
-    | Readonly<{ outcome: 'checked'; plan: MachineSetupEffectPlanV1 }>;
+type CheckedPlan = Readonly<{ outcome: 'checked'; plan: MachineSetupEffectPlanV1 }>;
+type CheckedSecurity = Readonly<{ outcome: 'checked';
+    security: import('@happier-dev/cli-common/machineSetup/effectInternalProtocol').NativeMachineSecurityObservation }>;
+type ElevatedProcessResult = MachineElevatedResultV1 | CheckedPlan | CheckedSecurity;
 
 export type MachineFirewallStageCallbacks = Readonly<{
     onStage(input: Readonly<{ planIndex: number; planDigest: string; recovery: MachineFirewallRecoveryV1;
@@ -213,14 +216,23 @@ export async function checkElevatedMachineSetupPlan(input: Pick<RunElevatedEffec
 
 /** Inspect retains the existing elevation owner's typed refusal and recovery. */
 export async function checkElevatedMachineSetupPlanResult(input: Parameters<typeof checkElevatedMachineSetupPlan>[0],
-    dependencies: MachineElevationDependencies): Promise<ElevatedProcessResult> {
+    dependencies: MachineElevationDependencies): Promise<MachineElevatedResultV1 | CheckedPlan> {
     const result = await runElevatedProcess(input, input.allowPrompt === false ? { ...dependencies, prompt: undefined } : dependencies,
         { kind: 'check', basis: input.basis, steps: input.steps,
         ...(input.checks !== undefined ? { checks: input.checks } : {}) });
+    if (result.outcome === 'checked' && 'security' in result) return { outcome: 'not_applied', reasonCode: 'native_protocol_invalid' };
     return input.allowPrompt === false && result.outcome === 'needs_attendance'
         ? { outcome: 'not_applied', reasonCode: 'not_preauthorized',
             recovery: { kind: 'configure_admin_access', mode: 'preauthorized' } }
         : result;
+}
+
+export async function checkElevatedMachineSecurity(
+    input: Pick<RunElevatedEffectInput, 'machineId' | 'operationId' | 'signal'>,
+    dependencies: MachineElevationDependencies,
+): Promise<MachineElevatedResultV1 | CheckedSecurity> {
+    const result = await runElevatedProcess(input, dependencies, { kind: 'checkSecurity' });
+    return result.outcome === 'checked' && 'plan' in result ? { outcome: 'not_applied', reasonCode: 'native_protocol_invalid' } : result;
 }
 
 function managedPolicyRefusal(error: unknown): Extract<MachineElevatedResultV1, { outcome: 'not_applied' }> | undefined {
@@ -301,7 +313,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     let connectorSession: ReturnType<typeof import('../setup/effectInternalSecretGrant').createMachineConnectorSecretGrantSession>;
     const firewall = 'firewall' in request ? request.firewall : undefined;
     const reboot = request.kind === 'apply' ? request.effect.plans.some(entry => entry.plan.basis.kind === 'reboot')
-        : request.basis.kind === 'reboot';
+        : 'basis' in request && request.basis.kind === 'reboot';
     const steps = request.kind === 'apply' ? request.effect.plans.flatMap(entry => entry.plan.steps)
         : 'steps' in request ? request.steps : [];
     const adminTransitionStepId = request.kind === 'nativeApply' && request.basis.kind === 'adminAccess' && request.steps.length === 1
@@ -338,7 +350,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     const initialRefusal = transitionAuthentication ? undefined : await currentRefusal();
     if (initialRefusal) return refused(initialRefusal);
     const policy = transitionAuthentication ?? await dependencies.readPolicy();
-    if (policy.mode === 'none') return request.kind === 'check'
+    if (policy.mode === 'none') return request.kind === 'check' || request.kind === 'checkSecurity'
         // Off cannot read protected facts; retain its existing configuration recovery.
         ? { outcome: 'not_applied', reasonCode: 'mode_none',
             recovery: { kind: 'configure_admin_access', mode: 'preauthorized' } }
@@ -495,6 +507,8 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         : request.kind === 'nativeApply' ? { v: 1, mode: 'apply', machineId: input.machineId,
                             installationId: dependencies.installationId, operationId: input.operationId, daemonUsername: observation.daemonUsername,
                             ...(daemonExecutionContext ? { daemonExecutionContext } : {}), intent: { basis: request.basis, steps: request.steps } } satisfies MachineEffectInternalRequest
+                        : request.kind === 'checkSecurity' ? { v: 1, mode: 'check', security: true, machineId: input.machineId,
+                            installationId: dependencies.installationId, operationId: input.operationId } satisfies MachineEffectInternalRequest
                         : 'firewallIntent' in request ? { v: 1, mode: 'check', machineId: input.machineId,
                             installationId: dependencies.installationId, operationId: input.operationId, daemonUsername: observation.daemonUsername,
                             firewallStages: true, continueWithApply: true, basis: request.basis,
@@ -518,7 +532,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                     }
                     planSent = dispatchesPlan;
                     try {
-                        await writeFrame(child.stdin, JSON.stringify(frame) + '\n', !connectorSession && !firewall && (planSent || request.kind === 'check'));
+                        await writeFrame(child.stdin, JSON.stringify(frame) + '\n', !connectorSession && !firewall && (planSent || request.kind === 'check' || request.kind === 'checkSecurity'));
                         if (connectorSession) {
                             try { await writeFrame(child.stdin, JSON.stringify(connectorSession.frame) + '\n'); }
                             finally { connectorSession.frame.token = ''; }
@@ -599,8 +613,12 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         firewallStages: true, plans } satisfies MachineEffectInternalRequest;
                     try { await writeFrame(child.stdin, JSON.stringify(frame) + '\n'); } catch { /* Drain the authoritative result. */ }
                 }
+                else if (record.type === 'result' && record.result.status === 'checked' && 'security' in record.result) {
+                    if (request.kind !== 'checkSecurity') { protocolFailed = true; await stop(rememberNativeFailure('native_protocol_invalid')); continue; }
+                    terminal = record;
+                }
                 else if (record.type === 'result' && record.result.status === 'checked' && 'plan' in record.result) {
-                    if (request.kind === 'apply' || request.kind === 'nativeApply' || 'firewallIntent' in request || planSent) { protocolFailed = true; await stop(stopReason ?? rememberNativeFailure('native_protocol_invalid')); continue; }
+                    if (request.kind === 'checkSecurity' || request.kind === 'apply' || request.kind === 'nativeApply' || 'firewallIntent' in request || planSent) { protocolFailed = true; await stop(stopReason ?? rememberNativeFailure('native_protocol_invalid')); continue; }
                     const plan = record.result.plan;
                     if (!sameStrictJsonValue(plan.basis, request.basis) || !sameStrictJsonValue(plan.steps, request.steps)
                         || !sameStrictJsonValue(plan.checks, request.checks)) {
@@ -682,6 +700,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
         const result = terminal.result;
         if (reboot && result.status === 'unsupported' && result.reason === 'platform_unsupported') return refused('platform_unsupported');
         if (result.status === 'checked') {
+            if (request.kind === 'checkSecurity' && exitedCleanly && 'security' in result) return { outcome: 'checked', security: result.security };
             if (request.kind === 'check' && exitedCleanly && 'plan' in result) return { outcome: 'checked', plan: result.plan };
             return nativeRefused(rememberNativeFailure('native_protocol_invalid', undefined, undefined,
                 'Update or repair the elevated Machine helper, then retry the native Setup check.', { phase: 'check' }));
@@ -706,7 +725,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
             }
             input.onSetupApplied?.(result);
             const setup = request.kind === 'apply' ? request.effect.plans.every(({ plan }) => plan.basis.kind === 'setup')
-                : request.basis.kind === 'setup';
+                : 'basis' in request && request.basis.kind === 'setup';
             // Setup settles on the helper's verified result and retains its admission observation.
             if (reboot || setup) return { outcome: 'applied', observation };
             return await observeApplied();

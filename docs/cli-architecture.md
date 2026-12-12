@@ -4313,6 +4313,16 @@ Without an explicit `mode`, unchanged attached-copy reads require no catalog or
 native observation. Explicit `check`/`effects` modes prepare the exact retained
 recipe selections as well as new ones, returning their unchanged effect plans
 and desired revision. An explicit empty plan is returned as `recipePlans: []`.
+
+Opening or refreshing Machine Security uses unprivileged host probes. Protected
+facts the daemon cannot read are shown as needing administrator access. To read
+them explicitly, call `machines.setup.plan` for one Machine with
+`{ mode: 'check', checkAccess: 'administrator' }`. It uses that Machine's
+administrator policy and the existing setup operation, including the private
+password prompt for Ask, and returns the resulting grade and facts in
+`result.security`. The check leaves the saved setup and host configuration
+unchanged.
+
 The development API also accepts a combined `targets` list and returns each
 target's plan plus the existing Workflow host review. Exact reviewed app children
 travel in that target's existing Plan request. The receiving target prepares new

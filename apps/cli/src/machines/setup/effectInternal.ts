@@ -15,6 +15,7 @@ import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree
 import { prepareMachineRecipeProgramV1, prepareMachineSetupInOrder } from './prepareMachineRecipeProgram';
 import { createCoderPackageEffects } from './coderPackageEffects';
 import { createRailpackArchiveEffects } from './railpackArchiveEffects';
+import { inspectMachineSecurityHost } from '../security/inspectMachineSecurityHost';
 
 type ProcessIo = Readonly<{
     stdin?: Readable;
@@ -113,6 +114,17 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
         let request = parsed.data;
         const runNative = io.runNative ?? ((command: machineSetup.MachineSetupNativeCommand) =>
             machineSetup.runMachineSetupNativeCommand(command, { terminateOnAbort: terminateProcessTree }));
+        if ('security' in request) {
+            if (request.installationId !== currentInvocation.installationId || request.operationId !== currentInvocation.operationId) {
+                return refused('plan_changed', 'plan_stale');
+            }
+            for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
+            const security = await inspectMachineSecurityHost({
+                native: { platform: io.platform, getEffectiveUid: readUid, run: runNative },
+                signal: controller.signal,
+            });
+            return finish({ status: 'checked', security });
+        }
         const railpackArchive = createRailpackArchiveEffects({ platform: io.platform, arch: io.arch,
             machineStateRoot: io.machineStateRoot, signal: controller.signal });
         const coderPackage = createCoderPackageEffects({ platform: io.platform, signal: controller.signal, run: runNative });
@@ -195,7 +207,7 @@ export async function runMachineSetupEffectInternal(args: readonly string[], io:
             // second frame even if it arrived in the first native read.
             for await (const extra of frames) if (extra.trim()) return refused('unavailable', 'invalid_request');
         }
-        const matchesInvocation = (value: Exclude<MachineEffectInternalRequest, { preparation: unknown }>) => {
+        const matchesInvocation = (value: Exclude<MachineEffectInternalRequest, { preparation: unknown } | { security: true }>) => {
             const bases = 'plans' in value ? value.plans.map(entry => entry.plan.basis) : value.mode === 'check' ? [value.basis] : [value.intent.basis];
             return bases.every(basis => isMachineSetupBootstrapBasisV1(basis) || basis.kind === 'boundSetup'
                 ? currentInvocation.installationId === undefined

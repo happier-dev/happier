@@ -5,8 +5,7 @@ import { MachineSecurityInspectResultV1Schema } from '@happier-dev/protocol/mach
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createNativeSoftwareInstallFixture } from '@/testkit/machines/nativeSoftwareInstall';
-import { observeMachineAdminAccess } from '../adminAccess/observeMachineAdminAccess';
-import { inspectMachineSecurityHost } from './inspectMachineSecurityHost';
+import { packageOs } from '@/testkit/machines/nativeSoftwareOs';
 import type { MachineSecurityPrivateRoutes } from './projectMachineSecurity';
 
 const tcpListener = 'LISTEN 0 128 10.1.0.10:22 0.0.0.0:* users:(("sshd",pid=42,fd=3))';
@@ -28,32 +27,78 @@ const rules = JSON.stringify({ nftables: [
   rule(nftMatch({ ct: { key: 'state' } }, 'new'), { drop: null }),
 ] });
 
-it('uses one passwordless sudo probe for a preauthorized non-root Security observation', async () => {
-  const execFile = vi.fn(async (executable: string, args: readonly string[]) => ({
-    stdout: executable === 'id' && args[0] === '-u' ? '1000' : '',
-  }));
-  const administrator = {
-    readPolicy: async () => ({ version: 1, mode: 'preauthorized' } as const),
-    observe: () => observeMachineAdminAccess({ platform: 'linux', execFile, fileSystem: {
-      lstat: async () => { throw Object.assign(new Error('Missing fixture file'), { code: 'ENOENT' }); },
-      readFile: async () => '',
-    } }),
-  };
-  const commands: MachineSetupNativeCommand[] = [];
-  const result = await inspectMachineSecurityHost({
-    administrator,
-    signal: new AbortController().signal,
-    native: { platform: 'linux', getEffectiveUid: () => 1000, readFile: async () => '',
-      run: async command => {
-        commands.push(command);
-        return command.args.includes('/usr/sbin/nft') ? ok(rules) : ok();
-      } },
+it.skipIf(process.platform !== 'linux')('keeps Security entry and refresh unprivileged on a preauthorized non-root Machine', async () => {
+  const run = vi.fn(async (command: MachineSetupNativeCommand) => {
+    if (command.args.includes('/usr/sbin/nft')) return ok(rules);
+    if (command.executable === '/usr/bin/ss' && command.args.includes('-ltn') && command.args.includes('-4')) {
+      return ok(tcpListener.split(' users:')[0]);
+    }
+    return ok();
   });
-  expect({
-    sudoChecks: commands.filter(command => command.executable === '/usr/bin/sudo' && command.args.includes('true')).length,
-    administratorCommands: execFile.mock.calls.length,
-    firewall: result.kind === 'observed' ? result.firewall.kind : result.kind,
-  }).toEqual({ sudoChecks: 1, administratorCommands: 0, firewall: 'effective' });
+  const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', adminAccessMode: 'preauthorized',
+    machineSecurity: { machineSecurityNative: { platform: 'linux', getEffectiveUid: () => 1000, readFile: async () => '', run } },
+  });
+  const machineId = fixture.machine.id;
+  const rpcContext = fixture.context('machines.setup.plan');
+  const observeSecurity = async (observation?: 'settled') => MachineSecurityInspectResultV1Schema.parse(
+    await fixture.client.invokeLocalMachineAction(RPC_METHODS.MACHINES_SECURITY_INSPECT,
+      { machineId, observation }, { rpcContext }),
+  );
+  const entry = await observeSecurity('settled');
+  const refresh = await observeSecurity();
+  const elevationCount = run.mock.calls.filter(([command]) => command.executable === '/usr/bin/sudo').length;
+  const protectedFacts = (result: typeof entry) => result.rows.filter(row => row.check === 'firewall' || row.check === 'sshPassword');
+  const firewall = { check: 'firewall', state: 'unread', reason: 'needs_admin_to_check',
+    recovery: { actionId: 'machines.setup.adminAccess.set', target: { machineId } } };
+  const ssh = { ...firewall, check: 'sshPassword' };
+  expect({ elevationCount, entry: protectedFacts(entry), refresh: protectedFacts(refresh) }).toEqual({
+    elevationCount: 0, entry: expect.arrayContaining([firewall, ssh]), refresh: expect.arrayContaining([firewall, ssh]),
+  });
+});
+
+it.skipIf(process.platform !== 'linux')('checks protected Security facts through one explicit Setup Plan', async () => {
+  const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', adminAccessMode: 'preauthorized',
+    machineSecurity: { readMachineSecurityPrivateRoutes: () => ({ coverage: 'complete', routes: [{ kind: 'publicApplication' }] }) },
+  });
+  packageOs.runNative = async command => {
+    if (command.executable === '/usr/bin/ss') return ok();
+    if (command.executable === '/usr/sbin/nft') return ok(rules);
+    return null;
+  };
+  const input = { homeId: 'srv_home', machineId: fixture.machine.id, mode: 'check', checkAccess: 'administrator' };
+  const result = await fixture.createExecutor(fixture.credentials).execute('machines.setup.plan', input,
+    fixture.context('machines.setup.plan'));
+  expect(result).toMatchObject({ ok: true, result: { security: { rows: expect.arrayContaining([
+    { check: 'firewall', state: 'pass' },
+  ]) } } });
+  expect(fixture.rootLaunches).toHaveLength(1);
+  expect(fixture.rootPlans).toEqual([]);
+});
+
+it.skipIf(process.platform !== 'linux')('checks a recipe with a daemon identity binding without probing sudo', async () => {
+  const ref = { pluginId: 'com.example.daemon-identity', recipeId: 'inspect', revision: '1' };
+  const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', adminAccessMode: 'preauthorized',
+    additionalPlugins: [{ files: {}, manifest: { schemaVersion: 2, id: ref.pluginId, version: '1.0.0',
+      displayName: 'Daemon identity check', runtime: { apiVersion: 1 }, contributes: { machineRecipes: [{
+        id: ref.recipeId, revision: ref.revision, title: 'Read daemon user',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        steps: [{ id: 'check-user', kind: 'command', executable: 'fixture-effect', args: [],
+          check: { executable: 'fixture-check', args: [{ kind: 'targetFact', fact: 'daemon.username' }],
+            unsatisfiedExitCodes: [1] } }],
+      }] } } }],
+  });
+  packageOs.runNative = async command => {
+    if (command.executable === 'sudo') return ok();
+    if (command.executable === 'id' && command.args.length === 0)
+      return ok('uid=1001(daemon-user) gid=1001(machine-group) groups=1001(machine-group)');
+    if (command.executable === 'fixture-check' && command.args[0] === 'daemon-user') return ok();
+    return null;
+  };
+  const result = await fixture.createExecutor(fixture.credentials).execute('machines.setup.plan', {
+    homeId: 'srv_home', machineId: fixture.machine.id, mode: 'check', candidateCheckRecipes: [{ ref, inputs: {} }],
+  }, fixture.context('machines.setup.plan'));
+  expect(result).toMatchObject({ ok: true, result: { candidateCheckSupport: [{ ref, status: 'satisfied' }] } });
+  expect(fixture.nativeCommands.filter(command => command.executable === 'sudo')).toEqual([]);
 });
 
 it.skipIf(process.platform !== 'linux')('projects live SSH and firewall evidence, then consumes current route facts with zero extra native probes', async () => {

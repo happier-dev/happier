@@ -27,6 +27,7 @@ export type MachineAdministratorEstablishFrame = AdministratorInput & {
 export type MachineEffectInternalRequest =
     | { v: 1; mode: 'apply'; preparation: MachineSetupPreparationV1 }
     | { v: 1; mode: 'check'; preparation: MachineSetupBoundRecipeCheckV1 }
+    | { v: 1; mode: 'check'; security: true; machineId: string; installationId: string; operationId: string }
     | (OnlineIdentity & { v: 1; mode: 'check'; continueWithApply: true; firewallStages: true;
         basis: Plan['basis']; firewallIntent: MachineFirewallTransitionIntentV1 })
     | (OnlineIdentity & { v: 1; mode: 'check'; continueWithApply: true; firewallStages: true; plans: EffectPlans })
@@ -37,7 +38,19 @@ export type MachineEffectInternalRequest =
     | (OnlineIdentity & { v: 1; mode: 'apply'; intent: {
         basis: Extract<Plan['basis'], { kind: 'adminAccess' | 'reboot' }>; steps: Plan['steps'];
     } });
-type CheckedResult = { status: 'checked'; plan: Plan } | { status: 'checked'; plans: EffectPlans };
+const SecurityUnread = z.object({ kind: z.literal('unread'), reason: z.enum([
+    'needs_admin_to_check', 'admin_access_unavailable', 'ssh_reachability_unobserved',
+    'ssh_policy_unobserved', 'firewall_unobserved',
+]) }).strict();
+const SecurityObservation = z.union([SecurityUnread, z.object({
+    kind: z.literal('observed'), nonLoopbackListener: z.boolean(),
+    ssh: z.union([SecurityUnread, z.object({ kind: z.literal('no_reachable_listener') }).strict(), z.object({
+        kind: z.literal('observed'), rootCredentialAllowed: z.boolean().nullable(), passwordAllowed: z.boolean().nullable(),
+    }).strict()]),
+    firewall: z.union([SecurityUnread, z.object({ kind: z.enum(['effective', 'ineffective']) }).strict()]),
+}).strict()]);
+export type NativeMachineSecurityObservation = z.infer<typeof SecurityObservation>;
+type CheckedResult = { status: 'checked'; security: NativeMachineSecurityObservation } | { status: 'checked'; plan: Plan } | { status: 'checked'; plans: EffectPlans };
 export type MachineEffectInternalResult = machineSetup.MachineSetupApplyResultV1 | CheckedResult;
 export type MachineEffectInternalRecord =
     | { type: 'ready' }
@@ -94,6 +107,8 @@ export const MachineEffectInternalRequestSchema: z.ZodType<MachineEffectInternal
         continueWithApply: z.literal(true), firewallStages: z.literal(true),
         plans: Plans.refine(plans => plans.every(entry => onlineBasis(entry.plan.basis)
             && entry.plan.steps.length === 1 && entry.plan.steps[0]?.kind === 'firewall')) }).strict(),
+    z.object({ v: z.literal(1), mode: z.literal('check'), security: z.literal(true),
+        machineId: OnlineIds.machineId, installationId: OnlineIds.installationId, operationId: OnlineIds.operationId }).strict(),
     z.object({ ...Check, basis: MachineSetupBootstrapBasisV1Schema }).strict(),
     z.object({ ...Check, ...OnlineIds, continueWithApply: z.literal(true).optional(), basis: Basis.refine(onlineBasis) }).strict(),
     z.object({ ...Apply, plans: Plans.refine(plans => plans.length === 1 && isMachineSetupBootstrapBasisV1(plans[0]!.plan.basis)), administrator: Administrator.optional() }).strict(),
@@ -128,6 +143,7 @@ const Result = z.object({
     }).strict()) }).strict().optional(),
 }).strict() satisfies z.ZodType<machineSetup.MachineSetupApplyResultV1>;
 const Checked: z.ZodType<CheckedResult> = z.union([
+    z.object({ status: z.literal('checked'), security: SecurityObservation }).strict(),
     z.object({ status: z.literal('checked'), plan: MachineSetupEffectPlanV1Schema }).strict(),
     z.object({ status: z.literal('checked'), plans: Plans }).strict(),
 ]);
