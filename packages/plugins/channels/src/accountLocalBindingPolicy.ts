@@ -735,6 +735,7 @@ export function readConversationBindingUpdateRow(input: Readonly<{
   if (typeof targetKind === 'string' && targetKind.length > 0 && !isConversationBindingTargetKindKnownV1(targetKind)) {
     throw policyError('channels_binding_target_unavailable', 'This binding target is unavailable in this Channels version.');
   }
+  const defaultApprovalProfileId = ownChannelStateValue(payload, 'defaultApprovalProfileId');
   try {
     const binding = storedBindingSchema.parse({
         v: ownChannelStateValue(value, CHANNEL_STATE_FIELD.version),
@@ -745,7 +746,7 @@ export function readConversationBindingUpdateRow(input: Readonly<{
         target: ownChannelStateValue(payload, 'target'),
         allowedPrincipalIds: ownChannelStateValue(payload, 'allowedPrincipalIds'),
         allowBotSenders: ownChannelStateValue(payload, 'allowBotSenders'),
-        defaultApprovalProfileId: ownChannelStateValue(payload, 'defaultApprovalProfileId'),
+        ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }),
         inputMode: ownChannelStateValue(payload, 'inputMode'),
         inboundDebounceMs: ownChannelStateValue(payload, 'inboundDebounceMs'),
         linkPreviewPolicy: ownChannelStateValue(payload, 'linkPreviewPolicy'),
