@@ -215,6 +215,7 @@ export type AgentCore = Readonly<{
      */
     connectedServices?: Readonly<{
       supportedServiceIds: ReadonlyArray<ConnectedServiceId>;
+      usageServiceIds?: ReadonlyArray<ConnectedServiceId>;
       quotaResetServiceIds?: ReadonlyArray<ConnectedServiceId>;
       /**
        * The agent's own sign-in slash commands (e.g. `/logout`). Typed in a Happier session they would
