@@ -349,7 +349,7 @@ describe('Settings → Account (encryption mode toggle)', () => {
         ]);
     });
 
-    it('does not fetch account encryption mode when the feature gate is disabled', async () => {
+    it('hides the mode conversion control while Account opt-out is disabled', async () => {
         useFeatureEnabledMock.mockReturnValue(false);
         useAuthMock.mockReturnValue({
             isAuthenticated: true,
@@ -375,6 +375,9 @@ describe('Settings → Account (encryption mode toggle)', () => {
             }
             if (isFeaturesRequest(url)) {
                 return Response.json(createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: false }));
+            }
+            if (url.endsWith('/v1/account/encryption') && method === 'GET') {
+                return Response.json({ mode: 'plain', updatedAt: 1 });
             }
             throw new Error(`Unexpected fetch: ${url} (${method})`);
         });
@@ -1272,11 +1275,9 @@ describe('Account encryption current Home authority', () => {
             expect(home.alert).toHaveBeenCalled();
         } finally { cryptoFailure.mockRestore(); await home.dispose(); }
     });
-});
-
-describe('Account encryption recovery through the current Home boundary', () => {
     it.each([
         { title: 'offers Secret Key recovery for a saved legacy credential with Account opt-out disabled', legacy: true, optOut: false },
+        { title: 'offers Secret Key recovery to a token-only device with Account opt-out disabled', legacy: false, optOut: false },
         { title: 'opens manual Secret Key recovery only when Account encryption explicitly requires it', legacy: false, optOut: true },
     ])('$title', async ({ legacy, optOut }) => {
         // The remaining incumbent migration/mock family is a distinct P2 lane;
@@ -1286,9 +1287,8 @@ describe('Account encryption recovery through the current Home boundary', () => 
         try {
             await import('fake-indexeddb/auto');
             const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+            const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
             installDisconnectedServerSocketBoundary();
-            const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
-            await loadSyncSingletonForTests();
             const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
             const token = createAccountTokenForTests('account-a', { currentAccount: !legacy });
             const secret = new Uint8Array(32).fill(7);
@@ -1305,11 +1305,14 @@ describe('Account encryption recovery through the current Home boundary', () => 
             const requests: Array<{ path: string; method: string }> = [];
             account = await restoreServerAccountForTest({
                 serverUrl: 'https://recovery-' + crypto.randomUUID() + '.example.test', accountId: 'account-a', credentials,
+                retainFailedColdRestore: true,
                 request: async (input, init) => {
                     const path = new URL(String(input)).pathname;
                     requests.push({ path, method: init?.method ?? 'GET' });
                     if (path === '/health') return Response.json({});
-                    if (path === '/v1/features') return Response.json(createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: optOut }));
+                    if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                        return Response.json(createAccountFeaturesResponse({ encryptionAccountOptOutEnabled: optOut }));
+                    }
                     if (path === '/v1/account/encryption') return requireRecovery
                         ? Response.json({ error: 'account-encryption-recovery-required' }, { status: 400 })
                         : Response.json({ mode: legacy ? 'e2ee' : 'plain', updatedAt: 1 });
@@ -1317,15 +1320,11 @@ describe('Account encryption recovery through the current Home boundary', () => 
                         version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint });
                     if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
                     if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: 'account-a' });
-                    if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
                     if (path === '/v1/account/security') return Response.json({ v: 1, encryptionMode: legacy ? 'e2ee' : 'plain',
                         nativeEmail: null, password: { status: 'not_enrolled', revision: null } });
-                    return Response.json({ error: 'not_found' }, { status: 404 });
+                    return createEmptyAccountBootstrapHttpResponse(path, init);
                 },
             });
-            const { sync } = await import('@/sync/sync');
-            const queue = Reflect.get(sync, 'settingsSync') as import('@/utils/sessions/sync').InvalidateSync;
-            await queue.awaitQueue();
             const { storage: currentStorage } = await import('@/sync/domains/state/storage');
             const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
             const restoredScope = { serverId: account.serverId, accountId: 'account-a' };
@@ -1339,7 +1338,8 @@ describe('Account encryption recovery through the current Home boundary', () => 
             const { AccountEncryptionSettingsSection } = await import('@/components/settings/account/AccountEncryptionSettingsSection');
             const { renderSettingsView: renderCurrentSettings } = await import('@/dev/testkit');
             screen = await renderCurrentSettings(<InjectedAuthProvider credentials={credentials}><AccountEncryptionSettingsSection /></InjectedAuthProvider>);
-            await vi.waitFor(() => expect(screen!.findByTestId('settings-account-encryption-recovery')).not.toBeNull());
+            await flushHookEffects();
+            expect(screen.findByTestId('settings-account-encryption-recovery')).not.toBeNull();
             // Recovery is the only usable control: with the Account mode unreadable the mode Switch is absent
             // (opt-out hidden) or rendered disabled (opt-out shown), never an actionable E2EE toggle.
             await vi.waitFor(() => {

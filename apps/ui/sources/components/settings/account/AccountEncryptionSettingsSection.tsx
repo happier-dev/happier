@@ -16,7 +16,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { isDataKeyAuthCredentials, isLegacyAuthCredentials, isTokenOnlyAuthCredentials, withAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { fetchAccountEncryptionMode, getAccountEncryptionModeScopeKey } from '@/sync/api/account/apiAccountEncryptionMode';
+import { AccountEncryptionCurrentnessReadinessError, fetchAccountEncryptionMode, getAccountEncryptionModeScopeKey } from '@/sync/api/account/apiAccountEncryptionMode';
 import { useAccountEncryptionModeRevision } from './useAccountEncryptionMode';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { AccountEncryptionMigrateInvalidParamsReasonSchema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -126,7 +126,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         React.useRef<string | null>(null);
 
     React.useEffect(() => {
-        if (!encryptionAccountOptOutEnabled && (!auth.credentials || !isLegacyAuthCredentials(auth.credentials))) return;
         const credentials = auth.credentials;
         const presentationScope = accountEncryptionScope;
         if (!credentials?.token || !presentationScope) return;
@@ -151,8 +150,9 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
                 return;
             }
             if (
-                error instanceof HappyError
-                && error.code === 'account-encryption-recovery-required'
+                (error instanceof HappyError && error.code === 'account-encryption-recovery-required')
+                || (error instanceof AccountEncryptionCurrentnessReadinessError
+                    && error.recipientEnvelopeReadiness.reason === 'encryption_setup_required')
             ) {
                 publishAccountEncryptionPresentation(
                     presentationScope,
@@ -233,7 +233,6 @@ export const AccountEncryptionSettingsSection = React.memo(function AccountEncry
         activeServer.runtimeOrigin,
         activeServer.serverId,
         activeServer.serverUrl,
-        encryptionAccountOptOutEnabled,
         publishAccountEncryptionPresentation,
     ]);
 
