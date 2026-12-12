@@ -5,7 +5,7 @@ import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TeamCredentialSourceCandidateListOutputV1Schema } from "@happier-dev/protocol/teams";
 import tweetnacl from 'tweetnacl';
-import type { FastifyInstance, RouteOptions } from "fastify";
+import type { InjectOptions, FastifyInstance, RouteOptions } from "fastify";
 import { ClusterAdapter, MessageType, type ClusterMessage } from "socket.io-adapter";
 import { io as connect } from "socket.io-client";
 
@@ -202,7 +202,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
         expect((await read()).json().resources).toEqual([]);
     });
 
-    async function post(url: string, actorAccountId: string, payload: unknown, authenticationEvidence?: unknown) {
+    async function post(url: string, actorAccountId: string, payload: InjectOptions["payload"], authenticationEvidence?: unknown) {
         return await app.inject({
             method: "POST",
             url,

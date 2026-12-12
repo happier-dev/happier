@@ -1,6 +1,6 @@
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import sharp from "sharp";
-import type { FastifyRequest } from "fastify";
+import type { InjectOptions, FastifyRequest } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -62,7 +62,7 @@ describe("Team routes (SQLite integration)", () => {
     async function post(
         url: string,
         actorAccountId: string | null,
-        payload: unknown,
+        payload: InjectOptions["payload"],
         options: Readonly<{ teamAuthentication?: "key_challenge" }> = {},
     ) {
         return app.inject({

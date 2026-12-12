@@ -1,3 +1,4 @@
+import type { InjectOptions } from "fastify";
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import tweetnacl from "tweetnacl";
@@ -82,7 +83,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         }));
     }
 
-    async function post(url: string, actorAccountId: string | null, payload: unknown) {
+    async function post(url: string, actorAccountId: string | null, payload: InjectOptions["payload"]) {
         return app.inject({
             method: "POST",
             url,
@@ -95,7 +96,7 @@ describe("Team member and Group routes (SQLite integration)", () => {
         method: "GET" | "PATCH",
         url: string,
         actorAccountId: string | null,
-        payload?: unknown,
+        payload?: InjectOptions["payload"],
     ) {
         return app.inject({
             method,

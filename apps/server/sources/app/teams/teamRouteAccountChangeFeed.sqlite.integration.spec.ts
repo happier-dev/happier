@@ -1,3 +1,4 @@
+import type { InjectOptions } from "fastify";
 import { randomUUID } from "node:crypto";
 import { readTeamChangeTargetsV1 } from "@happier-dev/protocol/changes";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -74,7 +75,7 @@ describe("Team route AccountChange feed (SQLite integration)", () => {
         });
     }
 
-    async function post(url: string, actorAccountId: string, payload: unknown) {
+    async function post(url: string, actorAccountId: string, payload: InjectOptions["payload"]) {
         return app.inject({
             method: "POST",
             url,

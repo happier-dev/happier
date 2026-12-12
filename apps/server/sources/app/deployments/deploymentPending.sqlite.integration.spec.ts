@@ -1,3 +1,4 @@
+import type { InjectOptions } from "fastify";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -140,7 +141,7 @@ describe('protected deployment pending storage', () => {
         const accountToken = await auth.createToken(owner.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         type RequestSigner = Readonly<{ accountId: string; tokenEpoch: number; token: string; machineKey: Uint8Array; machineId?: string;
             installation?: Readonly<{ id: string; privateKey: Uint8Array }> }>;
-        const signedRequest = async (actionId: 'action.operations.cancel' | 'deployments.deploy', input: unknown, path: string, body: unknown,
+        const signedRequest = async (actionId: 'action.operations.cancel' | 'deployments.deploy', input: unknown, path: string, body: InjectOptions["payload"],
             signer: RequestSigner = { accountId: owner.id, tokenEpoch: owner.tokenEpoch, token: accountToken, machineKey: accountKey.secretKey }) => {
             const requestId = crypto.randomUUID();
             const signingMachineId = signer.machineId ?? machineId;
