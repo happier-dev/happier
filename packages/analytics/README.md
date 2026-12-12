@@ -66,10 +66,12 @@ Deletion does not block future events for that actor.
 
 ## Collector configuration
 
-Removing a collector assignment stops ingestion and preserves stored product
-events. Analytics expires after 365 days by default, independently of the
-Machine's capture/log retention days. Set `HAPPIER_ANALYTICS_RETENTION_DAYS`
-on the collector host to a positive whole number of days.
+Removing a collector assignment stops ingestion. When the collector reconciles
+the change, it deletes that Environment's Analytics partition from its store.
+While the assignment remains active, Analytics expires after 365 days by
+default, independently of the Machine's capture/log retention days. Set
+`HAPPIER_ANALYTICS_RETENTION_DAYS` on the collector host to a positive whole
+number of days.
 
 The default analytics store is daemon-local SQLite with WAL. Set
 `HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL` on the collector host to use a
