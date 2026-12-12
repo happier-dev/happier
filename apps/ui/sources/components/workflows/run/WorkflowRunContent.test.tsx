@@ -980,6 +980,38 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).toContain('workflows.run.failureHandlerRan');
   });
 
+  it.each(['failed', 'cancelled'] as const)('shows a typed Always failure beside a %s Run outcome', async state => {
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: state });
+    const body = createWorkflowInvocationIndexFixture({ id: 'body', parentRecordId: root.id, memberOrdinal: '0',
+      sequence: '1', lifecycle: state });
+    const cleanup = createWorkflowInvocationIndexFixture({ id: 'cleanup', parentRecordId: root.id, memberOrdinal: '1',
+      sequence: '2', lifecycle: 'failed' });
+    const progress = (id: string, blockId: string, code: string, message: string) => WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', invocationPath: { blockId, scope: [] }, blockKind: 'action',
+      attempt: '0', logicalInvocationRecordId: id, reason: { code, message },
+    });
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state }),
+      definition: createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'action', id: 'publish', name: 'Publish summary', actionId: 'notifications.notify_me', input: {} }],
+        alwaysAtEnd: [{ kind: 'action', id: 'release', name: 'Release reservation', actionId: 'notifications.notify_me', input: {} }],
+      }),
+      invocations: [root, body, cleanup],
+      invocationProgressById: new Map([
+        [body.id, progress(body.id, 'publish', 'step_failed', 'The publishing service refused the request.')],
+        [cleanup.id, progress(cleanup.id, 'release', 'timeout', 'The reservation service did not respond.')],
+      ]),
+      firstFailedInvocationId: state === 'failed' ? body.id : cleanup.id,
+      firstFailedInvocationResolution: 'resolved',
+    });
+    const text = screen.getTextContent();
+    expect(screen.findByTestId('workflow-run-outcome')).not.toBeNull();
+    expect(text).toContain(`workflows.runState.${state}`);
+    if (state === 'failed') expect(text).toContain('The publishing service refused the request.');
+    expect(screen.findByTestId('workflow-run-handler-failure-release')).not.toBeNull();
+    expect(text).toContain('The reservation service did not respond.');
+  });
+
   it.each([false, true])('leads with the existing recovery instruction before a failed step is opened, usage limit: %s', async (usageLimit) => {
     const invocation = createWorkflowInvocationIndexFixture({ id: 'failed', parentRecordId: 'root', lifecycle: 'failed' });
     const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',

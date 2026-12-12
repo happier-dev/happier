@@ -1174,6 +1174,32 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             return blockId != null && handlers.has(blockId);
         });
     }, [props.run.state, props.definition, props.invocations, derivedStructure]);
+    const primaryFailureId = failedStep === null ? null : failurePresentation?.invocationId ?? null;
+    const handlerFailures = React.useMemo(() => {
+        if (!isTerminalWorkflowRunState(props.run.state) || !flowProjection || !structureProgressById?.size) return [];
+        return props.invocations.flatMap(invocation => {
+            if (invocation.lifecycle !== 'failed' || invocation.id === primaryFailureId) return [];
+            const progress = structureProgressById.get(invocation.id);
+            const entry = derivedStructure.get(invocation.id);
+            if (!entry?.nodeId || entry.isFrame) return [];
+            const node = flowProjection.nodesById.get(entry.nodeId);
+            if (!node) return [];
+            let parentId = node.parentNodeId;
+            while (parentId !== null) {
+                const parent = flowProjection.nodesById.get(parentId);
+                if (!parent) return [];
+                if (parent.kind === 'stepFailure' || parent.kind === 'groupAlways' || parent.kind === 'onRunFailure' || parent.kind === 'alwaysAtEnd') {
+                    const failure = projectWorkflowRunFailure({ run: props.run, invocation, progress: progress ?? null,
+                        structure: derivedStructure, projection: flowProjection, machineHomeDirectory: props.workspaceHomeDirectory ?? null });
+                    const cause = failure && formatWorkflowRunFailureCauseLine(failure);
+                    return [{ invocationId: invocation.id, blockId: node.blockId, label: node.label,
+                        cause: cause ?? t('workflows.runState.failed') }];
+                }
+                parentId = parent.parentNodeId;
+            }
+            return [];
+        });
+    }, [props.run, props.invocations, flowProjection, structureProgressById, derivedStructure, props.workspaceHomeDirectory, primaryFailureId]);
     const runQueued = props.run.state === 'queued';
     // A queued Run's creation timestamp records admission, before execution starts.
     const startedAtMs = runQueued ? Number.NaN : Date.parse(props.run.createdAt);
@@ -1547,6 +1573,12 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                     <Text testID={`${testIDPrefix}-failure-reason-pending`} style={[styles.provenance, styles.outcomeDetail]}
                         accessibilityElementsHidden importantForAccessibility="no-hide-descendants">{'\u00A0'}</Text>
                 ) : null}
+                {handlerFailures.map(failure => (
+                    <Text key={failure.invocationId} testID={`${testIDPrefix}-handler-failure-${failure.blockId}`}
+                        style={[styles.provenance, styles.outcomeDetail]}>
+                        {failure.label} · {failure.cause}
+                    </Text>
+                ))}
                 {failureRecoveryInstruction ? <Text testID={`${testIDPrefix}-failure-next`} style={[styles.provenance, styles.outcomeDetail]}>
                     {failureRecoveryInstruction}
                 </Text> : null}
