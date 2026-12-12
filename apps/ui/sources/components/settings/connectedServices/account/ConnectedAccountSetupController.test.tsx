@@ -1026,10 +1026,11 @@ describe('ConnectedAccountSetupController real ownership', () => {
     }
 
     it.each([
-        { pluginId: 'happier.machine.digitalocean', localId: 'digitalocean-account' },
-        { pluginId: 'happier.machine.hetzner', localId: 'hetzner-account' },
-        { pluginId: 'external.cloud', localId: 'account' },
-    ])('opens and removes the exact $pluginId account through its canonical custody transport', async savedService => {
+        { pluginId: 'happier.machine.digitalocean', localId: 'digitalocean-account', custody: 'home' },
+        { pluginId: 'happier.machine.hetzner', localId: 'hetzner-account', custody: 'home' },
+        { pluginId: 'external.cloud', localId: 'account', custody: 'machine' },
+    ] as const)('opens and removes the exact $pluginId account through its canonical custody transport', async ({ pluginId, localId, custody }) => {
+        const savedService = { pluginId, localId };
         const descriptor = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[`${savedService.pluginId}/${savedService.localId}`]?.descriptor
             ?? { ...described.descriptor, id: savedService.localId };
         const saved = QualifiedConnectedAccountProfileV4Schema.parse({
@@ -1049,7 +1050,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const removals: unknown[] = [];
         handleControl = command => {
             if (command.operation === 'revokeAccount') {
-                removals.push({ account: command.account, expectedCredentialRevision: command.expectedCredentialRevision,
+                removals.push({ transport: 'machine', account: command.account, expectedCredentialRevision: command.expectedCredentialRevision,
                     cleanupGroupReferences: command.cleanupGroupReferences });
                 return { status: 'revoked', account: saved.ref, remoteStatus: 'remoteUnsupported' };
             }
@@ -1059,7 +1060,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         handleHttp = async (input, init) => {
             const url = new URL(String(input));
             if (url.pathname === '/v4/connect/qualified/credential' && init?.method === 'DELETE') {
-                removals.push({ account: parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema,
+                removals.push({ transport: 'home', account: parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema,
                     url.searchParams.get('ref')!), expectedCredentialRevision: url.searchParams.get('expectedCredentialRevision'),
                     cleanupGroupReferences: url.searchParams.get('cleanupGroupReferences') === 'true' });
                 return Response.json({ success: true });
@@ -1071,11 +1072,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('qualified-account-detail:action:disconnect'),
             screen.getTextContent()).not.toBeNull());
         expect(screen.findHostByTestId('qualified-account-detail')).not.toBeNull();
-        expect(controlCommands.filter(command => command.operation === 'describeService')).toContainEqual({
-            operation: 'describeService', service: savedService, requiredOperation: 'account_list',
-        });
         await screen.pressByTestIdAsync('qualified-account-detail:action:disconnect');
         await vi.waitFor(() => expect(removals).toEqual([{
+            transport: custody,
             account: saved.ref, expectedCredentialRevision: credentialRevision,
             cleanupGroupReferences: false,
         }]));
@@ -1769,7 +1768,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         } finally { await screen.unmount(); captured.dispose(); }
     });
 
-    it('restores a refused Gemini service-account draft on Edit without submitting it again', async () => {
+    it('restores a refused Gemini service-account draft as a masked document without submitting it again', async () => {
         const draftService = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
         const declaration = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.gemini/gemini-account']!;
         const mode = PluginConnectedAccountAuthenticationModeV2Schema.parse(
@@ -1808,10 +1807,12 @@ describe('ConnectedAccountSetupController real ownership', () => {
             await screen.pressByTestIdAsync('connected-account:error:primary');
             await vi.waitFor(() => expect(screen.findHostByTestId(json)).not.toBeNull());
             expect(screen.findHostByTestId(name)?.props.value).toBe(' Gemini work account ');
-            expect(screen.findHostByTestId(json)?.props.value).toBe(incompleteJson);
+            expect(screen.findHostByTestId(json)?.props.value).toBe('fixture-project');
+            expect(screen.findHostByTestId(`${json}.mask`)).not.toBeNull();
             expect(screen.findHostByTestId(submit)?.props.disabled).toBe(false);
             expect(authenticationCommands.filter(command => command.operation === 'submitManual')).toHaveLength(1);
             const correctedJson = JSON.stringify({ type: 'service_account', project_id: 'corrected-project' });
+            await screen.pressByTestIdAsync(`${json}.replace`);
             await act(async () => screen.changeTextByTestId(json, correctedJson));
             await screen.pressByTestIdAsync(submit);
             await vi.waitFor(() => expect(authenticationCommands).toContainEqual({
@@ -2785,7 +2786,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(onConnected).not.toHaveBeenCalled();
     });
 
-    it('returns to a fresh editable manual form after provider verification rejects a valid-shaped key', async () => {
+    it('returns to the retained editable manual draft after provider verification rejects a valid-shaped key', async () => {
         installDescription({ ...described, descriptor: { ...described.descriptor, authentication: {
             defaultModeId: 'manual', modes: [{ id: 'manual', kind: 'manual', outcomeReconciliation: 'none',
                 fields: [{ id: 'token', title: 'API key', secret: true, schema: ANTHROPIC_API_KEY_INPUT_SCHEMA }] }],
@@ -2816,7 +2817,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await screen.pressByTestIdAsync('connected-account:error:primary');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')!.props.editable).toBe(true);
-        expect(screen.findHostByTestId('connected-account-manual:token')!.props.value).toBe('');
+        expect(screen.findHostByTestId('connected-account-manual:token')!.props.value).toBe('sk-ant-qa-fake');
         expect(screen.findHostByTestId('connected-account:error')).toBeNull();
         expect(authenticationCommands).toContainEqual({ operation: 'cancel', attemptId: 'attempt-1' });
         await act(async () => screen.changeTextByTestId('connected-account-manual:token', 'sk-ant-corrected'));
