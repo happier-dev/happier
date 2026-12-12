@@ -79,6 +79,7 @@ const styles = StyleSheet.create((theme) => ({
     accessBody: { flex: 1, minHeight: 0, minWidth: 0 },
     spacer: { flex: 1 },
     publicLink: { paddingTop: theme.space.s4 },
+    publicLinkEditor: { paddingTop: theme.space.s6 },
 }));
 
 /** Hosts supply geometry; each domain child retains its own state and failure boundary. */
@@ -488,7 +489,7 @@ function SessionCollaborationSharePanel(props: PaneProps & Readonly<{ access: Se
     const publicLink = link.enabled && (link.canManage ? props.externalAvailability.sharingPresentation.shareable : snapshot.session !== null) ? {
         stateLabel: !link.canManage ? t('common.unavailable') : link.publicShare !== null ? t('common.on')
             : link.hasLoaded ? t('common.off') : t('common.loading'),
-        renderContent: () => <View ref={refs.publicLinkAnchor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
+        renderContent: () => <View ref={refs.publicLinkAnchor} style={styles.publicLinkEditor} tabIndex={-1} testID="session-collaboration-public-link-anchor">
             <SessionPublicLinkSection link={link} hasSession={snapshot.session !== null}
                 shareable={props.externalAvailability.sharingPresentation.shareable} presentation="inline" />
         </View>,

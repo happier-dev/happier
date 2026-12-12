@@ -2,6 +2,7 @@ import type { ComponentType, ReactNode } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
+import { HAPPIER_FIELD_BOX_GEOMETRY } from '../form/fieldBoxMetrics.js';
 import { HAPPIER_PAGE_METRICS } from '../layout/pageMetrics.js';
 
 export type HappierPublicLinkCardProps = Readonly<{
@@ -72,12 +73,12 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
       </View> : null}
       {props.notices}
       {props.published && !props.configuring ? <>
-        {props.shareUrl ? <View style={[styles.url, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        {props.shareUrl ? <View style={styles.urlRow}><View style={[styles.url, { borderColor: colors.border, backgroundColor: colors.surface }]}>
           {props.urlLabel
             ? <Text testID="session-public-link-url" style={[typography.subtitle, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1}>{props.urlLabel}</Text>
             : <Text testID="session-public-link-url" style={[typography.mono, { color: colors.text, flex: 1, minWidth: 0 }]} numberOfLines={1} selectable>{props.shareUrl}</Text>}
-          {props.copyFeedback}{props.copyControl}
-        </View> : <Text testID="session-public-link-hidden" style={meta}>{props.hiddenLabel}</Text>}
+          {props.copyFeedback}
+        </View>{props.copyControl}</View> : <Text testID="session-public-link-hidden" style={meta}>{props.hiddenLabel}</Text>}
         <Text testID="session-public-link-detail" style={meta}>{props.detail}</Text>
         {props.qr ? <View style={styles.qr} testID="session-public-link-qr-code">{props.qr}</View> : null}
         <View style={styles.actions}>{props.qrControl}{props.newControl}{props.linkControl}<View style={styles.grow} />{props.turnOffControl}</View>
@@ -112,14 +113,15 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
 
 const styles = StyleSheet.create({
   inline: {
-    paddingTop: HAPPIER_PAGE_METRICS.groupHeadingGapPx,
     paddingBottom: HAPPIER_PAGE_METRICS.rowCompactGapPx,
     gap: HAPPIER_PAGE_METRICS.cardSectionGapPx,
   },
   card: { marginHorizontal: 12, marginBottom: 12, padding: HAPPIER_PAGE_METRICS.cardPaddingPx, gap: HAPPIER_PAGE_METRICS.cardContentGapPx, borderRadius: HAPPIER_PAGE_METRICS.cardRadiusPx, borderWidth: StyleSheet.hairlineWidth },
   top: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.headerGapPx },
   status: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx },
-  url: { minHeight: 34, paddingLeft: HAPPIER_PAGE_METRICS.rowInsetPx, paddingRight: 4, borderRadius: 9, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx },
+  /** The link in its field, with Copy and Open beside it at the field's height. */
+  urlRow: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.actionCompactGapPx },
+  url: { flex: 1, minWidth: 0, minHeight: HAPPIER_FIELD_BOX_GEOMETRY.minHeightPx, paddingLeft: HAPPIER_PAGE_METRICS.rowInsetPx, paddingRight: 4, borderRadius: HAPPIER_FIELD_BOX_GEOMETRY.radiusPx, borderWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.rowCompactGapPx },
   actions: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.actionCompactGapPx, flexWrap: 'wrap' },
   grow: { flex: 1 },
   qr: { alignItems: 'center', paddingVertical: 4 },

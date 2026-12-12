@@ -227,7 +227,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
                     testID={`${idPrefix}${adapter.namespace}-summary`}
                     facts={adapter.summary.map(fact => ({ text: fact.text, icon: <host.Icon name={fact.icon} size="line" /> }))} /> : null}
             </View>
-            {/* The link editor stands on the rows' text edge, as the People rows and the summary do. */}
+            {/* The link editor stands on the rows' text edge, its field on the line the People field has. */}
             {linkTab && (linkOpened || tab === 'link') ? <ScrollView style={tab === 'link' ? paneShown : PANE_HIDDEN} contentContainerStyle={LINK_PANE_CONTENT}
                 testID={`${idPrefix}${adapter.namespace}-pane:link`} keyboardShouldPersistTaps="handled">
                 {linkTab(sectionContext)}
@@ -242,4 +242,4 @@ const PANE_FILL = { flex: 1, minHeight: 0 } as const;
 const PANE_FIT = { flexShrink: 1, minHeight: 0 } as const;
 const PANE_HIDDEN = { display: 'none' } as const;
 const LINK_PANE_CONTENT = { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
-    paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx } as const;
+    paddingBottom: HAPPIER_PAGE_METRICS.groupHeadingGapPx } as const;
