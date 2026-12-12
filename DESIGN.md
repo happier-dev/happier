@@ -179,10 +179,10 @@ Every screen should answer without effort:
 
 Shape the information before choosing components. Inventory what the person needs, rank it
 (glance: understood in a second; scan: compared and picked from; on demand: one press away), and
-give each region the shape of its content: configuration on sheets of rows, records in a list or
+give each region the shape of its content: configuration as sections of rows, records in a list or
 table, health as status and history, an entity as a header with its facts, creation as a flow sheet
-(see "Flow surfaces"). Rows
-on sheets are the configuration shape only; a page of anything else built from them reads like
+(see "Flow surfaces"). Sections
+of rows are the configuration shape only; a page of anything else built from them reads like
 settings and looks basic. The method and the owner for each kind live in
 `.agents/skills/happier-ui-craft` → "Information design comes before components".
 
@@ -740,20 +740,25 @@ live in the page-presentation owners in code.
   never counts or filters by anything its list cannot back. Chips that navigate (a Store's Installed, Updates and
   kinds on a phone) are destinations, not filters, so they may stand under the header at rest.
 - **Sections read before their controls.** On a preference page (Settings), a sentence-case section
-  title with its explanation above the rows, then one card sheet. Row dividers use the divider ink and run from the rows' text edge
-  (past the leading column when the section reserves one) to the sheet's trailing edge; the last row
-  draws none. No uppercase group labels or after-the-fact footers on page surfaces.
+  title with its explanation above the rows, then the rows. A faint line under the heading, as wide as the content,
+  opens a flat section; a card's own edge does that on cards. Row dividers are lighter and run from the rows' text edge
+  (past the leading column when the section reserves one) to the trailing edge; the last row
+  draws none. A row's icon centres across its title and description and stands a little larger than the title.
+  Flat sections keep 36 above the next title. No uppercase group labels or after-the-fact footers on page surfaces.
 - **Record pages are titled sections, not rows.** A page about one thing (a Machine, an Environment,
-  a Team, a Project) is titled sections in one column; rows on sheets stay the preference-page shape.
+  a Team, a Project) is titled sections in one column; sections of rows stay the preference-page shape.
   Every group keeps its title, with its subtitle close under it, and its icons start on the title's
   left edge. Groups part by a plain hairline with equal space above and below (32, 24 on a phone),
   drawn by `HappierSectionRule` from the page metrics. Facts read as plain label over value, with no
   dotted leaders and no icons ("Flow surfaces" → "Leaders are for purchases"). The Machine
   page keeps today's layout until its redesign lands.
-- **Configure on sheets, browse flat.** Configuration and hub pages keep their sections on sheets. A
-  section that indexes entities (all services, all machines, usage accounts) lies flat on the page
-  (`ItemGroup surface="none"`) with the same text-inset dividers; it gains no card, finish, lip or
-  shadow. Dashboards and heroes do not gain cards either.
+- **Rows lie flat; a card is for one thing.** Page sections lay their rows openly on the page. A card stays only for
+  one thing a person opens, chooses by looking at, or answers (a widget, a visual choice, a request). "Section style"
+  in Settings → Appearance lets a person put sections on cards instead: flat is the default, the choice is kept on
+  each device, and `ItemGroup` reads it for app and in-process plugin pages alike. Design both, never branch a page on
+  it. A section that names its `surface`, or a nearer surface that sets one (a side pane), keeps its own look; menus,
+  popovers, pickers, widgets and column grids do not follow the choice. A section that indexes entities (all services,
+  all machines, usage accounts) is always flat (`ItemGroup surface="none"`). Dashboards and heroes gain no cards.
 - **One list-row rule, in every list and column, at every width** (owner 2026-11-15). Rows of two or
   more lines (a title and its description, facts or preview: Discussions, the Store, Artifacts, Projects
   with their second line) are parted by a faint hairline in the divider ink that starts at the row's text

@@ -254,9 +254,9 @@ type SettingAnchorProps = Readonly<{
 
 export const SettingAnchor = React.memo(function SettingAnchor(props: SettingAnchorProps) {
     const requested = useRequestedSettingAnchor();
-    // A fragment of rows has no divider of its own; only a single row takes the section's divider.
+    // A fragment of rows has no divider of its own: a single row takes the section's divider, and so does a fragment's last.
     const child = props.children.type === React.Fragment
-        ? <AnchoredRows>{(props.children as React.ReactElement<{ children?: React.ReactNode }>).props.children}</AnchoredRows>
+        ? <AnchoredRows showDivider={props.showDivider}>{(props.children as React.ReactElement<{ children?: React.ReactNode }>).props.children}</AnchoredRows>
         : props.showDivider === undefined
             ? props.children
             : React.cloneElement(props.children as React.ReactElement<{ showDivider?: boolean }>, { showDivider: props.showDivider });
@@ -270,11 +270,16 @@ export const SettingAnchor = React.memo(function SettingAnchor(props: SettingAnc
 
 /**
  * The rows of an anchored fragment. The section sees the anchor as one row, so each row inside gets its own
- * place from the anchor's: only the anchor's first row can be first and only its last row can be last.
+ * place from the anchor's: only the anchor's first row can be first and only its last row can be last, and the line
+ * the section draws (or leaves out) after the anchor is its last row's.
  */
-function AnchoredRows(props: Readonly<{ children?: React.ReactNode }>) {
+function AnchoredRows(props: Readonly<{ children?: React.ReactNode; showDivider?: boolean }>) {
     const position = useItemGroupRowPosition();
     const rows = React.Children.toArray(props.children);
+    const last = rows.at(-1);
+    if (props.showDivider !== undefined && React.isValidElement<{ showDivider?: boolean }>(last) && last.type !== React.Fragment) {
+        rows[rows.length - 1] = React.cloneElement(last, { showDivider: props.showDivider && last.props.showDivider !== false });
+    }
     if (position === null) return <>{rows}</>;
     return <>{rows.map((row, index) => (
         <ItemGroupRowPositionProvider

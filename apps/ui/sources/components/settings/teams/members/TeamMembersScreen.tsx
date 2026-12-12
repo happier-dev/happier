@@ -14,7 +14,6 @@ import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -173,11 +172,10 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
             ));
         }
 
-        // The roster section opens with its own controls — find someone, narrow by role — and
-        // continues into the member chunks as one flat list (a browse list lies flat, LISTS-BUILD).
+        // The roster section opens with its own controls (find someone, narrow by role) and continues into the
+        // member chunks as one section.
         add('controls', () => (
             <ItemGroup
-                surface="none"
                 title={t('teams.tabs.members')}
                 // Only a way to add someone takes the action's place; an empty one would still stack under a narrow title.
                 action={addOffered ? <TeamMemberAddAction context={context} presentation="section" /> : undefined}
@@ -199,7 +197,7 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
         // roster with nobody to show says so on one line, where the rows would be.
         if (roster.status === 'loading' && roster.rows.length === 0 && reservedPeople > 0) {
             add('loading', () => (
-                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
+                <ItemGroup virtualizedSegment={{ first: false, last: true }}>
                     <ItemLoadStateRows
                         testID="team-members-loading"
                         state={{ kind: 'loading' }}
@@ -214,7 +212,7 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
 
         if (roster.rows.length === 0 && roster.status === 'ready') {
             add('empty', () => (
-                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
+                <ItemGroup virtualizedSegment={{ first: false, last: true }}>
                     <SurfaceStateCard
                         testID="team-members-empty"
                         kind="empty"
@@ -228,15 +226,13 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
 
         if (roster.rows.length > 0) {
             add('members', () => (
-                <ItemGroup surface="none" virtualizedSegment={{ first: false, last: true }}>
-                    <CollectionRows>
+                <ItemGroup virtualizedSegment={{ first: false, last: true }}>
                     <CorePluginUiPresentationScope>
                     <List items={roster.rows} keyForItem={membership => membership.id}
                         pageLayout={MEMBER_PAGE_LAYOUT} density="flush"
                         accessibilityLabel={t('teams.tabs.members')} accessibilityPattern="grid"
                         selection={removal.selection} renderItem={renderMember} />
                     </CorePluginUiPresentationScope>
-                    </CollectionRows>
                 </ItemGroup>
             ));
         }

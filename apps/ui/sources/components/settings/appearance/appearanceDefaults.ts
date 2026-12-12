@@ -13,6 +13,7 @@ const APPEARANCE_LOCAL_KEYS = [
     'uiFontScale',
     'uiContentWidthMode',
     'uiItemDensity',
+    'uiPageSectionSurface',
     'uiMachineSummaryStyle',
     'uiMachineSummaryMetrics',
     'uiSurfaceFinish',

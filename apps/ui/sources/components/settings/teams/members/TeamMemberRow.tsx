@@ -37,7 +37,7 @@ export const TeamMemberRow = React.memo(function TeamMemberRow(props: Readonly<{
     </> : undefined;
     if (props.selectable) return <List.Item testID={`team-members-row:${membership.id}`} title={person.name}
         subtitle={subtitle} icon={avatar} accessory={accessory} accessoryOutsidePressable={leaveContext !== undefined}
-        accessoryWraps onPress={() => props.onOpen(membership.id)} showChevron />;
+        onPress={() => props.onOpen(membership.id)} showChevron />;
     return (
         <Item
             testID={`team-members-row:${membership.id}`}

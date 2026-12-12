@@ -9,6 +9,8 @@ import { BareSectionContent } from './BareSectionContent';
 import { ItemGroup } from './ItemGroup';
 import { useListPresentation } from './listPresentation';
 import { useIsInsideItemSection } from './sectionLeadingColumn';
+import { SectionRowBleedContext } from './bareRowBleed';
+import { PAGE_LIST_METRICS } from './pageListMetrics';
 
 /**
  * Core's adapter over the shared action cluster (`HappierFormActions`, public as `Form.Actions`): a
@@ -38,9 +40,7 @@ export function SectionButtonRow(props: Readonly<{
             testID={props.testID}
             trailing={props.trailing}
             footnote={props.footnote ? (
-                <Text style={[styles.footnote, props.footnoteTone === 'danger' ? styles.footnoteDanger : null]}>
-                    {props.footnote}
-                </Text>
+                <SectionFootnote tone={props.footnoteTone}>{props.footnote}</SectionFootnote>
             ) : null}
             footnoteTone={props.footnoteTone}
             footnoteTestID={props.footnoteTestID}
@@ -50,6 +50,18 @@ export function SectionButtonRow(props: Readonly<{
         </BareSectionContent>
     );
     return standsAlone ? <ItemGroup surface="none">{row}</ItemGroup> : row;
+}
+
+/** The footnote's text stands where the section's titles and its rows' text do, not on the buttons' edge. */
+function SectionFootnote(props: Readonly<{ children: string; tone?: 'secondary' | 'danger' }>) {
+    const page = useListPresentation() === 'page';
+    const rowBleedPx = React.useContext(SectionRowBleedContext);
+    const textInsetPx = page && rowBleedPx > 0 ? Math.max(0, PAGE_LIST_METRICS.rowPaddingHorizontalPx - rowBleedPx) : 0;
+    return (
+        <Text style={[styles.footnote, textInsetPx > 0 ? { paddingHorizontal: textInsetPx } : null, props.tone === 'danger' ? styles.footnoteDanger : null]}>
+            {props.children}
+        </Text>
+    );
 }
 
 const styles = StyleSheet.create((theme) => ({

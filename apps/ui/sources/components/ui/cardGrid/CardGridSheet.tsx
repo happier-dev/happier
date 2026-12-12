@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   HAPPIER_PAGE_METRICS,
   HappierPressable,
+  useHappierPageSection,
 } from '@happier-dev/plugin-ui/presentation';
 import { readHappierVisibleLayoutWidth } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -36,6 +37,7 @@ export const CardGridSheet = React.memo(
     }>,
   ) {
     const { theme } = useUnistyles();
+    const section = useHappierPageSection();
     const [columns, setColumns] = React.useState<number | null>(null);
     const onLayout = React.useCallback((event: LayoutChangeEvent) => {
       const width = readHappierVisibleLayoutWidth(
@@ -47,7 +49,9 @@ export const CardGridSheet = React.memo(
     // Until measured the grid holds the phone's three, so a phone's first paint is its final layout.
     const perRow = columns ?? 3;
     return (
-      <View testID={props.testID} style={styles.grid} onLayout={onLayout}>
+      <View testID={props.testID}
+        // A drawn sheet holds the cells edge to edge; an open section has no edge, so they stand on its rows' edges.
+        style={[styles.grid, section?.framed === false ? { marginHorizontal: section.rowInsetPx } : null]} onLayout={onLayout}>
         {props.cells.map((cell, index) => {
           const lastInRow = (index + 1) % perRow === 0;
           const firstRow = index < perRow;

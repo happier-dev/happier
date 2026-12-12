@@ -112,6 +112,12 @@ export type HappierPageSectionHeaderProps = Readonly<{
    * heading's optical inset — so the title sits on the page title's line.
    */
   insetPx: number;
+  /**
+   * The line under a flat section's title and description, as wide as the content: without a sheet edge it is what
+   * parts the title from its first row. The sheet edge's ink (`HappierPageSheetColors.sheetBorder`), so it reads longer
+   * and stronger than the lines between rows. Never drawn without a title.
+   */
+  ruleColor?: string;
   /** How a string title or description is drawn (Happier core passes its own text owner). */
   renderText?: HappierPageSectionTextRender;
   style?: HappierStyleProp;
@@ -248,6 +254,9 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
           <HappierTextActionEdgeContext.Provider value={stacked ? 'start' : null}>{props.action}</HappierTextActionEdgeContext.Provider>
         </View>
       ) : null}
+      {props.ruleColor !== undefined && hasTitle ? (
+        <View role="separator" style={{ position: 'absolute', bottom: 0, left: props.insetPx, right: props.insetPx, height: happierPageRowDividerWidth(), backgroundColor: props.ruleColor }} />
+      ) : null}
     </View>
   );
 }
@@ -267,6 +276,8 @@ export type HappierPageSection = Readonly<{
    * row's vertical room so it doesn't touch the sheet's edge.
    */
   framed?: boolean;
+  /** A section laid flat whose rows are divided: a list inside it draws them as a framed sheet's list does, touching and divided. */
+  flushRows?: boolean;
 }>;
 
 /**
@@ -279,6 +290,13 @@ export const HappierPageSectionContext = createContext<HappierPageSection | null
 export function useHappierPageSection(): HappierPageSection | null {
   return useContext(HappierPageSectionContext);
 }
+
+/**
+ * The surface a page section takes when it does not choose one: its own card, or `flat`, open rows laid on the page.
+ * The host provides the person's choice at its root and a nearer surface (a side pane) its own; app and plugin sections
+ * read this one context. Without a provider a section draws its card.
+ */
+export const HappierPageSectionDefaultSurfaceContext = createContext<'sheet' | 'flat'>('sheet');
 
 type DividerChildProps = Readonly<{ showDivider?: boolean }>;
 
@@ -372,8 +390,11 @@ export type HappierPageSheetProps = Readonly<{
   colors: HappierPageSheetColors;
   gradient?: HappierSurfaceGradient | null;
   renderMaterialSurface?: HappierMaterialSurfaceRender;
-  /** `none` lays the rows on the page with the same insets and no sheet. */
-  surface?: 'sheet' | 'none';
+  /**
+   * `flat` and `none` lay the rows on the page with the same insets and no sheet. `flat` is the section the person
+   * chose to see without its card, so a list inside it still reads as the section's rows; `none` is an author's open area.
+   */
+  surface?: 'sheet' | 'flat' | 'none';
   /**
    * From the sheet's edge to its rows' content, on both sides. Omitted, the page row inset. A flat
    * sheet in a pane passes the pane list's own inset, so its rows line up with the list's rows.
@@ -395,12 +416,13 @@ export type HappierPageSheetProps = Readonly<{
  * then sits between groups.
  */
 export function HappierPageSheet(props: HappierPageSheetProps) {
-  const sheetStyle = useHappierPageSheetFrameStyle(props.surface === 'none' ? null : props.colors);
+  const framed = props.surface !== 'none' && props.surface !== 'flat';
+  const sheetStyle = useHappierPageSheetFrameStyle(framed ? props.colors : null);
   const rowDividerColor = props.colors.rowDivider;
   const rowInsetPx = props.rowInsetPx ?? HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx;
-  const framed = props.surface !== 'none';
-  const section = useMemo(() => ({ rowDividerColor, rowInsetPx, framed }), [framed, rowDividerColor, rowInsetPx]);
   const rowDividers = props.rowDividers !== false;
+  const flushRows = props.surface === 'flat' && rowDividers;
+  const section = useMemo(() => ({ rowDividerColor, rowInsetPx, framed, flushRows }), [flushRows, framed, rowDividerColor, rowInsetPx]);
   const withRowDividers = (rows: ReactNode) => (rowDividers ? withHappierPageSectionDividers(rows) : withoutHappierPageSectionDividers(rows));
   const children = flattenSectionRows(props.children);
   const grouped = children.some(isSheetGroup);
@@ -408,7 +430,7 @@ export function HappierPageSheet(props: HappierPageSheetProps) {
     <HappierPageSectionContext.Provider value={section}>
       {/* A sheet inside a widget body draws its rows' own edge again. */}
       <HappierBodyEdgeContext.Provider value={false}>
-      <HappierMaterialSurface testID={props.testID} materialRole={props.surface === 'none' ? undefined : 'card'} gradient={props.surface === 'none' ? null : props.gradient} renderMaterialSurface={props.renderMaterialSurface} style={[sheetStyle, props.style]}>
+      <HappierMaterialSurface testID={props.testID} materialRole={framed ? 'card' : undefined} gradient={framed ? props.gradient : null} renderMaterialSurface={props.renderMaterialSurface} style={[sheetStyle, props.style]}>
         {/* Normalize row keys once, whether or not a peer group is present. */}
         {children.map((child, index) => (isSheetGroup(child) ? (
               <Fragment key={child.key ?? `page-sheet-group-${index}`}>

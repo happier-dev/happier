@@ -245,7 +245,7 @@ const MemberManagementRow = React.memo(function MemberManagementRow(props: Reado
     const directory = useDirectoryAdministration(
         context.scope,
         context.address.teamId,
-        membership.capabilities.setManagement && canReadSources,
+        canReadSources,
     );
     const sources = canReadSources && directory.state.kind === 'ready'
         ? directory.state.items
@@ -254,8 +254,6 @@ const MemberManagementRow = React.memo(function MemberManagementRow(props: Reado
         () => resolveTeamMemberManagementChoices(membership, sources),
         [membership, sources],
     );
-
-    if (!membership.capabilities.setManagement) return null;
 
     const enabled = context.canMutate && !props.busy;
     const choose = (id: TeamMemberManagementChoiceId) => {
@@ -707,12 +705,15 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         )}
                     />
                 ) : null}
-                <MemberManagementRow
-                    context={context}
-                    membership={membership}
-                    busy={busy}
-                    onTransfer={(next) => transferManagement(membership, next)}
-                />
+                {/* Decided here, so the section knows which row is its last. */}
+                {membership.capabilities.setManagement ? (
+                    <MemberManagementRow
+                        context={context}
+                        membership={membership}
+                        busy={busy}
+                        onTransfer={(next) => transferManagement(membership, next)}
+                    />
+                ) : null}
             </ItemGroup>
 
             {seatShown ? <TeamMemberSeatSection context={context} membership={membership} busy={busy} /> : null}

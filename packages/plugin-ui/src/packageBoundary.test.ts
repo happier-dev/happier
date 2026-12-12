@@ -487,6 +487,7 @@ describe('author package boundary', () => {
         { from: './index.public.js', names: '*', typeOnly: false },
         ...(specifier === './presentation' ? [
           { from: './layout/PageHeader.js', names: ['HappierPageHeaderInlineTitleContext'], typeOnly: false },
+          { from: './layout/PageSection.js', names: ['HappierPageSectionDefaultSurfaceContext'], typeOnly: false },
           { from: './interaction/textActionEdge.js', names: ['HappierTextActionEdgeContext'], typeOnly: false },
           { from: './media/gestureMapping.js', names: ['fillViewTransform'], typeOnly: false },
           { from: './layout/PageCountLine.js', names: ['formatHappierPageCount', 'HappierPageCountLine', 'HappierPageCountLineTextRender', 'HappierPageCountPart', 'HappierPageCountTone'], typeOnly: false },

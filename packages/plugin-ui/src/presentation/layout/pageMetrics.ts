@@ -146,6 +146,8 @@ export const HAPPIER_PAGE_METRICS = Object.freeze({
   pageTabsGapPx: 12,
   sectionGapPx: 28,
   sectionHeaderGapPx: 10,
+  /** After a section's open rows: no sheet edge ends them, so the next title stands this much further away. */
+  flatSectionEndGapPx: 8,
   /**
    * A section heading inside a column (a side pane's sections, a list's group headings, a sidebar
    * section label): this much above the heading and this much below it, before its description or

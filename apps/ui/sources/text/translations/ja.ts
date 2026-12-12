@@ -8579,6 +8579,10 @@ localTailscale: {
       xlarge: "特大",
       xxlarge: "超特大",
     },
+    pageSectionSurface: "セクションのスタイル",
+    pageSectionSurfaceDescription: "設定などのページを、枠のない行またはカードで表示します",
+    pageSectionSurfaceFlat: "フラット",
+    pageSectionSurfaceCards: "カード",
     itemDensity: "項目密度",
     itemDensityDescription: "アプリ全体でリスト行や設定項目の大きさを選択します",
     itemDensityOptions: {

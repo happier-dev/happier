@@ -24,6 +24,8 @@ export { resolveHappierDataGridContentHeightPx, resolveHappierDataGridGeometry, 
 export { HappierDataValuesMenuContext, HappierDataValuesToggle, type HappierDataValuesMenuEntry } from './data/ValuesToggle.js';
 // Host-only: core's type scale draws the compact title and its inline control in the same text flow.
 export { HappierPageHeaderInlineTitleContext } from './layout/PageHeader.js';
+// Host-only: the person's choice of page section surface; plugin sections read it through `ItemGroup`.
+export { HappierPageSectionDefaultSurfaceContext } from './layout/PageSection.js';
 // Host-only: a host surface that stands its controls at one height of its own (a signed-out step) scopes its field boxes to it.
 export { HappierFieldBoxHeightScope, useHappierFieldBoxScopeHeight } from './form/FieldBox.js';
 // Host-only: a host identity mark (a plugin's brand) fills a tile's title-sized mark slot instead of overhanging it.

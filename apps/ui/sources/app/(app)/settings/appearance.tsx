@@ -5,6 +5,7 @@ import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings
 import { UI_FONT_SCALE_PRESETS } from '@/components/ui/text/uiFontScale';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { usePaneArrangement } from '@/components/appShell/panes/arrangement/usePaneArrangement';
+import { PageSectionSurfacePreview } from '@/components/settings/appearance/PageSectionSurfacePreview';
 import { PaneArrangementPreview } from '@/components/settings/appearance/PaneArrangementPreview';
 import { useRightPanelPlacement } from '@/components/appShell/panes/arrangement/useRightPanelPlacement';
 import { NavigationPresentationPreview } from '@/components/settings/appearance/NavigationPresentationPreview';
@@ -120,6 +121,7 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
     const previewUiFontScale = useLocalSettingPreview('uiFontScale');
     const [uiContentWidthMode, setUiContentWidthMode] = useLocalSettingMutable('uiContentWidthMode');
     const [uiItemDensity, setUiItemDensity] = useLocalSettingMutable('uiItemDensity');
+    const [pageSectionSurface, setPageSectionSurface] = useLocalSettingMutable('uiPageSectionSurface');
     const [uiMultiPanePanelsEnabled, setUiMultiPanePanelsEnabled] = useLocalSettingMutable('uiMultiPanePanelsEnabled');
     const [hideConnectedAccountIdentities, setHideConnectedAccountIdentities] = useLocalSettingMutable('hideConnectedAccountIdentities');
     const [detailsPaneTabsBehavior, setDetailsPaneTabsBehavior] = useLocalSettingMutable('detailsPaneTabsBehavior');
@@ -486,6 +488,29 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                         onChange={setUiContentWidthMode}
                     />
                 </SettingAnchor>
+                <SettingAnchor setting={APPEARANCE_SETTINGS.settings.pageSectionSurface}>
+                    <Item
+                        title={t(APPEARANCE_SETTINGS.settings.pageSectionSurface.titleKey)}
+                        subtitle={t('settingsAppearance.pageSectionSurfaceDescription')}
+                        subtitleLines={0}
+                        accessoryLayout="stacked"
+                        showChevron={false}
+                        rightElement={
+                            <SelectionTiles
+                                variant="visual"
+                                tileSizing="fill"
+                                accessibilityLabel={t(APPEARANCE_SETTINGS.settings.pageSectionSurface.titleKey)}
+                                testIdPrefix="settings-appearance-pageSectionSurface"
+                                value={pageSectionSurface}
+                                onChange={(next) => { if (next === 'flat' || next === 'sheet') setPageSectionSurface(next); }}
+                                options={[
+                                    { id: 'flat', title: t('settingsAppearance.pageSectionSurfaceFlat'), preview: <PageSectionSurfacePreview surface="flat" /> },
+                                    { id: 'sheet', title: t('settingsAppearance.pageSectionSurfaceCards'), preview: <PageSectionSurfacePreview surface="sheet" /> },
+                                ]}
+                            />
+                        }
+                    />
+                </SettingAnchor>
                 {panelsSupported ? (
                     <SettingRow
                         setting={APPEARANCE_SETTINGS.settings.rightPanels}
@@ -608,7 +633,6 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                     <SettingRow
                         setting={APPEARANCE_SETTINGS.settings.homeSections}
                         testID="settings-appearance-customize-home"
-                        icon={<Icon name="house" />}
                         subtitleLines={0}
                         onPress={() => {
                             requestHomeCustomize();
@@ -631,7 +655,6 @@ export const WorkspaceRouteBody = React.memo(function AppearanceSettingsScreen()
                 <Item
                     testID="settings-appearance-machine-summary"
                     title={t('machineSummary.settingTitle')}
-                    icon={<Icon name="hard-drives" />}
                     detail={machineSummaryStyleTitle(machineSummaryStyle)}
                     onPress={() => router.push(SETTINGS_ROUTES.appearanceMachineSummary)}
                 />

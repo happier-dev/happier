@@ -230,6 +230,17 @@ describe('Appearance settings item density', () => {
         await vi.waitFor(() => expect(storage.getState().localSettings.uiContentWidthMode).toBe('full'));
     });
 
+    it('offers the section style as two tiles, flat until chosen otherwise, and stores the pressed one on this device', async () => {
+        const screen = await renderSettingsView(React.createElement(AppearanceSettingsScreen));
+        expect(storage.getState().localSettings.uiPageSectionSurface).toBe('flat');
+
+        await screen.pressByTestIdAsync('settings-appearance-pageSectionSurface:sheet');
+        await vi.waitFor(() => expect(storage.getState().localSettings.uiPageSectionSurface).toBe('sheet'));
+
+        await screen.pressByTestIdAsync('settings-appearance-pageSectionSurface:flat');
+        await vi.waitFor(() => expect(storage.getState().localSettings.uiPageSectionSurface).toBe('flat'));
+    });
+
     it('renders the settings navigation sidebar toggle and updates the local setting', async () => {
         const screen = await renderSettingsView(React.createElement(AppearanceSettingsScreen));
 

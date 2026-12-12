@@ -262,6 +262,15 @@ const localSettingInputs = {
         storageScope: 'local',
         analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'device_user' },
     },
+    // How page sections (settings and other `ItemGroup` pages) are drawn: open rows on the page, or a card per section
+    // (owner 2026-12-12). Anything unknown reads as the default.
+    uiPageSectionSurface: {
+        schema: z.catch(z.enum(['flat', 'sheet']), 'flat'),
+        default: 'flat',
+        description: 'Draw page sections as open rows or as cards on this device',
+        storageScope: 'local',
+        analytics: { trackCurrentState: true, trackChanges: true, valueKind: 'enum', privacy: 'safe', identityScope: 'device_user' },
+    },
     uiFontSize: {
         schema: z.optional(z.enum(['xxsmall', 'xsmall', 'small', 'default', 'large', 'xlarge', 'xxlarge'])),
         default: 'default',

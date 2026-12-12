@@ -8016,6 +8016,10 @@ export const ru: TranslationStructure = {
       xlarge: "Очень большой",
       xxlarge: "Очень очень большой",
     },
+    pageSectionSurface: "Стиль разделов",
+    pageSectionSurfaceDescription: "Показывать настройки и похожие страницы открытыми строками или в карточках",
+    pageSectionSurfaceFlat: "Плоский",
+    pageSectionSurfaceCards: "Карточки",
     itemDensity: "Плотность элементов",
     itemDensityDescription: "Выберите размер строк списков и настроек во всём приложении",
     itemDensityOptions: {

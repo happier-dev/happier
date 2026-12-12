@@ -49,12 +49,14 @@ import { BareRowBleedContext, SectionRowBleedContext } from './bareRowBleed';
 import {
     HappierItemGroupBehavior,
     HappierItemGroupSelectionContext,
+    HappierPageSectionDefaultSurfaceContext,
     HappierPageSectionHeader,
     HappierPageSheet,
     type HappierPageSectionHeaderProps,
     type HappierPageSheetProps,
     happierPageTextMetrics,
     resolveHappierItemGroupConstraints,
+    useHappierPageSection,
 } from '@happier-dev/plugin-ui/presentation';
 
 /** A side pane's text edge measured inside the group container, which keeps its own small padding. */
@@ -275,6 +277,7 @@ const stylesheet = StyleSheet.create((theme) => {
             borderBottomLeftRadius: 0,
             borderBottomRightRadius: 0,
             borderBottomWidth: 0,
+            marginBottom: 0,
         },
         pageTitleLabel: {
             ...Typography.variant('meta'),
@@ -334,12 +337,19 @@ const stylesheet = StyleSheet.create((theme) => {
         pageSheetFlat: {
             marginHorizontal: (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12)
                 + PAGE_LIST_METRICS.headingOpticalInsetPx - PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+            marginBottom: PAGE_LIST_METRICS.flatSectionEndGapPx,
         },
         // In a side pane there is no sheet edge to sit inside: the rows' glyphs and the heading start on the
         // pane's text edge, the line its header title starts on, and their trailing ends on the line its
         // header's close ends on.
         pageSheetFlatSidePane: {
             marginHorizontal: SIDE_PANE_TEXT_INSET_IN_GROUP_PX - PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+        },
+        // Where the section adds no inset of its own (a dialog's column, a section inside a section without a sheet), its
+        // heading stands on the column's edge and the flat rows' glyphs and text join it there.
+        pageSheetFlatFlush: {
+            marginHorizontal: -PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+            marginBottom: 0,
         },
         pageSheet: {
             marginHorizontal: Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX),
@@ -464,6 +474,8 @@ export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody
     flat?: boolean;
     /** Flat in a side pane: the rows start on the pane's text edge. */
     sidePane?: boolean;
+    /** Flat where the section adds no inset: `flush` with its column's edge, or on the rows it is nested among. */
+    edge?: 'page' | 'flush' | 'rows';
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
@@ -480,7 +492,7 @@ export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody
         >
             <HappierPageSheet
                 colors={colors}
-                surface={props.flat ? 'none' : undefined}
+                surface={props.flat ? 'flat' : undefined}
                 // The Happier sidebar anatomy (lab session-orchestration-1126 Info, Automations, Connections):
                 // open rows with no hairlines between them; space and section headings carry the structure.
                 rowDividers={props.flat && props.sidePane ? false : undefined}
@@ -498,6 +510,7 @@ export const ItemGroupPageSheetBody = React.memo(function ItemGroupPageSheetBody
                     virtualizedSegment?.first === false ? styles.virtualizedSurfaceContinuesBefore : undefined,
                     virtualizedSegment?.last === false ? styles.virtualizedSurfaceContinuesAfter : undefined,
                     props.containerStyle,
+                    props.flat && props.edge === 'flush' ? styles.pageSheetFlatFlush : undefined,
                 ] as HappierPageSheetProps['style']}
             >
                 {withItemGroupSheetRows(props.children, virtualizedSegment)}
@@ -670,14 +683,13 @@ const ItemGroupColumnedBody = React.memo(function ItemGroupColumnedBody(props: R
 });
 
 /**
- * The surface a section takes when it does not choose one. A page hosted in a side pane (Session Info
+ * The surface a section takes when it does not choose one: the person's choice at the app's root
+ * (`PageSectionSurfacePreference`), or a nearer surface's own. A page hosted in a side pane (Session Info
  * beside its conversation, lab csinfo I2) lays its sections flat on the pane — open rows, no card (and in a
  * side pane no hairlines) — so it reads as the pane's own content rather than a page of cards squeezed beside a page.
  */
-const ItemGroupDefaultSurfaceContext = React.createContext<'sheet' | 'flat'>('sheet');
-
 export function ItemGroupDefaultSurfaceProvider(props: Readonly<{ value: 'sheet' | 'flat'; children?: React.ReactNode }>) {
-    return <ItemGroupDefaultSurfaceContext.Provider value={props.value}>{props.children}</ItemGroupDefaultSurfaceContext.Provider>;
+    return <HappierPageSectionDefaultSurfaceContext.Provider value={props.value}>{props.children}</HappierPageSectionDefaultSurfaceContext.Provider>;
 }
 
 export const ItemGroup = React.memo<ItemGroupProps>((props) => {
@@ -723,7 +735,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
         rows = 'rows',
         testID,
     } = props;
-    const defaultSurface = React.useContext(ItemGroupDefaultSurfaceContext);
+    const defaultSurface = React.useContext(HappierPageSectionDefaultSurfaceContext);
     const floatingSurface = useFloatingListSurface();
     const sidePaneTextEdge = useSidePaneTextEdge();
     const inspector = usePageRowDensityOverride() === 'inspector';
@@ -739,6 +751,10 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const flatSheet = surfaceProp === undefined && isPage && defaultSurface === 'flat';
     // A flat page section in a side pane (Session Info) keeps the pane's text edge, not a page's optical inset.
     const sidePaneFlat = sidePaneTextEdge && flatSheet;
+    const enclosingSection = useHappierPageSection();
+    // A flat section among another section's rows keeps those rows' edge; one that adds no inset otherwise is flush.
+    const nestedInRows = flatSheet && nested && enclosingSection !== null;
+    const flatEdge = nestedInRows ? 'rows' : contained || nested ? 'flush' : 'page';
     const resolvedAccessibilityLabel = accessibilityLabel ?? (typeof title === 'string' ? title : undefined);
     // Bare rows in a contained scope (a widget body or flow, grouped or page) bleed by their own padding: their
     // marks and titles keep the column's edge (the frame header's mark, a flow's Name and section titles), while
@@ -853,12 +869,13 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                         actionLayout={actionLayout}
                         columnWidthPx={pageFrameWidthPx}
                         insetPx={contained ? 0
-                            : nested ? 0
+                            : nested ? (nestedInRows ? enclosingSection.rowInsetPx : 0)
                             : sidePaneFlat ? SIDE_PANE_TEXT_INSET_IN_GROUP_PX
                             : (Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX) ?? 12) + PAGE_LIST_METRICS.headingOpticalInsetPx}
                         renderText={(input) => input.role === 'sectionTitle'
                             ? <Text accessibilityRole="header" aria-level={2} style={[titleRole === 'label' ? styles.pageTitleLabel : styles.pageTitle, titleStyle]}>{input.text}</Text>
                             : renderPageDescription(input.text)}
+                        ruleColor={flatSheet && !sidePaneFlat ? theme.colors.border.default : undefined}
                         // App callers pass React Native layout styles; the shared header keeps its own anatomy under them.
                         // An inspector (a side pane's sections) is a column: its headings stand close to their rows.
                         rhythm={inspector ? 'column' : 'page'}
@@ -917,6 +934,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                                 clipContent={clipContent}
                                 flat={flatSheet}
                                 sidePane={sidePaneFlat}
+                                edge={flatEdge}
                             >
                                 {projectedChildren}
                             </ItemGroupPageSheetBody>

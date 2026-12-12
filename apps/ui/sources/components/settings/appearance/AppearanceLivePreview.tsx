@@ -54,6 +54,8 @@ export const AppearanceLivePreview = React.memo(
         title={t('settingsAppearance.densityPreview.title')}
         action={<Text style={styles.summary}>{summary}</Text>}
         actionLayout="inline"
+        // A picture of the app, not rows: it keeps its card whatever the section style.
+        surface="sheet"
       >
         <View
           testID="settings-appearance-live-preview"

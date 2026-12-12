@@ -65,6 +65,7 @@ import { useWebUiFontScale } from '@/components/ui/text/useWebUiFontScale';
 import { GlassMaterialRuntime } from '@/components/ui/glass/GlassMaterialRuntime';
 import { ThemeProfileRuntimeSync } from '@/theme/ThemeProfileRuntimeSync';
 import { useWebRootCanvasPresentation } from '@/theme/useWebRootCanvasPresentation';
+import { PageSectionSurfacePreference } from '@/components/ui/lists/PageSectionSurfacePreference';
 import { GlassNavigationThemeProvider } from '@/components/ui/glass/GlassNavigationThemeProvider';
 import { captureExceptionIfEnabled, initializeSentryOnce, wrapWithSentryIfEnabled } from '@/utils/system/sentry';
 import { t } from '@/text';
@@ -1094,6 +1095,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                       * its boot deadline lands afterwards, which is how a recovered session is adopted
                       * instead of the user silently appearing signed out.
                       */}
+                    <PageSectionSurfacePreference>
                     {isDesktopOverlayWindow ? (
                         <GlassNavigationThemeProvider>
                             <ModalProvider>
@@ -1132,6 +1134,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                             </AppPaneModalProvider>
                         </GlassNavigationThemeProvider>
                     </RootBootAuthProvider>}
+                    </PageSectionSurfacePreference>
                     </WindowFoldMetricsProvider>
                 </GestureHandlerRootView>
             </KeyboardProvider>

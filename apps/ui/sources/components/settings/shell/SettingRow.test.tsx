@@ -243,7 +243,7 @@ describe('SettingAnchor divider', () => {
         await screen.unmount();
     });
 
-    it('passes the section divider to a single row but never to a fragment of rows', async () => {
+    it('passes the section divider to a single row and to the last row of a fragment, never to the fragment itself', async () => {
         const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         function Row(props: { testID: string; showDivider?: boolean }) {
             return <View testID={props.testID} accessibilityHint={String(props.showDivider)} />;
@@ -265,6 +265,7 @@ describe('SettingAnchor divider', () => {
             await act(async () => screen.update(tree()));
             expect(screen.findByTestId('single')!.props.accessibilityHint).toBe('false');
             expect(screen.findByTestId('first')!.props.accessibilityHint).toBe('true');
+            expect(screen.findByTestId('last')!.props.accessibilityHint).toBe('false');
             expect(errors.mock.calls.some((call) => call.some((part) => String(part).includes('React.Fragment')))).toBe(false);
             await screen.unmount();
         } finally { errors.mockRestore(); }

@@ -7993,6 +7993,10 @@ export const zhHans: TranslationStructure = {
       xlarge: "特大",
       xxlarge: "超特大",
     },
+    pageSectionSurface: "分区样式",
+    pageSectionSurfaceDescription: "以无边框的行或卡片显示设置及类似页面",
+    pageSectionSurfaceFlat: "扁平",
+    pageSectionSurfaceCards: "卡片",
     itemDensity: "项目密度",
     itemDensityDescription: "选择应用内列表行和设置项的显示大小",
     itemDensityOptions: {

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { happierPageRowDividerWidth, useHappierPageSection } from '@happier-dev/plugin-ui/presentation';
 
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
 import { MENU_ROW_METRICS } from './itemDensityMetrics';
@@ -27,10 +28,15 @@ export function SectionContentRow(props: Readonly<{
     // menu's rows, and like them draws no divider unless asked.
     const menuRow = React.useContext(MenuSectionRowsContext);
     const showDivider = props.showDivider ?? !menuRow;
+    // A flat section has no sheet edge for the line to meet: it runs from the row's text to the rows' inset, as their
+    // own hairlines do.
+    const section = useHappierPageSection();
+    const flatRule = showDivider && section?.framed === false;
+    const textStartPx = props.leading ? PAGE_LIST_METRICS.rowLeadingColumnPx + PAGE_LIST_METRICS.rowLeadingGapPx : 0;
     const row = (
         <View
             testID={props.testID}
-            style={[styles.row, menuRow ? styles.menuRow : null, bleedStyle, props.continuesRow ? styles.continuesRow : null, showDivider ? styles.divider : null]}
+            style={[styles.row, menuRow ? styles.menuRow : null, bleedStyle, props.continuesRow ? styles.continuesRow : null, showDivider && !flatRule ? styles.divider : null]}
         >
             {props.leading ? (
                 <View style={styles.leadingRow}>
@@ -38,6 +44,9 @@ export function SectionContentRow(props: Readonly<{
                     <View style={styles.content}>{props.children}</View>
                 </View>
             ) : props.children}
+            {flatRule ? (
+                <View role="separator" style={[styles.flatRule, { left: section.rowInsetPx + textStartPx, right: section.rowInsetPx, backgroundColor: section.rowDividerColor }]} />
+            ) : null}
         </View>
     );
     // Only the section's own rows bleed: a row drawn inside this one does not.
@@ -71,6 +80,11 @@ const styles = StyleSheet.create((theme) => ({
     },
     continuesRow: {
         paddingTop: 0,
+    },
+    flatRule: {
+        position: 'absolute',
+        bottom: 0,
+        height: happierPageRowDividerWidth(),
     },
     divider: {
         borderBottomWidth: StyleSheet.hairlineWidth,

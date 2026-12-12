@@ -1279,6 +1279,16 @@ export function HappierListItem({
   // sheet's row as well as a resting list's.
   const trailingCellBeside = isGridRow && Boolean(accessory) && outsideAccessory
     && cardCornerAccessory === null && !stackPageAccessory && !accessoryWraps;
+  // A page row's control moved beneath its label stands on the label's edge, whether the row is a list item or a grid row.
+  const stackedPageAccessoryStyle = pageSection !== null && stackPageAccessory ? {
+    alignSelf: 'stretch',
+    // Like core's stacked page controls: a field spans the row; a bounded control keeps its own width.
+    alignItems: stackedOperation ? 'flex-start' : 'stretch',
+    paddingStart: pageSection.rowInsetPx + pageTextInset,
+    paddingEnd: pageSection.rowInsetPx,
+    paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx,
+    marginTop: -4,
+  } as const : null;
   const rowContent = isGridRow ? (
     <ListGridRow
       primaryStyle={cardCornerAccessory !== null ? { flex: 1, minWidth: 0, alignSelf: 'stretch' }
@@ -1293,7 +1303,8 @@ export function HappierListItem({
       ) : outsideAccessory ? (accessory ? (
         // The control keeps the row's trailing inset, as its text keeps the leading one.
         // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
-        <View role="gridcell" style={stackPageAccessory ? null : { paddingEnd: resolvedTheme?.spacing.medium ?? 0 }}>{accessory}</View>
+        <View role="gridcell" onLayout={onOutsidePageAccessoryLayout} style={stackPageAccessory ? stackedPageAccessoryStyle
+          : { paddingEnd: pageSection?.rowInsetPx ?? resolvedTheme?.spacing.medium ?? 0 }}>{pageAccessory}</View>
       ) : null) : null}
     >
       {row}
@@ -1310,17 +1321,7 @@ export function HappierListItem({
     }}>
       <View style={stackPageAccessory ? null : { flex: 1, minWidth: 0 }}>{row}</View>
       <View
-        style={stackPageAccessory
-          ? {
-              alignSelf: 'stretch',
-              // Like core's stacked page controls: a field spans the row; a bounded control keeps its own width.
-              alignItems: stackedOperation ? 'flex-start' : 'stretch',
-              paddingStart: pageSection.rowInsetPx + pageTextInset,
-              paddingEnd: pageSection.rowInsetPx,
-              paddingBottom: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx,
-              marginTop: -4,
-            }
-          : { paddingRight: pageSection.rowInsetPx }}
+        style={stackedPageAccessoryStyle ?? { paddingRight: pageSection.rowInsetPx }}
         onLayout={onOutsidePageAccessoryLayout}
       >
         {pageAccessory}

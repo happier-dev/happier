@@ -7073,6 +7073,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             xlarge: '特大',
             xxlarge: '超特大',
         },
+        pageSectionSurface: '區段樣式',
+        pageSectionSurfaceDescription: '以無邊框的列或卡片顯示設定及類似頁面',
+        pageSectionSurfaceFlat: '扁平',
+        pageSectionSurfaceCards: '卡片',
         itemDensity: '項目密度',
         itemDensityDescription: '選擇整個應用程式中清單列與設定項目的顯示大小',
         itemDensityOptions: {

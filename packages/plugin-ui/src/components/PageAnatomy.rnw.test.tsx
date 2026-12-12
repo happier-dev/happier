@@ -6,6 +6,7 @@ import type { HappierUiPalette } from '../environment/types.js';
 import type { HappierLayoutChangeEvent } from '../presentation/portableTypes.js';
 import type { PluginUiPresentationHost } from '../presentationHost/context.js';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
+import { HappierPageSectionDefaultSurfaceContext, useHappierPageSection } from '../presentation/layout/PageSection.js';
 import { HappierSectionContentContext } from '../presentation/layout/sectionContent.js';
 import { HAPPIER_EMPTY_STATE_FRAME } from '../presentation/state/InfoState.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
@@ -205,6 +206,42 @@ describe('plugin page anatomy through the shared page owners', () => {
       expect(leadingWidth('compact-glyph')).toBe(leadingWidth('standard-glyph'));
       expect(leadingWidth('larger-glyph')).toBeGreaterThan(leadingWidth('standard-glyph'));
     } finally { mount.unmount(); }
+  });
+
+  it('draws a section in the style the person chose for the app, unless the author names its surface', () => {
+    const drawn: Record<string, boolean | undefined> = {};
+    const Probe = (props: Readonly<{ name: string; showDivider?: boolean }>) => {
+      drawn[props.name] = useHappierPageSection()?.framed;
+      return null;
+    };
+    const sections = (
+      <>
+        <ItemGroup title="Devices"><Probe name="devices" /></ItemGroup>
+        <ItemGroup title="Preview" surface="sheet"><Probe name="preview" /></ItemGroup>
+      </>
+    );
+    const cards = mountPage(sections);
+    try { expect(drawn).toEqual({ devices: true, preview: true }); } finally { cards.unmount(); }
+    const flat = mountPage(
+      <HappierPageSectionDefaultSurfaceContext.Provider value="flat">{sections}</HappierPageSectionDefaultSurfaceContext.Provider>,
+    );
+    try { expect(drawn).toEqual({ devices: false, preview: true }); } finally { flat.unmount(); }
+  });
+
+  it('divides a list\'s rows in a flat section as it does on a card', () => {
+    for (const surface of ['sheet', 'flat'] as const) {
+      const divided: Record<string, boolean | undefined> = {};
+      const Row = (props: Readonly<{ name: string; showDivider?: boolean }>) => {
+        divided[props.name] = props.showDivider;
+        return null;
+      };
+      const mount = mountPage(
+        <HappierPageSectionDefaultSurfaceContext.Provider value={surface}>
+          <ItemGroup title="Members"><List><Row name="first" /><Row name="last" /></List></ItemGroup>
+        </HappierPageSectionDefaultSurfaceContext.Provider>,
+      );
+      try { expect({ surface, divided }).toEqual({ surface, divided: { first: true, last: false } }); } finally { mount.unmount(); }
+    }
   });
 
   it('starts each row seam at its text and runs it to the sheet trailing edge (P7-R2)', () => {

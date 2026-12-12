@@ -34,6 +34,7 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierPageBarFrameProvider } from '../presentation/layout/pageBarFrame.js';
 import { HappierBodyEdgeContext, useHappierColumnEdgeRemainder } from '../presentation/layout/columnEdge.js';
 import {
+  HappierPageSectionDefaultSurfaceContext,
   HappierPageSectionHeader,
   HappierPageSectionText,
   HappierPageSheet,
@@ -42,6 +43,7 @@ import {
   useHappierPageSheetFrameStyle,
   useHappierPageSection,
   withHappierPageSectionDividers,
+  type HappierPageSection,
 } from '../presentation/layout/PageSection.js';
 import { useHappierFloatingSurface } from '../presentation/layout/floatingSurface.js';
 import { useHappierSectionContent } from '../presentation/layout/sectionContent.js';
@@ -768,7 +770,7 @@ type VirtualizedListRowProps<Item> = Readonly<{
   registerTarget: (key: string, target: HappierFocusable | null) => void;
   accessibilityPattern: ListRowAccessibilityPattern;
   unavailableReason?: string | null;
-  /** The list sits on a framed page sheet: its rows are the sheet's rows, divided by its hairline. */
+  /** The list sits in a page section that draws them flush: its rows are the sheet's rows, divided by its hairline. */
   onSheet: boolean;
   /** Another row of this row's section stands below it (in a directory's columns, the next line holds one). */
   followed: boolean;
@@ -1038,11 +1040,11 @@ function VirtualizedList<Item>(
   // Density changes only the spacing between authored rows. It does not select
   // a separate item implementation or carry core row policy into the public
   // component surface.
-  // Rows on a framed page sheet sit flush and divided, like the sheet's own rows; the density gap
+  // Rows in a page section, on its sheet or laid flat, sit flush and divided, like the sheet's own rows; the density gap
   // separates rows only where nothing else does.
   const pageSection = useHappierPageSection();
   const sectionSheets = props.sections !== undefined ? props.pageLayout?.sectionSheets : undefined;
-  const onSheet = pageSection?.framed === true || sectionSheets !== undefined;
+  const onSheet = listRowsAreSectionRows(pageSection) || sectionSheets !== undefined;
   const densityStyle: HappierPortableStyle = onSheet
     ? { gap: 0 }
     : props.density === 'flush' ? { gap: 0 } : props.density === 'compact' ? { gap: 4 } : { gap: 8 };
@@ -2182,13 +2184,13 @@ function VirtualizedList<Item>(
     if (section === undefined || section.title === '') return null;
     return (
       <ItemGroupPageColumn style={sectionIndex === 0 ? undefined : { paddingTop: sectionSheetGap }}>
-        <ItemGroupPageHeading title={section.title} description={section.description} action={section.trailing} />
+        <ItemGroupPageHeading takesDefaultSurface title={section.title} description={section.description} action={section.trailing} />
       </ItemGroupPageColumn>
     );
   };
   const renderItemGroupRows = (sectionIndex: number, rows: ReactNode) => (
     <ItemGroupPageColumn>
-      <ItemGroupPageSheet surface="sheet" accessibilityLabel={virtualizedSections[sectionIndex]?.title} rowDividers={false}>
+      <ItemGroupPageSheet surface="sheet" takesDefaultSurface accessibilityLabel={virtualizedSections[sectionIndex]?.title} rowDividers={false}>
         {rows}
       </ItemGroupPageSheet>
     </ItemGroupPageColumn>
@@ -2480,6 +2482,11 @@ function pageSheetParts<Section extends Readonly<{ section?: ListSectionData<unk
   return parts;
 }
 
+/** Whether the section a list sits in takes the list's rows as its own: touching, with its hairline between them. */
+function listRowsAreSectionRows(section: HappierPageSection | null): boolean {
+  return section?.framed === true || section?.flushRows === true;
+}
+
 function ListRoot<Item>(props: ListProps<Item>): ReactElement {
   const { accessibilityLabel, accessibilityLabelKey, ...rest } = props;
   const resolvedAccessibilityLabel = resolveAuthorText(
@@ -2487,7 +2494,7 @@ function ListRoot<Item>(props: ListProps<Item>): ReactElement {
     accessibilityLabel,
     accessibilityLabelKey,
   );
-  const onSheet = useHappierPageSection()?.framed === true;
+  const onSheet = listRowsAreSectionRows(useHappierPageSection());
   if (isVirtualizedList(props)) {
     if (
       props.selection !== undefined &&
@@ -2999,6 +3006,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
     Boolean(description) ||
     (action !== null && action !== undefined);
   const resolvedSurface = surface ?? (hasHeader ? 'sheet' : undefined);
+  const takesDefaultSurface = surface === undefined && !floating;
   resolveHappierItemGroupConstraints({
     role: rest.accessibilityRole,
     accessibilityLabel: resolvedAccessibilityLabel,
@@ -3020,7 +3028,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
   return (
     <ItemGroupPageColumn testID={testID} style={style}>
       {hasHeader ? (
-        <ItemGroupPageHeading title={title} description={description} action={action} />
+        <ItemGroupPageHeading takesDefaultSurface={takesDefaultSurface} title={title} description={description} action={action} />
       ) : floating || inSection ? null : (
         // An untitled page section starts one section gap below what precedes it, like a titled one.
         <View style={{ height: HAPPIER_PAGE_METRICS.sectionGapPx }} />
@@ -3032,6 +3040,7 @@ export function ItemGroup(props: ItemGroupProps): ReactElement {
         renderContent={(rows) => (
           <ItemGroupPageSheet
             surface={resolvedSurface}
+            takesDefaultSurface={takesDefaultSurface}
             accessibilityRole={rest.accessibilityRole}
             accessibilityLabel={resolvedAccessibilityLabel}
           >
@@ -3086,19 +3095,29 @@ function ItemGroupPageColumn({ children, testID, style }: Readonly<{
   return <View testID={testID} style={style}>{children}</View>;
 }
 
-function ItemGroupPageHeading(props: Readonly<{ title?: string; description?: ReactNode; action?: ReactNode }>): ReactElement {
+/** Whether a section lies flat: its author chose no surface, and the host's is flat (as the app's own sections read it). */
+function useFlatPageSection(takesDefaultSurface: boolean | undefined): boolean {
+  return useContext(HappierPageSectionDefaultSurfaceContext) === 'flat' && takesDefaultSurface === true;
+}
+
+function ItemGroupPageHeading({ takesDefaultSurface, ...props }: Readonly<{ title?: string; description?: ReactNode; action?: ReactNode; takesDefaultSurface?: boolean }>): ReactElement {
+  const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme) ?? resolveHappierUiPalette(theme);
+  const ruleColor = useFlatPageSection(takesDefaultSurface) ? palette.sheetBorder : undefined;
   const inSection = useHappierSectionContent();
   const pageInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx + HAPPIER_PAGE_METRICS.headingOpticalInsetPx);
   // Inside a host's section the heading stands on that section's edge (its optical inset only) and keeps its own top
   // spacing, as the app's section does.
   return inSection
-    ? <HappierPageSectionHeader {...props} insetPx={HAPPIER_PAGE_METRICS.headingOpticalInsetPx} />
-    : <HappierPageSectionHeader {...props} insetPx={pageInsetPx} />;
+    ? <HappierPageSectionHeader {...props} ruleColor={ruleColor} insetPx={HAPPIER_PAGE_METRICS.headingOpticalInsetPx} />
+    : <HappierPageSectionHeader {...props} ruleColor={ruleColor} insetPx={pageInsetPx} />;
 }
 
-function ItemGroupPageSheet({ children, surface, accessibilityRole, accessibilityLabel, rowDividers }: Readonly<{
+function ItemGroupPageSheet({ children, surface, takesDefaultSurface, accessibilityRole, accessibilityLabel, rowDividers }: Readonly<{
   children: ReactNode;
   surface: 'sheet' | 'none';
+  /** The author chose no surface: the section follows the host's, as the app's own sections do. */
+  takesDefaultSurface?: boolean;
   accessibilityRole?: ItemGroupProps['accessibilityRole'];
   accessibilityLabel?: string;
   rowDividers?: boolean;
@@ -3108,10 +3127,13 @@ function ItemGroupPageSheet({ children, surface, accessibilityRole, accessibilit
   const floating = useHappierFloatingSurface();
   const inSection = useHappierSectionContent();
   const sheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_PAGE_METRICS.sheetInsetPx);
+  const flat = useFlatPageSection(takesDefaultSurface);
+  // A flat section's rows start and end on its heading's edges; their fills reach into the margin.
+  const flatBleedPx = flat ? HAPPIER_PAGE_METRICS.headingOpticalInsetPx - HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx : 0;
   return (
     <View role={accessibilityRole ?? 'group'} accessibilityRole={accessibilityRole}
-      accessibilityLabel={accessibilityLabel} aria-label={accessibilityLabel} style={{ marginHorizontal: floating || inSection ? 0 : sheetInsetPx }}>
-      <HappierPageSheet surface={surface} colors={colors} rowDividers={rowDividers}>{children}</HappierPageSheet>
+      accessibilityLabel={accessibilityLabel} aria-label={accessibilityLabel} style={{ marginHorizontal: (floating || inSection ? 0 : sheetInsetPx) + flatBleedPx, marginBottom: flat && !floating && !inSection ? HAPPIER_PAGE_METRICS.flatSectionEndGapPx : 0 }}>
+      <HappierPageSheet surface={flat ? 'flat' : surface} colors={colors} rowDividers={rowDividers}>{children}</HappierPageSheet>
     </View>
   );
 }

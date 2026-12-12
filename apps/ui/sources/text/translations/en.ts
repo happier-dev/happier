@@ -8801,6 +8801,10 @@ const enSettingsAppearance = {
     xlarge: 'Extra large',
     xxlarge: 'Extra extra large',
   },
+  pageSectionSurface: 'Section style',
+  pageSectionSurfaceDescription: 'Show settings and similar pages as open rows or inside cards',
+  pageSectionSurfaceFlat: 'Flat',
+  pageSectionSurfaceCards: 'Cards',
   itemDensity: 'Density',
   itemDensityDescription:
     'Choose how large list rows and settings items appear throughout the app',
