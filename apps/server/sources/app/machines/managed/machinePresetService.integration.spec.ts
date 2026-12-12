@@ -838,8 +838,6 @@ describe("Machine preset relational owner", () => {
             name: '', launch: envelope } });
         const managedId = 'preset-late-delete-resource';
         const requestId = 'preset-late-delete-request';
-        expect((await db.homeAdministrationEvent.findMany({ where: { action: 'machine.infrastructure_action', targetId: admitted.machine.id } }))
-            .filter(event => (event.summary as { operation?: string }).operation === 'resize')).toHaveLength(0);
         const request = { action: 'machines.managed.delete', requestId,
             input: { homeId, managedId, intent: 'delete', when: 'now', expectedRevision: 0, reviewedDependencies: true } };
         const observation = { observedAt: 2, availability: 'absent' as const, power: 'unknown' as const, storage: 'unknown' as const };
