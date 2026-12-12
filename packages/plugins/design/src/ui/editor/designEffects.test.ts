@@ -215,10 +215,7 @@ describe('effects model', () => {
       removeDesignProgressiveBlur(glass, 'card')!,
       3,
     ).work;
-    expect(removed.frames.f!.layerTree.nodes.card).toMatchObject({
-      children: ['title'],
-      styles: { position: 'relative' },
-    });
+    expect(removed.frames.f!.layerTree.nodes.card).toEqual(tree.nodes.card);
     expect(
       editDesignWorkLayers(added.work, 'f', added.inverse, 3).work.frames.f!
         .layerTree,

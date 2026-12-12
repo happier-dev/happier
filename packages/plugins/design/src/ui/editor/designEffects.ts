@@ -500,6 +500,8 @@ export const DESIGN_FADE_DIRECTIONS = [
 export const DESIGN_PROGRESSIVE_BLUR_ATTRIBUTE = 'data-design-effect';
 const PROGRESSIVE = 'progressive-blur';
 const PROGRESSIVE_MODE = 'data-design-effect-mode';
+// The band owns its temporary positioning override, including across saved Work reopen.
+const PROGRESSIVE_ORIGINAL_POSITION = 'data-design-effect-original-position';
 export type DesignProgressiveBlur = Readonly<{
   bandId: string;
   /** Layer blur blurs everything the layer paints (the band is its last child); Background glass keeps its content sharp (first child). */
@@ -600,6 +602,7 @@ export function addDesignProgressiveBlur(
             attributes: {
               [DESIGN_PROGRESSIVE_BLUR_ATTRIBUTE]: PROGRESSIVE,
               [PROGRESSIVE_MODE]: blur.mode,
+              ...(positioned ? {} : { [PROGRESSIVE_ORIGINAL_POSITION]: layer.styles.position ?? '' }),
               'data-name': 'Progressive blur',
               'aria-hidden': 'true',
             },
@@ -655,9 +658,15 @@ export function removeDesignProgressiveBlur(
   layerId: string,
 ): DesignLayerEditV1[] | undefined {
   const current = designProgressiveBlurOf(tree, layerId);
-  return current && designLayerLocation(tree, current.bandId)
-    ? [{ op: 'delete', nodeId: current.bandId }]
-    : undefined;
+  if (!current || !designLayerLocation(tree, current.bandId)) return;
+  const layer = tree.nodes[layerId];
+  const band = tree.nodes[current.bandId];
+  const original = band?.kind === 'element' ? band.attributes[PROGRESSIVE_ORIGINAL_POSITION] : undefined;
+  const operations: DesignLayerEditV1[] = [{ op: 'delete', nodeId: current.bandId }];
+  if (original !== undefined && layer?.kind === 'element' && layer.styles.position === 'relative') {
+    operations.push({ op: 'set_styles', nodeId: layerId, styles: { position: original || null } });
+  }
+  return operations;
 }
 
 /* ───────── Text effects ───────── */

@@ -11,7 +11,8 @@ import {
 } from '../actions/designActionIds.js';
 import { designBlockActions } from '../actions/designBlockActions.js';
 import { stampDesignBlockProvenance } from '../artifacts/designBlocks.js';
-import type { DesignWorkV1 } from '../artifacts/designWorkV1.js';
+import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
+import { editDesignWorkLayers, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
 import { mountDesignEditor, type DesignOperationProgressV1 } from './mountDesignEditor.js';
 
@@ -465,8 +466,6 @@ describe('Studio component library', () => {
     const base = createPricingWork();
     const frame = base.frames[frameId]!;
     const imgId = 'img-hero';
-    const rootId = frame.layerTree.roots[0]!;
-    const rootNode = frame.layerTree.nodes[rootId]!;
     const workWithImg: DesignWorkV1 = {
       ...base,
       assets: ['asset-1'],
@@ -475,16 +474,34 @@ describe('Studio component library', () => {
         [frameId]: {
           ...frame,
           layerTree: {
-            ...frame.layerTree,
+            roots: [imgId, ...frame.layerTree.roots],
             nodes: {
               ...frame.layerTree.nodes,
-              [rootId]: rootNode.kind === 'element' ? { ...rootNode, children: [imgId, ...rootNode.children] } : rootNode,
               [imgId]: { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: { alt: 'Cutout photo' }, styles: {}, assetId: 'asset-1' },
             },
           },
         },
       },
     };
+    const original: DesignPackageAssetV1 = { assetId: 'asset-1', mime: 'image/png', bytes: new Uint8Array([1]) };
+    const cutout: DesignPackageAssetV1 = { assetId: 'asset-cutout', mime: 'image/png', bytes: new Uint8Array([2]) };
+    const cutoutWork = editDesignWorkLayers(
+      { ...workWithImg, assets: [original.assetId, cutout.assetId] },
+      frameId,
+      [{ op: 'set_asset', nodeId: imgId, assetId: cutout.assetId }],
+      2,
+    ).work;
+    const opened = {
+      artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work: workWithImg,
+      media: { snapshot: JSON.stringify(workWithImg), mimeByAssetId: new Map([[original.assetId, original.mime]]),
+        assets: new Map([[original.assetId, original]]), fontFaces: [] },
+    };
+    const reopen = vi.fn(async () => ({
+      ...opened, revision: { headerVersion: 1, bodyVersion: 2 }, work: cutoutWork,
+      media: { snapshot: JSON.stringify(cutoutWork),
+        mimeByAssetId: new Map([[original.assetId, original.mime], [cutout.assetId, cutout.mime]]),
+        assets: new Map([[original.assetId, original], [cutout.assetId, cutout]]), fontFaces: [] },
+    }));
     let emitProgress: ((progress: DesignOperationProgressV1) => void) | undefined;
     let resolveRemove!: (value: unknown) => void;
     const refusal = new PluginError({ code: 'machine_offline' });
@@ -497,13 +514,10 @@ describe('Studio component library', () => {
           if (scenario === 'offline') throw refusal;
           return await new Promise((resolve) => { resolveRemove = resolve; });
         }
-        if (id === DESIGN_ACTION_IDS.read) {
-          return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, header: { title: 'Pricing' }, work: workWithImg };
-        }
         throw new Error(id);
       },
       {
-        presentFailure,
+        opened, reopen, presentFailure,
         editorOptions: { initialSelection: { frameId, layerId: imgId } },
         watchBackgroundRemoval: async (_requestId, listener) => {
           emitProgress = listener;
@@ -512,6 +526,10 @@ describe('Studio component library', () => {
       },
     );
 
+    const imageSource = () => [...host.querySelectorAll('[data-dce-placement]')]
+      .map(placement => placement.shadowRoot?.querySelector(`img[data-sc-layer="${imgId}"]`)?.getAttribute('src'))
+      .find(Boolean);
+    expect(imageSource()).toBe('data:image/png;base64,AQ==');
     const removeBtn = button(host, 'Remove background');
     expect(removeBtn).toBeDefined();
     await act(async () => removeBtn!.click());
@@ -537,6 +555,9 @@ describe('Studio component library', () => {
       frameRevision: 2,
       result: { inverse: [{ op: 'set_asset', nodeId: imgId, assetId: 'asset-1' }] },
     }));
+    expect(reopen).toHaveBeenCalledOnce();
+    expect(imageSource()).toBe('data:image/png;base64,Ag==');
+    expect(host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')?.disabled).toBe(false);
   });
 
   it('DESIGN-C7: exposes Reset overrides, Detach, and Swap block controls for a selected placed block with Undo support', async () => {

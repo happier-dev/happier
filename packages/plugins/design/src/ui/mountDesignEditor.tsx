@@ -2204,20 +2204,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         frameId,
         nodeId,
       }, { signal: runSignal, requestId });
-      if (!root || input.signal.aborted || controller.signal.aborted) return;
+      if (!root || input.signal.aborted) return;
       if (awaitingApproval(result, 'background removal')) {
         bgRemovalState = null;
         render();
         return;
       }
-      if (!isRecord(result) || typeof result.frameRevision !== 'number' || !isRecord(result.result) || !Array.isArray(result.result.inverse)) {
-        throw new Error('The saved cutout could not be read.');
-      }
-      const inverse = result.result.inverse.map(item => DesignLayerEditV1Schema.parse(item));
-      // Reopen authoritative Work media so the cutout asset is loaded, then record Undo exactly once.
-      await reopen();
+      // A settled write is published through the same Work and Undo owner as other layer edits.
+      await enqueue(async () => { await adoptLayerWrite(frameId, result); });
       if (!root || input.signal.aborted) return;
-      layerHistory.record({ frameId, inverse });
       bgRemovalState = null;
       render();
     } catch (error) {
