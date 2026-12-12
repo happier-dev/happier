@@ -969,7 +969,7 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         reclaim={reclaim}
         close={close}
     />;
-    const contextChip = collapsed ? null : <SideChatContextChip scope={props.scope} recordPin={chat?.recordRef ?? props.draft?.recordPin} />;
+    const contextChip = collapsed ? null : <SideChatContextChip scope={props.scope} address={chat?.address} recordPin={props.draft?.recordPin} />;
 
     const body = isDraft ? <View ref={portalDraft ? attachDraftBody : undefined} style={styles.body}>
         {portalDraft ? null : props.draft?.content}

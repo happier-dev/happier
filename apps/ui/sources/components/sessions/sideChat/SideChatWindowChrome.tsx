@@ -25,6 +25,7 @@ import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presen
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useStorage } from '@/sync/domains/state/storageStore';
+import { useSessionSelector } from '@/sync/store/hooks';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { getSessionName, getSessionWorkContextParts, useSessionStatus } from '@/utils/sessions/sessionUtils';
@@ -379,12 +380,17 @@ function SideChatMinimizedStatus({ address }: Readonly<{ address: SessionAddress
 
 export const SideChatContextChip = React.memo(function SideChatContextChip(props: Readonly<{
   scope: ServerAccountScope;
+  address?: SessionAddress;
   recordPin?: CurrentUiContextRecordRef;
 }>) {
   const { theme } = useUnistyles();
   const reader = useOptionalCurrentUiContextReader();
   const isOnHome = useCurrentRoutePathnameSelector(isHomePath);
-  const { recordPin, scope } = props;
+  const { address, scope } = props;
+  const savedPin = useSessionSelector(address?.sessionId ?? '', address?.serverId ?? scope.serverId, session =>
+    session ? readSessionOwnerMetadataView(session)?.sideChatUiRouteV1?.recordPin : undefined,
+  );
+  const recordPin = address ? savedPin : props.recordPin;
   const readLabel = React.useCallback(() => {
     const snapshot = reader?.readCurrentUiContext(recordPin, scope);
     return snapshot?.entity?.label ?? snapshot?.navigation.title ?? null;

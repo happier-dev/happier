@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
 import { CurrentRouteLocationProvider } from '@/components/appShell/workspace/currentRouteLocation';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createThemeFixture } from '@/dev/testkit/fixtures/themeFixtures';
 import { t } from '@/text';
@@ -68,6 +68,43 @@ it('keeps the minimized bar current from the shell Session row while the transcr
     await act(async () => setWorking(false));
     expect(container.textContent).not.toContain(workLabel);
     expect(container.textContent).toContain('Live Side Chat');
+  } finally {
+    await act(async () => root.unmount());
+    storage.setState(previous);
+    container.remove();
+  }
+});
+
+it('shows the saved record pin when reopening an existing Side Chat without a new pin', async () => {
+  const scope = { serverId: 'side-chat-pinned-home', accountId: 'account' };
+  const address = { serverId: scope.serverId, sessionId: 'pinned-chat' };
+  const previous = storage.getState();
+  const base = createSessionFixture({ id: address.sessionId, serverId: address.serverId });
+  const putSession = (serverId: string) => storage.setState({
+    sessions: {
+      [address.sessionId]: {
+        ...base,
+        serverId,
+        metadata: { ...base.metadata!, sideChatUiRouteV1: {
+          rendererId: 'previous-renderer', recordPin: { kind: 'artifact', id: 'release-notes' },
+        } },
+      },
+    },
+  });
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root = createRoot(container);
+  const context = () => container.querySelector('[data-testid="side-chat-window-context"]')?.textContent;
+  try {
+    putSession(scope.serverId);
+    await act(async () => root.render(
+      <CurrentRouteLocationProvider value={{ pathname: '/', params: {} }}>
+        <SideChatContextChip scope={scope} address={address} />
+      </CurrentRouteLocationProvider>,
+    ));
+    expect(context()).toBe(t('projects.groups.pinned'));
+    await act(async () => putSession('different-home'));
+    expect(context()).toBe(t('common.home'));
   } finally {
     await act(async () => root.unmount());
     storage.setState(previous);
