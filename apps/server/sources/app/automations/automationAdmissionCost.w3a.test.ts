@@ -226,14 +226,6 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
             version: "1.0.0",
             eventDeclarationRelease: { pluginId, version: "1.0.0", releaseHash: "a".repeat(64) },
         });
-        mockState.acquireAccountEncryptionTransitionFenceInTx.mockResolvedValue({
-            status: "ready",
-            account: {
-                currentness: { encryptionMode: "plain" },
-                version: 1,
-                contentKeyFingerprint: null,
-            },
-        });
         mockState.resolveCurrentAutomationEventContributionTx.mockResolvedValue({
             payloadSchema: { type: "object" },
             automation: {
@@ -253,6 +245,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
 
         const tx = {
             $queryRaw: vi.fn(async () => [{ statement_timeout: "0" }]),
+            $executeRaw: vi.fn(async () => 0),
             $executeRawUnsafe: vi.fn(async () => 0),
             $queryRawUnsafe: vi.fn(async (sql: string) => (
                 sql.includes("HomeSettings")
@@ -338,12 +331,16 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
                                 sourceConfig: {},
                                 displayLabel: "Test event source",
                                 filter: null,
+                                overlapPolicy: "allow_concurrent",
                                 maximumObservationAgeMs: 60_000,
                             },
                         })),
                         automation: { id: "auto-1", enabled: true, deletedAt: null, scopeSessionId: null },
                     }];
                 }),
+            },
+            automationTriggerDisposition: {
+                createMany: vi.fn(async () => ({ count: 1 })),
             },
             automationRun: {
                 findMany: vi.fn(async () => {
