@@ -90,7 +90,8 @@ function SharePublicLinkState(props: Readonly<{ stateLabel: string; opens?: bool
 function ShareSheetList(props: React.ComponentProps<ShareSheetHost['List']>) {
     // Private candidate rows and action closures must not enter the list's process-wide default cache.
     const [dynamicSectionCache] = React.useState(createDefaultDynamicSectionCache);
-    return <SelectionList {...props} dynamicSectionCache={dynamicSectionCache} />;
+    // The People composition is a roster: a hairline parts its sections (people, the signed-in link, the folder).
+    return <SelectionList {...props} roster={props.inputPlacement === 'field'} dynamicSectionCache={dynamicSectionCache} />;
 }
 function ConnectedPeoplePrompt(props: React.ComponentProps<ShareSheetHost['ConnectedPeoplePrompt']>) {
     const router = useRouter();

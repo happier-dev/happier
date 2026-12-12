@@ -158,6 +158,32 @@ describe('modal header phone layout', () => {
     expect(titleRow.findAll(node => node.props.children === 'Claude sees and acts only in what you choose.')).toHaveLength(0);
   });
 
+  it.each([true, false])('keeps icon-only actions on the title’s row, and lets a long title give way to them (compact: %s)', (compact) => {
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(
+        <HappierModalHeader
+          testID="header"
+          title="Share “Quarterly planning notes for the whole company”"
+          subtitle="Document"
+          titleTestID="title"
+          subtitleTestID="subtitle"
+          actions={<View testID="copy-link" />}
+          actionsFit="icons"
+          close={<View testID="close" />}
+          compact={compact}
+        />,
+      );
+    });
+    const root = renderer.root;
+    expect(root.findAllByProps({ testID: 'header-actions-row' })).toHaveLength(0);
+    const title = root.findByProps({ testID: 'title' });
+    const titleRow = sharedRow(title, root.findByProps({ testID: 'copy-link' }));
+    expect(titleRow.findAllByProps({ testID: 'subtitle' })).toHaveLength(0);
+    const titleColumn = titleRow.children[0] as ReactTestInstance;
+    expect(Object.assign({}, ...[titleColumn.props.style].flat())).toMatchObject({ flex: 1, minWidth: 0 });
+  });
+
   it('keeps a compact card without actions on one row', () => {
     const root = renderHeader({ compact: true, actions: false }).root;
     expect(root.findAllByProps({ testID: 'header-actions-row' })).toHaveLength(0);

@@ -75,6 +75,8 @@ type ModalCardFrameProps = Readonly<{
     /** `1`: the subtitle stays on one line and ends in an ellipsis. */
     subtitleLines?: 1 | 2;
     actions?: React.ReactNode;
+    /** `icons`: icon-only actions, kept on the title's line (see `HappierModalHeader`). */
+    actionsFit?: 'icons';
     /** A form's completion control in the close control's place (see `ModalCardHeader`). */
     completion?: React.ReactNode;
     footer?: React.ReactNode;
@@ -459,6 +461,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         subtitle={props.subtitle}
                         subtitleLines={props.subtitleLines}
                         actions={props.actions}
+                        actionsFit={props.actionsFit}
                         completion={props.completion}
                         onClose={props.onClose}
                         inset={props.headerInset}

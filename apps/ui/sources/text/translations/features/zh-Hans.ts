@@ -3923,6 +3923,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
         },
         kindOne: {
             document: '文档',
+            design: '设计',
+            designSystem: '设计系统',
             prompt: '提示词',
             memory: '记忆',
             board: '看板',

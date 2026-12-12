@@ -26,6 +26,7 @@ type ModalCardHeaderProps = Readonly<{
     subtitle?: React.ReactNode;
     subtitleLines?: 1 | 2;
     actions?: React.ReactNode;
+    actionsFit?: 'icons';
     /** A form's completion control (Done) in the close control's place: it keeps the title's row on a phone too. */
     completion?: React.ReactNode;
     onClose?: () => void;
@@ -102,6 +103,7 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             title={props.title}
             subtitle={props.subtitle}
             actions={props.actions}
+            actionsFit={props.actionsFit}
             close={props.completion != null ? props.completion : typeof props.onClose === 'function'
                 // A flow sheet's close is the lab's 18 px glyph in the tertiary ink (deploy-flow-final), set in by the question head.
                 ? <ModalCloseButton testID={props.closeButtonTestID} onPress={props.onClose} {...(question ? { size: QUESTION_CLOSE_GLYPH_PX, tone: 'tertiary' as const } : {})} />

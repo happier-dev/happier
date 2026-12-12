@@ -178,6 +178,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             subtitle={chrome?.subtitle}
             subtitleLines={chrome?.subtitleLines}
             actions={chrome?.actions}
+            actionsFit={chrome?.actionsFit}
             footer={chrome?.footer}
             testID={chrome?.testID}
             titleTestID={chrome?.titleTestID}

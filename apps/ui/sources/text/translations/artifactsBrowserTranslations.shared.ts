@@ -429,6 +429,8 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         },
         kindOne: {
             document: 'Document',
+            design: 'Design',
+            designSystem: 'Design system',
             prompt: 'Prompt',
             memory: 'Memory',
             board: 'Board',

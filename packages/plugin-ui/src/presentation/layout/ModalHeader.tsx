@@ -133,6 +133,11 @@ export type HappierModalHeaderProps = Readonly<{
   subtitle?: ReactNode;
   /** Context controls beside the title (a machine chip); they move beneath it on a compact card. */
   actions?: ReactNode;
+  /**
+   * `icons`: the actions are only small icon buttons, so they stay on the title's own line on a phone too. They keep
+   * their size and a long title wraps beside them, with the subtitle close under it.
+   */
+  actionsFit?: 'icons';
   /** The close control, already drawn by the adapter. Absent, the band has none. */
   close?: ReactNode;
   /**
@@ -228,6 +233,7 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
     props.actions !== null &&
     props.actions !== undefined &&
     props.actions !== false;
+  const iconActions = props.actionsFit === 'icons';
   const close = props.close ?? null;
 
   if (!hasTitle && !props.leading && !hasActions && close === null && !hasSlot(props.top)) return null;
@@ -337,7 +343,7 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
     resolveHappierModalHeaderLayout({
       compact: props.compact === true,
       hasTitle,
-      hasActions,
+      hasActions: hasActions && !iconActions,
     }) === 'stacked'
   ) {
     return (
@@ -442,10 +448,11 @@ export function HappierModalHeader(props: HappierModalHeaderProps) {
           surfaceBinding.style,
         ]}
       >
-        {/* The title keeps its one line; a long chip beside it gives way (truncates) instead of wrapping the title. */}
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: space.s12 }}>
-          <View style={[{ flexGrow: 1, flexShrink: 0, maxWidth: '100%', gap: space.s2 }, titleLine]}>{title}</View>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.s10, flexShrink: 1, minWidth: 0 }}>
+        {/* The title keeps its one line; a long chip beside it gives way (truncates) instead of wrapping the title.
+            Icon actions can't truncate: they centre on the title's first line and the title wraps beside them. */}
+        <View style={{ flexDirection: 'row', alignItems: iconActions ? 'flex-start' : 'center', justifyContent: 'space-between', gap: space.s12 }}>
+          <View style={[iconActions ? { flex: 1, minWidth: 0 } : { flexGrow: 1, flexShrink: 0, maxWidth: '100%', gap: space.s2 }, titleLine]}>{title}</View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.s10, ...(iconActions ? { height: titleLineHeight, flexShrink: 0 } : { flexShrink: 1, minWidth: 0 }) }}>
             {props.actions}
             {close}
           </View>

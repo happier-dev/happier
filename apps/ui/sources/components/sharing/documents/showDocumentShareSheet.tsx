@@ -1,14 +1,13 @@
 import * as React from 'react';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
-import { classifyArtifactBrowserKind } from '@/components/artifacts/artifactBrowserModel';
+import { classifyArtifactViewKind } from '@/components/artifacts/artifactBrowserModel';
 import { artifactKindLabel } from '@/components/artifacts/artifactKindPresentation';
 import { useWorkBoard } from '@/components/boards/model/useWorkBoards';
 import { describeBoardItemCount } from '@/components/boards/model/boardCards';
 import { useBoardLiveSummary } from '@/components/boards/model/useBoardContent';
 import type { WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { presentShareSheet, type ShareSheetAnchor } from '../presentShareSheet';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { DocumentShareSheet, type DocumentShareSheetProps } from './DocumentShareSheet';
 import type { DesignRepoShareIntent } from './designPreviewShareSubject';
 import { DocumentSignedInLinkSection } from './DocumentSignedInLinkSection';
@@ -20,12 +19,11 @@ type DocumentShareModalProps = CustomModalInjectedProps & Omit<DocumentShareShee
 
 function DocumentShareModal(props: DocumentShareModalProps): React.ReactElement {
     const { onClose, setChrome, ...sheet } = props;
-    // The card's head carries Copy link and the level meanings, beside the title (lab two-tab sheet). A phone sheet's
-    // head would stack them on a row of their own under the title, so there they stay in the sheet (footer and list).
-    const phone = useDeviceType() === 'phone';
-    const publishHeaderActions = React.useCallback((actions: React.ReactNode) => setChrome?.({ kind: 'card', actions }), [setChrome]);
+    // The card's head carries Copy link and the level meanings, beside the title (lab two-tab sheet).
+    const publishHeaderActions = React.useCallback((actions: React.ReactNode) =>
+        setChrome?.({ kind: 'card', actions, actionsFit: 'icons' }), [setChrome]);
     return <DocumentShareSheet {...sheet} presentation="full" onRequestClose={onClose}
-        {...(setChrome && !phone ? { publishHeaderActions } : {})} />;
+        {...(setChrome ? { publishHeaderActions } : {})} />;
 }
 
 /** The Project a Source-scoped item belongs to, read through the Source name owner; nothing until it is known. */
@@ -63,7 +61,7 @@ export function showDocumentShareSheet(params: Omit<DocumentShareSheetProps, 'on
     anchor?: ShareSheetAnchor;
 }>): void {
     const { name, kindLabel: ownerKindLabel, subtitle, anchor, projectSourceId, ...sheet } = params;
-    const kind = classifyArtifactBrowserKind({ id: sheet.artifactId, header: { kind: sheet.kind } }) ?? 'document';
+    const kind = classifyArtifactViewKind({ id: sheet.artifactId, header: { kind: sheet.kind } });
     const kindLabel = ownerKindLabel ?? artifactKindLabel(kind);
     // Kind · Project · version: the facts the item has, each left out when it is not known.
     const trail = [sheet.revision ? t('artifacts.browser.facts.version', { n: sheet.revision.bodyVersion }) : undefined, subtitle?.trim()]

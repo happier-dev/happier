@@ -31,7 +31,7 @@ type PublicShareCommentVisibilityV1 = NonNullable<PublicShareCommentSettingsV1['
 
 const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
-    comments: { marginTop: theme.space.s8 },
+    comments: { marginTop: theme.space.s16, gap: theme.space.s16 },
     visit: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact, color: theme.colors.text.secondary },
 }));
 
@@ -123,7 +123,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
             </>} />
         {link.publication ? <View style={styles.comments}>
             <SegmentedChoiceItem<PublicShareCommentModeV1> testID={`${idPrefix}document-share-public-link-comments`}
-                testIDPrefix={`${idPrefix}document-share-public-link-comments`} accessoryLayout="stacked"
+                testIDPrefix={`${idPrefix}document-share-public-link-comments`} presentation="flow"
                 title={t('shareSheet.publicLink.comments.title')} disabled={link.readOnly || comments?.kind === 'busy'}
                 options={[
                     { id: 'off', label: t('shareSheet.publicLink.comments.off'), description: t('shareSheet.publicLink.comments.offDescription') },
@@ -133,7 +133,7 @@ export function DocumentPublicLinkSection(props: Readonly<{
                 value={commentMode} onChange={next => { if (next !== commentMode) void changeComments({ commentMode: next }); }} />
             {commentMode !== 'off' ? <SegmentedChoiceItem<PublicShareCommentVisibilityV1>
                 testID={`${idPrefix}document-share-public-link-guests-see`} testIDPrefix={`${idPrefix}document-share-public-link-guests-see`}
-                accessoryLayout="stacked" title={t('shareSheet.publicLink.comments.guestsSee')} disabled={link.readOnly || comments?.kind === 'busy'}
+                presentation="flow" title={t('shareSheet.publicLink.comments.guestsSee')} disabled={link.readOnly || comments?.kind === 'busy'}
                 options={[
                     { id: 'own_and_replies', label: t('shareSheet.publicLink.comments.ownAndReplies'),
                         description: t('shareSheet.publicLink.comments.ownAndRepliesDescription') },

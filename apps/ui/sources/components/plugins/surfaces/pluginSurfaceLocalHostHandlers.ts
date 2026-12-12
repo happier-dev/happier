@@ -120,6 +120,8 @@ export function createPluginSurfaceLocalHostHandlers(
                     artifactId, scope, kind: typeof kind === 'string' ? kind : null,
                     name: typeof title === 'string' && title ? title : t('artifacts.untitled'),
                     linkPath: artifactResourceRoute(resource, scope.serverId),
+                    revision: artifact.data.revision,
+                    ...(projectSourceId ? { projectSourceId } : {}),
                 });
                 return null;
             }

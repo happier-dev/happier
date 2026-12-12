@@ -4020,6 +4020,8 @@ const artifactsBrowserTranslations = { ca: {
         },
         kindOne: {
             document: 'Document',
+            design: 'Disseny',
+            designSystem: 'Sistema de disseny',
             prompt: 'Prompt',
             memory: 'Memòria',
             board: 'Tauler',

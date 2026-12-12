@@ -4014,6 +4014,8 @@ const artifactsBrowserTranslations = { pt: {
         },
         kindOne: {
             document: 'Documento',
+            design: 'Design',
+            designSystem: 'Sistema de design',
             prompt: 'Prompt',
             memory: 'Memória',
             board: 'Quadro',

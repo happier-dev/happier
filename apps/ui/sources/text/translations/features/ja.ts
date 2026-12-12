@@ -3978,6 +3978,8 @@ const artifactsBrowserTranslations = { ja: {
         },
         kindOne: {
             document: 'ドキュメント',
+            design: 'デザイン',
+            designSystem: 'デザインシステム',
             prompt: 'プロンプト',
             memory: 'メモリ',
             board: 'ボード',

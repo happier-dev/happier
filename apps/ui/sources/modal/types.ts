@@ -154,6 +154,8 @@ export type CustomModalChromeCardConfig = Readonly<{
      */
     subtitleLines?: 1 | 2;
     actions?: ReactNode;
+    /** `icons`: the actions are only small icon buttons and stay on the title's line on a phone too. */
+    actionsFit?: 'icons';
     footer?: ReactNode;
     /**
      * Controls which layer owns vertical overflow:

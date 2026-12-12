@@ -49,6 +49,7 @@ export function areChromeConfigsEqual(
             && a.leadingPlacement === b.leadingPlacement
             && a.back === b.back
             && a.actions === b.actions
+            && a.actionsFit === b.actionsFit
             && a.footer === b.footer
             && a.testID === b.testID
             && a.titleTestID === b.titleTestID
@@ -106,6 +107,7 @@ export function mergeChromeConfig(
             subtitle: override.subtitle !== undefined ? override.subtitle : base.subtitle,
             subtitleLines: override.subtitleLines !== undefined ? override.subtitleLines : base.subtitleLines,
             actions: override.actions !== undefined ? override.actions : base.actions,
+            actionsFit: override.actionsFit !== undefined ? override.actionsFit : base.actionsFit,
             footer: override.footer !== undefined ? override.footer : base.footer,
             testID: override.testID !== undefined ? override.testID : base.testID,
             titleTestID: override.titleTestID !== undefined ? override.titleTestID : base.titleTestID,

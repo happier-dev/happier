@@ -3944,6 +3944,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
         },
         kindOne: {
             document: '文件',
+            design: '設計',
+            designSystem: '設計系統',
             prompt: '提示詞',
             memory: '記憶',
             board: '看板',

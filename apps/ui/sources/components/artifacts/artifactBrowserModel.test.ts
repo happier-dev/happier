@@ -43,6 +43,10 @@ describe('artifactBrowserModel', () => {
         const review = artifact('review-1', { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'review-1', title: 'Code review' });
         expect(classifyArtifactViewKind(review)).toBe('review');
     });
+    it('names a Design Work and a design system by their kinds, not as documents', () => {
+        expect(['design_work.v1', 'design_system.v1'].map(kind => classifyArtifactViewKind(artifact(kind, { kind, title: 'Pricing page refresh' }))))
+            .toEqual(['design', 'designSystem']);
+    });
     it('opens a shared approval profile in its settings owner and keeps it out of generic documents', () => {
         const row = artifact('profile/id', { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: 'Deploy', title: 'Deploy' }, { access: 'view' });
         expect(resolveArtifactOpenRoute(row)).toBe('/settings/actions/profiles/profile%2Fid');

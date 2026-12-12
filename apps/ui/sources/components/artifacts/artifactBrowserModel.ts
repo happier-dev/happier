@@ -5,7 +5,7 @@ import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifac
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
-import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -83,18 +83,20 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
         ?? USE_TARGET_TO_BROWSER_KIND[target.kind] : null;
 }
 
-/** What the Artifact view names an artifact: its browser kind, or a kind the browser never lists. */
-export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review';
+/** What the Artifact view names an artifact: its browser kind, or a more exact name the browser does not group by. */
+export type ArtifactViewKind = ArtifactBrowserKind | 'dashboard' | 'review' | 'design' | 'designSystem';
 
-/** Kinds that open only in the Artifact view, by header kind. */
+/** Kinds with a name of their own the browser does not group by, by header kind. */
 const VIEW_ONLY_KINDS: ReadonlyMap<unknown, Exclude<ArtifactViewKind, ArtifactBrowserKind>> = new Map([
     [WIDGET_SURFACE_ARTIFACT_KIND_V1, 'dashboard'],
     [REVIEW_ARTIFACT_KIND_V1, 'review'],
+    [DESIGN_WORK_ARTIFACT_KIND_V1, 'design'],
+    [DESIGN_SYSTEM_ARTIFACT_KIND_V1, 'designSystem'],
 ]);
 
 export function classifyArtifactViewKind(artifact: ArtifactBrowserArtifact): ArtifactViewKind {
-    return classifyArtifactBrowserKind(artifact)
-        ?? VIEW_ONLY_KINDS.get((artifact.rawHeader ?? artifact.header)?.kind)
+    return VIEW_ONLY_KINDS.get((artifact.rawHeader ?? artifact.header)?.kind)
+        ?? classifyArtifactBrowserKind(artifact)
         ?? 'document';
 }
 

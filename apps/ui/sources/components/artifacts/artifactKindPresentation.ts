@@ -18,6 +18,8 @@ export const ARTIFACT_KIND_ICONS: Readonly<Record<ArtifactViewKind, IconName>> =
     launchProfile: 'person',
     dashboard: 'squares-four',
     review: 'list-checks',
+    design: 'pencil-simple',
+    designSystem: 'pencil-simple',
 };
 
 /** A kind's name for one artifact ("Board"). */
@@ -36,6 +38,8 @@ export function artifactKindLabel(kind: ArtifactViewKind): string {
         case 'launchProfile': return t('artifacts.browser.kindOne.launchProfile');
         case 'dashboard': return t('artifacts.browser.kindOne.dashboard');
         case 'review': return t('detailsSurface.review.title');
+        case 'design': return t('artifacts.browser.kindOne.design');
+        case 'designSystem': return t('artifacts.browser.kindOne.designSystem');
     }
 }
 
