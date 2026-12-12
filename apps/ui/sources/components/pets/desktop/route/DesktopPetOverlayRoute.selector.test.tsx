@@ -442,6 +442,8 @@ describe('DesktopPetOverlayRoute selectors', () => {
                 if (!currentnessResponse.current) throw new Error('Missing currentness response fixture');
                 return currentnessResponse.current.clone();
             }
+            if (path === '/v1/auth/ping') return Response.json({ ok: true });
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             return assetResponseMock(path);
         });
         setRuntimeFetch(runtimeFetchMock);
@@ -2451,7 +2453,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         );
     });
 
-    it('does not request a predecessor account-pet asset when strict currentness is unavailable', async () => {
+    it('renders the account pet when a predecessor Home reports Plain mode', async () => {
         settingsState.current = {
             petsEnabled: true,
             petsSelectedPetRef: { kind: 'accountPet', accountPetId: accountPet.accountPetId },
@@ -2460,11 +2462,36 @@ describe('DesktopPetOverlayRoute selectors', () => {
             [accountPet.accountPetId]: accountPet,
         };
         currentnessResponse.current = Response.json({ error: 'not_found' }, { status: 404 });
+        assetResponseMock.mockResolvedValue(responseWithAsset('image/webp', [1, 2, 3]));
 
         const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
         const screen = await renderScreen(<DesktopPetOverlayRoute />);
         await flushHookEffects();
 
+        expect(assetResponseMock).toHaveBeenCalledExactlyOnceWith(
+            `/v1/account/pets/${accountPet.accountPetId}/spritesheet`,
+        );
+        expect(screen.root.findAllByType('Image')[0]?.props.source).toBe('data:image/webp;base64,AQID');
+    });
+
+    it('shows Blink without requesting an account pet when currentness is denied', async () => {
+        settingsState.current = {
+            petsEnabled: true,
+            petsSelectedPetRef: { kind: 'accountPet', accountPetId: accountPet.accountPetId },
+        };
+        accountPetsState.current = {
+            [accountPet.accountPetId]: accountPet,
+        };
+        currentnessResponse.current = Response.json({ error: 'forbidden' }, { status: 403 });
+        assetResponseMock.mockResolvedValue(responseWithAsset('image/webp', [1, 2, 3]));
+
+        const { DesktopPetOverlayRoute } = await import('./DesktopPetOverlayRoute');
+        const screen = await renderScreen(<DesktopPetOverlayRoute />);
+        await flushHookEffects();
+
+        expect(runtimeFetchMock.mock.calls.some(([input]) =>
+            new URL(String(input)).pathname === '/v1/account/encryption/currentness',
+        )).toBe(true);
         expect(assetResponseMock).not.toHaveBeenCalled();
         expect(screen.root.findAllByType('Image')[0]?.props.source).toBe(
             resolveBuiltInPetPackage('blink').spritesheetSource,
