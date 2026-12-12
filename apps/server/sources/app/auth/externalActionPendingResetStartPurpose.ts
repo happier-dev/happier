@@ -59,14 +59,15 @@ export function readExternalActionPendingResetStartPurpose(input: Readonly<{
     }
 }
 
-/** The reset root can open only the current record and its exact accepted witness. */
+/** A reset root reads the Account mode it executes under. Set also opens the current record and its exact accepted witness. */
 export function isExternalActionPendingResetStartReadPurpose(input: Readonly<{
-    method: string; path: string; body: unknown; admission: ExternalActionPendingResetStartAdmissionV1;
+    method: string; path: string; body: unknown; admission: ExternalActionPendingResetStartAdmissionV1 | undefined;
 }>): boolean {
     if (input.method.toUpperCase() !== 'GET' || input.body !== undefined) return false;
     const url = new URL(input.path, 'http://home.invalid');
     if (url.hash) return false;
     if (url.pathname === '/v1/account/encryption/currentness') return url.search === '';
+    if (!input.admission) return false;
     const field = url.pathname === '/v4/connect/qualified/provider-account-usage/sources/resolve' ? 'source'
         : url.pathname === '/v4/connect/qualified/provider-account-usage/record' ? 'recordId'
         : url.pathname === '/v4/connect/qualified/provider-account-usage/history' ? 'query' : null;

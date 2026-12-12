@@ -7849,6 +7849,7 @@ describe("external Action execution authorization", () => {
     it.each([
         { actionId: 'session.pending.resetStart.set' as const, mode: 'plain' as const, carrier: 'session' as const },
         { actionId: 'session.pending.resetStart.cancel' as const, mode: 'plain' as const, carrier: 'session' as const },
+        { actionId: 'session.pending.resetStart.cancel' as const, mode: 'e2ee' as const, carrier: 'session' as const },
         { actionId: 'session.pending.resetStart.set' as const, mode: 'e2ee' as const, carrier: 'session' as const },
         { actionId: 'session.pending.resetStart.set' as const, mode: 'plain' as const, carrier: 'machine' as const },
         { actionId: 'session.pending.resetStart.set' as const, mode: 'e2ee' as const, carrier: 'machine' as const },
@@ -7886,10 +7887,12 @@ describe("external Action execution authorization", () => {
                 const unprotected = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                     headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: plainEnvelope } });
                 expect(unprotected.statusCode).toBe(400);
-                const { pendingResetStartAdmission: _admission, ...missing } = envelope;
-                const unbound = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
-                    headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: missing } });
-                expect(unbound.statusCode).toBe(400);
+                if (actionId === 'session.pending.resetStart.set') {
+                    const { pendingResetStartAdmission: _admission, ...missing } = envelope;
+                    const unbound = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                        headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope: missing } });
+                    expect(unbound.statusCode).toBe(400);
+                }
             }
             const issued = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                 headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: fixture.machine.id, envelope } });
@@ -7945,7 +7948,15 @@ describe("external Action execution authorization", () => {
                 expect(await verify('PATCH', path, { requestedAction: { v: 1, kind: 'reset_start', reset: { ...reset, meterId: 'other-window' } } })).toBeNull();
                 expect(await verify('POST', '/v2/pending/reset-starts/read', { source: reset.source })).toBeNull();
                 expect(await verify('POST', '/v4/connect/qualified/provider-account-usage/record', initial)).toBeNull();
-            } else expect(await verify('GET', '/v1/account/encryption/currentness', undefined)).toBeNull();
+            } else {
+                // The executor opens the requester's Account mode before it withdraws the held message.
+                expect(await verify('GET', '/v1/account/encryption/currentness', undefined)).not.toBeNull();
+                for (const requestPath of ['/v1/account/encryption/currentness?accountId=other', '/v1/account/encryption', '/v2/account/settings',
+                    `/v4/connect/qualified/provider-account-usage/sources/resolve?${new URLSearchParams({ source: JSON.stringify(reset.source) })}`,
+                    `/v4/connect/qualified/provider-account-usage/record?recordId=${reset.recordId}`,
+                    `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: JSON.stringify({ recordId: reset.recordId, witness: reset.witness }) })}`,
+                ]) expect(await verify('GET', requestPath, undefined), requestPath).toBeNull();
+            }
             await db.account.update({ where: { id: fixture.account.id }, data: { encryptionMode: mode === 'e2ee' ? 'plain' : 'e2ee' } });
             expect(await verify(method, path, body)).toBeNull();
         } finally { await app.close(); }

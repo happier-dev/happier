@@ -6299,7 +6299,8 @@ export async function verifyExternalActionDomainExecutionRequest(
         const admission = verified.binding.pendingResetStartAdmission;
         const purpose = readExternalActionPendingResetStartPurpose({ actionId: verified.effectActionId,
             method: proof.method, path: proof.path, body: proof.body });
-        const preparesReset = admission && isExternalActionPendingResetStartReadPurpose({ method: proof.method,
+        const preparesReset = (admission || verified.binding.actionId === 'session.pending.resetStart.cancel')
+            && isExternalActionPendingResetStartReadPurpose({ method: proof.method,
             path: proof.path, body: proof.body, admission });
         if (verified.effectActionId !== verified.binding.actionId
             || !preparesReset && (!purpose || (admission ? !purpose.reset || !sameManagedInput(projectExternalActionPendingResetStartAdmissionV1(purpose), admission)
