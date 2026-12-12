@@ -1142,7 +1142,9 @@ and explicit port; the preview domain may be `localhost` itself.
 Current 0.3 development registrations, including hosted plugin assets, declare `originMode: 'host'`;
 the strict resource schema rejects retired path mode and the `rewrite_path_mode` policy.
 The shared response-header owner keeps same-target redirects on that origin with relative
-locations and scopes application cookies to its paths, without API-route prefixes.
+locations and scopes application cookies to its paths, without API-route prefixes. The proxy
+and cooperative collector use the same Location serializer to preserve the destination path,
+query, and fragment on the preview origin.
 The origin resolver refuses path mode on the API origin, and refuses a preview hostname equal to
 that origin; native direct access does not weaken this server-origin boundary.
 `hostOriginAvailable` and public exposure readiness use that same origin resolver;

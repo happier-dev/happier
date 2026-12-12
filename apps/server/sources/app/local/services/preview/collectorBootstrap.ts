@@ -1,6 +1,7 @@
 import { STATUS_CODES } from 'node:http';
 import type { DefaultTreeAdapterMap } from 'parse5';
 import { SAFE_TELEMETRY_HEADER_NAMES } from '@happier-dev/protocol/browser/diagnostics/egress/headers';
+import { formatOriginRelativeLocation } from '@happier-dev/protocol/server/urls';
 import { buildCooperativeNavigationRuntimeScript, buildInjectedBrowserDiagnosticsRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
 import {
     COOPERATIVE_COLLECTOR_QUERY, COOPERATIVE_COLLECTOR_STATE_QUERY, COOPERATIVE_COLLECTOR_LOADER_PATH,
@@ -212,9 +213,10 @@ export async function prepareCooperativePreview<T extends Pick<ProxyLocalService
                             const admitted = new URL(config ? buildCooperativeCollectorNavigationUrl(next.href, config) : next.href);
                             if (probe) {
                                 admitted.search += `${admitted.search ? '&' : '?'}${COOPERATIVE_COLLECTOR_STATE_QUERY}=1`;
-                                probeRedirect = admitted.pathname + admitted.search + admitted.hash;
                             }
-                            headers = { ...value, location: admitted.pathname + admitted.search + admitted.hash };
+                            const destination = formatOriginRelativeLocation(admitted);
+                            if (probe) probeRedirect = destination;
+                            headers = { ...value, location: destination };
                         }
                     } catch { /* Leave invalid application redirects to the browser. */ }
                 }

@@ -1,5 +1,5 @@
 import type { LocalServicePreviewResourceV1 } from "@happier-dev/protocol/local/services/preview/v1";
-import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import { formatOriginRelativeLocation, isLoopbackHostname } from '@happier-dev/protocol/server/urls';
 import { isPreviewAuthorityCookie, previewTargetUrl, PREVIEW_TRANSPORT_UNAVAILABLE_HEADER } from "./headers.js";
 
 type ResponseHeaderValue = string | readonly string[];
@@ -82,7 +82,7 @@ function locationPathForPreviewTarget(input: Readonly<{
         ) {
             return null;
         }
-        return `${parsed.pathname || "/"}${parsed.search}${parsed.hash}`;
+        return formatOriginRelativeLocation(parsed);
     } catch {
         return null;
     }

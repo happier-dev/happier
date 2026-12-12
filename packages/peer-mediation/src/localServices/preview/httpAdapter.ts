@@ -240,9 +240,8 @@ export async function proxyLocalServicePreviewHttpRequest(
         }));
     };
 
-    // S-1 fail-closed backstop for the raw request line. Every route entry point re-encodes the
-    // router-decoded path (`requestTarget.ts`) and `URL.pathname` is canonical by construction, so
-    // this can only fire for a caller that bypassed both.
+    // Guard the raw request line. Router entry points encode decoded paths once, and WebSocket
+    // upgrade routes supply the already-encoded URL pathname.
     if (!isSafeLocalServiceRequestTarget(requestTargetPath(input.request))) {
         input.response.writeHead(400, "Bad Request", {});
         await input.response.end();

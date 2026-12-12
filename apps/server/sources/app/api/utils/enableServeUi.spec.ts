@@ -110,6 +110,20 @@ async function withUiGateway(backend: string, run: (origin: string) => Promise<v
 }
 
 describe('enableServeUi (mountRoot)', () => {
+  it('preserves escaped path characters when redirecting legacy UI links', async () => {
+    await withTempDir('happier-ui-redirect-', async (dir) => {
+      await withApp(async (app) => {
+        enableServeUi(app, { dir, prefix: '/', mountRoot: true, required: false });
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+
+        const response = await requestBytes(origin, '/ui/docs/100%25%20complete', '');
+
+        expect(response.status).toBe(302);
+        expect(response.headers.location).toBe('/docs/100%25%20complete');
+      });
+    });
+  });
+
   it.each([true, false])('serves PDF support assets as bytes with mountRoot=%s', async mountRoot => {
     await withTempDir('happier-ui-pdf-assets-', async dir => {
       await writeFile(join(dir, 'index.html'), '<html>app</html>');

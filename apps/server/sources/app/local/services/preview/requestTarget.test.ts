@@ -1,17 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
-    encodeLocalServiceRequestPath,
     isSafeLocalServiceHeaderField,
     isSafeLocalServiceRequestTarget,
-} from "./requestTarget";
+} from "@happier-dev/peer-mediation/localServices/preview/requestTarget";
+import { readLocalServiceRequestPath } from "./requestTarget";
 
 /**
  * Owner-level coverage for the S-1 request-target canonicalizer.
  *
- * This module deliberately imports nothing but itself, so these assertions hold even when the
- * wider workspace is mid-change. The composed proof that the ROUTER's decoded output reaches this
- * owner lives in `api/routes/local/services/publicExposureDataPlane.test.ts`.
+ * Composed coverage of the router boundary lives in
+ * `api/routes/local/services/publicExposureDataPlane.test.ts`.
  */
 
 // Exactly what `find-my-way@9.6.0` puts in `params['*']` for a request path of
@@ -20,7 +19,7 @@ const ROUTER_DECODED_CRLF_PATH = "foo\r\nX-Injected: yes\r\n\r\nGET /admin HTTP/
 
 describe("local service request target", () => {
     it("neutralizes a router-decoded CRLF so it cannot terminate a request line", () => {
-        const encoded = encodeLocalServiceRequestPath(ROUTER_DECODED_CRLF_PATH);
+        const encoded = readLocalServiceRequestPath(ROUTER_DECODED_CRLF_PATH);
 
         expect(encoded).toBe("/foo%0D%0AX-Injected:%20yes%0D%0A%0D%0AGET%20/admin%20HTTP/1.1");
         expect(encoded).not.toContain("\r");
@@ -41,23 +40,23 @@ describe("local service request target", () => {
             ["/x?y", "x?y"],
             ["/x%23y", "x#y"],
         ] as const) {
-            const encoded = encodeLocalServiceRequestPath(routerDecoded);
+            const encoded = readLocalServiceRequestPath(routerDecoded);
             expect(isSafeLocalServiceRequestTarget(encoded)).toBe(true);
             expect(decodeURIComponent(encoded)).toBe(decodeURIComponent(clientSent));
         }
     });
 
     it("keeps ordinary path characters readable instead of over-encoding them", () => {
-        expect(encodeLocalServiceRequestPath("assets/app.js")).toBe("/assets/app.js");
-        expect(encodeLocalServiceRequestPath("a/b;c=d,e@f:g")).toBe("/a/b;c=d,e@f:g");
+        expect(readLocalServiceRequestPath("assets/app.js")).toBe("/assets/app.js");
+        expect(readLocalServiceRequestPath("a/b;c=d,e@f:g")).toBe("/a/b;c=d,e@f:g");
     });
 
     it("always produces exactly one leading separator so it cannot become protocol-relative", () => {
-        expect(encodeLocalServiceRequestPath("")).toBe("/");
-        expect(encodeLocalServiceRequestPath("/")).toBe("/");
+        expect(readLocalServiceRequestPath("")).toBe("/");
+        expect(readLocalServiceRequestPath("/")).toBe("/");
         // `//evil.example` in a `Location` header is a scheme-relative redirect to another host.
-        expect(encodeLocalServiceRequestPath("//evil.example/x")).toBe("/evil.example/x");
-        expect(encodeLocalServiceRequestPath("///evil.example")).toBe("/evil.example");
+        expect(readLocalServiceRequestPath("//evil.example/x")).toBe("/evil.example/x");
+        expect(readLocalServiceRequestPath("///evil.example")).toBe("/evil.example");
     });
 
     it("rejects request targets and header fields that could split the wire framing", () => {

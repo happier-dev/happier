@@ -32,7 +32,7 @@ import {
     writeLocalServicePreviewUpgradeError,
 } from "@/app/local/services/preview/upgradeClient";
 import { sendLocalServicePreviewHttpResponse, type LocalServicePreviewHttpReply } from '../httpResponse';
-import { encodeLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
+import { readLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { LOCAL_SERVICE_APPLICATION_HTTP_METHODS, registerLocalServiceHostRoutes } from '../hostRoutes';
 import { isLocalServiceUpgradeOriginAdmitted, readLocalServiceRequestHostname, resolveLocalServiceExternalProtocol } from '@/app/local/services/preview/origin';
@@ -145,13 +145,6 @@ function readPreviewId(request: RouteRequest): string | null {
     return readString(request.params?.previewId);
 }
 
-function readWildcardPath(request: RouteRequest): string {
-    // S-1: Fastify percent-decodes the wildcard, so this value can carry a real CRLF. Re-encode
-    // it once here, at the entry boundary, so both downstream sinks (the raw upstream request
-    // line and the `Location` redirect header) receive a canonical request path.
-    return encodeLocalServiceRequestPath(readString(request.params?.["*"]) ?? "");
-}
-
 function serializeQuery(query: Record<string, unknown> | undefined): string {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query ?? {})) {
@@ -220,7 +213,7 @@ function resolvePreviewHttpRouteTarget(
     request: RouteRequest,
     options: RegisterLocalServicePreviewRoutesOptions,
 ): PreviewHttpRouteTarget | Readonly<{ errorStatusCode: number; error: string; reasonCode: string }> {
-    const path = readWildcardPath(request);
+    const path = readLocalServiceRequestPath(request.params?.["*"]);
     const search = serializeQuery(request.query);
     const tokenMaterial = readPreviewTokenMaterial(request);
     const previewId = readPreviewId(request);

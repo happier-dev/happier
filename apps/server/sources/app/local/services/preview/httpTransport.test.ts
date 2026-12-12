@@ -799,6 +799,10 @@ describe("preview native HTTP transport", () => {
         const fixture = await upstream((request, response) => {
             seen.push(request.url!);
             if (request.url?.startsWith('/redirect')) { response.writeHead(302, { location: '/asset?app=a%20b' }); response.end(); }
+            else if (request.url?.startsWith('/repeated-root')) {
+                response.writeHead(302, { location: `http://${request.headers.host}//?app=a%20b` });
+                response.end();
+            }
             else if (request.url?.startsWith('/external')) { response.writeHead(302, { location: 'https://external.example.test/' }); response.end(); }
             else if (request.url?.startsWith('/html-fetch')) { response.setHeader('content-type', 'text/html'); response.end('<html><head></head><body>Fetched</body></html>'); }
             else { response.setHeader('content-type', 'application/javascript'); response.end(Buffer.from([0, 255, 12])); }
@@ -826,6 +830,20 @@ describe("preview native HTTP transport", () => {
         expect(probeRedirect.headers['access-control-allow-origin']).toBe(config.webPostMessageTargetOrigin);
         expect(probeRedirect.body.length).toBe(0);
         expect((await request('/html-fetch', 'GET', false, 'empty')).body.toString()).toBe('<html><head></head><body>Fetched</body></html>');
+
+        const previewOrigin = 'http://preview.example.test';
+        const repeatedRoot = await request('/repeated-root');
+        const repeatedRootLocation = new URL(String(repeatedRoot.headers.location), previewOrigin);
+        expect(repeatedRootLocation.origin).toBe(previewOrigin);
+        expect(repeatedRootLocation.pathname).toBe('//');
+        expect(repeatedRootLocation.searchParams.get('__happierCollector')).toBe(JSON.stringify(config));
+
+        const repeatedRootProbe = await request('/repeated-root', 'GET', true);
+        expect(repeatedRootProbe.status).toBe(302);
+        const repeatedRootProbeLocation = new URL(String(repeatedRootProbe.headers.location), previewOrigin);
+        expect(repeatedRootProbeLocation.origin).toBe(previewOrigin);
+        expect(repeatedRootProbeLocation.pathname).toBe('//');
+        expect(repeatedRootProbeLocation.searchParams.get('__happierCollectorState')).toBe('1');
     });
 
     it('enforces the preview response budget on cooperative decompression, not just the compressed bytes', async () => {

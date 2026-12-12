@@ -20,7 +20,7 @@ import {
     type ProxyLocalServicePreviewHttpRequestResult,
 } from "@/app/local/services/preview/httpAdapter";
 import { sendLocalServicePreviewHttpResponse, type LocalServicePreviewHttpReply } from '../httpResponse';
-import { encodeLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
+import { readLocalServiceRequestPath } from "@/app/local/services/preview/requestTarget";
 import { scopedLocalServiceViewerTokenCookie } from '@/app/local/services/viewerCookie';
 import { resolveLocalServiceTemporaryPreviewTtlMs } from '@/app/local/services/public/policy';
 import { readLocalServicePublicStatus } from './status';
@@ -188,13 +188,6 @@ function exposureMatchesRevokeRequest(
         && isDeepStrictEqual(exposure.serviceTarget, request.serviceTarget);
 }
 
-function readWildcardPath(request: RouteRequest): string {
-    // S-1: Fastify percent-decodes the wildcard, so this value can carry a real CRLF. Re-encode
-    // it once here, at the entry boundary, so both downstream sinks (the raw upstream request
-    // line and the `Location` redirect header) receive a canonical request path.
-    return encodeLocalServiceRequestPath(readString(request.params?.["*"]) ?? "");
-}
-
 function serializeQuery(query: Record<string, unknown> | undefined): string {
     const params = new URLSearchParams();
     for (const [key, value] of Object.entries(query ?? {})) {
@@ -279,7 +272,7 @@ function createDownstreamAbortSignal(reply: RouteReply): AbortSignal | undefined
 function createPublicHttpRequest(request: RouteRequest, configuredExternalProtocol: "http" | "https" | undefined, signal?: AbortSignal): LocalServicePreviewHttpRequest {
     return {
         method: request.method ?? "GET",
-        path: readWildcardPath(request),
+        path: readLocalServiceRequestPath(request.params?.["*"]),
         search: serializeQuery(request.query),
         headers: Object.fromEntries(
             Object.entries(request.headers ?? {}).flatMap(([key, value]) => (
@@ -668,7 +661,7 @@ export async function handleLocalServicePublicHttpRequest(
         }
         redirectPublicTokenExchange(request, reply, {
             exposureId,
-            path: readWildcardPath(request),
+            path: readLocalServiceRequestPath(request.params?.["*"]),
             search: serializeQuery(request.query),
             rawToken: exchanged.rawToken,
             hostExposure,

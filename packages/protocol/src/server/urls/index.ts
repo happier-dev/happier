@@ -10,3 +10,5 @@ export {
   ServerUrlComparableKeyError,
 } from './serverUrlComparableKey.js';
 export { HAPPIER_HOSTED_WEBAPP_URL_V1 } from './hostedWebappUrl.js';
+export { encodeRootedUrlPath } from './encodeRootedUrlPath.js';
+export { formatOriginRelativeLocation } from './formatOriginRelativeLocation.js';
