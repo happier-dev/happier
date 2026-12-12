@@ -3,6 +3,7 @@ import type { VoiceSpeechDiagnosticsCaptureContextV1 } from '@happier-dev/protoc
 import { storage } from '@/sync/domains/state/storage';
 import { voiceSettingsParse } from '@/sync/domains/settings/voiceSettings';
 import { randomUUID } from '@/platform/randomUUID';
+import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
 
 type DiagnosticDirection = 'stt_input' | 'tts_output';
 
@@ -10,6 +11,15 @@ type DiagnosticDirection = 'stt_input' | 'tts_output';
 // metadata, account settings, sync, analytics, or provider context.
 const disabledSessionIds = new Set<string>();
 const authorizationIdsBySession = new Map<string, string>();
+
+/** Recordings and their policy stay on this Account's own Machines, never on one another person shares. */
+export function selectVoiceDiagnosticsMachineId(
+  state: ReturnType<typeof storage.getState>,
+  executionMachineId: string | null,
+): string | null {
+  return executionMachineId && !resolveMachineForActiveServerFromState(state, executionMachineId)?.isShared
+    ? executionMachineId : null;
+}
 
 export function resolveVoiceDiagnosticsCaptureAuthorizationId(sessionId: string): string {
   const existing = authorizationIdsBySession.get(sessionId);
@@ -53,14 +63,14 @@ export function resolveVoiceDiagnosticsCaptureContextFromSettings(input: Readonl
 }
 
 export function resolveVoiceDiagnosticsCaptureContext(input: Readonly<{
+  machineId: string;
   sessionId: string | null | undefined;
   direction: DiagnosticDirection;
   durationMs: number | null;
 }>): VoiceSpeechDiagnosticsCaptureContextV1 | undefined {
-  return resolveVoiceDiagnosticsCaptureContextFromSettings({
-    ...input,
-    settings: storage.getState().settings,
-  });
+  const state = storage.getState();
+  if (!selectVoiceDiagnosticsMachineId(state, input.machineId)) return undefined;
+  return resolveVoiceDiagnosticsCaptureContextFromSettings({ ...input, settings: state.settings });
 }
 
 export function resetVoiceDiagnosticsSessionPolicyForTests(): void {

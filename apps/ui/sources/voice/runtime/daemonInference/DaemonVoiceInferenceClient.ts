@@ -393,6 +393,7 @@ export class DaemonVoiceInferenceClient {
         const requestId = this.deps.createRequestId();
         const rpcSignal = params.signal ?? null;
         const diagnostics = this.deps.resolveDiagnosticsCaptureContext({
+            machineId: machineTarget.machineId,
             sessionId: params.sessionId,
             direction: 'tts_output',
             durationMs: null,
@@ -547,6 +548,7 @@ export class DaemonVoiceInferenceClient {
             ? Math.max(0, params.durationMs)
             : null;
         const diagnostics = this.deps.resolveDiagnosticsCaptureContext({
+            machineId: machineTarget.machineId,
             sessionId: params.sessionId,
             direction: 'stt_input',
             durationMs,
@@ -699,6 +701,7 @@ export class DaemonVoiceInferenceClient {
         const { requestId, selectedTransport, transport } = await admission;
         const diagnostics = params.sessionId
             ? this.deps.resolveDiagnosticsCaptureContext({
+                machineId: machineTarget.machineId,
                 sessionId: params.sessionId,
                 direction: 'stt_input',
                 durationMs: null,

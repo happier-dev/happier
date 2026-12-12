@@ -74,3 +74,9 @@ it.each(['scm.diffSummary.commitPlan.accept', 'scm.diffSummary.commitPlan.stop',
   'scm.diffSummary.commitPlan.cancel', 'scm.diffSummary.commitPlan.recover'])('keeps %s with the custodian', method => {
   expect(resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
 });
+
+// The store holds the owner's recordings, and the form lists the owner's Connected Accounts.
+it.each(MACHINE_RPC_ROUTE_POLICIES.map(policy => policy.method).filter(method => method.startsWith('daemon.voiceDiagnostics.')
+  || method === 'daemon.plugins.actionForms.connectedAccountOptions.resolve'))('keeps private owner data behind %s with the custodian', method => {
+  expect(resolveMachineRpcRoutePolicy(method).sharedMachineAccess).toBe('custodian_only');
+});

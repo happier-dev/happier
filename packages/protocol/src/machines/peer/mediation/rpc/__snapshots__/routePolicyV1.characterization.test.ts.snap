@@ -1333,7 +1333,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.plugins.actions.schemas.read",
@@ -1476,7 +1476,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.voiceDiagnostics.artifact.download.chunk",
@@ -1489,7 +1489,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "actionSpecId": "machines.vitals.get",
@@ -3166,7 +3166,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.voiceDiagnostics.deleteAll",
@@ -3179,7 +3179,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.voiceDiagnostics.revokeCapture",
@@ -3192,7 +3192,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.voiceDiagnostics.artifact.download.init",
@@ -3205,7 +3205,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.voiceDiagnostics.artifact.download.finalize",
@@ -3218,7 +3218,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.voiceDiagnostics.artifact.download.abort",
@@ -3231,7 +3231,7 @@ exports[`preserves every declared method and complete effective policy through d
       "machineRequired": true,
       "serverRequired": false,
     },
-    "sharedMachineAccess": "use",
+    "sharedMachineAccess": "custodian_only",
   },
   {
     "method": "daemon.machines.liveStream.relay.start",

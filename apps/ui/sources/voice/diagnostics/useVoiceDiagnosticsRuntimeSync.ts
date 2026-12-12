@@ -8,8 +8,8 @@ import {
   useMachineCliDetectionTargets,
 } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
 
+import { useVoiceDiagnosticsMachineId } from './useVoiceDiagnosticsMachineId';
 import { publishVoiceDiagnosticsRuntimeStatus, useVoiceDiagnosticsRuntimeStatus } from './runtimeStatus';
 import {
   applyVoiceDiagnosticsMachinePolicy,
@@ -33,7 +33,7 @@ export function useVoiceDiagnosticsRuntimeSync(rawVoiceSettings: unknown): void 
   // policy. Only changed diagnostics values require daemon reconciliation.
   const selectDiagnostics = useShallow((settings: typeof parsed) => settings.diagnostics);
   const diagnostics = selectDiagnostics(parsed);
-  const machineId = useVoiceExecutionMachineId();
+  const machineId = useVoiceDiagnosticsMachineId();
   const persistenceScope = useActiveServerAccountScope();
   const runtimeStatus = useVoiceDiagnosticsRuntimeStatus();
   const formerMachineRevocations = React.useMemo(() => (

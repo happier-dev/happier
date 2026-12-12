@@ -108,7 +108,7 @@ import {
   revokeVoiceDiagnosticsSessionAuthorization,
   retryVoiceDiagnosticsRevocation,
 } from './runtimeRevocation';
-import { resetVoiceDiagnosticsSessionPolicyForTests, resolveVoiceDiagnosticsCaptureAuthorizationId } from './capturePolicy';
+import { resetVoiceDiagnosticsSessionPolicyForTests, resolveVoiceDiagnosticsCaptureAuthorizationId, resolveVoiceDiagnosticsCaptureContext } from './capturePolicy';
 
 type RequestedDiagnosticsSettings = Readonly<{ enabled?: boolean }>;
 
@@ -204,6 +204,24 @@ describe('useVoiceDiagnosticsRuntimeSync', () => {
     resetVoiceDiagnosticsRuntimeStatusForTests();
     resetVoiceDiagnosticsRevocationForTests();
     resetVoiceDiagnosticsSessionPolicyForTests();
+  });
+
+  it.each([diagnostics, VoiceSpeechDiagnosticsSettingsV1Schema.parse({})])('never sends a recording policy or recordings to another person\'s Machine', async (policy) => {
+    const voice = voiceSettingsParse({ diagnostics: policy, executionMachine: { mode: 'fixed', machineId: 'm1' } });
+    storage.setState(state => ({ settings: { ...state.settings, voice } }));
+    const setShared = (isShared: boolean) => storage.getState().applyMachines([{ ...storage.getState().machines.m1!, isShared }],
+      true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    const capture = () => resolveVoiceDiagnosticsCaptureContext({
+      machineId: 'm1', sessionId: 's1', direction: 'stt_input', durationMs: null });
+    setShared(true);
+    const sync = await renderHook(() => useVoiceDiagnosticsRuntimeSync(voice));
+    expect(configureCalls).toEqual([]);
+    expect(capture()).toBeUndefined();
+    // The same Machine owned by this Account gets its policy.
+    await act(async () => setShared(false));
+    expect(configureCalls.map(call => call.machineId)).toEqual(['m1']);
+    expect(Boolean(capture())).toBe(policy.enabled);
+    await sync.unmount();
   });
 
   it('does no runtime-start selector work for other Machines or streaming arrivals', async () => {

@@ -19,7 +19,7 @@ import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDic
 import { createVoiceDiagnosticsClientForMachine } from '@/voice/diagnostics/client';
 import { applyVoiceDiagnosticsMachinePolicy, retryVoiceDiagnosticsRevocation, revokeVoiceDiagnosticsSessionAuthorization } from '@/voice/diagnostics/runtimeRevocation';
 import { readVoiceDiagnosticsRuntimeStatus } from '@/voice/diagnostics/runtimeStatus';
-import { resolveVoiceDiagnosticsCaptureAuthorizationId } from '@/voice/diagnostics/capturePolicy';
+import { resolveVoiceDiagnosticsCaptureAuthorizationId, selectVoiceDiagnosticsMachineId } from '@/voice/diagnostics/capturePolicy';
 import { resolveVoiceExecutionMachineId } from './executionMachine';
 import { updateVoiceLocalConversationSetting } from './voiceSettingBinding';
 import { buildModelCatalogRows } from './panels/modelCatalog/buildModelCatalogRows';
@@ -83,7 +83,9 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         throwIfAborted(context.signal);
         if (!current()) return { status: 'cancelled' };
         const voice = voiceSettingsParse(settings.voice);
-        const machineId = resolveVoiceExecutionMachineId();
+        const executionMachineId = resolveVoiceExecutionMachineId();
+        const machineId = operation.startsWith('diagnostics_')
+            ? selectVoiceDiagnosticsMachineId(storage.getState(), executionMachineId) : executionMachineId;
         // Finite work keeps its admitted operands. The Settings owner retires
         // the captured Account; the person's signal cancels this invocation.
         if (input && 'machineId' in input && input.machineId && input.machineId !== machineId) return unavailable('execution_machine_changed');

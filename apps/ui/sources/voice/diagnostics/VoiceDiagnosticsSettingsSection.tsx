@@ -21,7 +21,7 @@ import {
 } from '@/sync/domains/settings/voiceSettings';
 import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useVoiceExecutionMachineId } from '@/voice/credentials/useExecutionMachinePresentation';
+import { useVoiceDiagnosticsMachineId } from '@/voice/diagnostics/useVoiceDiagnosticsMachineId';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -89,7 +89,7 @@ export function VoiceDiagnosticsSettingsSection(props: Readonly<{
     () => readVoiceDiagnosticsSettings(props.voice),
     [props.voice.diagnostics],
   );
-  const machineId = useVoiceExecutionMachineId();
+  const machineId = useVoiceDiagnosticsMachineId();
   const machineLabel = useServerScopedMachineLabel(getActiveServerSnapshot().serverId ?? null, machineId);
   const accountLifetime = useActiveServerAccountScopeLifetime();
   const { execute } = useMountedActionExecution(accountLifetime?.scope);

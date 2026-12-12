@@ -70,7 +70,7 @@ describe('voice diagnostics capture policy', () => {
     storage.setState({ settings: { ...previousState.settings, voice: enabledSettings.voice } });
     const sessionId = '../sensitive/session';
     const capture = (id: string) => resolveVoiceDiagnosticsCaptureContext({
-      sessionId: id, direction: 'stt_input', durationMs: null,
+      machineId: 'machine-1', sessionId: id, direction: 'stt_input', durationMs: null,
     });
     expect(capture(sessionId)).toMatchObject({ sessionId, captureAllowed: true });
     const beforeOptOut = storage.getState();
