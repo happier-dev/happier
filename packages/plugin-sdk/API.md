@@ -982,6 +982,7 @@
 | `./actions` | `readInputPath` | value | any |
 | `./actions` | `readInputTypePickerLaunchInput` | value | any |
 | `./actions` | `readPluginActionFailureAuthorPayload` | value | any |
+| `./actions` | `readProjectDesignSystemAttachmentV1` | value | any |
 | `./actions` | `resolveEffectiveActionInputFields` | value | any |
 | `./actions` | `resolveEffectiveInputFields` | value | any |
 | `./actions` | `seedInputByFieldHints` | value | any |
@@ -3393,6 +3394,7 @@
 | `./resources` | `evaluateStoreCopyUpdateV1` | value | any |
 | `./resources` | `isPluginTranscriptActivityContentTypeV1` | value | any |
 | `./resources` | `openZipEntriesV1` | value | any |
+| `./resources` | `projectArtifactFolderTreeV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
 | `./resources` | `readSkillFrontmatterV1` | value | any |
 | `./resources` | `writeZipEntriesV1` | value | any |

@@ -2,6 +2,8 @@ import { PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic }
 import type { JsonValue, PluginContributionRef } from './identity.js';
 import type { PluginDynamicResourceRuntime } from './services/resources.js';
 
+export { projectArtifactFolderTreeV1 } from '@happier-dev/protocol/prompts/library/artifactFolderOptionsV1';
+
 /** @moduleRealm any */
 export type { InputTypeOptionsQueryV1 } from './actions/dtos/pluginActionDtoSupport.generated.js';
 

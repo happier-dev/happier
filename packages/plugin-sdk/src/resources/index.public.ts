@@ -1,4 +1,4 @@
-export { projectArtifactFolderTreeV1 } from '@happier-dev/protocol/prompts/library/artifactFolderOptionsV1';
+export { projectArtifactFolderTreeV1 } from '../resources.js';
 export { openZipEntriesV1, writeZipEntriesV1 } from './zipEntries.js';
 export {
     ANALYTICS_VIEW_ACTION_IDS,
