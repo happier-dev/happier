@@ -64,6 +64,10 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s4,
     paddingVertical: theme.space.s8,
   },
+  /** Machine and Folder are bordered fields: they part by the card's pair rhythm (`kindCardBody`), never edge to edge. */
+  whereRows: {
+    gap: theme.space.s8,
+  },
   groupRule: {
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.default,
@@ -274,7 +278,7 @@ export function WorkflowHowAndWhereCard(
           <Text style={styles.groupTitle}>
             {t('workflows.page.sections.whereTitle')}
           </Text>
-          <View testID={`${props.testIDPrefix}-where-chips`}>
+          <View testID={`${props.testIDPrefix}-where-chips`} style={styles.whereRows}>
           <WorkflowProjectTargetControl
             accountLifetime={props.accountLifetime}
             purpose="workflow"
