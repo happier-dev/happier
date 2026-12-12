@@ -10219,8 +10219,10 @@ for the closed request shape.
 
 ### Database access in 0.3 development
 
-`database.access.read` describes access for the selected database. Worktree and
-manual database settings are changed through `database.access.set` on the Machine.
+`database.access.read` describes access for the selected database.
+`database.access.set` saves a discovered worktree database's Agent access on its
+Machine. A saved connection's owner uses the same Action to update the
+connection's Account Collection record.
 For a deployed database, the read result identifies the Environment policy and
 its revision. Environment managers change that policy through
 `deployments.environments.update`. A Preview uses its template's policy. On an
