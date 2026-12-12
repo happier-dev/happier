@@ -3983,12 +3983,10 @@ model AutomationRun {
     @@index([state, finishedAt])
     @@index([state, dueAt])
     @@index([replyHandoffState, replyHandoffDueAt])
-    /// The one ordinary nullable composite unique that owns Run rejoin for
-    /// every cause. Trigger identity is already inside the derived occurrence
-    /// key, so a trigger- or cause-scoped unique would be a second dedupe
-    /// owner rather than a stricter one. Schedule, non-idempotent V3 manual,
-    /// and retained released-V2 manual rows keep a null key.
+    /// Rejoins the Run for the same derived occurrence. Schedule, non-idempotent
+    /// V3 manual, and retained released-V2 manual rows keep a null occurrence key.
     @@unique([automationId, occurrenceKey])
+    /// Reserves an observation fingerprint per trigger across distinct delivery identities.
     @@unique([triggerId, observationReservationKey], map: "AutomationRun_trigger_observation_key")
     @@unique([automationId, legacyManualIdempotencyKey], map: "AutomationRun_automationId_idempotencyKey_key")
     @@index([triggerId, state])
