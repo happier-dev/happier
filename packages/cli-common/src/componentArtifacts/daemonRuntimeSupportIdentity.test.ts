@@ -7,6 +7,7 @@ import {
   mkdir,
   readdir,
   readFile,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -396,6 +397,23 @@ module.exports = {
       payloadDir: join(root, 'payload'),
       compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
     })).rejects.toThrow(/native CLI consumed first-party built code: packages\/cli-common\/dist\/index\.js/);
+  });
+
+  it('bundles a dependency installed under an application node_modules directory', async () => {
+    const root = await realpath(await makeTempRepo());
+    await createSupportIdentityFixture(root, { nativeSupport: false });
+    const dependencyDir = join(root, 'apps/cli/node_modules/vendor-fixture');
+    await writeFixtureFile(join(dependencyDir, 'package.json'), JSON.stringify({ main: './dist/index.js' }));
+    await writeFixtureFile(join(dependencyDir, 'dist/index.js'), 'module.exports = { bundledVendor: true };');
+    await writeFixtureFile(join(root, 'apps/cli/src/index.ts'), "import vendor from 'vendor-fixture'; export const bundledVendor = vendor.bundledVendor;");
+    const payloadDir = join(root, 'payload');
+    await buildCliBinaryArtifactCodePayload({
+      repoRoot: root,
+      payloadDir,
+      compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
+    });
+    const emitted = await import(pathToFileURL(join(payloadDir, 'package-dist/index.mjs')).href);
+    expect(emitted.bundledVendor).toBe(true);
   });
 
   it('emits Latin-1 source chunks and sidecars while preserving Unicode values, legal notices and stack frames', async () => {

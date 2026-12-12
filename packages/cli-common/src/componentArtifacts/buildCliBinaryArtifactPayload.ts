@@ -100,9 +100,17 @@ const CLI_BUN_COMPILE_EXTERNAL_PACKAGES = ['pino', 'thread-stream'] as const;
 const CLI_NATIVE_CHUNK_DIR = 'package-dist/chunks';
 
 function assertNativeCliAuthoredInputs(inputs: readonly string[]): void {
-  const distInputs = inputs.map((path) => path.replaceAll('\\', '/')).filter((path) =>
-    /^(?:packages|apps)\/.*\/(?:dist|package-dist|\.happier-plugin|\.happier-plugin-build)\//.test(path),
-  );
+  const distInputs = inputs.map((path) => path.replaceAll('\\', '/')).filter((path) => {
+    if (!/^(?:packages|apps)\//.test(path)) return false;
+    const outputIndex = path.search(/\/(?:dist|package-dist|\.happier-plugin|\.happier-plugin-build)\//);
+    if (outputIndex < 0) return false;
+    const packagePath = path.slice(0, outputIndex);
+    const dependencyPrefix = '/node_modules/';
+    const dependencyIndex = packagePath.lastIndexOf(dependencyPrefix);
+    // Installed third-party packages ship compiled code. An installed workspace
+    // copy is still first-party and must come through source resolution.
+    return dependencyIndex < 0 || packagePath.slice(dependencyIndex + dependencyPrefix.length).startsWith('@happier-dev/');
+  });
   if (distInputs.length) {
     throw new Error(`[component-artifacts] native CLI consumed first-party built code: ${distInputs.join(', ')}`);
   }
@@ -599,6 +607,7 @@ export async function buildCliBinaryArtifactCodePayload({
   commandProbe?: (cmd: string) => boolean;
   compileBinary?: typeof compileNodeSingleExecutable;
 }): Promise<CliBinaryArtifactCodePayload> {
+  const physicalRepoRoot = realpathSync(repoRoot);
   const cliDir = join(repoRoot, 'apps', 'cli');
   const requireFromProject = createRequire(join(cliDir, 'package.json'));
   const esbuild = requireFromProject('esbuild') as Readonly<{
@@ -682,7 +691,7 @@ export async function buildCliBinaryArtifactCodePayload({
           name: 'native-cli-authored-inputs',
           setup(builder) {
             builder.onLoad({ filter: /[/\\](dist|package-dist|\.happier-plugin|\.happier-plugin-build)[/\\]/, namespace: 'file' }, ({ path }) => {
-              assertNativeCliAuthoredInputs([relative(repoRoot, path)]);
+              assertNativeCliAuthoredInputs([relative(physicalRepoRoot, path)]);
             });
           },
         },
