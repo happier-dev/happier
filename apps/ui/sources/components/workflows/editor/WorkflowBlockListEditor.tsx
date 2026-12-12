@@ -54,6 +54,7 @@ import {
 } from './WorkflowAddBlockMenu';
 import { buildCheckFirstSugarBlocks } from './checkFirstSugar';
 import { WorkflowActionBlockEditor } from './WorkflowActionBlockEditor';
+import { WorkflowCodeFinishBlockEditor } from './WorkflowCodeFinishBlockEditor';
 import { WorkflowNestedWorkflowBlockEditor } from './WorkflowNestedWorkflowBlockEditor';
 import { WorkflowWaitBlockEditor } from './WorkflowWaitBlockEditor';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
@@ -840,6 +841,8 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
   const blockIssues =
     (block.kind === 'wait' ||
       block.kind === 'action' ||
+      block.kind === 'code' ||
+      block.kind === 'finish' ||
       block.kind === 'workflow') &&
     editable &&
     props.revealIssues !== false
@@ -914,7 +917,7 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
           ? closesWithLane ? 'endAtClosingJoin' : 'endPastInserter'
           : 'end';
   // A lone card (the compact grid) runs under its number (`blockCard`); its spine then links its end to the next mark.
-  const cardUnderNumber = compactGrid && (block.kind === 'action' || block.kind === 'workflow'
+  const cardUnderNumber = compactGrid && (block.kind === 'action' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
     || (block.kind === 'step' && row.summary === null));
   const SummaryRowFrame = Platform.OS === 'web' ? View : React.Fragment;
   // The block's own condition, as the document reads it everywhere: one sentence, every arm in it, values as tokens
@@ -1481,6 +1484,34 @@ const WorkflowBlockListItem = React.memo(function WorkflowBlockListItem(
                   ),
                 )
               }
+              editable={editable}
+              slots={slots}
+              testIDPrefix={testIDPrefix}
+            />
+          ) : null}
+
+          {block.kind === 'code' || block.kind === 'finish' ? (
+            <WorkflowCodeFinishBlockEditor
+              nameEditor={nameEditorFor(block)}
+              {...(focusRegistration === undefined
+                ? {}
+                : { focusRegistration })}
+              block={block}
+              {...(editable
+                ? {
+                    onOpenOptions: (anchorRef: React.RefObject<View | null>) =>
+                      customizeBlock(block, anchorRef),
+                  }
+                : {})}
+              {...(blockIssues[0] === undefined
+                ? {}
+                : { issue: formatWorkflowIssueText(blockIssues[0], draft) })}
+              ordinal={ordinal}
+              visibleOrdinal={row.visibleOrdinal}
+              selected={selected}
+              total={blocks.length}
+              actions={actions}
+              onSelect={() => onSelect(block.id)}
               editable={editable}
               slots={slots}
               testIDPrefix={testIDPrefix}

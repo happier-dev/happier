@@ -1385,14 +1385,16 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const openInspector = React.useCallback((
         blockId: string,
         anchorRef: React.RefObject<View | null>,
-        tab: WorkflowStepIoTab = 'settings',
+        tab?: WorkflowStepIoTab,
     ) => {
         props.onCustomizeBlock(blockId);
         // Every block kind has Step options (04 §5.2): a step's, a leaf's or a container's.
-        if (findWorkflowBlock(readDraft(), blockId) === null) return;
+        const block = findWorkflowBlock(readDraft(), blockId);
+        if (block === null) return;
         // The overlay's Step tab holds the step's one live composer while it is open; the card shows its picture.
         setEditingBlockId((current) => current === blockId ? null : current);
-        setSettingsPopover({ blockId, anchorRef, tab });
+        // A Code step's code is edited nowhere else, so its options open there.
+        setSettingsPopover({ blockId, anchorRef, tab: tab ?? (block.kind === 'code' ? 'step' : 'settings') });
     }, [props.onCustomizeBlock, readDraft]);
     // The Canvas edits in place through the same opener: a step opens on its Step tab, a container on Settings.
     // Its Edit control is the map's own, so focus returns to the Canvas frame rather than to a List control.

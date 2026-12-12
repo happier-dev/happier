@@ -68,6 +68,8 @@ export function resolveWorkflowUnnamedHeading(block: WorkflowBlock): WorkflowUnn
     case 'loop':
     case 'if': return 'sentence';
     case 'action':
+    case 'code':
+    case 'finish':
     case 'workflow': return 'card';
     case 'step':
     case 'wait': return 'placeholder';

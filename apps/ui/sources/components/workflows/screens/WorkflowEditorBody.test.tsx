@@ -591,6 +591,26 @@ it('shows a Group body and its first Always insertion point in the phone List', 
     await screen.unmount();
 });
 
+it('shows Code and Finish steps in the List and opens each from its own control', async () => {
+    const harness = await loadHarness();
+    const draft = buildDraft(harness);
+    const screen = await renderBody(harness, { view: 'steps', draft: { ...draft, blocks: [
+        { kind: 'code', id: 'read-board', name: 'Read the release board', code: 'const cards = [];\nreturn cards.length;', input: [] },
+        ...draft.blocks,
+        { kind: 'finish', id: 'nothing-new', outcome: 'no_work' },
+    ] } });
+    for (const label of ['workflow-editor-code-read-board-label', 'workflow-editor-finish-nothing-new-label'])
+        expect(screen.findHostByTestId(label), label).not.toBeNull();
+    expect(JSON.stringify(screen.findByTestId('workflow-editor-code-read-board-source')?.props.children ?? null)).toContain('cards.length');
+    // The List has no other code editor, so a Code step opens where its code is.
+    await screen.pressByTestIdAsync('workflow-editor-code-read-board-open');
+    expect(screen.findByTestId('workflow-editor-step-io-code-tab')).not.toBeNull();
+    await screen.pressByTestIdAsync('workflow-editor-step-io-close');
+    await screen.pressByTestIdAsync('workflow-editor-finish-nothing-new-options');
+    expect(screen.findHostByTestId('workflow-editor-inspector-options')).not.toBeNull();
+    await screen.unmount();
+});
+
 it('renames the focused canvas step inline with F2 without opening Step I/O', async () => {
     const harness = await loadHarness();
     const change = vi.fn();
