@@ -25,7 +25,9 @@ type SourceInput = Readonly<{
   source: NonNullable<DaemonProviderModelProjectionRequestV1['providerConnection']>;
   snapshot: ActiveAccountSettingsSnapshot;
   registry: ProviderContributionRegistryView;
-  runtime: Pick<RuntimeProviderServices, 'resolvePresentationCatalogContext' | 'scheduleDemandRefresh' | 'probeInfrastructure' | 'runtimeStore'>;
+  runtime: Pick<RuntimeProviderServices, 'resolveCatalogContext' | 'resolvePresentationCatalogContext' | 'scheduleDemandRefresh' | 'probeInfrastructure' | 'runtimeStore'>;
+  /** Re-reads the ambient Account snapshot after the operation admitted its Saved Secret. */
+  readAdmittedSnapshot?: () => Promise<ActiveAccountSettingsSnapshot | null>;
   lifetime: ProviderOperationLifetime;
   resolveAddresses?: (hostname: string) => Promise<readonly string[]>;
   refreshPolicy?: 'current_only';
@@ -37,23 +39,41 @@ type SourceInput = Readonly<{
 /** The incumbent resolver and catalog merge own grants, DNS, observations and
  * source membership. Source observation has no Agent input. */
 export async function readProviderConnectionSourceCatalog(input: SourceInput) {
-  const settingsRead = readProviderSettingsForCli(input.snapshot);
   const identity = { machineId: input.machineId, connectionId: input.source.connectionId };
+  let snapshot = input.snapshot;
+  let settingsRead = readProviderSettingsForCli(snapshot);
   const evidence = await collectProviderConnectionDnsEvidence({ ...identity, providerSettings: settingsRead.settings,
     registry: input.registry, resolveAddresses: input.resolveAddresses,
     admitResolution: input.runtime.probeInfrastructure.scheduler.runDns, lifetime: input.lifetime });
-  const scope: RuntimeProviderOperationScope = { ...input.accountScope, registry: input.registry, lifetime: input.lifetime,
+  const scopeFor = (basis: ActiveAccountSettingsSnapshot): RuntimeProviderOperationScope => ({ ...input.accountScope,
+    registry: input.registry, lifetime: input.lifetime,
     dnsEvidenceByConnectionId: new Map([[identity.connectionId, evidence]]),
-    ...(input.snapshot.scopeKey ? { accountSettingsBasis: { scopeKey: input.snapshot.scopeKey,
-      settingsVersion: input.snapshot.settingsVersion, providerConnectionsCatalog: input.snapshot.providerConnectionsCatalog,
-      accountSettings: input.snapshot.settings, settingsRead } } : {}),
-  };
-  let context = await awaitWithinProviderOperation(input.runtime.resolvePresentationCatalogContext({ ...identity,
+    ...(basis.scopeKey ? { accountSettingsBasis: { scopeKey: basis.scopeKey,
+      settingsVersion: basis.settingsVersion, providerConnectionsCatalog: basis.providerConnectionsCatalog,
+      accountSettings: basis.settings, settingsRead } } : {}),
+  });
+  const presentContext = async () => awaitWithinProviderOperation(input.runtime.resolvePresentationCatalogContext({ ...identity,
     expectedConnectionSecurityFingerprint: input.source.expectedConnectionSecurityFingerprint },
-    await input.runtime.runtimeStore.read(), scope, { snapshot: input.snapshot, settingsRead,
+    await input.runtime.runtimeStore.read(), scopeFor(snapshot), { snapshot, settingsRead,
       resolveManagedPurposeBindingIntent: input.accountScope?.resolveManagedPurposeBindingIntent,
       modelNameCatalog: readProviderModelNameCatalog(input.registry) }), input.lifetime);
+  let context = await presentContext();
+  // Presentation reads the captured catalog and never admits. An ambient source read
+  // admits its credential here, as a binding does, when an overlapping refresh left it withdrawn.
+  if (context.status === 'error' && context.error.savedSecretReason !== undefined
+    && input.readAdmittedSnapshot && !input.accountScope?.savedSecretOperationContext) {
+    const admission = await awaitWithinProviderOperation(input.runtime.resolveCatalogContext(identity, undefined, scopeFor(snapshot)), input.lifetime);
+    if (admission.status === 'error') return admission;
+    const admitted = await input.readAdmittedSnapshot();
+    if (!admitted || admitted.scopeKey !== snapshot.scopeKey) {
+      return { status: 'error' as const, error: createProviderErrorV1('provider_authorization_changed', identity) };
+    }
+    snapshot = admitted;
+    settingsRead = readProviderSettingsForCli(snapshot);
+    context = await presentContext();
+  }
   if (context.status === 'error') return context;
+  const scope = scopeFor(snapshot);
   const sourceFingerprints = context.sourceFingerprints!;
   if (!context.connection.authorization.authorized) {
     return { status: 'success' as const, context, sourceFingerprints, presentation: { rows: [], staleRows: [] } };

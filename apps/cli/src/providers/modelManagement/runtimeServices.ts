@@ -491,7 +491,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         if (!snapshot) return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
         const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
           source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
-          snapshot, registry, runtime: sourceRuntime, lifetime,
+          snapshot, registry, runtime: sourceRuntime, lifetime, readAdmittedSnapshot: () => readAdmittedSnapshot(undefined, signal, false),
           resolveAddresses: input.resolveAddresses, refreshPolicy: request.refreshPolicy, forceRefresh: request.forceRefresh });
         if (observation.status !== 'success') return observation;
         if ((input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot)()?.scopeKey !== snapshot.scopeKey) {
@@ -1601,6 +1601,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     const observation = await readProviderConnectionSourceCatalog({ machineId: request.machineId,
       source: { connectionId: request.source.connectionId, expectedConnectionSecurityFingerprint: request.source.connectionSecurityFingerprint },
       snapshot, registry, runtime: sourceRuntime, lifetime: createProviderOperationLifetime({ signal: request.signal }),
+      readAdmittedSnapshot: () => readAdmittedSnapshot(undefined, request.signal, false),
       resolveAddresses: input.resolveAddresses, refreshPolicy: 'current_only' });
     if (observation.status !== 'success') return null;
     const { catalogs } = projectCurrentProviderConnectionBrokerCatalogs({ observation, registry, application: request.application });

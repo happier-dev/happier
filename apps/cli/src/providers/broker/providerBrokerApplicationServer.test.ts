@@ -606,6 +606,28 @@ describe('Provider broker target application integration', () => {
       diagnostics.mockRestore();
     }
   });
+  it('logs a typed broker refusal by its own closed code instead of an unknown exception', async () => {
+    const diagnostics = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const server = await startProviderBrokerApplicationServer({
+      handler: async () => ({ ok: false, reasonCode: 'resource_unavailable' }),
+      localConsumer: {
+        authorize: () => true,
+        request: async () => { throw new ProviderBrokerApplicationFailureError({ ok: false, reasonCode: 'provider_secret_unavailable' }); },
+      },
+    });
+    try {
+      const response = await server.app.inject({ method: 'GET', url: '/v1/models' });
+      expect(response.statusCode).toBe(403);
+      expect(response.headers[PROVIDER_BROKER_APPLICATION_ERROR_CODE_HEADER]).toBe('provider_secret_unavailable');
+      expect(diagnostics).toHaveBeenCalledWith('[provider-broker-application]', {
+        stage: 'handler', code: 'exception', phase: 'handler', applicationRequestId: expect.any(String),
+        errorName: 'ProviderBrokerApplicationFailureError', reasonCode: 'provider_secret_unavailable',
+      });
+    } finally {
+      await server.close();
+      diagnostics.mockRestore();
+    }
+  });
   it('parses complete external carrier envelopes above retired local caps before enforcing carrier admission', async () => {
     const server = await startProviderBrokerApplicationServer({ handler: createProviderBrokerRequestHandler({
       resolveRequestPolicy: async () => null,

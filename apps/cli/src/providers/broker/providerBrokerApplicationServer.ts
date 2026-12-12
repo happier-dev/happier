@@ -283,7 +283,10 @@ export async function startProviderBrokerApplicationServer(input: Readonly<{
             phase: failure?.phase ?? 'handler',
             ...requestDiagnostic(request),
             ...(failure ? { brokerRequestId: failure.brokerRequestId } : {}),
-            errorName: APPLICATION_ERROR_NAMES.has(original.name) ? original.name : 'UnknownError',
+            errorName: original instanceof ProviderBrokerApplicationFailureError || APPLICATION_ERROR_NAMES.has(original.name)
+                ? original.name : 'UnknownError',
+            // A typed refusal's closed reason code names its cause; its message and details stay out of the log.
+            ...(original instanceof ProviderBrokerApplicationFailureError ? { reasonCode: original.failure.reasonCode } : {}),
             ...(errorCode ? { errorCode } : {}),
         });
     });
