@@ -553,7 +553,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         }
     });
 
-    it("refuses a reserved seat until the owner buys it and a verified webhook reconciles the Team", async () => {
+    it("projects the Team plan to a seated member after the owner confirms the exact checkout, before any webhook", async () => {
         await harness.resetDbTables([() => db.planSubscriberOccupancy.deleteMany()]);
         const team = await db.team.create({ data: { name: "Team billing" } });
         const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
@@ -569,6 +569,7 @@ describe("Team seats and checkout (SQLite integration)", () => {
         const env = {
             POLAR_ACCESS_TOKEN: "polar_oat_team_fixture",
             POLAR_WEBHOOK_SECRET: `whsec_${signingKey.toString("base64")}`,
+            HAPPIER_FEATURE_PLANS__ENABLED: "true",
             HAPPIER_PLANS__CONFIG: JSON.stringify({
                 v: 1, graceDays: 90, plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans, supporter: null,
                 teams: {
@@ -628,7 +629,15 @@ describe("Team seats and checkout (SQLite integration)", () => {
         });
         Object.entries(env).forEach(([key, value]) => vi.stubEnv(key, value));
         billingRoutes(app, { env: process.env, fetchImpl });
+        registerAccountPlanRoute(app);
         try {
+            const readPlan = async (accountId: string) => {
+                const response = await app.inject({
+                    method: "GET", url: "/v1/account/plan", headers: { "x-test-user-id": accountId },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json().plan;
+            };
             const seats = (accountId: string) => app.inject({
                 method: "POST", url: "/v1/teams/billing/seats",
                 headers: { "x-test-user-id": accountId },
@@ -684,11 +693,14 @@ describe("Team seats and checkout (SQLite integration)", () => {
             });
             expect.soft((await checkAgain(owner.id)).json()).toMatchObject({ checkoutReceipt: { status: "pending" } });
             expect.soft((await seats(owner.id)).json()).toMatchObject({ paidSeats: 0 });
+            expect(await readPlan(teammate.id)).toBeNull();
             orderCheckoutId = checkoutId;
             const settled = await checkAgain(owner.id);
             expect.soft(settled.statusCode, settled.body).toBe(200);
             expect.soft(settled.json()).toMatchObject({ checkoutReceipt: { status: "settled" } });
             expect.soft((await seats(owner.id)).json()).toMatchObject({ paidSeats: 2 });
+            expect(await readPlan(teammate.id)).toMatchObject({ id: "plus", via: "team" });
+            expect(await readPlan(applicant.id)).toBeNull();
             const deliver = (type = "subscription.updated", data: object = { metadata: { team_id: team.id } }) => {
                 const body = JSON.stringify({ type, data });
                 const webhookId = randomUUID();
