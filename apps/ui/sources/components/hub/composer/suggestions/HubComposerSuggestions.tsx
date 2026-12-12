@@ -91,8 +91,9 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
     /**
      * `tiles` on the plain page. Under an atmosphere they step back so the composer stays the one hero:
      * quiet text links over Horizon and beside the planet, small glass pills over Wallpaper and Rise.
+     * `chips` is a page section's own line (a machine's Ask, lab b1 `asks`): outlines in the page's ink on its text edge.
      */
-    presentation?: 'tiles' | 'links' | 'pills';
+    presentation?: 'tiles' | 'links' | 'pills' | 'chips';
 }>) {
     const router = useRouter();
     // In a page section the tiles are the section's own: side by side when wide, its rows when narrow, and start-aligned.
@@ -144,8 +145,8 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
             + (tileCount - 1) * SUGGESTION_GAP_PX;
 
     if (tiles.length === 0) return null;
-    if (props.presentation === 'links' || props.presentation === 'pills') {
-        return <SuggestionLinks tiles={tiles} pills={props.presentation === 'pills'} page={pageSection} onPress={onPress} />;
+    if (props.presentation === 'links' || props.presentation === 'pills' || props.presentation === 'chips') {
+        return <SuggestionLinks tiles={tiles} pills={props.presentation !== 'links'} page={props.presentation === 'chips'} onPress={onPress} />;
     }
     if (pageSection) {
         // The section's narrow rows span its column; a swipe row's width would draw them past the screen edge.
@@ -181,7 +182,7 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
 /**
  * The suggestions as one centred line of words: the detail line stays the tooltip's, not the page's. The line never
  * wraps (lab `at-links`): it keeps as many suggestions as the column holds at a readable width, and those share the
- * row, each ending in an ellipsis when it must. In a page section (a machine's Ask, lab b1 `asks`) they are chips on
+ * row, each ending in an ellipsis when it must. A page section (a machine's Ask, lab b1 `asks`) draws them as chips on
  * the section's text edge that wrap, so every prompt keeps its words.
  */
 function SuggestionLinks(props: Readonly<{ tiles: readonly SelectionTile<string>[]; pills: boolean; page: boolean; onPress: (id: string) => void }>) {

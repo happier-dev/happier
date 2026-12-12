@@ -335,7 +335,7 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
     React.useEffect(() => {
       previousSuggestions.current = suggestions;
     }, [suggestions]);
-    return <HubComposerSuggestionList suggestions={suggestions} onFill={props.onFill} {...(props.compact ? { presentation: 'pills' as const } : {})} />;
+    return <HubComposerSuggestionList suggestions={suggestions} onFill={props.onFill} {...(props.compact ? { presentation: 'chips' as const } : {})} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

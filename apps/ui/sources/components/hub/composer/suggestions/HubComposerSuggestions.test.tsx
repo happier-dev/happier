@@ -63,6 +63,22 @@ describe('HubComposerSuggestions', () => {
         await screen.unmount();
     });
 
+    // Home's own content is a page list, so the page context alone turned its glass pills into a Machine's outlines.
+    it('keeps Home pills one centred glass line inside a page list: only a page section\'s chips become wrapping outlines', async () => {
+        storage.setState({ isDataReady: true, sessionListRowsByServerId: {} });
+        const read = async (presentation: 'pills' | 'chips') => {
+            const screen = await renderScreen(<ListPresentationProvider value="page">
+                <HubComposerSuggestions onFill={vi.fn()} presentation={presentation} />
+            </ListPresentationProvider>);
+            const wraps = screen.findByTestId('hub-composer.suggestions')!.props.style.flat()
+                .some((style: unknown) => Boolean(style) && (style as { flexWrap?: string }).flexWrap === 'wrap');
+            await screen.unmount();
+            return wraps;
+        };
+        expect(await read('pills')).toBe(false);
+        expect(await read('chips')).toBe(true);
+    });
+
     it('keeps atmosphere links and pills on one row: only the suggestions that fit the column stay', async () => {
         storage.setState({ isDataReady: true, sessionListRowsByServerId: {} });
         for (const presentation of ['links', 'pills'] as const) {

@@ -596,7 +596,7 @@ it('opens the one composer in place from the Overview’s compact line or a chip
     expect(pills.some(pill => pill.title.includes('Laptop'))).toBe(false);
     expect(composers(byLine)).toHaveLength(0);
     expect(byLine.findByTestId('machine-resources-ask.line')).not.toBeNull();
-    expect(list(byLine).props.presentation).toBe('pills');
+    expect(list(byLine).props.presentation).toBe('chips');
     await byLine.pressByTestIdAsync('machine-resources-ask.line');
     expect(composers(byLine)).toHaveLength(1);
     expect(byLine.findByTestId('machine-resources-ask.line')).toBeNull();
