@@ -394,7 +394,7 @@ it('admits requester MCP through the exact Home of a named profile without its o
     .rejects.toMatchObject({ details: { reason: 'requester_authority_unavailable' } });
   expect(fetchHome).not.toHaveBeenCalled();
 
-  const facts = { kind: 'session_home' as const, homeServerIdentityId, serverHttpBaseUrl: origin };
+  const facts = { kind: 'session_home' as const, homeServerIdentityId, serverHttpBaseUrl: 'https://requester-home.test' };
   const homeReadEntered = createDeferred();
   const homeReadResult = createDeferred<typeof facts>();
   const pending = readMcpExecutionSource({ ...input, readAdmittedSessionHome: () => {
@@ -411,10 +411,9 @@ it('admits requester MCP through the exact Home of a named profile without its o
     .resolves.toMatchObject({ kind: 'requester', hostHomeServerIdentityId: homeServerIdentityId });
   expect(await resolveServerProfileHomeIdentityId(named)).toBeNull();
   const requestsAfterAdmission = host.requests.length;
-  for (const mismatch of [{ homeServerIdentityId: 'srv_other_home' }, { serverHttpBaseUrl: 'https://other.example.test' }]) {
-    await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome: async () => ({ ...facts, ...mismatch }) }))
-      .rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'session_requester_unavailable' } });
-  }
+  await expect(readMcpExecutionSource({ ...input,
+    readAdmittedSessionHome: async () => ({ ...facts, homeServerIdentityId: 'srv_other_home' }) }))
+    .rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'session_requester_unavailable' } });
   expect(fetchHome).not.toHaveBeenCalled();
   expect(host.requests).toHaveLength(requestsAfterAdmission);
 });

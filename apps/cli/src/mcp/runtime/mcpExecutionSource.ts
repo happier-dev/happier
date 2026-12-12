@@ -125,9 +125,8 @@ export async function readMcpExecutionSource(input: Readonly<{
       return null;
     });
     if (!home) return refuseMcpExecutionSource('requester_authority_unavailable');
-    if (normalizeServerHttpBaseUrl(home.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(scope.serverHttpBaseUrl)) {
-      return refuseMcpExecutionSource('session_requester_unavailable');
-    }
+    // The daemon and runner can hold separate HTTP carriers for this Home.
+    // The runner origin is already bound to custody above.
     hostHomeServerIdentityId = home.homeServerIdentityId;
   } else {
     hostHomeServerIdentityId = await resolveServerProfileHomeIdentityId(scope.serverId);

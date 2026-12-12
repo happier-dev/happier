@@ -183,33 +183,54 @@ describe('runWithRunnerHomeTransport', () => {
     expect(boundary.endpoints.size).toBe(0);
   });
 
-  it('keeps the Home used to admit requester custody when an added Session enters the runner command', async () => {
+  it.each(['plain', 'e2ee'] as const)('admits %s requester MCP on an added Session with an independent Home carrier', async mode => {
     const sessionId = 'crunnerhomesession01';
     const machineId = 'runner-machine';
     const token = 'runner-requester-token';
-    await runWithRunnerHomeTransport(async () => {
-      const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId,
-        attribution: { serverId: SERVER_ID, accountId: 'runner-requester', machineId, installationId: 'runner-installation' },
-        credentials: { token, encryption: null }, homeServerIdentityId: DESCRIPTOR.homeServerIdentityId,
-      });
-      try {
-        await runAddedHostedSession({ environment: { [REQUESTER_SESSION_ID_ENV]: sessionId },
-          workingDirectory: homeDir, end: () => undefined }, async () => {
-          const credentials = await readRequesterSessionCredentialsForChild(custody.path);
-          if (!credentials?.requesterSessionCredentialScope?.requesterSession) throw new Error('Requester custody did not open');
-
-          await runWithRunnerHomeTransport(async () => {
-            const transport = createAccountSessionClientTransport(token);
-            await expect(readMcpExecutionSource({ credentials, catalogCredentials: credentials, sessionId, machineId,
-              serverHttpBaseUrl: transport.serverUrl,
-            })).resolves.toMatchObject({ kind: 'requester' });
-          });
-          expect(resolveServerHttpBaseUrl()).toBe(credentials.requesterSessionCredentialScope.serverHttpBaseUrl);
+    const daemon = await createNodeIrohHomeTunnelSession({ keylessEndpoint: 'fixture' });
+    try {
+      const daemonLease = await daemon.ensureHomeTunnel({ descriptor: DESCRIPTOR });
+      await runWithRunnerHomeTransport(async () => {
+        const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId,
+          attribution: { serverId: SERVER_ID, accountId: 'runner-requester', machineId, installationId: 'runner-installation' },
+          credentials: { token, encryption: mode === 'e2ee' ? { type: 'legacy', secret: new Uint8Array(32).fill(23) } : null },
+          homeServerIdentityId: DESCRIPTOR.homeServerIdentityId,
         });
-      } finally {
-        await custody.cleanup();
-      }
-    });
+        try {
+          await runAddedHostedSession({ environment: { [REQUESTER_SESSION_ID_ENV]: sessionId },
+            workingDirectory: homeDir, end: () => undefined }, async () => {
+            const credentials = await readRequesterSessionCredentialsForChild(custody.path);
+            if (!credentials?.requesterSessionCredentialScope?.requesterSession) throw new Error('Requester custody did not open');
+
+            await runWithRunnerHomeTransport(async () => {
+              const transport = createAccountSessionClientTransport(token);
+              expect(credentials.encryption?.type ?? null).toBe(mode === 'e2ee' ? 'dataKey' : null);
+              expect(transport.serverUrl).not.toBe(daemonLease.runtimeOrigin);
+              const input = { credentials, catalogCredentials: credentials, sessionId, machineId, serverHttpBaseUrl: transport.serverUrl };
+              const daemonHome = { kind: 'session_home' as const, homeServerIdentityId: DESCRIPTOR.homeServerIdentityId,
+                serverHttpBaseUrl: daemonLease.runtimeOrigin };
+              // The authenticated daemon service is the process boundary. Both carriers and private custody above are real.
+              await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome: async () => ({
+                ...daemonHome, serverHttpBaseUrl: transport.serverUrl,
+              }) })).resolves.toMatchObject({ kind: 'requester' });
+              await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome: async () => daemonHome }))
+                .resolves.toMatchObject({ kind: 'requester', hostHomeServerIdentityId: DESCRIPTOR.homeServerIdentityId });
+              await expect(readMcpExecutionSource({ ...input, readAdmittedSessionHome: async () => ({
+                ...daemonHome, homeServerIdentityId: 'srv_other_home',
+              }) })).rejects.toMatchObject({ details: { reason: 'session_requester_unavailable' } });
+              await expect(readMcpExecutionSource({ ...input, serverHttpBaseUrl: daemonLease.runtimeOrigin,
+                readAdmittedSessionHome: async () => daemonHome }))
+                .rejects.toMatchObject({ details: { reason: 'session_requester_unavailable' } });
+            });
+            expect(resolveServerHttpBaseUrl()).toBe(credentials.requesterSessionCredentialScope.serverHttpBaseUrl);
+          });
+        } finally {
+          await custody.cleanup();
+        }
+      });
+    } finally {
+      await daemon.shutdown();
+    }
     expect(boundary.listeners.size).toBe(0);
     expect(boundary.endpoints.size).toBe(0);
   });
