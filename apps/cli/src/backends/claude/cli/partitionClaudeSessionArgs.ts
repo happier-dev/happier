@@ -1,3 +1,4 @@
+import { countClaudeSessionOptionValues, countClaudeTerminalSessionOptionValues } from './flagArity';
 import {
   partitionProviderSessionArgs,
   type ProviderSessionArgPartitionResult,
@@ -11,10 +12,17 @@ import {
  * Claude runtime reads a passthrough `--model` as a fixed override, which silently pinned the
  * startup model for the whole session.
  */
-export function partitionClaudeSessionArgs(args: readonly string[]): ProviderSessionArgPartitionResult {
+export function partitionClaudeSessionArgs(
+  args: readonly string[],
+  providerSubcommand: string | null = 'claude',
+  options?: Readonly<{ explicitPrompt: boolean; omittedArgIndices?: ReadonlySet<number> }>,
+): ProviderSessionArgPartitionResult {
   return partitionProviderSessionArgs({
     args,
-    providerSubcommand: 'claude',
+    providerSubcommand,
+    providerOptionValueCount: options?.explicitPrompt ? countClaudeSessionOptionValues : countClaudeTerminalSessionOptionValues,
+    omittedArgIndices: options?.omittedArgIndices,
+    separateProviderPositionals: options?.explicitPrompt === true,
     forwardModelFlag: false,
     forwardResumeFlag: true,
     yoloProviderArgs: ['--dangerously-skip-permissions'],

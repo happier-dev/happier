@@ -156,6 +156,36 @@ machine connection, but a computer with no agent is not coding-ready. Installing
 an agent only makes its CLI available; complete that agent's own authentication
 separately before starting a session.
 
+### Start a session with a first prompt
+
+On the current development line, `--prompt` names the first prompt of an
+interactive session with the default agent:
+
+```bash
+happier --prompt "explain this repository"
+```
+
+The session stays interactive, like a plain `happier`. Scripts that need a
+session ID and first-message result should use
+[`happier session create --prompt`](#create-a-session-scriptable).
+
+- Give `--prompt "<text>"` or `--prompt="<text>"` once. The text must contain
+  a non-whitespace character and start with a character other than a dash.
+- Claude options keep their values. For example, `--system-prompt --prompt`
+  gives Claude the literal system prompt `--prompt`. An argument after `--` is
+  literal, and `happier claude --prompt x` passes the option through to Claude.
+- A launch profile must select an agent that supports a first prompt. Claude
+  supports it on this development line.
+- To send the prompt to a native Claude session, use `happier --resume --prompt x`
+  or pass a native session ID to `--resume`. To message a Happier session, open
+  it first with `happier resume <id>`.
+- To use `--prompt` with `--tmux`, enable the Claude unified terminal in account
+  settings. The parent CLI validates the prompt syntax before opening a window.
+  The child reports a remote-mode launch error if unified terminal is disabled.
+- If Happier is unreachable and the launch can only open the unmanaged offline
+  Claude terminal, reconnect and retry, or open that terminal without
+  `--prompt` and enter the first message there.
+
 ## Authenticate
 
 ```bash

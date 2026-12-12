@@ -2,24 +2,10 @@ import chalk from 'chalk';
 
 import { buildHappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
 import { isTmuxAvailable, selectPreferredTmuxSessionName, TmuxUtilities } from '@/integrations/tmux';
-import { AGENTS, requireCatalogEntry } from '@/backends/catalog';
-import { DEFAULT_CATALOG_AGENT_ID } from '@/backends/types';
+import type { AgentCatalogEntry } from '@/backends/catalog';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
 import { fail } from '@happier-dev/cli-common/output';
 import { withTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
-import { argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
-
-function removeFlag(argv: string[], flag: string): string[] {
-  const options = argvBeforeOptionTerminator(argv);
-  return [...options.filter((arg) => arg !== flag), ...argv.slice(options.length)];
-}
-
-function inferAgent(argv: string[]): keyof typeof AGENTS {
-  const first = argv[0] as keyof typeof AGENTS | undefined;
-  if (first && Object.prototype.hasOwnProperty.call(AGENTS, first)) return first;
-  return DEFAULT_CATALOG_AGENT_ID;
-}
-
 function buildWindowEnv(): Record<string, string> {
   const excludedKeys = new Set(['TMUX', 'TMUX_PANE']);
   return Object.fromEntries(
@@ -44,12 +30,9 @@ async function resolveTmuxSessionName(params: {
   return selectPreferredTmuxSessionName(listResult?.stdout ?? '') ?? TmuxUtilities.DEFAULT_SESSION_NAME;
 }
 
-export async function startHappyHeadlessInTmux(argv: string[]): Promise<void> {
-  const argsWithoutTmux = removeFlag(argv, '--tmux');
-  const agent = inferAgent(argsWithoutTmux);
-  const entry = requireCatalogEntry(agent);
+export async function startHappyHeadlessInTmux(argv: string[], entry: AgentCatalogEntry): Promise<void> {
   const transform = entry.getHeadlessTmuxArgvTransform ? await entry.getHeadlessTmuxArgvTransform() : null;
-  const childArgs = transform ? transform(argsWithoutTmux) : argsWithoutTmux;
+  const childArgs = transform ? transform(argv) : argv;
 
   if (!(await isTmuxAvailable())) {
     console.error(fail('tmux is not available on this machine.'));
@@ -60,7 +43,7 @@ export async function startHappyHeadlessInTmux(argv: string[]): Promise<void> {
   const requestedSessionName = insideTmux ? '' : TmuxUtilities.DEFAULT_SESSION_NAME;
   const resolvedSessionName = await resolveTmuxSessionName({ requestedSessionName });
 
-  const windowName = `happy-${Date.now()}-${agent}`;
+  const windowName = `happy-${Date.now()}-${entry.cliSubcommand}`;
   const tmuxTarget = `${resolvedSessionName}:${windowName}`;
   const attachmentId = createTerminalAttachmentId();
 

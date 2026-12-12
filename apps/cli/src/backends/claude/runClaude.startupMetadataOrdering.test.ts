@@ -1032,6 +1032,18 @@ describe('runClaude startup metadata ordering', () => {
         );
     });
 
+    it('refuses an explicit first prompt when startup can only use the offline legacy launcher', async () => {
+        getOrCreateSessionMock.mockResolvedValueOnce(null);
+
+        await expect(runClaudeForOfflineContract(testCredentials, {
+            startedBy: 'daemon',
+            initialPrompt: 'review the changes',
+            claudeRemoteMetaDefaults: { claudeUnifiedTerminalEnabled: false },
+        })).rejects.toThrow(/--prompt.*Happier.*unreachable/);
+        expect(claudeLocalMock).not.toHaveBeenCalled();
+        expect(exitSpy).not.toHaveBeenCalled();
+    });
+
     it('surfaces MCP resolution failures that happen after daemon session registration', async () => {
         currentMetadataVersion = 1;
         initializeRuntimeOverridesSynchronizerMock.mockResolvedValueOnce(createRuntimeOverridesSynchronizer({

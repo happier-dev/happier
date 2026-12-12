@@ -35,6 +35,8 @@ import { handleConfiguredAcpCatalogCliCommand } from '@/agent/acp/catalog/config
 export type CommandContext = Readonly<{
   args: string[];
   rawArgv: string[];
+  initialPrompt?: string;
+  omittedArgIndices?: ReadonlySet<number>;
   terminalRuntime: TerminalRuntimeFlags | null;
   /** Prepared by implicit profile dispatch and consumed by this invocation's session handler. */
   sessionStart?: Readonly<{ credentials: Credentials; accountSettingsContext: AccountSettingsContext }>;
