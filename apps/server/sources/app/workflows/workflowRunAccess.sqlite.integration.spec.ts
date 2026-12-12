@@ -959,12 +959,23 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         for (const envelope of [ownerEnvelope, viewerEnvelope]) await db.workflowRunDataKeyEnvelope.create({ data: {
             runId: f.runId, ...envelope, encryptedDataKey: new Uint8Array(privacyKit.decodeBase64(envelope.encryptedDataKey)),
         } });
-        const late = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        const lateMembership = await db.teamMembership.create({ data: { teamId: f.team.id, accountId: late.id, role: "member" } });
-        const lateEnvelope = envelopeFor(late);
-        const secondLate = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
-        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: secondLate.id, role: "member" } });
-        const outsider = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
+        async function prepareCurrentEnvelope(accountId: string) {
+            const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]));
+            const recipient = recipients.get(accountId)?.recipient;
+            if (!recipient) throw new Error("fixture recipient binding unavailable");
+            return sealAccountRecipientDataKey({ purpose: "workflow-run", dataKey: key, randomBytes: tweetnacl.randomBytes,
+                recipient: { kind: "other", recipient } });
+        }
+        let staleEnvelope: Awaited<ReturnType<typeof prepareCurrentEnvelope>> | undefined;
+        const late = await createRotatedE2eeAccount({ seed: 101, beforeRotation: async accountId => {
+            staleEnvelope = await prepareCurrentEnvelope(accountId);
+        } });
+        const secondLate = await createRotatedE2eeAccount({ seed: 116 });
+        const outsider = await createRotatedE2eeAccount({ seed: 117 });
+        const lateMembership = await db.teamMembership.create({ data: { teamId: f.team.id, accountId: late.accountId, role: "member" } });
+        await db.teamMembership.create({ data: { teamId: f.team.id, accountId: secondLate.accountId, role: "member" } });
+        const recipientKeyEnvelopes = await Promise.all([late, outsider, secondLate].map(account => prepareCurrentEnvelope(account.accountId)));
+        if (!staleEnvelope) throw new Error("fixture never prepared a wrap before rotating the recipient");
         await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
             const send = (operation: "run-key.census" | "run-key.commit", fields: Record<string, unknown> = {}) => app.inject({
                 method: "POST", url: "/v3/automations/runs/workflow-storage", headers: { "x-test-user-id": viewer.id },
@@ -975,7 +986,7 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             expect(census.json()).toMatchObject({ dataEncryptionKey: ownerEnvelope.encryptedDataKey,
                 callerDataEncryptionKey: viewerEnvelope.encryptedDataKey });
             expect(census.json().recipients).toEqual(expect.arrayContaining([expect.objectContaining({
-                recipientAccountId: late.id, encryptedDataKey: null,
+                recipientAccountId: late.accountId, encryptedDataKey: null,
             })]));
             const readinessReads: string[] = [];
             const stopObserving = observeSqliteRequests({ before: request => {
@@ -986,17 +997,16 @@ describe("Workflow Run live Team access (real SQLite)", () => {
             } });
             try {
                 const commit = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
-                    recipientKeyEnvelopes: [lateEnvelope, envelopeFor(outsider), envelopeFor(secondLate)] });
+                    recipientKeyEnvelopes });
                 expect(commit.statusCode).toBe(200);
-                expect(commit.json()).toEqual({ appliedRecipientAccountIds: [late.id, secondLate.id], skippedRecipientAccountIds: [outsider.id] });
+                expect(commit.json()).toEqual({ appliedRecipientAccountIds: [late.accountId, secondLate.accountId], skippedRecipientAccountIds: [outsider.accountId] });
                 expect(readinessReads.filter(action => action === "findMany")).toHaveLength(2);
                 expect(readinessReads.filter(action => action === "findUnique").length).toBeLessThan(3);
             } finally { stopObserving(); }
-            expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId, recipientAccountId: outsider.id } })).toBe(0);
-            await db.account.update({ where: { id: late.id }, data: createSignedAccountContentBinding() });
+            expect(await db.workflowRunDataKeyEnvelope.count({ where: { runId: f.runId, recipientAccountId: outsider.accountId } })).toBe(0);
             const stale = await send("run-key.commit", { expectedDataEncryptionKey: ownerEnvelope.encryptedDataKey,
-                recipientKeyEnvelopes: [lateEnvelope] });
-            expect(stale.json()).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [late.id] });
+                recipientKeyEnvelopes: [staleEnvelope] });
+            expect(stale.json()).toEqual({ appliedRecipientAccountIds: [], skippedRecipientAccountIds: [late.accountId] });
             await db.teamMembership.update({ where: { id: lateMembership.id }, data: { status: "suspended" } });
             await db.teamMembership.update({ where: { id: f.membership.id }, data: { status: "suspended" } });
             expect((await send("run-key.census")).statusCode).toBe(404);
