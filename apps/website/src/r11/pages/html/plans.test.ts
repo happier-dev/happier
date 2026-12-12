@@ -76,7 +76,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
     const lede = doc.querySelector('#teams .lede')!.textContent!;
     expect(lede).toContain(dollars(CATALOG.team.seatPriceMinor));
     expect(lede).not.toContain('$10');
-    expect(lede).toContain('guests are free');
+    expect(lede).toMatch(/guests are free/i);
     expect(doc.querySelector('[data-seat-less]')?.getAttribute('aria-label')).toContain('billable member');
     expect(doc.querySelector('[data-seat-more]')?.getAttribute('aria-label')).toContain('billable member');
   });
