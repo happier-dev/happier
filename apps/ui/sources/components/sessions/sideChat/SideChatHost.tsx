@@ -495,7 +495,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                         />
                     </AppShellTailSlot> : null}
                 </View>
-                {desktop ? <View ref={attachDockHost} /> : null}
+                {desktop ? <View ref={attachDockHost} style={styles.dockHost} /> : null}
             </View>
             {presentation && lifetime ? <>
                 <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
@@ -1067,7 +1067,9 @@ const styles = StyleSheet.create(theme => ({
     shell: { flex: 1, position: 'relative', minWidth: 0 },
     columns: { flex: 1, flexDirection: 'row', minWidth: 0 },
     page: { flex: 1, minWidth: 0, minHeight: 0 },
-    dock: { alignSelf: 'stretch' },
+    // Rows all the way down, so the column (its width set by the pane) takes the shell's full height.
+    dockHost: { flexDirection: 'row' },
+    dock: { flexDirection: 'row' },
     floatLayer: { position: 'absolute', top: 0, bottom: 0, right: 0, left: 0, zIndex: VOICE_ORB_Z_INDEX - 1 },
     launcher: { position: 'absolute', zIndex: VOICE_ORB_Z_INDEX - 1 },
     // Voice follows in the strip's row: the gap its resting mic's hit area takes on its leading side.
