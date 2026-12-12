@@ -139,11 +139,12 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
   it.each([
-    { sourceKind: 'saved', bodyVersion: 4, expectedState: 'succeeded' },
-    { sourceKind: 'automation', bodyVersion: 3, expectedState: 'skipped' },
-    { sourceKind: 'automation', bodyVersion: 4, expectedState: 'succeeded' },
-  ] as const)('uses the accepted $sourceKind body version $bodyVersion to settle an observation as $expectedState',
-    async ({ sourceKind, bodyVersion, expectedState }) => {
+    { sourceKind: 'saved', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
+    { sourceKind: 'automation', bodyVersion: 3, reserved: true, expectedState: 'skipped' },
+    { sourceKind: 'automation', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
+    { sourceKind: 'automation', bodyVersion: 4, reserved: false, expectedState: 'skipped' },
+  ] as const)('settles a $sourceKind observation as $expectedState at body version $bodyVersion with reservation $reserved',
+    async ({ sourceKind, bodyVersion, reserved, expectedState }) => {
       const fingerprint = 'same-check-failure';
       const revision = { headerVersion: 2, bodyVersion };
       const source: WorkflowAcceptedSnapshotV1['source'] = sourceKind === 'saved'
@@ -166,8 +167,15 @@ describe('scoped workflow claim admission', () => {
       const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, acceptedEnvelope,
         origin: source.kind === 'automation' ? { kind: 'automation', automationId: source.automationId } : { kind: 'direct' } });
       const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
-        storage: { ...storage, execute: async operation => operation.operation === 'run-key.census' && operation.runId === previousRunId
-          ? createPlainWorkflowRunKeyCensusFixture({ runId: previousRunId, accountId }) : storage.execute(operation) },
+        storage: { ...storage, execute: async operation => {
+          if (operation.operation === 'run-key.census' && operation.runId === previousRunId) {
+            return createPlainWorkflowRunKeyCensusFixture({ runId: previousRunId, accountId });
+          }
+          if (operation.operation === 'observation.reserve') {
+            return { reserved, runId: reserved ? runId : previousRunId };
+          }
+          return storage.execute(operation);
+        } },
         resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
         resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
         execution: execution(), onCommittedTransition: () => {},
