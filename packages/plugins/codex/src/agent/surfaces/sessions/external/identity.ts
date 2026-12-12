@@ -89,8 +89,8 @@ export function resolveCodexExternalSessionLinkIdentity(params: Readonly<{
   metadata?: Record<string, unknown>;
 }>): CodexExternalSessionLinkIdentity {
   const canonicalRuntimeDescriptor = readCanonicalCodexRuntimeDescriptor(params.runtimeDescriptor ?? null);
-  const runtimeProviderSessionId = canonicalRuntimeDescriptor?.providerSessionId ?? '';
-  const remoteSessionId = runtimeProviderSessionId || params.remoteSessionId;
+  const compatibilityAffinity = params.source.rolloutPath ? null : canonicalRuntimeDescriptor;
+  const remoteSessionId = compatibilityAffinity?.providerSessionId || params.remoteSessionId;
   const codexBackendMode = normalizeCodexBackendMode(canonicalRuntimeDescriptor?.backendMode)
     ?? normalizeCodexBackendMode(params.metadata?.codexBackendMode)
     ?? null;
@@ -103,11 +103,11 @@ export function resolveCodexExternalSessionLinkIdentity(params: Readonly<{
   }
 
   const sourceAffinity = resolveCodexExternalSessionSourceAffinity(params.source);
-  const source: CodexExternalSessionSource = canonicalRuntimeDescriptor?.home
+  const source = compatibilityAffinity?.home
     ? buildCodexExternalSessionSource({
-      home: canonicalRuntimeDescriptor.home,
+      home: compatibilityAffinity.home,
       sourceAffinity,
-      canonicalRuntimeDescriptor,
+      canonicalRuntimeDescriptor: compatibilityAffinity,
     })
     : params.source;
 
@@ -124,13 +124,13 @@ export function resolveCodexExternalSessionLinkIdentity(params: Readonly<{
       backendMode: codexBackendMode,
       providerSessionId: remoteSessionId,
       appServerTransport: canonicalRuntimeDescriptor?.appServerTransport,
-      home: canonicalRuntimeDescriptor?.home ?? sourceAffinity.home,
-      connectedServiceId: canonicalRuntimeDescriptor?.connectedServiceId ?? sourceAffinity.connectedServiceId,
+      home: compatibilityAffinity?.home ?? sourceAffinity.home,
+      connectedServiceId: compatibilityAffinity?.connectedServiceId ?? sourceAffinity.connectedServiceId,
       connectedServiceProfileId:
-        canonicalRuntimeDescriptor?.connectedServiceProfileId ?? sourceAffinity.connectedServiceProfileId,
+        compatibilityAffinity?.connectedServiceProfileId ?? sourceAffinity.connectedServiceProfileId,
       connectedServiceGroupId:
-        canonicalRuntimeDescriptor?.connectedServiceGroupId ?? sourceAffinity.connectedServiceGroupId,
-      homePath: canonicalRuntimeDescriptor?.homePath ?? sourceAffinity.homePath,
+        compatibilityAffinity?.connectedServiceGroupId ?? sourceAffinity.connectedServiceGroupId,
+      homePath: compatibilityAffinity?.homePath ?? sourceAffinity.homePath,
     }),
   };
 }

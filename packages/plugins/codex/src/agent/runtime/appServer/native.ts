@@ -35,6 +35,7 @@ import type {
   CodexAppServerSession,
 } from './core.js';
 import { forkCodexNativeAppServerConversation } from '../../surfaces/sessions/fork/native.js';
+import { describeOpenedCodexTranscriptSource } from '../../surfaces/sessions/external/models.js';
 import { OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL } from '../../auth/services/quota/rateLimitResetCreditsClient.js';
 import { resolveCodexTerminalPermissionPolicy } from '../terminal/permissionPolicy.js';
 import { createCodexAppServerLaunchPreparation, createCodexNativeAppServerClient, resolveCodexHome, type CodexAppServerLaunchPreparation } from './client.js';
@@ -1215,8 +1216,21 @@ export async function openCodexNativeAppServerSession(
     bindSessionCatalog?.(request.sessionId, runtime.readCatalog),
     request.mcpToolPolicy,
   );
+  // A daemon-proxied resume reuses a server this open did not launch.
+  const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
   return {
     ...sessionRuntime,
+    describeExternalTranscriptSource({ providerSessionId }) {
+      const rolloutPath = runtime.readNativeTranscriptPath?.(providerSessionId);
+      if (!rolloutPath) return undefined;
+      if (runtimeDescriptor?.home === 'connectedService') {
+        return describeOpenedCodexTranscriptSource({ home: 'connectedService', homePath,
+          connectedServiceId: runtimeDescriptor.connectedServiceId,
+          connectedServiceProfileId: runtimeDescriptor.connectedServiceProfileId,
+          connectedServiceGroupId: runtimeDescriptor.connectedServiceGroupId }, rolloutPath);
+      }
+      return describeOpenedCodexTranscriptSource({ home: 'user', homePath }, rolloutPath);
+    },
     goals: runtime.goals,
     usageLimitRecovery: runtime.usageLimitRecovery,
     get skillsDelivered() { return runtime.skillsDelivered; },
@@ -1244,9 +1258,7 @@ export async function openCodexNativeAppServerSession(
       backendMode: 'appServer',
       providerSessionId: providerSessionId ?? runtime.identity.read().providerSessionId,
       home: runtimeDescriptor?.home,
-      // The CODEX_HOME this Session's app-server runs with; Session handoff exports from it.
-      // A daemon-proxied resume reuses a server this open did not launch.
-      homePath: appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv),
+      homePath,
       connectedServiceId: runtimeDescriptor?.connectedServiceId,
       connectedServiceProfileId: runtimeDescriptor?.connectedServiceProfileId,
       connectedServiceGroupId: runtimeDescriptor?.connectedServiceGroupId,

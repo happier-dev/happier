@@ -283,7 +283,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         if (rejectRead) error = { code: -32000, message: 'rollout persistence failed' };
         else {
           materialized ||= named && params.includeTurns === true;
-          result = { thread: { id: params.threadId, turns } };
+          result = { thread: { id: params.threadId, turns,
+            path: materialized ? join(configuredLaunchEnvironment.values.CODEX_HOME, 'sessions', 'fresh.jsonl') : null } };
         }
       } else if (message.method === 'thread/resume') {
         if (resumeFailure) error = { code: -32000, message: resumeFailure };

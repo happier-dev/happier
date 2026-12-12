@@ -9,11 +9,13 @@ import type {
 import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/plugin-sdk/sessions';
 import { enum as zEnum, literal as zLiteral, minLength as zMinLength, object as zObject, optional as zOptional, string as zString, type ZodMiniType } from 'zod/mini';
 import type { CodexSessionThread } from '../../../rollout/discovery/sessionThread.js';
+import { isAbsolute } from 'node:path';
 
 export type CodexExternalSessionSource = Readonly<{
   kind: 'codexHome';
   home: 'user' | 'connectedService';
   homePath?: string;
+  rolloutPath?: string;
   connectedServiceId?: string;
   connectedServiceProfileId?: string;
   connectedServiceGroupId?: string;
@@ -22,8 +24,17 @@ export type CodexExternalSessionSource = Readonly<{
 const OptionalSourceStringSchema = zOptional(zString().check(zMinLength(1)));
 
 export type CodexExternalSessionHandoffSource = Readonly<
-  Omit<CodexExternalSessionSource, 'homePath'>
+  Omit<CodexExternalSessionSource, 'homePath' | 'rolloutPath'>
 >;
+
+export function describeOpenedCodexTranscriptSource(
+  home: Omit<CodexExternalSessionSource, 'kind' | 'rolloutPath'>,
+  rolloutPath: string,
+): CodexExternalSessionSource | null {
+  if (!home.homePath || !isAbsolute(rolloutPath)) return null;
+  if (home.home === 'connectedService' && !home.connectedServiceId) return null;
+  return { kind: 'codexHome', ...home, rolloutPath };
+}
 
 export const CodexExternalSessionHandoffSourceSchema: ZodMiniType<CodexExternalSessionHandoffSource> = zObject({
   kind: zLiteral('codexHome'),
@@ -79,6 +90,7 @@ export function projectAgentExternalSessionSourceToCodex(
   const home = sourceRecord.home;
   if (home !== 'user' && home !== 'connectedService') return null;
   const homePath = readOptionalString(sourceRecord.homePath);
+  const rolloutPath = readOptionalString(sourceRecord.rolloutPath);
   const connectedServiceId = readOptionalString(sourceRecord.connectedServiceId);
   const connectedServiceProfileId = readOptionalString(sourceRecord.connectedServiceProfileId);
   const connectedServiceGroupId = readOptionalString(sourceRecord.connectedServiceGroupId);
@@ -86,6 +98,7 @@ export function projectAgentExternalSessionSourceToCodex(
     kind: 'codexHome',
     home,
     ...(homePath ? { homePath } : {}),
+    ...(rolloutPath ? { rolloutPath } : {}),
     ...(connectedServiceId ? { connectedServiceId } : {}),
     ...(connectedServiceProfileId ? { connectedServiceProfileId } : {}),
     ...(connectedServiceGroupId ? { connectedServiceGroupId } : {}),
@@ -99,6 +112,7 @@ export function projectCodexExternalSessionSourceToAgent(
     kind: source.kind,
     home: source.home,
     ...(source.homePath ? { homePath: source.homePath } : {}),
+    ...(source.rolloutPath ? { rolloutPath: source.rolloutPath } : {}),
     ...(source.connectedServiceId ? { connectedServiceId: source.connectedServiceId } : {}),
     ...(source.connectedServiceProfileId
       ? { connectedServiceProfileId: source.connectedServiceProfileId }

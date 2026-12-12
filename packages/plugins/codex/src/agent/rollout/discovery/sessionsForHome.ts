@@ -1,6 +1,8 @@
 import { readdir, realpath, stat } from 'node:fs/promises';
 import type { Dirent, Stats } from 'node:fs';
-import { basename, join, relative, sep } from 'node:path';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { canonicalizePath, isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { resolveCodexMaterializedSessionsRoot } from '../../auth/services/home/sync/sessionFiles.js';
 import {
   parseCodexRolloutFilename,
   isMatchingCodexRolloutIdentity,
@@ -339,6 +341,28 @@ async function describeRolloutFile(params: Readonly<{
     throwIfCodexExternalSessionInvocationStopped(params);
     return null;
   }
+}
+
+export async function readRecordedCodexRollout(params: Readonly<{
+  codexHome: string;
+  rolloutPath: string;
+  remoteSessionId: string;
+}> & CodexExternalSessionInvocationBounds): Promise<Readonly<{
+  file: CodexRolloutFile;
+  sessionMeta: CodexSessionMetaPayload;
+}> | null> {
+  if (!isAbsolute(params.rolloutPath)) return null;
+  const [filePath, sessionsRoot, archivedRoot] = await Promise.all([
+    canonicalizePath(params.rolloutPath),
+    canonicalizePath(resolveCodexMaterializedSessionsRoot(params.codexHome)),
+    canonicalizePath(join(params.codexHome, 'archived_sessions')),
+  ]);
+  if (!isCanonicalAbsolutePathInsideRoot(sessionsRoot, filePath)
+    && !isCanonicalAbsolutePathInsideRoot(archivedRoot, filePath)) return null;
+  const sessionMeta = await readCodexSessionMetaFromRollout(filePath, params);
+  if (!sessionMeta || !isMatchingCodexRolloutIdentity(sessionMeta.id, params.remoteSessionId)) return null;
+  const file = await describeRolloutFile({ ...params, filePath });
+  return file ? { file, sessionMeta } : null;
 }
 
 async function resolveMatchingRolloutFile(params: Readonly<{

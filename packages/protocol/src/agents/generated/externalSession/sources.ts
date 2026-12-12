@@ -133,6 +133,12 @@ export const GENERATED_EXTERNAL_SESSIONS_SOURCE_DECLARATIONS = [
         {
           "kind": "string",
           "min": 1,
+          "name": "rolloutPath",
+          "optional": true
+        },
+        {
+          "kind": "string",
+          "min": 1,
           "name": "connectedServiceId",
           "optional": true
         },

@@ -250,6 +250,7 @@ export type CodexAppServerRuntime = CodexAppServerSession & Readonly<{
   updateConfig: NonNullable<CodexAppServerSession['updateConfig']>;
   realtimeConversation: AgentSessionRealtimeConversation;
   prepareProviderCliAttach(): Promise<string>;
+  readNativeTranscriptPath(providerSessionId: string): string | null;
   prepareSkillDelivery(): Promise<void>;
   readCatalog: CodexSessionCatalogReader;
   goals: NonNullable<AgentSessionRuntime['goals']>;
@@ -1083,6 +1084,7 @@ export function createCodexAppServerRuntime(
   let publishedThreadId: string | null = null;
   // Realtime acceptance can publish an identity without persisting a native-resumable rollout.
   let nativeReadyThreadId: string | null = null;
+  let nativeTranscript: Readonly<{ threadId: string; path: string }> | null = null;
   let turnSeq = 0;
   let pendingTurn: PendingTurn | null = null;
   let settledPromptCache: Readonly<{ threadId: string; nativeTurnId: string; lastUseAtMs: number }> | null = null;
@@ -3032,6 +3034,10 @@ export function createCodexAppServerRuntime(
       throw new Error('Codex app-server thread/start returned no thread id');
     }
     threadId = nextThreadId;
+    const observedPath = readRecord(readRecord(response)?.thread)?.path;
+    if (observedThreadId === nextThreadId && typeof observedPath === 'string' && observedPath.length > 0) {
+      nativeTranscript = { threadId: nextThreadId, path: observedPath };
+    }
     if (requestedThreadId && typeof options?.developerInstructions === 'string') {
       // Codex 0.162.1 replays the old initial developer context even on cold resume.
       // Native injection appends the current plan at developer priority on both transports.
@@ -3126,6 +3132,10 @@ export function createCodexAppServerRuntime(
       });
       if (readThreadId(snapshot) !== attachedThreadId || threadId !== attachedThreadId) {
         throw new Error('Codex native attachment materialized a different thread');
+      }
+      const observedPath = readRecord(readRecord(snapshot)?.thread)?.path;
+      if (typeof observedPath === 'string' && observedPath.length > 0) {
+        nativeTranscript = { threadId: attachedThreadId, path: observedPath };
       }
       nativeReadyThreadId = attachedThreadId;
     }
@@ -3869,6 +3879,10 @@ export function createCodexAppServerRuntime(
     }),
     realtimeConversation,
     prepareProviderCliAttach,
+    readNativeTranscriptPath(providerSessionId) {
+      return threadId === providerSessionId && nativeTranscript?.threadId === providerSessionId
+        ? nativeTranscript.path : null;
+    },
     get skillsDelivered() { return skillsDelivered; },
     async readCatalog(request, options) {
       options?.signal?.throwIfAborted();

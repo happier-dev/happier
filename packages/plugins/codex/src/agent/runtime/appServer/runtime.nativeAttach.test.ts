@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import {
   buildConnectedServiceCredentialRecord,
   StrictJsonValueSchema,
@@ -37,6 +41,8 @@ import { createSessionModelTransitionCoordinator } from '@/providers/sessions/se
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectAgentExternalSessionSourceToCodex } from '../../surfaces/sessions/external/models.js';
+import { CodexExternalTranscriptSourceUnavailableError, pageCodexExternalSessionTranscript } from '../../surfaces/sessions/external/transcriptSource.js';
 
 // The fixture owns TMPDIR. Isolate the OS-user startup lock from live Agents,
 // while retaining the real file-lock and native socket/client behavior.
@@ -52,6 +58,56 @@ vi.mock('node:os', async (importOriginal) => {
 });
 
 describe('native Codex attachment preparation', () => {
+  it('reports the rollout file from the materialized native thread in its isolated home', async () => {
+    await withFixture(async ({ openConfiguredSession, directory }) => {
+      const session = await openConfiguredSession();
+      try {
+        expect(session.describeExternalTranscriptSource?.({ providerSessionId: 'fresh-thread', nativeSessionLogPath: null }))
+          .toMatchObject({ kind: 'codexHome', home: 'user', homePath: directory,
+            rolloutPath: expect.stringMatching(/[/\\]sessions[/\\]fresh\.jsonl$/u) });
+        expect(session.describeExternalTranscriptSource?.({ providerSessionId: 'another-thread', nativeSessionLogPath: null }))
+          .toBeUndefined();
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
+  it('reads the recorded rollout after cloud removal and refuses a same-ID decoy if that file is deleted', async () => {
+    await withFixture(async ({ openConfiguredSession, directory }) => {
+      const session = await openConfiguredSession();
+      const remoteSessionId = 'fresh-thread';
+      const machineId = 'retained-owner';
+      try {
+        const observed = session.describeExternalTranscriptSource?.({ providerSessionId: remoteSessionId, nativeSessionLogPath: null });
+        const sourceAtStart = projectAgentExternalSessionSourceToCodex(observed);
+        if (!sourceAtStart?.rolloutPath || !session.runtimeDescriptorV1) throw new Error('Expected the native rollout address');
+        const metadata = writeProviderSessionIdSessionState({ machineId, flavor: 'codex',
+          codexSessionId: remoteSessionId, runtimeDescriptorV1: session.runtimeDescriptorV1 }, {
+          metadataKey: 'codexSessionId', value: remoteSessionId, nativeExternalTranscriptSource: sourceAtStart,
+        });
+        const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+        const source = projectAgentExternalSessionSourceToCodex(exact?.source);
+        if (!exact || !source?.rolloutPath) throw new Error('The retained metadata did not carry its native address');
+        const rollout = (messages: readonly string[]) => [
+          { type: 'session_meta', payload: { id: remoteSessionId, cwd: directory } },
+          ...messages.map(text => ({ type: 'response_item', timestamp: '2026-01-01T00:00:00.000Z',
+            payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })),
+        ].map(value => JSON.stringify(value)).join('\n') + '\n';
+        await mkdir(dirname(source.rolloutPath), { recursive: true });
+        await writeFile(source.rolloutPath, rollout(['first retained message', 'last retained message']));
+        await writeFile(join(dirname(source.rolloutPath), 'different-rollout.jsonl'), rollout(['unrelated transcript']));
+        const read = () => pageCodexExternalSessionTranscript({ source, env: {}, remoteSessionId: exact.remoteSessionId,
+          direction: 'older', maxBytes: 65_536, maxItems: 10 });
+        const page = await read();
+        expect(page.items).toHaveLength(2);
+        expect(page.items.map(({ raw }) => JSON.stringify(raw)).join(' ')).toContain('last retained message');
+        await unlink(source.rolloutPath);
+        await expect(read()).rejects.toBeInstanceOf(CodexExternalTranscriptSourceUnavailableError);
+      } finally {
+        await session.dispose();
+      }
+    });
+  });
   it('retains the native host refusal code through the startup terminal', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {

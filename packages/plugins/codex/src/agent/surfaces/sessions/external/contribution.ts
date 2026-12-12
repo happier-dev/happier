@@ -18,6 +18,7 @@ import {
 import { CODEX_NATIVE_ACCOUNTING_SOURCE, discoverCodexNativeAccountingSource, readCodexNativeAccounting } from '../../../usage/nativeAccounting.js';
 import { hydrateCodexCandidateMetadata } from './candidateMetadata.js';
 import { readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
+import { readRecordedCodexRollout } from '../../../rollout/discovery/sessionsForHome.js';
 import { findCodexRolloutFileById } from '../../../rollout/discovery/sessionFileSearch.js';
 import { classifyCodexSessionThread } from '../../../rollout/discovery/sessionThread.js';
 import { resolveCodexMaterializedSessionsRoot } from '../../../auth/services/home/sync/sessionFiles.js';
@@ -293,7 +294,9 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
     const remoteSessionId = readExactCodexProviderSessionId(request.remoteSessionId);
     if (!remoteSessionId) return failed('invalid_request', 'Codex remote session id must be non-empty.');
     const env = readEnv();
-    const requestedSource = readLinkSource(request.linkData) ?? request.source;
+    const requestedSource = typeof request.source.rolloutPath === 'string'
+      ? request.source
+      : readLinkSource(request.linkData) ?? request.source;
     const validation = validateSource({ source: requestedSource, env });
     if (!validation.ok) return validation;
     const hasCodexBackendMode = request.linkData !== undefined
@@ -322,7 +325,15 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
     if (!mediaReadRoots.ok) return mediaReadRoots;
     let nativeAgentNickname: string | null = null;
     const codexHome = mediaReadRoots.value[0];
-    if (codexHome) {
+    if (identity.source.rolloutPath) {
+      const recorded = codexHome && await readRecordedCodexRollout({ ...request, codexHome,
+        rolloutPath: identity.source.rolloutPath, remoteSessionId: identity.remoteSessionId });
+      if (!recorded) return failed('candidate_not_found', 'The recorded Codex transcript was not found.');
+      const metadata = recorded.sessionMeta;
+      if (classifyCodexSessionThread(metadata)?.kind === 'subagent' && typeof metadata.agent_nickname === 'string') {
+        nativeAgentNickname = metadata.agent_nickname.trim() || null;
+      }
+    } else if (codexHome) {
       for (const sessionsRoot of [resolveCodexMaterializedSessionsRoot(codexHome), join(codexHome, 'archived_sessions')]) {
         const path = await findCodexRolloutFileById({ sessionsRoot, vendorResumeId: identity.remoteSessionId, includeCompressed: false });
         const stopped = getAgentExternalSessionsInvocationFailure(request);

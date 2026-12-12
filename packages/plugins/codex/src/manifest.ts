@@ -382,6 +382,7 @@ export const CODEX_PLUGIN = definePlugin({
                 { name: 'kind', kind: 'literal', value: 'codexHome' },
                 { name: 'home', kind: 'enum', values: ['user', 'connectedService'] },
                 { name: 'homePath', kind: 'string', min: 1, optional: true },
+                { name: 'rolloutPath', kind: 'string', min: 1, optional: true },
                 { name: 'connectedServiceId', kind: 'string', min: 1, optional: true },
                 { name: 'connectedServiceProfileId', kind: 'string', min: 1, optional: true },
                 { name: 'connectedServiceGroupId', kind: 'string', min: 1, optional: true },

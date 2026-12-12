@@ -31,6 +31,7 @@ import { mapCodexRolloutLineToExternalMessages, readCodexRolloutLineTimestampMs 
 import {
   describeCodexRolloutFileSetResourceIdentity,
   inventoryCodexRootSessionRolloutFiles,
+  readRecordedCodexRollout,
   codexRolloutObservationInventories,
   type CodexRolloutFile,
   type CodexSessionRolloutResourceIdentity,
@@ -1430,6 +1431,15 @@ async function resolveBestHomesWithFiles(params: Readonly<{
     preparation: params.preparation,
   });
   throwIfCodexExternalSessionInvocationStopped(params);
+  if (params.source.rolloutPath) {
+    const entry = entries[0];
+    const remoteSessionId = params.remoteSessionIds[0];
+    if (!entry || !remoteSessionId || params.remoteSessionIds.length !== 1) return bestById;
+    const recorded = await readRecordedCodexRollout({ ...params,
+      codexHome: entry.codexHome, rolloutPath: params.source.rolloutPath, remoteSessionId });
+    if (recorded) bestById.set(remoteSessionId, { ...entry, files: [recorded.file] });
+    return bestById;
+  }
   const bestLatestMtimeById = new Map<string, number>();
   for (const entry of entries) {
     throwIfCodexExternalSessionInvocationStopped(params);
@@ -1520,6 +1530,10 @@ async function readCodexNativeTranscriptIfNeeded(
 ): Promise<CodexExternalSessionTranscriptSourcePage | null> {
   const nativeCursor = decodeCodexNativeTranscriptCursor(params.cursor);
   const releasedForward = params.cursor ? decodeCodexExternalForwardCursor(params.cursor) : null;
+  if (params.source.rolloutPath && selection.streams.length === 0) {
+    if (!follow) throw new CodexExternalTranscriptSourceUnavailableError();
+    return { items: [], nextCursor: null, tailCursor: null, truncated: false, readAfterOutcome: 'source_unavailable' };
+  }
   // A rollout cursor identifies an existing file-backed conversation. Absence
   // after a complete inventory is removal, not a switch to native API history.
   if (decodeCodexExternalBackwardCursor(params.cursor) || releasedForward?.v === 7) {
