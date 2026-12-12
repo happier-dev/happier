@@ -942,7 +942,56 @@ it('edits the same monthly price draft through mounted commands and the visible 
   expect(screen.findByTestId('price.amount')!.props.value).toBe('30');
 });
 
-it('opens provider billing from an Account declaration before the Machine plugin projection is executable', async () => {
+it('shows why the Account refused a monthly price for a disconnected account', async () => {
+  const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+  const { UsageSubscriptionPriceEditor } = await import('./UsagePlanActions');
+  const { projectUsagePlans } = await import('./usagePlansModel');
+  const { TechnicalDetailsDisclosure } = await import('@/components/ui/lists/TechnicalDetailsDisclosure');
+  const home = mountedHome!.homes.mounted!;
+  const credentials = (await TokenStorage.getCredentialsForServerUrl(home.serverUrl))!;
+  const now = Date.now();
+  const read = quotaRead('removed-account', now, []);
+  const account = projectUsagePlans([read], now).accounts[0]!;
+  restoreActionModuleLoader = await installRealActionExecutorModuleLoader();
+  const onSettled = vi.fn();
+  const screen = await renderScreen(wrap(<UsageSubscriptionPriceEditor account={{ ...account, source: read.source }}
+    serverId={home.id} testID="price" onSettled={onSettled} />, credentials));
+  await screen.pressByTestIdAsync('price-header');
+  await invokePlanCommand(t('usage.board.plans.monthlyPriceAmount'), '24.50');
+  await invokePlanCommand(t('usage.board.plans.monthlyPriceCurrency'), 'EUR');
+  await screen.pressByTestIdAsync('price.save');
+  await expect.poll(() => screen.findAllByType(TechnicalDetailsDisclosure).flatMap(disclosure =>
+    disclosure.props.lines.map((line: { value: string }) => line.value))).toContain('connected_metadata_subject_not_owned');
+  expect(onSettled).not.toHaveBeenCalled();
+});
+
+it('shows the typed Action refusal for a calendar selection whose reset changed', async () => {
+  const { UsageCalendarExportButton } = await import('./UsagePlanActions');
+  const { projectUsageScheduledEvents } = await import('@happier-dev/protocol/usage/usageCalendarExport');
+  const { server, credentials, setReading } = await serveResetStartHome('https://usage-calendar-changed.test');
+  storage.setState({ profileScope: { serverId: server.id, accountId: 'account-a' } });
+  const now = Date.now();
+  const reading = (resetAtMs: number) => quotaRead('work', now, [{
+    meterId: 'weekly', label: 'Weekly', usedPct: 20, resetAtMs, windowDurationMs: 7 * DAY,
+  }]);
+  const original = reading(now + DAY);
+  const [event] = projectUsageScheduledEvents([original]);
+  setReading(reading(now + 2 * DAY));
+  const screen = await renderScreen(wrap(<UsageCalendarExportButton serverId={server.id} testID="calendar"
+    input={{ query, selectedEvents: [{ kind: 'reset', account: original.source.ref, meterId: 'weekly', eventKey: event!.key }] }} />, credentials));
+
+  await screen.pressByTestIdAsync('calendar');
+  await expectPlanActionTechnicalCode('usage_calendar_fact_unavailable');
+});
+
+async function expectPlanActionTechnicalCode(code: string) {
+  const details = () => vi.mocked(Modal.alert).mock.lastCall?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+  await expect.poll(details).toBeDefined();
+  details()!.onPress?.();
+  expect(Modal.alert).toHaveBeenLastCalledWith(t('approvals.technicalDetails'), expect.stringContaining(code));
+}
+
+it('opens provider billing from the admitted descriptor and explains a later refusal', async () => {
   const { getQualifiedConnectedServiceRegistryEntry, installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection } =
     await import('@/sync/domains/connectedServices/connectedServiceRegistry');
   const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -968,16 +1017,21 @@ it('opens provider billing from an Account declaration before the Machine plugin
   expect(entry).toMatchObject({ executable: false, projectionStatus: 'ready' });
   const billingUrl = 'https://provider.test/admitted-billing';
   const descriptor = { ...BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS[buildQualifiedPluginContributionKey(service)]!.descriptor, billingUrl };
-  selectionTransport.mockResolvedValue({ status: 'described', service, occurrenceId: 'billing-run',
+  const description = { status: 'described', service, occurrenceId: 'billing-run',
     sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'cli_version_root', versionRootId: 'cli-1' } },
     descriptor, accounts: [{ ref: account, status: 'connected', authenticationModeId: 'setup-token', configurationReady: true,
-      configurationRevision: null, scopes: [], revisionSemantics: 'legacy_unfenced', credentialRevision: null }] });
+      configurationRevision: null, scopes: [], revisionSemantics: 'legacy_unfenced', credentialRevision: null }] };
+  selectionTransport.mockResolvedValue(description);
   const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
   try {
     const screen = await renderScreen(wrap(<UsageBillingButton account={{ ...plan, source: read.source }} serverId={home.id} testID="billing" />, credentials));
     expect(screen.findHostByTestId('billing')?.props.accessibilityState?.disabled).toBeFalsy();
     await screen.pressByTestIdAsync('billing');
     await expect.poll(() => open.mock.calls.map(([url]) => url)).toEqual([billingUrl]);
+    selectionTransport.mockResolvedValue({ ...description, accounts: [] });
+    await screen.pressByTestIdAsync('billing');
+    await expectPlanActionTechnicalCode('connected_service_billing_unavailable');
+    expect(open).toHaveBeenCalledTimes(1);
   } finally {
     open.mockRestore();
     retireConnectedAccountDescriptorProjection(lifetime);

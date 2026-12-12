@@ -10,12 +10,14 @@ import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { NoticeLine } from '@/components/ui/lists/NoticeLine';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { Text } from '@/components/ui/text/Text';
 import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ProviderAccountSubscriptionMonthlyPriceV1Schema } from '@happier-dev/protocol/connect/accountSubscription';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { alertActionExecutionFailure, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { UsagePlanDisclosure } from './UsagePlanParts';
 import { t } from '@/text';
@@ -28,11 +30,17 @@ import type { UsagePlanAccount } from './usagePlansModel';
 type OwnedPlanAccount = UsagePlanAccount & { source: NonNullable<UsagePlanAccount['source']> };
 
 /** A write's outcome line: a failure is announced; a waiting approval says it is waiting. */
-function PlanNotice(props: Readonly<{ kind: 'error' | 'pending'; message: string; testID: string }>) {
+function PlanNotice(props: Readonly<{ kind: 'error' | 'pending'; message: string; testID: string; failure?: ActionExecuteFailure | null }>) {
   const { theme } = useUnistyles();
+  const failure = props.failure ? presentActionExecutionFailure(props.failure, props.message) : null;
   const line = <NoticeLine testID={props.testID} iconName={props.kind === 'error' ? 'warning' : 'info'}
-    iconColor={props.kind === 'error' ? theme.colors.state.danger.foreground : theme.colors.text.secondary} title={props.message} />;
-  return props.kind === 'error' ? <View accessibilityRole="alert">{line}</View> : line;
+    iconColor={props.kind === 'error' ? theme.colors.state.danger.foreground : theme.colors.text.secondary} title={failure?.reason ?? props.message} />;
+  if (props.kind === 'pending') return line;
+  return <>
+    <View accessibilityRole="alert">{line}</View>
+    {failure && failure.technicalDetails.length > 0 ? <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
+      testID={`${props.testID}.technicalDetails`} lines={failure.technicalDetails} /> : null}
+  </>;
 }
 
 /** Save is an explicit local operation after the same authorized, selected-fact Action read. */
@@ -52,9 +60,15 @@ export function UsageCalendarExportButton(props: Readonly<{ input: UsageCalendar
       const result = await execute(USAGE_CALENDAR_EXPORT_ACTION_ID_V1, props.input, { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!isCurrent()) { setState('idle'); return; }
-      if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) { setState('idle'); return; }
-      const file = result.ok ? UsageFileResultSchema.safeParse(result.result) : null;
-      if (!file?.success || file.data.mediaType !== 'text/calendar') { setState('failed'); return; }
+      if (!result.ok) {
+        setState('idle');
+        if (!isActionApprovalDeclinedErrorCode(result.errorCode)) {
+          alertActionExecutionFailure(result, { fallbackMessage: t('usage.board.plans.calendarFailed') });
+        }
+        return;
+      }
+      const file = UsageFileResultSchema.safeParse(result.result);
+      if (!file.success || file.data.mediaType !== 'text/calendar') { setState('failed'); return; }
       const saved = await exportUsageTextDocument({ content: new TextDecoder().decode(decodeBase64(file.data.base64)),
         fileName: file.data.fileName, mimeType: file.data.mediaType, isCurrent: current });
       if (current()) setState(saved ? 'saved' : 'failed');
@@ -93,7 +107,10 @@ export function UsageBillingButton(props: Readonly<{ account: OwnedPlanAccount; 
         { signal: controller.signal });
       if (controller.signal.aborted) return;
       if (!isCurrent()) { setState('idle'); return; }
-      setState(result.ok || isActionApprovalDeclinedErrorCode(result.errorCode) ? 'idle' : 'failed');
+      setState('idle');
+      if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode)) {
+        alertActionExecutionFailure(result, { fallbackMessage: t('usage.board.plans.billingUnavailable') });
+      }
     } catch { if (!controller.signal.aborted && isCurrent()) setState('failed'); }
     finally { if (pending.current === controller) pending.current = null; }
   };
@@ -175,7 +192,7 @@ function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscri
       setCurrency(value);
     } },
   ]);
-  const { state, failureMessage, run } = useUsagePlanAction(props.serverId);
+  const { state, failure, failureMessage, run } = useUsagePlanAction(props.serverId);
   const viewer = useActiveServerAccountScope();
   const price = ProviderAccountSubscriptionMonthlyPriceV1Schema.safeParse({
     amount: amount.trim() ? Number(amount) : NaN, currency: currency.trim().toUpperCase(), enteredAtMs: Date.now(),
@@ -205,7 +222,8 @@ function SubscriptionPriceFields(props: React.ComponentProps<typeof UsageSubscri
       </View>
     </View>
     <Text style={priceStyles.note}>{t('usage.board.plans.monthlyPriceNote')}</Text>
-    {state === 'failed' ? <PlanNotice kind="error" testID={`${props.testID}.failed`} message={failureMessage ?? t('common.saveError')} /> : null}
+    {state === 'failed' ? <PlanNotice kind="error" testID={`${props.testID}.failed`} message={failureMessage ?? t('common.saveError')}
+      failure={failureMessage ? null : failure} /> : null}
     {state === 'approval' ? <PlanNotice kind="pending" testID={`${props.testID}.approval`} message={t('usage.board.plans.waitingApproval')} /> : null}
   </View>;
 }
