@@ -188,6 +188,91 @@ it('expands a sentence with no verb into the editable empty draft', async () => 
     expectNoWorkflowWrites();
 });
 
+it('saves an observed Folder draft with one definition write and one disabled trigger write', async () => {
+    const { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema, buildWorkflowProjectMemoryKeyV1 } =
+        await import('@happier-dev/protocol/account/authoringMemory');
+    const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
+        await import('@happier-dev/protocol/automations/automationApiV3');
+    const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
+    const { createWorkflowAutomationHttpBoundary } = await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { prepareWorkflowSentenceEditorEntry } = await import('../authoring/workflowSentenceAuthoring');
+    const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+    const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+    const { WorkflowEditorBody } = await import('./WorkflowEditorBody');
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'summarize-arrived-file');
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!starter?.eventSeed || !lifetime) throw new Error('Expected the Folder starter and its Account');
+    const { eventRef } = starter.eventSeed;
+    const automation = createWorkflowAutomationHttpBoundary();
+    for (const route of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
+        home.answer(serverId, route, { select: async (input, request) => {
+            const declarationRequest = AutomationTriggerEventDeclarationsRequestSchema.safeParse(input);
+            if (route === 'POST /v3/automations/query' && declarationRequest.success) {
+                expect(declarationRequest.data.triggerEventDeclarations).toMatchObject([{ eventRef }]);
+                return { body: AutomationTriggerEventDeclarationsResponseSchema.parse({ triggerEvents: [{
+                    event: eventRef, payloadSchema: { type: 'object', properties: {
+                        relativePath: { type: 'string' }, sizeBytes: { type: 'integer', minimum: 0 },
+                    }, required: ['relativePath', 'sizeBytes'], additionalProperties: false },
+                }] }) };
+            }
+            const response = await automation.handle(new URL(request.url), request.init);
+            if (!response) throw new Error('Expected an Automation HTTP request');
+            return { status: response.status, body: await response.json() };
+        } });
+    }
+    const project = { machineId: 'machine-1', directory: '/repo/project' };
+    const observer = { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'machine-services-installation' };
+    const trigger = { kind: 'pluginEvent', enabled: false, eventRef, sourceInstanceId: 'selected-inbox', sourceContractVersion: 1,
+        displayLabel: project.directory, sourceConfig: { v: 1, machineId: project.machineId, directoryPath: project.directory },
+        maximumObservationAgeMs: null, filter: null, observationTransport: {
+            kind: 'checkpointedPull', watcherMaterializationRef: observer,
+        } } as const;
+    const name = 'Observed Folder draft';
+    const entry = prepareWorkflowSentenceEditorEntry({ definition: starter.definition, name, project, trigger }, lifetime);
+    if (!entry) throw new Error('Expected to open the ordinary Folder draft editor');
+    const screen = await renderScreen(<WorkflowEditorHostScreen accountLifetime={lifetime} source={{ kind: 'new',
+        definitionDraftSeedId: entry.params.definitionDraftSeedId }} />, { wrapper: EditorPaneWrapper });
+    await waitForHomeGovernance(() => expect(home.requests.some(({ method, path }) =>
+        method === 'GET' && path === AUTHORING_MEMORY_ROUTE_V1)).toBe(true));
+    expectNoWorkflowWrites();
+    // The new artifact id addresses its own placement memory. Accept only that row at the Home boundary.
+    const readyMemoryRow = home.subscribe(() => {
+        const artifact = home.requests.at(-1);
+        if (artifact?.method !== 'POST' || artifact.path !== '/v1/artifacts') return;
+        const input = artifact.input;
+        if (!input || typeof input !== 'object' || !('id' in input) || typeof input.id !== 'string') return;
+        const path = `${AUTHORING_MEMORY_ROUTE_V1}/${encodeURIComponent(buildWorkflowProjectMemoryKeyV1(input.id))}`;
+        home.answer(serverId, `GET ${path}`, { body: { status: 'absent' } });
+        home.answer(serverId, `POST ${path}`, { select: input => {
+            expect(AuthoringMemoryMutationRequestV1Schema.parse(input)).toMatchObject({
+                expectedRevision: 'absent', content: { t: 'plain', v: project },
+            });
+            return { body: { status: 'updated', revision: 1, cursor: 1 } };
+        } });
+    });
+    try {
+        await screen.pressByTestIdAsync('workflow-editor-save');
+        await waitForHomeGovernance(() => {
+            const status = screen.findByType(WorkflowEditorBody).props.saveStatus;
+            expect(status.kind, JSON.stringify(status)).toBe('saved');
+        });
+    } finally {
+        readyMemoryRow();
+    }
+    expect(visibleModals().map(({ type }) => type)).toEqual([]);
+    expect(home.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(1);
+    const saved = (await listWorkflowDefinitions()).definitions.find(row => row.metadata?.title === name);
+    if (!saved) throw new Error('Expected the saved Folder draft');
+    expect(await getWorkflowDefinition({ definitionId: saved.definitionId })).toMatchObject({ definition: starter.definition });
+    const sets = await listWorkflowTriggerSets({ workflow: saved.definitionId });
+    expect(sets).toMatchObject([{ triggers: [{ kind: 'pluginEvent', enabled: false, eventRef,
+        observation: { kind: 'checkpointedPull', watcher: observer } }] }]);
+    expect(automation.creates).toHaveLength(1);
+    expect(automation.reconciles).toHaveLength(0);
+    await screen.unmount();
+});
+
 it('expands a sentence keeping every complete trigger and an unfinished When', async () => {
     const { useWorkflowSentenceDraft } = await import('../authoring/useWorkflowSentenceDraft');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
