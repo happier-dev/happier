@@ -2,6 +2,8 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
+import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/features/payload/responseLimits';
+import { log } from '@/log';
 import { homeConnectionDescriptorFixture } from '@/dev/testkit/fixtures/homeConnectionFixtures';
 import { ServerRetentionPolicyV2Schema } from '@happier-dev/protocol/retention/serverRetentionPolicyV2';
 import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
@@ -258,6 +260,45 @@ describe('useAuthEntryOptions', () => {
         const hook = await mount();
         await settle();
         expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'incompatible', showAuthActions: false, retryServerCheck: expect.any(Function) });
+    });
+
+    describe('names why a Home is incompatible', () => {
+        const jsonHeaders = { 'content-type': 'application/json' };
+        const cases: ReadonlyArray<readonly [string, string, () => void]> = [
+            ['features non-JSON', 'non_json', () => { features = () => new Response('<html>proxy</html>', { status: 200, headers: { 'content-type': 'text/html' } }); }],
+            ['features schema', 'schema', () => { features = () => Response.json({ invalid: true }); }],
+            ['features too large', 'too_large', () => {
+                features = () => new Response(`{"padding":"${'x'.repeat(FEATURES_RESPONSE_MAX_UTF8_BYTES_V1)}"}`, { status: 200, headers: jsonHeaders });
+            }],
+            ['auth entry schema', 'schema', () => {
+                entry = () => Response.json({ v: 2, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null });
+            }],
+        ];
+        it.each(cases)('%s -> incompatibleCause %s, logged once without the address', async (_name, cause, arrange) => {
+            arrange();
+            const logged = vi.spyOn(log, 'log').mockImplementation(() => undefined);
+            try {
+                const hook = await mount();
+                await settle();
+                expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'incompatible', incompatibleCause: cause });
+                const lines = logged.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('incompatible'));
+                expect(lines).toHaveLength(1);
+                expect(lines[0]).toContain(cause);
+                expect(lines[0]).not.toContain('example.test');
+            } finally {
+                logged.mockRestore();
+            }
+        });
+
+        it('keeps update_required on its refusal copy with no incompatibleCause', async () => {
+            entry = () => Response.json(AuthEntryProjectionV1Schema.parse({ v: 1, state: 'update_required', reason: 'client_update_required',
+                scope: { kind: 'home' }, autoRedirect: null }));
+            const hook = await mount();
+            await settle();
+            expect(hook.getCurrent()).toMatchObject({ serverAvailability: 'incompatible',
+                authEntryRefusal: expect.objectContaining({ reason: 'client_update_required' }) });
+            expect(hook.getCurrent().incompatibleCause).toBeUndefined();
+        });
     });
 
     it('re-checks auth options when the active server changes', async () => {

@@ -258,7 +258,7 @@ describe('resolveTeamsDirectoryViewState', () => {
                         capabilities: {},
                     }),
                 },
-                beta: { status: 'unsupported', reason: 'invalid_payload' },
+                beta: { status: 'unsupported', reason: 'invalid_payload', cause: 'schema' },
             },
         });
         const state = resolveTeamsDirectoryViewState({

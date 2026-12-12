@@ -489,7 +489,7 @@ describe('useSessionManagedWorkflowRuns', () => {
      */
     it.each([
         ['disabled', { status: 'ready', features: createRootLayoutFeaturesResponse({ features: { workflows: { enabled: false } } }) }],
-        ['unknown', { status: 'unsupported', reason: 'invalid_payload' }],
+        ['unknown', { status: 'unsupported', reason: 'invalid_payload', cause: 'schema' }],
         ['unresolved', { status: 'error', reason: 'network' }],
     ] as const)('reads no managed Run on a %s Workflows decision', async (_label, decision) => {
         primeServerFeaturesSnapshot({ serverId, snapshot: decision });

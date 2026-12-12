@@ -1,7 +1,7 @@
 import { FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/features/payload/responseLimits';
 import { FeaturesResponseSchema, HomeHostFactSchema, type FeaturesResponse as ServerFeatures, type HomeHostFact } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
-import { decodeBoundedJsonResponse } from './decodeBoundedJsonResponse';
+import { readBoundedJsonResponse, type HomeResponseIncompatibleCause } from './decodeBoundedJsonResponse';
 
 export const SERVER_FEATURES_RESPONSE_MAX_UTF8_BYTES = FEATURES_RESPONSE_MAX_UTF8_BYTES_V1;
 
@@ -20,7 +20,17 @@ export function readHomeHostFact(features: ServerFeatures | null | undefined): H
  * The single public/authenticated feature-response decoder. It charges bytes
  * before UTF-8 decoding or JSON parsing and does not trust Content-Length.
  */
+export async function readServerFeaturesResponse(response: Response): Promise<
+    | Readonly<{ ok: true; features: ServerFeatures }>
+    | Readonly<{ ok: false; cause: HomeResponseIncompatibleCause }>
+> {
+    const read = await readBoundedJsonResponse(response, SERVER_FEATURES_RESPONSE_MAX_UTF8_BYTES);
+    if (!read.ok) return read;
+    const features = parseServerFeatures(read.value);
+    return features ? { ok: true, features } : { ok: false, cause: 'schema' };
+}
+
 export async function decodeServerFeaturesResponse(response: Response): Promise<ServerFeatures | null> {
-    const raw = await decodeBoundedJsonResponse(response, SERVER_FEATURES_RESPONSE_MAX_UTF8_BYTES);
-    return raw === null ? null : parseServerFeatures(raw);
+    const read = await readServerFeaturesResponse(response);
+    return read.ok ? read.features : null;
 }

@@ -21,7 +21,8 @@ import {
     reconcileServerProfileHomeConnectionDescriptor,
     setServerProfileIdentityForUrl,
 } from '@/sync/domains/server/serverProfiles';
-import { decodeServerFeaturesResponse } from './serverFeaturesParse';
+import { readServerFeaturesResponse } from './serverFeaturesParse';
+import type { HomeResponseIncompatibleCause } from './decodeBoundedJsonResponse';
 import { runtimeFetchWithServerReachability } from '@/sync/runtime/connectivity/serverReachabilityRuntimeFetch';
 import { ServerReachabilityOfflineError } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
@@ -55,7 +56,8 @@ const TTL_TRANSITIONAL_FEATURE_MS = TTL_ERROR_NETWORK_MS;
 
 export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'ready'; features: ServerFeatures; serverIdentityId?: string | null }>
-    | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' | 'invalid_payload' }>
+    | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' }>
+    | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
     | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number }>;
 
 export type VerifiedHomeServerFeaturesObservation = Readonly<{
@@ -870,16 +872,17 @@ async function getServerFeaturesSnapshotWithRetry(
 
                 const contentType = String(response.headers?.get?.('content-type') ?? '').toLowerCase();
                 if (contentType && !contentType.includes('application/json') && !contentType.includes('+json')) {
-                    const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload' };
+                    const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload', cause: 'non_json' };
                     return publishSnapshot(value);
                 }
 
-                const parsed = await decodeServerFeaturesResponse(response);
+                const read = await readServerFeaturesResponse(response);
                 throwIfAborted(signal);
-                if (!parsed) {
-                    const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload' };
+                if (!read.ok) {
+                    const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload', cause: read.cause };
                     return publishSnapshot(value);
                 }
+                const parsed = read.features;
 
                 const serverIdentityId = parsed.capabilities.serverIdentity.serverIdentityId;
                 if (serverIdentityId) {
@@ -1059,8 +1062,9 @@ async function observeServerFeaturesFresh(params: Readonly<{
                 ? { status: 'unsupported', reason: 'endpoint_missing' }
                 : { status: 'error', reason: 'response_status', httpStatus: response.status };
         }
-        const parsed = await decodeServerFeaturesResponse(response);
-        if (!parsed) return { status: 'unsupported', reason: 'invalid_payload' };
+        const read = await readServerFeaturesResponse(response);
+        if (!read.ok) return { status: 'unsupported', reason: 'invalid_payload', cause: read.cause };
+        const parsed = read.features;
         return {
             status: 'ready',
             features: parsed,
@@ -1332,16 +1336,17 @@ export async function probeServerFeaturesAtUrl(
 
         const contentType = String(response.headers?.get?.('content-type') ?? '').toLowerCase();
         if (contentType && !contentType.includes('application/json') && !contentType.includes('+json')) {
-            const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload' };
+            const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload', cause: 'non_json' };
             return publishSnapshot(value);
         }
 
-        const parsed = await decodeServerFeaturesResponse(response);
+        const read = await readServerFeaturesResponse(response);
         throwIfAborted(signal);
-        if (!parsed) {
-            const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload' };
+        if (!read.ok) {
+            const value: ServerFeaturesSnapshot = { status: 'unsupported', reason: 'invalid_payload', cause: read.cause };
             return publishSnapshot(value);
         }
+        const parsed = read.features;
 
         const serverIdentityId = parsed.capabilities.serverIdentity.serverIdentityId;
         const value: ServerFeaturesSnapshot = {

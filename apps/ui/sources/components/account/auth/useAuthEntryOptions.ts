@@ -35,7 +35,11 @@ import {
 } from '@/auth/capabilities/authMethodCapabilities';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel, resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { log } from '@/log';
+import type { HomeResponseIncompatibleCause } from '@/sync/api/capabilities/decodeBoundedJsonResponse';
 import { useAccountServiceEntryOptions, type AccountServiceEntryOptions } from './useAccountServiceEntryOptions';
+
+export type IncompatibleHomeCause = HomeResponseIncompatibleCause | 'enrollment_identity_mismatch';
 
 type AuthEntryServerAvailability = 'loading' | 'ready' | 'legacy' | 'unavailable' | 'incompatible';
 
@@ -66,6 +70,8 @@ export type AuthEntryOptions = Readonly<{
      */
     authEntryUnavailable: boolean;
     authEntryRefusal?: HomeAuthEntryRefusal;
+    /** Why an `incompatible` Home could not be used. Diagnostic only; `update_required` carries its refusal instead. */
+    incompatibleCause?: IncompatibleHomeCause;
     /** The Home's canonical address: its identity and signed audience, never what the person is shown. */
     serverUrlForCopy: string;
     /** The address the person is shown for the active Home: the one they chose to connect at. */
@@ -111,6 +117,7 @@ type ObservedAuthEntryOptions = Pick<
     | 'showAuthActions'
     | 'authEntryUnavailable'
     | 'authEntryRefusal'
+    | 'incompatibleCause'
     | 'authenticationCatalog'
     | 'authenticationActions'
     | 'keyChallengeV2Available'
@@ -356,11 +363,14 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         const commitTerminalUnavailable = (
             availability: Extract<AuthEntryServerAvailability, 'unavailable' | 'incompatible'>,
             authEntryRefusal?: HomeAuthEntryRefusal,
+            incompatibleCause?: IncompatibleHomeCause,
         ) => {
             if (!mounted) return;
+            // A closed code only: never the address, a body or an id.
+            if (incompatibleCause) log.log(`[auth-entry] Home incompatible: ${incompatibleCause}`);
             lastUsableObservationRef.current = null;
             setVerifiedServerFeatures(null);
-            setOptions({ ...createUnobservedAuthEntryOptions(), authEntryRefusal });
+            setOptions({ ...createUnobservedAuthEntryOptions(), authEntryRefusal, incompatibleCause });
             setServerAvailability(availability);
         };
         const forceServerCheck = serverCheckNonce > consumedForcedServerCheckNonceRef.current;
@@ -448,21 +458,25 @@ export function useAuthEntryOptions(): AuthEntryOptions {
 
                 if (featuresSnapshot.status === 'unsupported' && featuresSnapshot.reason === 'invalid_payload') {
                     releaseEnrollmentTransport();
-                    commitTerminalUnavailable('incompatible');
+                    commitTerminalUnavailable('incompatible', undefined, featuresSnapshot.cause);
                     return;
                 }
 
                 if (enrollmentTransport && (featuresSnapshot.status !== 'ready'
                     || featuresSnapshot.features.capabilities.serverIdentity.serverIdentityId !== enrollmentTransport.homeServerIdentityId)) {
                     releaseEnrollmentTransport();
-                    commitTerminalUnavailable('incompatible');
+                    commitTerminalUnavailable('incompatible', undefined, 'enrollment_identity_mismatch');
                     return;
                 }
 
                 if (authEntry.kind === 'incompatible'
                     || (authEntry.kind === 'ready' && authEntry.projection.state === 'update_required')) {
                     releaseEnrollmentTransport();
-                    commitTerminalUnavailable('incompatible', readHomeAuthEntryRefusal(authEntry));
+                    commitTerminalUnavailable(
+                        'incompatible',
+                        readHomeAuthEntryRefusal(authEntry),
+                        authEntry.kind === 'incompatible' ? authEntry.cause : undefined,
+                    );
                     return;
                 }
                 if (authEntry.kind === 'ready' && authEntry.projection.state !== 'ready') {

@@ -169,6 +169,7 @@ it('refuses Home authentication actions when HTTPS discovery observes a differen
     const hook = await renderHook(() => useAuthEntryOptions(), { wrapper: signedOut });
     await vi.waitFor(() => expect(hook.getCurrent().serverAvailability).toBe('incompatible'));
     expect(hook.getCurrent().showAuthActions).toBe(false);
+    expect(hook.getCurrent().incompatibleCause).toBe('enrollment_identity_mismatch');
     expect(hook.getCurrent().homeTransport).toBeUndefined();
     await hook.unmount();
 });

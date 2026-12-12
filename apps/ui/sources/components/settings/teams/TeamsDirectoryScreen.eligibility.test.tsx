@@ -207,7 +207,7 @@ describe('TeamsDirectoryScreen Team-creation eligibility', () => {
         });
         primeServerFeaturesSnapshot({
             serverId: homeB,
-            snapshot: { status: 'unsupported', reason: 'invalid_payload' },
+            snapshot: { status: 'unsupported', reason: 'invalid_payload', cause: 'schema' },
         });
         await harness.selectHomes([homeA, homeB]);
         harness.answer(homeA, ELIGIBILITY_PATH, { body: { teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false } });

@@ -570,10 +570,37 @@ describe('serverFeaturesClient', () => {
         resetServerFeaturesClientForTests();
 
         const result = await getServerFeaturesSnapshot({ force: true, timeoutMs: 50 });
-        expect(result.status).toBe('unsupported');
-        if (result.status === 'unsupported') {
-            expect(result.reason).toBe('invalid_payload');
-        }
+        expect(result).toEqual({ status: 'unsupported', reason: 'invalid_payload', cause: 'non_json' });
+    });
+
+    it('names a JSON body the features schema rejects as a schema cause', async () => {
+        featuresFetchMock.mockResolvedValueOnce(createResponse(200, { invalid: true }));
+        const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('./serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+
+        expect(await getServerFeaturesSnapshot({ force: true, timeoutMs: 50 }))
+            .toEqual({ status: 'unsupported', reason: 'invalid_payload', cause: 'schema' });
+    });
+
+    it('names a JSON content type with an unparseable body as a non_json cause', async () => {
+        featuresFetchMock.mockResolvedValueOnce(new Response('<html>proxy</html>', { status: 200, headers: { 'content-type': 'application/json' } }));
+        const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('./serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+
+        expect(await getServerFeaturesSnapshot({ force: true, timeoutMs: 50 }))
+            .toEqual({ status: 'unsupported', reason: 'invalid_payload', cause: 'non_json' });
+    });
+
+    it('names a features body over the byte budget as a too_large cause', async () => {
+        const { SERVER_FEATURES_RESPONSE_MAX_UTF8_BYTES } = await import('./serverFeaturesParse');
+        featuresFetchMock.mockResolvedValueOnce(new Response(`{"padding":"${'x'.repeat(SERVER_FEATURES_RESPONSE_MAX_UTF8_BYTES)}"}`, {
+            status: 200, headers: { 'content-type': 'application/json' },
+        }));
+        const { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('./serverFeaturesClient');
+        resetServerFeaturesClientForTests();
+
+        expect(await getServerFeaturesSnapshot({ force: true, timeoutMs: 50 }))
+            .toEqual({ status: 'unsupported', reason: 'invalid_payload', cause: 'too_large' });
     });
 
     it('caches ordinary endpoint-missing reads but immediately honors explicit revalidation', async () => {

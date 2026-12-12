@@ -86,7 +86,10 @@ describe('fetchHomeAuthEntry', () => {
         }]);
 
         answer = () => Response.json({ v: 2, state: 'ready', scope: { kind: 'home' }, actions: [], autoRedirect: null });
-        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible' });
+        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible', cause: 'schema' });
+
+        answer = () => new Response('<html>proxy</html>', { status: 200 });
+        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible', cause: 'non_json' });
     });
 
     it('reports endpoint absence separately so released Home fallback stays bounded', async () => {
@@ -188,7 +191,7 @@ describe('fetchHomeAuthEntry', () => {
             headers: { 'content-length': String(AUTH_ENTRY_RESPONSE_MAX_UTF8_BYTES_V1 + 1) },
         });
 
-        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible' });
+        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible', cause: 'too_large' });
         expect(cancelled).toBe(true);
         expect(pulled).toBe(false);
     });
@@ -209,7 +212,7 @@ describe('fetchHomeAuthEntry', () => {
             return new Response(response.body, { status: 200 });
         };
 
-        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible' });
+        await expect(fetchHomeAuthEntry()).resolves.toEqual({ kind: 'incompatible', cause: 'too_large' });
         expect(cancelled).toBe(true);
         expect(chunks).toEqual([]);
         expect(response.body?.locked).toBe(false);

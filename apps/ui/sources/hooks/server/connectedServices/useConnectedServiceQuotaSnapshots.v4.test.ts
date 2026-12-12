@@ -629,7 +629,7 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         installAccountProfile();
         storage.getState().applySettingsLocal({ featureToggles: { connectedServices: true, 'connectedServices.quotas': true } });
         await selectFixtureHome();
-        expect(await getServerFeaturesSnapshot()).toEqual({ status: 'unsupported', reason: 'invalid_payload' });
+        expect(await getServerFeaturesSnapshot()).toEqual({ status: 'unsupported', reason: 'invalid_payload', cause: 'schema' });
         await renderHook(() => useConnectedServiceQuotaSnapshots(profileInput), { wrapper: Wrapper });
         await flushHookEffects({ cycles: 8, turns: 8 });
         expect(boundary.read).not.toHaveBeenCalled();

@@ -65,7 +65,7 @@ function primeProvidersFeatureSnapshot(mode: ProvidersFeatureSnapshotMode): void
   resetServerFeaturesClientForTests();
   let snapshot: ServerFeaturesSnapshot;
   if (mode === 'malformed') {
-    snapshot = { status: 'unsupported', reason: 'invalid_payload' };
+    snapshot = { status: 'unsupported', reason: 'invalid_payload', cause: 'schema' };
   } else if (mode === 'unknown') {
     snapshot = { status: 'error', reason: 'network' };
   } else {
