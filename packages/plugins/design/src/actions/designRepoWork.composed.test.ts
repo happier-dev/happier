@@ -165,6 +165,23 @@ it('reads one demanded batch for Studio-authored files and one exact follow-up b
         expect(after.repoSaveBasis.files[manifest.assets[externallyReferenced.assetId]!.file])
             .toBe(computeSha256HexDigest(externallyReferenced.bytes));
         expect(reads).toEqual([[ref.path], demanded, [externalAssetPath]]);
+
+        const formerlyBoundAsset = manifest.assets[image.assetId]!.file;
+        await rm(join(root, folder + formerlyBoundAsset));
+        await expect(open()).rejects.toMatchObject({
+            code: 'design_repo_file_invalid', details: { file: formerlyBoundAsset },
+        });
+        for (const entry of Object.values(manifest.frames)) {
+            const path = join(root, folder + entry.file);
+            const html = await readFile(path, 'utf8');
+            await writeFile(path, html.replace(` ${binding}="${image.assetId}"`, ''));
+        }
+        reads.length = 0;
+        const withoutOldAsset = await open();
+        expect(withoutOldAsset.work.frames.Frame?.layerTree.nodes.image).toMatchObject({ assetId: externallyReferenced.assetId });
+        expect(withoutOldAsset.repoSaveBasis.files).not.toHaveProperty([formerlyBoundAsset]);
+        expect(withoutOldAsset.media?.assets.map(asset => asset.assetId)).toEqual([externallyReferenced.assetId]);
+        expect(reads).toEqual([[ref.path], demanded, [externalAssetPath]]);
         expect(writes).toEqual([]);
         expect(listings).toEqual([]);
         expect(await readFile(join(root, ref.path))).toEqual(manifestBytes);

@@ -97,14 +97,13 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     const assets = Object.entries(manifest.assets);
     const observed = expected?.files ?? {};
     const manifestSceneAssets = includeAssets === 'scene' ? collectManifestSceneAssetIds(manifest) : undefined;
-    const operandPaths = [
-        ...Object.values(manifest.frames).flatMap(frameFiles),
-        ...assets.filter(([id, { file }]) =>
-            includeAssets === true
-            || (includeAssets === 'scene' && manifestSceneAssets?.has(id))
-            || (includeAssets !== 'scene' && verifyAllObserved && Object.hasOwn(observed, file)),
-        ).map(([, { file }]) => file),
-    ];
+    const framePaths = Object.values(manifest.frames).flatMap(frameFiles);
+    const assetPaths = assets.filter(([id, { file }]) =>
+        includeAssets === true
+        || (includeAssets === 'scene' && manifestSceneAssets?.has(id))
+        || (includeAssets !== 'scene' && verifyAllObserved && Object.hasOwn(observed, file)),
+    ).map(([, { file }]) => file);
+    const operandPaths = [...framePaths, ...assetPaths];
     const system = verifyAllObserved ? manifest.designSystemRef : undefined;
     const systemPaths = system ? [system.designMdPath, ...(system.tokensCssPath ? [system.tokensCssPath] : [])] : [];
     const folder = folderPath(ref);
@@ -122,7 +121,7 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
         files.set(file, value);
         hashes.set(file, hash);
     };
-    operandPaths.forEach((file, index) => addOperand(file, bytes[index]));
+    framePaths.forEach((file, index) => addOperand(file, bytes[index]));
     const systemFiles = system ? Object.fromEntries(systemPaths.map((file, index) => {
         const value = bytes[operandPaths.length + index];
         const hash = value ? computeSha256HexDigest(value) : null;
@@ -139,10 +138,18 @@ export async function openDesignRepoWork(checkout: DesignRepoCheckout, ref: Desi
     if (includeAssets === 'scene') {
         const demanded = collectDesignSceneAssetIds(work, manifest.fontFaces);
         mediaAssets = assets.filter(([id]) => demanded.has(id));
-        const missingAssets = mediaAssets.filter(([, { file }]) => !files.has(file)).map(([, { file }]) => file);
-        if (missingAssets.length) {
-            for (const [file, value] of await readOperands(checkout, ref, missingAssets)) addOperand(file, value);
+        // Manifest hints let the first batch prefetch media. The decoded scene determines what must exist.
+        const prefetched = new Map(assetPaths.map((file, index) => [file, bytes[framePaths.length + index]] as const));
+        const additionalAssets: string[] = [];
+        for (const [, { file }] of mediaAssets) {
+            if (prefetched.has(file)) addOperand(file, prefetched.get(file));
+            else additionalAssets.push(file);
         }
+        if (additionalAssets.length) {
+            for (const [file, value] of await readOperands(checkout, ref, additionalAssets)) addOperand(file, value);
+        }
+    } else {
+        assetPaths.forEach((file, index) => addOperand(file, bytes[framePaths.length + index]));
     }
     if (verifyAllObserved && includeAssets !== 'scene') {
         for (const [file, hash] of Object.entries(observed)) {
