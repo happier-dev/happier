@@ -796,9 +796,10 @@ export function UsageAroundThePeriod(props: CalendarProps) {
                     )}
                     {svgText.draw(
                       {
-                        x: r1(ex),
-                        y: r1(ey + size / 2 + 14),
-                        anchor: 'middle',
+                        // Beside the planet, in the orbit's open stretch: under it the date ran off the plot.
+                        x: r1(ex - size / 2),
+                        y: r1(ey + 4),
+                        anchor: 'end',
                         tone: 'secondary',
                         text: props.labels.short(days[count - 1]!.date),
                         halo: props.paint.paper,
@@ -1084,8 +1085,9 @@ export function UsageRingedByStreaks(props: CalendarProps<UsageRingsLabels>) {
                     {best
                       ? svgText.draw(
                           {
-                            x: r1(cx + best.rx * 0.7),
-                            y: r1(cy + best.ry * 0.7 + 16),
+                            x: r1(cx),
+                            y: r1(cy + best.ry + 18),
+                            anchor: 'middle',
                             tone: 'secondary',
                             halo: props.paint.paper,
                             text: props.labels.best(best.run.days),

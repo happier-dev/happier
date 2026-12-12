@@ -459,7 +459,8 @@ export function HappierDataTable(props: HappierDataRowsProps) {
             const share = typeof value === 'number' && Number.isFinite(value) ? shares[rowIndex] ?? 0 : null;
             return (
               <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: 'center',
-                justifyContent: 'flex-end', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
+                // The bars share one start down the column, whatever each figure's width; the figure keeps the end.
+                justifyContent: share === null ? 'flex-end' : 'space-between', columnGap: HAPPIER_DATA_METRICS.columnGapPx }}>
                 {share === null ? null : (
                   <HappierProgress theme={props.theme} label={title} semantics="none" value={share}
                     testID={props.testID ? `${props.testID}-bar-${rowIndex}` : undefined}

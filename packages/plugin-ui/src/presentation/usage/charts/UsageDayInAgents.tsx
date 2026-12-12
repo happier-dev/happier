@@ -336,7 +336,8 @@ function DayDial(props: DayDrawProps) {
             const [lx, ly] = at(radius, 1.3);
             return <G key={count}>
               <Circle cx={center} cy={center} r={r1(radius)} stroke={ink.grid} strokeWidth={1} fill="none" />
-              {svgText.draw({ x: lx + 2, y: ly - 1, text: String(count) })}
+              {/* Inside its ring: outside, the outermost count slid under the first Agent band. */}
+              {svgText.draw({ x: lx + 2, y: ly + 10, text: String(count) })}
             </G>;
           })}
           {shapePath ? <Path d={shapePath} fill={props.paint.accent} fillOpacity={0.16}
