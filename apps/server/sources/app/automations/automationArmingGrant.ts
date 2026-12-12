@@ -6,7 +6,8 @@ import { HostedTelegramDeliveryMaterialV1Schema } from '@happier-dev/plugins-cha
 import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
-import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES, deriveAccountMlDsa65PublicKey, verifyAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import {
     HostedRestrictedRunGrantOriginScopeV1Schema, readTeamControllerArmingDelegationV1,
@@ -22,6 +23,7 @@ import {
     AccountArmedWorkflowGrantV1Schema,
     HostedRestrictedRunDeliveryV2Schema,
     automationRunGrantXWingContextV1,
+    createHostedChannelsArmingSigningInputV1,
     type AccountArmedWorkflowGrantV1,
     type AutomationArmingGrantV1,
     type AutomationCloudDataViewTarget,
@@ -227,10 +229,9 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     automationId: string;
     dataViewId: string;
     dataViewRevision: number;
-    now: Date;
     selectCustodyRow?: (routingIdentityKey: string, connectionId: string) => Promise<string | null>;
 }>) {
-    const { accountId, automationId, dataViewId, dataViewRevision, now } = input;
+    const { accountId, automationId, dataViewId, dataViewRevision } = input;
     const automation = await tx.automation.findFirst({
         where: { id: automationId, accountId, deletedAt: null,
             cloudJobKind: 'data_view_run', cloudDataViewId: dataViewId, cloudDataViewRevision: dataViewRevision },
@@ -243,7 +244,7 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
     // The issuing version remains in the sealed envelope. A schedule-only write can carry
     // this grant forward for the same View revision without replacing Channels custody.
     if (!pin || arm.accountId !== accountId || arm.automationId !== automationId || arm.templateVersion > automation.templateVersion
-        || pin.dataViewId !== dataViewId || pin.dataViewRevision !== dataViewRevision || pin.expiresAtMs <= now.getTime()) return null;
+        || pin.dataViewId !== dataViewId || pin.dataViewRevision !== dataViewRevision) return null;
     const account = await readGrantAccountBindingInTx(tx, accountId, arm);
     if (!account || account.tokenEpoch !== arm.tokenEpoch) return null;
     const binding = await readCurrentHostedDeliveryBindingInTx(tx, { accountId, pin, resources: arm.resources });
@@ -261,7 +262,7 @@ export async function readCurrentHostedChannelsArmInTx(tx: Tx, input: Readonly<{
             scopedCustody = { rowId, resourceDataKey, routingIdentityKey };
         }
         return { ...material, resourceId: binding.credentialResourceId, connectionRevision: binding.connectionRevision,
-            expectedRevision: binding.credentialRevision, armExpiresAt: new Date(pin.expiresAtMs), armIdentity, scopedCustody };
+            expectedRevision: binding.credentialRevision, armIdentity, scopedCustody };
     });
 }
 
@@ -286,7 +287,7 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
             return subject && readPlainHostedDataViewDeliveryForBindingInTx(tx, accountId, subject, binding);
         }
         const arm = await readCurrentHostedChannelsArmInTx(tx, {
-            accountId, automationId, dataViewId: target.dataViewId, dataViewRevision: target.revision, now: new Date(),
+            accountId, automationId, dataViewId: target.dataViewId, dataViewRevision: target.revision,
         });
         return arm?.custody ? arm : null;
     })();
@@ -299,7 +300,7 @@ export async function readHostedDataViewDeliveryReviewInTx(tx: Tx, input: Readon
 async function prepareHostedEscrowContent(tx: Tx, grant: HostedEscrowRequest, accountId: string,
     account: Readonly<{ tokenEpoch: number; recipientBindingDigest: string }>, retainedGrant: unknown,
     deliveryIntent?: 'alert' | 'digest'): Promise<HostedEscrowArm> {
-    const { hostedMaterial, delegateSigningSeed, ...requestFields } = grant;
+    const { hostedMaterial, delegateSigningSeed, accountSignature: _signature, ...requestFields } = grant;
     const fields = { ...requestFields, ...account, accountId };
     const delegateSeed = delegateSigningSeed ? decodeBase64(delegateSigningSeed, 'base64url') : undefined;
     const plaintext = new TextEncoder().encode(createCanonicalJsonSigningInput(hostedMaterial));
@@ -574,7 +575,6 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
         }
         let deliveryIntent: 'alert' | 'digest' | undefined;
         if (delivery) {
-            if (delivery.expiresAtMs <= Date.now()) throw new AutomationValidationError('automation_rearm_required');
             const binding = await readCurrentHostedDeliveryBindingInTx(tx, { accountId, pin: delivery, resources: grant.resources });
             if (!binding) throw new AutomationValidationError('automation_resource_consent_required');
             deliveryIntent = binding.intent;
@@ -584,6 +584,11 @@ export async function prepareArmedWorkflowGrantInTx(tx: Tx, input: Readonly<{
             if (!pin.ok || pin.value.revision !== binding.credentialRevision) {
                 throw new AutomationValidationError('automation_resource_consent_required');
             }
+            const signingKey = decodeCanonicalBase64UrlFixedLength(account.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+            const signature = grant.accountSignature && decodeCanonicalBase64UrlFixedLength(grant.accountSignature, ACCOUNT_ML_DSA_65_SIGNATURE_BYTES);
+            if (!signingKey || !signature || !await verifyAccountMlDsa65(
+                createHostedChannelsArmingSigningInputV1(accountId, { ...grant, hostedDelivery: delivery }), signature, signingKey,
+            )) throw new AutomationValidationError('automation_rearm_required');
         } else {
             const delegation = grant.armingDelegation;
             if (!delegation || !await isCurrentHostedEscrowScope(grant, { accountId, mlDsa65Pk: account.mlDsa65Pk }) || !preset

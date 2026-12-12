@@ -4,6 +4,7 @@ import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
+import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
@@ -289,7 +290,6 @@ const hostedChannelsDeliveryPin = lazyZodSchema(() => z.strictObject({
   connectionId: IDENTIFIER_SCHEMA,
   connectionRevision: AutomationEventPositiveSafeIntegerV1Schema,
   destinationDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
-  expiresAtMs: z.number().check(z.int(), z.positive()),
 }));
 
 const hostedEscrowRequestFields = () => ({
@@ -312,6 +312,7 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({
     ...hostedEscrowRequestFields(),
     hostedDelivery: hostedChannelsDeliveryPin,
+    accountSignature: z.optional(IDENTIFIER_SCHEMA),
     armingDelegation: z.optional(z.never()),
     delegateSigningSeed: z.optional(z.never()),
   }),
@@ -319,10 +320,22 @@ export const AutomationArmingGrantV1Schema = lazyZodSchema(() => z.union([
     ...hostedEscrowRequestFields(),
     hostedDelivery: z.optional(z.never()),
     armingDelegation: RestrictedArmingDelegationV1Schema,
+    accountSignature: z.optional(z.never()),
     delegateSigningSeed: z.string().check(z.regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/)),
   }),
 ]));
 export type AutomationArmingGrantV1 = z.infer<typeof AutomationArmingGrantV1Schema>;
+
+export type HostedChannelsArmingRequestV1 = Extract<AutomationArmingGrantV1, { hostedDelivery: unknown }>;
+
+/** Bind the Account's approval to just this arm, selected credential, and delivery material. */
+export function createHostedChannelsArmingSigningInputV1(accountId: string,
+  grant: Omit<HostedChannelsArmingRequestV1, 'accountSignature'>): Uint8Array {
+  const { homeId, automationId, templateVersion, armingGrantId, resources, hostedDelivery, hostedMaterial } = grant;
+  const scope = { accountId, homeId, automationId, templateVersion, armingGrantId, resources, hostedDelivery,
+    materialDigest: computeSha256HexDigest(createCanonicalJsonSigningInput(hostedMaterial)) };
+  return new TextEncoder().encode(`happier:hosted-channels:arming:v1\0${createCanonicalJsonSigningInput(scope)}`);
+}
 
 const accountArmedWorkflowGrantFields = () => ({
   ...automationArmingGrantFields(),

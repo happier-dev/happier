@@ -425,13 +425,13 @@ export async function acquireHostedChannelsDelivery(
         if (account.status !== 'ready' || account.account.status !== 'active') return hostedChannelsCustodyRequired;
         if (account.account.currentness.encryptionMode === 'e2ee') {
             const arm = await readCurrentHostedChannelsArmInTx(tx, {
-                accountId, automationId, dataViewId, dataViewRevision, now, selectCustodyRow,
+                accountId, automationId, dataViewId, dataViewRevision, selectCustodyRow,
             });
             if (!arm?.scopedCustody) return hostedChannelsCustodyRequired;
             return {
                 kind: 'current' as const, identity: arm.armIdentity, connection: arm.connection, connectionId, connectionRevision,
                 outboundTextLimit: arm.custody?.outboundTextLimit, ...arm.scopedCustody, resourceId, expectedRevision,
-                expiresAt: arm.armExpiresAt < leaseExpiresAt ? arm.armExpiresAt : leaseExpiresAt,
+                expiresAt: leaseExpiresAt,
             };
         }
 

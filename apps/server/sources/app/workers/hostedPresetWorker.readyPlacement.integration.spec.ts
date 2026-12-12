@@ -19,7 +19,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { computeAccountPqBindingDigestV1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -27,7 +27,8 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { projectWorkflowMaterializationLaunchFacts, readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { AutomationDefinitionDetailSchema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1, type AutomationArmingGrantV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionDetailSchema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
+    createHostedChannelsArmingSigningInputV1, type AutomationArmingGrantV1, type HostedChannelsArmingRequestV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -342,24 +343,39 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             contractDigest: contract.contractDigest, contentEnvelope: { t: 'encrypted', c: 'fixture' },
         } });
         const automationId = randomUUID();
-        const buildArm = (templateVersion: number) => {
+        const buildArm = (templateVersion: number): HostedChannelsArmingRequestV1 => {
             if (!binding) throw new Error('Expected the current Account binding');
             return {
                 v: 1 as const, homeId, automationId, templateVersion, armingGrantId: randomUUID(),
                 issuerMode: 'hosted_escrow' as const,
                 resources: [{ kind: 'savedSecret' as const, ownerAccountId: accountId, resourceId, resourceRevision: resource.value.revision }],
                 hostedDelivery: { dataViewId: view.id, dataViewRevision: view.revision, connectionId,
-                    connectionRevision: connectionRow.revision, destinationDigest, expiresAtMs: Date.now() + 60 * 60_000 },
+                    connectionRevision: connectionRow.revision, destinationDigest },
                 hostedMaterial: { connection, destination, condition, custody: { routingIdentityKey } },
             };
         };
-        const restrictedArmingGrant = rotated ? buildArm(1) : undefined;
+        const signArm = async (grant: HostedChannelsArmingRequestV1) => {
+            if (!binding) throw new Error('Expected the current Account binding');
+            const recoverySecret = new Uint8Array(32).fill(accountSeed + 12);
+            try {
+                const accountSignature = await signPinnedInitialAccountMlDsa65Proof({
+                    message: createHostedChannelsArmingSigningInputV1(accountId, grant),
+                    accountMlDsa65Pk: binding.binding.mlDsa65Pk, recoverySecret, randomBytes,
+                });
+                if (!accountSignature) throw new Error('Expected the installed Account signature');
+                return { ...grant, accountSignature };
+            } finally {
+                recoverySecret.fill(0);
+            }
+        };
+        const unsignedArm = rotated ? buildArm(1) : undefined;
+        const restrictedArmingGrant = unsignedArm && await signArm(unsignedArm);
         await withAuthenticatedTestApp(app => {
             registerAutomationV3Routes(app);
             registerHostedDataViewRoutes(app);
         }, async app => {
             const triggerId = randomUUID();
-            const arm = (dataViewId = view.id) => app.inject({ method: 'POST', url: '/v3/automations',
+            const arm = (dataViewId = view.id, grant: HostedChannelsArmingRequestV1 | undefined = restrictedArmingGrant) => app.inject({ method: 'POST', url: '/v3/automations',
                 headers: { 'x-test-user-id': accountId }, payload: {
                     automationId, name: 'Fixture hosted analytics alert', enabled: true,
                     cloudDataView: { dataViewId, revision: view.revision },
@@ -367,7 +383,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         ...(rotated ? {} : { hostedDataViewAlert: { destination, condition } }) },
                     triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
                         schedule: { kind: 'interval', everyMs: 15 * 60_000, scheduleExpr: null, timezone: null } } }],
-                    ...(restrictedArmingGrant === undefined ? {} : { restrictedArmingGrant }),
+                    ...(grant === undefined ? {} : { restrictedArmingGrant: grant }),
                 } });
             const consent = (digest: string) => db.dataView.update({ where: { id: view.id }, data: {
                 sourceRef: { kind: 'analytics_view', deliveryBinding: { connectionId, connectionRevision: connectionRow.revision,
@@ -386,6 +402,12 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await consent(destinationDigest);
             const wrongView = await arm(randomUUID());
             expect(wrongView.statusCode, wrongView.body).toBe(400);
+            if (unsignedArm) {
+                const unsigned = await arm(view.id, unsignedArm);
+                expect(unsigned.statusCode, unsigned.body).toBe(400);
+                expect(unsigned.json()).toEqual({ error: 'automation_rearm_required' });
+                expect(await db.automation.findUnique({ where: { id: automationId } })).toBeNull();
+            }
             const armed = await arm();
             expect(armed.statusCode, armed.body).toBe(200);
             const retainedDefinition = await db.automation.findUniqueOrThrow({ where: { id: automationId },
@@ -396,6 +418,8 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 expect(observationOnly).not.toHaveProperty('hostedDataViewAlert');
                 const arm = retainedDefinition.armedWorkflowGrant;
                 expect(arm).toMatchObject({ issuerMode: 'hosted_escrow', sealedContent: expect.any(String) });
+                expect(arm).not.toHaveProperty('hostedDelivery.expiresAtMs');
+                expect(arm).not.toHaveProperty('accountSignature');
                 expect(typeof arm === 'object' && arm && 'sealedContent' in arm && typeof arm.sealedContent === 'string'
                     ? readSealedKeyId(decodeBase64(arm.sealedContent)) : undefined).toBe('channels-arm-fixture');
                 expect(JSON.stringify(arm)).not.toContain(routingIdentityKey);
@@ -928,7 +952,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                         observationOnly: { kind: 'observationOnly', templateVersion: resumedDetail.templateVersion + 1 },
                         cloudDataView: { dataViewId: view.id, revision: view.revision },
                         assignments: [], triggers: [{ kind: 'existing', triggerId, expectedRevision: trigger.revision }],
-                        removedTriggers: [], restrictedArmingGrant: buildArm(resumedDetail.templateVersion + 1) },
+                        removedTriggers: [], restrictedArmingGrant: await signArm(buildArm(resumedDetail.templateVersion + 1)) },
                 });
                 expect(rearm.statusCode, rearm.body).toBe(200);
                 expect(await acquireHostedChannelsDelivery({ claim, workerId }, request)).toEqual(custodyRequired);

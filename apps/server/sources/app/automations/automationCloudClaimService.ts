@@ -465,7 +465,7 @@ export async function readHostedDataViewDeliveryForClaim(input: Readonly<{ claim
             }
             const binding = await readHostedDataViewDeliveryBindingInTx(tx, { accountId, dataViewId, dataViewRevision });
             if (!binding) return { kind: 'sourceOnly' } as const;
-            const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision, now });
+            const arm = await readCurrentHostedChannelsArmInTx(tx, { accountId, automationId, dataViewId, dataViewRevision });
             if (!arm?.custody) return null;
             return arm.intent === 'alert'
                 ? { intent: arm.intent, condition: arm.condition, destination: arm.destination }

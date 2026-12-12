@@ -22,17 +22,18 @@ it.each([1_000, 3_600_000])('accepts the requested positive worker lease without
     .toEqual({ machineId: 'machine-1', attempt: 1, leaseDurationMs });
 });
 
-it('accepts a TLS-delivered scheduled Home arm without a client key or signature', () => {
+it('accepts a revision-pinned Home delivery arm without a fixed expiry', () => {
   const arm = {
     v: 1, homeId: 'srv_home', automationId: 'automation', templateVersion: 1,
     armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d',
     issuerMode: 'hosted_escrow', resources: [],
     hostedDelivery: { dataViewId: 'view', dataViewRevision: 1, connectionId: 'connection', connectionRevision: 1,
-      destinationDigest: 'a'.repeat(64), expiresAtMs: timestamp },
+      destinationDigest: 'a'.repeat(64) },
     hostedMaterial: { condition: { kind: 'fixture' } },
   };
   const schema = Api.AutomationArmingGrantV1Schema;
   expect(schema.parse(arm)).toEqual(arm);
+  expect(schema.safeParse({ ...arm, hostedDelivery: { ...arm.hostedDelivery, expiresAtMs: timestamp } }).success).toBe(false);
   expect(schema.safeParse({ ...arm, sealedContent: 'client-side-box' }).success).toBe(false);
   expect(schema.safeParse({ ...arm, hostedEscrowKeys: { recipientSeed: 'client-seed' } }).success).toBe(false);
   expect(schema.safeParse({ ...arm, armingDelegation: { accountSignature: 'arm-signature' } }).success).toBe(false);
@@ -43,7 +44,7 @@ it('prepares the hosted Channels arm without generating client cryptographic mat
   const scope = { homeId: 'srv_home', automationId: 'automation', templateVersion: 1,
     armingGrantId: '39a83d13-855f-48ae-be88-d67404f2f47d' };
   const delivery = { dataViewId: 'view', dataViewRevision: 1, connectionId: 'connection', connectionRevision: 1,
-    destinationDigest: 'a'.repeat(64), expiresAtMs: timestamp };
+    destinationDigest: 'a'.repeat(64) };
   const material = { condition: { kind: 'fixture' } };
   expect(typeof Arms.prepareAutomationArmingGrantV1).toBe('function');
   await expect(Arms.prepareAutomationArmingGrantV1({ kind: 'hosted-channels', scope,
