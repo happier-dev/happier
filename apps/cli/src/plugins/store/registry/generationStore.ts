@@ -1308,17 +1308,6 @@ export async function readCurrentCommittedPluginGenerations(
       pluginId: string,
     ): Promise<CurrentPluginExecutionSelection | null> {
       let current = await readPluginRegistryCommitRecord(paths);
-      if (!current) {
-        if (commit) return null;
-        const bundled = generations.get(pluginId);
-        return bundled
-          ? Object.freeze({
-              pluginId,
-              immutableGenerationId: bundled.immutableGenerationId,
-              ...(bundled.installation ? { installation: bundled.installation } : {}),
-            })
-          : null;
-      }
       while (current) {
         const currentInstallationState = await readPluginRegistryCommitInstallationAuthorityInternal(
           paths,
