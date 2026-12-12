@@ -21,7 +21,7 @@ import { createOwnServerDatabaseUsernameReaderForHost } from './backupDestinatio
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 describe('own-server migration native backup consumer', () => {
-    it.each(['backup', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'unconfigured'] as const)(
+    it.each(['backup', 'zero', 'pending', 'pendingWithoutBackup', 'postgresCheckFailure', 'ambiguousPrismaStatus', 'unknown', 'cancel', 'dumpFailure', 'dumpFailureDisposeFailure', 'unconfigured'] as const)(
         'settles migration with native recovery custody: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io, envPort }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -44,7 +44,8 @@ describe('own-server migration native backup consumer', () => {
                     files: ['compose.yaml'], services: ['worker'], images: candidateImages, io, settleNative: project.settleNative });
                 const candidateRender = await candidate.render({ purpose: 'serviceCommand', service: 'worker' });
                 await source.commit();
-                const boundary = await installRestoreBoundary(root, mode === 'dumpFailure' ? 'dumpFailure' : 'success');
+                const dumpFailed = mode === 'dumpFailure' || mode === 'dumpFailureDisposeFailure';
+                const boundary = await installRestoreBoundary(root, dumpFailed ? 'dumpFailure' : 'success');
                 const seed = new Uint8Array(32).fill(48);
                 const roles = ['repositoryPassword', 'accessKeyId', 'secretAccessKey'] as const;
                 const bindings = roles.map((role): Extract<EnvironmentSecretBindingV1, { purpose: 'backupDestination' }> => ({
@@ -120,11 +121,14 @@ describe('own-server migration native backup consumer', () => {
                                                 deployment: { ...receipt.deployment, revision: receipt.deployment.revision + 1 } };
                                             return { ok: true as const, deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision,
                                                 environmentId: source.environmentId, revision: 2, state: request.state };
-                                        } }, async dispose() { preparationDisposed = true; } };
+                                        } }, async dispose() {
+                                            preparationDisposed = true;
+                                            if (mode === 'dumpFailureDisposeFailure') throw new Error('backup_disposal_failed');
+                                        } };
                             } }) });
                         if (checkFailed) await expect(execute).rejects.toMatchObject({ code: 'deployment_failed' });
                         else if (mode === 'unknown') await expect(execute).rejects.toMatchObject({ code: 'outcome_unknown' });
-                        else if (mode === 'dumpFailure') await expect(execute).rejects.toMatchObject({ code: 'backup_failed' });
+                        else if (dumpFailed) await expect(execute).rejects.toMatchObject({ code: 'backup_failed' });
                         else if (mode === 'unconfigured') await expect(execute).rejects.toMatchObject({ code: 'backup_required' });
                         else if (mode === 'cancel') await expect(execute).rejects.toBeDefined();
                         else await execute;
@@ -142,12 +146,12 @@ describe('own-server migration native backup consumer', () => {
                         expect(receipt.content.ownServer?.preMigrationBackup?.target.database).toBe(database);
                         expect(receipt.content.ownServer?.preMigrationBackup?.repository.repository).toBe('s3:https://fixture.invalid/backup');
                     }
-                    expect(preparationDisposed).toBe(captured || mode === 'cancel' || mode === 'dumpFailure');
+                    expect(preparationDisposed).toBe(captured || mode === 'cancel' || dumpFailed);
                     if (mode === 'zero') expect(receipt.content.steps).toEqual(expect.arrayContaining([
                         expect.objectContaining({ id: MIGRATION_PENDING_CHECK_STEP, state: 'succeeded' }),
                         expect.objectContaining({ id: MIGRATION_STEP, state: 'skipped' })]));
                     if (['zero', 'unknown', 'pendingWithoutBackup', 'unconfigured'].includes(mode)) expect(passwordPath).toBeUndefined();
-                    if (mode === 'dumpFailure' && passwordPath) {
+                    if (dumpFailed && passwordPath) {
                         await expect(access(passwordPath)).rejects.toMatchObject({ code: 'ENOENT' });
                         await machineNativeEffectAdmission.run({ operation: { operationId: 'migration-backup-reconcile', kind: 'backup' },
                             keys: render.keys, settleNative: project.settleNative }, async () => {});

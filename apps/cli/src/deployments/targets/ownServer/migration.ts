@@ -77,8 +77,19 @@ export async function executeOwnServerMigration(input: Readonly<{
     if (input.configuration.backupBeforeMigration !== false) {
         if (!input.prepareBackup) return refuse('backup_required');
         const backup = await input.prepareBackup();
-        try { await runOwnServerNativePreMigrationBackup(backup.input, backup.capture); }
-        finally { await backup.dispose(); }
+        let failed = false;
+        try {
+            await runOwnServerNativePreMigrationBackup(backup.input, backup.capture);
+        } catch (error) {
+            failed = true;
+            throw error;
+        } finally {
+            try {
+                await backup.dispose();
+            } catch (disposeError) {
+                if (!failed) throw disposeError;
+            }
+        }
     }
     await record(MIGRATION_STEP, 'running');
     const result = await run(migration.argv);
