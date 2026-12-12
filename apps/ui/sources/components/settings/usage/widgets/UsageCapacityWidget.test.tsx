@@ -1026,8 +1026,10 @@ it('keeps the selected account separate in Plans when the pool has no absolute c
   </InjectedAuthProvider>;
   // The aggregate has a roster but no absolute caps. The selected account remains a separate Plans fact.
   const screen = await renderScreen(medium(base));
+  // Until the selector answers the headline's room is held, and no count stands in for a figure it would replace.
   expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
-  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  expect(screen.findHostByTestId('capacity.accountsLine')).toBeNull();
+  expect(screen.findHostByTestId('capacity.reading')).not.toBeNull();
   await screen.update(medium(slice));
   expect(captions.at(-1)).toBe(t('usage.board.plans.limitsCaption'));
   expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
@@ -1036,7 +1038,9 @@ it('keeps the selected account separate in Plans when the pool has no absolute c
       <UsageCapacityWidget id="usage_capacity" model={model} slice={slice} query={query} serverId="home" testID="capacity" />
     </UsagePageCaptionHost>
   </InjectedAuthProvider>);
-  expect(String(screen.findHostByTestId('capacity.nextAccount')?.props.children)).toContain('60%');
+  // The headline leads with the next account's own figure, so no second line says it again.
+  expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'capacity.tightest-datum')?.props.datum.value).toBe('60%');
+  expect(screen.findHostByTestId('capacity.nextAccount')).toBeNull();
   const creditBacked = screen.findHostByTestId('capacity.cell.credit-backed');
   expect(creditBacked?.props.accessibilityLabel).toContain('0%');
   expect(creditBacked?.props.accessibilityLabel).not.toContain(t('usage.board.plans.cellUsedUp'));
@@ -1327,14 +1331,15 @@ it('orders the pooled bar by daemon preference even when the daemon keeps anothe
   expect(screen.getTextContent()).toContain('41%');
 });
 
-it('shows only the member count as the headline when a pool member has no cap', async () => {
+it('leads with the tightest account when a pool member has no cap, never with a bare member count', async () => {
   // Pro reports a percentage without a cap, so only Max could be summed: a single segment is no pooled headline.
   const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 75, limit: null } }), 900);
   expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
   expect(screen.findHostByTestId('capacity.segment.max')).toBeNull();
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.capacityPooledUnit', { count: 1 }));
-  expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
-  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
+  // The allowances cannot be added up, so the figure is the lowest one read and the line names whose it is.
+  expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'capacity.tightest-datum')?.props.datum.value).toBe('25%');
+  expect(screen.findHostByTestId('capacity.accountsLine')).toBeNull();
   expect(screen.findHostByTestId('capacity.cell.max')?.props.accessibilityLabel).toContain('74%');
   expect(screen.findHostByTestId('capacity.cell.pro')?.props.accessibilityLabel).toContain('25%');
 });
@@ -1362,14 +1367,11 @@ it('shows the borrowed rows and the selector’s next account only on Plans', as
   }] };
   const borrowed = { ...fixture, slice, model: { ...fixture.model, slice } };
   const { screen } = await renderPooledLimits(borrowed, 390, 'plans');
-  const next = screen.findHostByTestId('capacity.nextAccount');
-  expect(next).not.toBeNull();
-  expect(next?.props.children).toContain('31%');
+  expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'capacity.tightest-datum')?.props.datum.value).toBe('31%');
   const low = screen.findHostByTestId('capacity.cell.team:low')?.props.accessibilityLabel?.split(',')[0];
   expect(low).toBeTruthy();
-  expect(next?.props.children).toContain(low);
+  expect(screen.getTextContent()).toContain(t('usage.board.plans.limitsNextUnit', { name: low! }));
   expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
-  expect(screen.getTextContent()).toContain(t('connectedServices.purposeTargets.poolAccounts', { count: 2 }));
   expect(screen.getTextContent()).toContain('100%');
   expect(screen.getTextContent()).toContain('Weekly');
   expect(screen.getTextContent()).toContain(`Weekly · ${formatPlanResetPhrase(resetsAt, now)}`);

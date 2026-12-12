@@ -64,15 +64,11 @@ import { useUsageAgentColor } from '../usageAccent';
 import { usageChartValuesLabels } from './usageChartHost';
 
 /**
- * Below this width per account the per-account cells cannot hold a figure and a name side by side, so they become
- * one row each (bar, then name and figure), as the narrow pooled bar lists them (native N2: a seven-account phone).
+ * A cell of the per-account grid at this width holds an ordinary address beside its mark ("aligned-a@example.test").
+ * Runs narrower than their cells at this width take the next line, and a run too long for one line wraps its cells in
+ * equal columns.
  */
-const CELL_MIN_WIDTH_PX = 92;
-/**
- * A cell of the per-account grid at this width holds a name and the start of its address on their own lines
- * ("leeroy.brun@gm…"); runs narrower than their cells at this width wrap to the next line.
- */
-const CELL_READABLE_MIN_WIDTH_PX = 132;
+const CELL_READABLE_MIN_WIDTH_PX = 188;
 /** Beside other widgets a segment of the one pooled bar keeps this much room for its label beneath it. */
 const POOLED_SEGMENT_MIN_WIDTH_PX = 64;
 /**
@@ -268,6 +264,7 @@ function runKey(run: Run): string {
 export function UsageCapacityWidget(props: UsageBodyProps) {
   const isPlans = useUsagePageLayoutId() === 'plans';
   const chartTheme = useUsagePluginTheme();
+  const { theme } = useUnistyles();
   const [valuesOpen, setValuesOpen] = React.useState(false);
   const valuesLabels = usageChartValuesLabels();
   const presentation = useWidgetPresentation();
@@ -376,18 +373,21 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // Quota can arrive before switching order. Plans keeps Next in place while the selector for this headline answers.
   const nextReading = isPlans && pooledHeadline !== null && deciding;
   const nextWindow = next?.headline ?? null;
-  // When allowances cannot be combined, compact Limits can still show the selector's next account and its reset.
-  const memberCount = qualifiedPooledHeadline?.kind === 'member_count'
-    && !(pooled && !isPlans && nextWindow?.remainingFraction != null) ? qualifiedPooledHeadline.accountCount : null;
-  const compact = pooled && pooledHeadline === null && memberCount === null && (next !== null || deciding
+  const tightest = deciding ? null : next === null ? projection.tightest
+    : nextWindow !== null && nextWindow.remainingFraction !== null
+      ? { account: next, window: nextWindow, provisional: projection.tightest?.provisional === true } : null;
+  // Allowances that cannot be combined still lead with a figure: the next account's, else the tightest. Only when no
+  // account has one does the headline count them, and then it counts the accounts drawn below it.
+  const memberCount = qualifiedPooledHeadline?.kind === 'member_count' && tightest === null && !deciding
+    ? new Set(runs.flatMap(run => run.cells.map(cell => cell.account.key))).size || qualifiedPooledHeadline.accountCount : null;
+  // Plans compares the members of a pool it cannot add up, so their meters stay under its headline.
+  const comparesMembers = isPlans && qualifiedPooledHeadline?.kind === 'member_count';
+  const compact = pooled && pooledHeadline === null && memberCount === null && !comparesMembers && (next !== null || deciding
     || width !== null && width / Math.max(1, drawn.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX);
   // The caption says what the headline is: the pool's shared window, the next session's account, or the tightest of
   // every plan standing in.
   useWidgetFrameBodyCaption(pooledHeadline !== null ? pooledHeadline.windowLabel : deciding ? null
     : t(next !== null || spentRetry !== null ? 'usage.board.plans.limitsCaption' : 'usage.board.plans.capacityCaption'));
-  const tightest = deciding ? null : next === null ? projection.tightest
-    : nextWindow !== null && nextWindow.remainingFraction !== null
-      ? { account: next, window: nextWindow, provisional: projection.tightest?.provisional === true } : null;
   // The next account answered without a figure for its window: the headline says "not reported", never 0%.
   const nextUnreported = next !== null && tightest === null;
   // Every other account in one line ("6 more · 2 used up · 5 not read"); their figures are Plans' to compare. An
@@ -465,6 +465,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   // The only account is named once: by the headline when it says "left on <account>", else on the line under it.
   const heroNamesAccount = lone && heroUnit !== t('usage.board.plans.capacityLoneUnit');
   const loneIdentity = lone && !heroNamesAccount;
+  // "38% left · next: Work" already says who is next; the line under it is for a headline that names nobody.
+  const heroNamesNext = next !== null && pooledHeadline === null && tightest !== null;
   const retryTime = spentRetry ? formatMoment(spentRetry.retryAtMs, nowMs) : null;
   const heroPercent = tightest ? Math.round(tightest.window.remainingFraction! * 100) : null;
   const shownReset = tightest?.window.resetAtMs ?? null;
@@ -495,17 +497,25 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
     othersLine,
   ].filter(Boolean).join(' · ') || null;
-  // Equal cells while each outlined run's own cells fit the width (runs wrap to lines); a frame too narrow for some run's cells
+  // Equal cells in readable columns (runs and long runs wrap to lines); a frame with no room for two readable columns
   // (a phone) lists every account a row each rather than shrinking them. The account total never decides it: eleven
   // accounts at 994 px keep their pools' tiles (r226 #63).
   // Accounts outside any outline share one line, so they count together.
   const looseCells = runs.filter(run => !isFramedRun(run, runs)).reduce((count, run) => count + run.cells.length, 0);
   const listed = !pooled && width !== null && [...runs.filter(run => isFramedRun(run, runs)).map(run => run.cells.length), looseCells]
-    .some(count => count > 0 && width / count < CELL_MIN_WIDTH_PX);
+    .some(count => count > 1 && width < 2 * CELL_READABLE_MIN_WIDTH_PX);
   // Pools whose outline carries their head (name, rule, Why): the order below lists only the others.
   const headedPools = new Set(pooled ? [] : runs.flatMap(run => run.pool && run.pool.name && isFramedRun(run, runs) ? [run.pool.key] : []));
+  // A run longer than one line keeps one column width for every cell, the last line's included.
+  const columnWidth = (run: Run) => {
+    if (listed || width === null || run.cells.length * CELL_READABLE_MIN_WIDTH_PX <= width) return undefined;
+    const inner = width - (isFramedRun(run, runs) && runs.length > 1 ? 2 * theme.space.s12 + 2 : 0);
+    const columns = Math.max(1, Math.floor((inner + theme.space.s12) / (CELL_READABLE_MIN_WIDTH_PX + theme.space.s12)));
+    return run.cells.length <= columns ? undefined : Math.floor((inner - (columns - 1) * theme.space.s12) / columns);
+  };
   const renderCells = (run: Run, showPoolQualifier: boolean) => run.cells.map((cell) => (
     <CapacityCell
+      columnWidth={columnWidth(run)}
       key={cell.account.key}
       cell={cell}
       name={nameOf(cell.account)}
@@ -638,7 +648,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
           </Text>
         </View>
       ) : null}
-      {isPlans && (nextPoolAccount || nextReading) ? (
+      {isPlans && (nextPoolAccount && !heroNamesNext || nextReading) ? (
         <Text style={[styles.subline, text.detail]} testID={`${props.testID}.nextAccount`}>
           {nextPoolAccount ? nextLine(nextPoolAccount) : `${t('common.next')} · ${t('usage.board.plans.hintLoading')}`}
         </Text>
@@ -909,6 +919,8 @@ function CapacityCell(
     pooled?: boolean;
     /** One row of the list under a narrow pooled bar: the account and its note at the start, its figure at the end. */
     listed?: boolean;
+    /** Its run wraps: the cell takes this column instead of an equal share of one line. */
+    columnWidth?: number;
     staleSaidOnce?: boolean;
     /** Every account shown reported no allowance and the line above says so once: the cell is its name and its place. */
     unreportedSaidOnce?: boolean;
@@ -1025,6 +1037,7 @@ function CapacityCell(
         // A listed row stacks in a column: it takes its content's height (a "used up" note under the name),
         // never an equal share of the list that lets the note run into the next row.
         props.listed ? styles.cellListed : null,
+        props.columnWidth === undefined ? null : { flexGrow: 0, flexShrink: 0, flexBasis: props.columnWidth },
       ]}
       accessibilityLabel={[
         props.name.primaryLabel ?? props.name.title,
