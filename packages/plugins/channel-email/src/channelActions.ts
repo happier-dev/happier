@@ -315,7 +315,9 @@ export async function deliverEmailHostMessage(input: unknown, context: PluginInv
       const from = normalizeEmailAddress(mail.from);
       if (from === null) return { kind: 'notDelivered', retry: 'never' };
       recipients = [from];
-      reply = { messageId: mail.messageId, references: mail.references, subject: mail.subject, text: mail.text };
+      // Preserve the admitted root when the parent lacked a References header.
+      const references = mail.references.length > 0 ? mail.references : [request.endpoint.id];
+      reply = { messageId: mail.messageId, references, subject: mail.subject, text: mail.text };
     }
     if (recipients.length === 0 || recipients.some(address => normalizeEmailAddress(address) !== address)) return { kind: 'notDelivered', retry: 'never' };
     composed = await composeEmail({ mailbox: config.mailbox, recipients,

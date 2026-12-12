@@ -272,6 +272,30 @@ describe('email core with an external contributed raw transport', () => {
     } finally { await f.dispose(); }
   });
 
+  it('keeps the next reply in the same thread when the parent has only In-Reply-To', async () => {
+    const f = await fixture();
+    try {
+      f.setMessages([['<incoming@example.com>', Buffer.from(incoming.toString().replace('References:', 'In-Reply-To:'))]]);
+      await expect(f.invoke(ids.messageDeliver, delivery)).resolves.toMatchObject({ kind: 'delivered' });
+
+      const submitted = await simpleParser(Buffer.from(f.submissions[0]!.mimeBase64, 'base64'));
+      const references = Array.isArray(submitted.references) ? submitted.references : [submitted.references];
+      f.setMessages([['next-reply', Buffer.from([
+        'From: alice@example.com', 'Message-ID: <next@example.com>', `In-Reply-To: ${submitted.messageId}`,
+        `References: ${[...references, submitted.messageId].join(' ')}`,
+        'Authentication-Results: mx.example.com; dmarc=pass header.from=example.com',
+        'Content-Type: text/plain; charset=utf-8', '', 'FOLLOW-UP',
+      ].join('\r\n'))]]);
+      await expect(f.invoke(ids.observationsPoll, {
+        ...connection, checkpoint: { position: 0 }, limit: 10, waitMs: 0, bindings: [{ endpoint: thread }],
+      })).resolves.toMatchObject({ kind: 'batch', observations: [{ observation: {
+        kind: 'fullText', observation: { endpoint: thread, message: { id: '<next@example.com>' } },
+      } }] });
+      expect(submitted.inReplyTo).toBe('<incoming@example.com>');
+      expect(submitted.references).toEqual(['<root@example.com>', '<incoming@example.com>']);
+    } finally { await f.dispose(); }
+  });
+
   it('starts with HTML and reconciles an ambiguous submit through the same deterministic identity', async () => {
     const f = await fixture();
     try {
