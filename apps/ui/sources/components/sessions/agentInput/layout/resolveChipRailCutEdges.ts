@@ -43,7 +43,9 @@ export function resolveChipRailCutEdges(input: Readonly<{
         const inViewIndex = items.findIndex((item) => item.right > 0);
         const cut = inViewIndex >= 0 ? items[inViewIndex] : undefined;
         const next = inViewIndex >= 0 ? items[inViewIndex + 1] : undefined;
-        if (cut && cut.left < 0 && cut.right <= END_INDICATOR_ROOM_PX && next && next.left >= 0) {
+        // The trailing edge hides a chip that shows no more than twice the indicator's room of its head (the room
+        // plus the clear room the fade needs); the leading edge hides one that shows no more than that of its tail.
+        if (cut && cut.left < 0 && cut.right <= 2 * END_INDICATOR_ROOM_PX && next && next.left >= 0) {
             start = { clearUntilPx: cut.right, solidFromPx: next.left };
         }
     }

@@ -40,4 +40,15 @@ describe('resolveChipRailCutEdges', () => {
             end: { solidUntilPx: 270, clearFromPx: 290 },
         });
     });
+
+    it('hides a leading chip that only shows its tail, as the trailing edge hides one that only shows its head', () => {
+        // Measured live at 390px (Account W composer, task attached, PRs & Issues pinned): a 306px rail scrolled to its
+        // 147px end left "Use CLI settings" (143px wide) showing 38px of its tail, "ings", with only the fade over it.
+        const live = [chip(-143, -109), chip(-105, 38), chip(42, 76), chip(80, 153), chip(157, 272)];
+        expect(resolveChipRailCutEdges({ viewportWidth: 306, scrollLeft: 147, items: live }))
+            .toEqual({ start: { clearUntilPx: 38, solidFromPx: 42 } });
+        // Half the chip is still in view at 75px: it keeps the ordinary fade rather than leaving a gap.
+        const half = [chip(-106, -72), chip(-68, 75), chip(79, 113), chip(117, 190), chip(194, 309)];
+        expect(resolveChipRailCutEdges({ viewportWidth: 306, scrollLeft: 110, items: half })).toEqual({});
+    });
 });
