@@ -109,6 +109,19 @@ export function computePrivateBrokerDataViewSourceDigestV1(definition: unknown):
     ])}`;
 }
 
+const PrivateBrokerDataViewCancelV1Schema = lazyZodSchema(() => z.strictObject({
+    ...triggerScope(), homeId: DeploymentIdentifierV1Schema, accountId: DeploymentIdentifierV1Schema,
+    issuedAt: DeploymentTimestampV1Schema,
+}));
+export const SignedPrivateBrokerDataViewCancelV1Schema = lazyZodSchema(() => z.strictObject({
+    request: PrivateBrokerDataViewCancelV1Schema, signature: SignedPrivateBrokerOperationV1Schema.shape.signature,
+}));
+export type PrivateBrokerDataViewCancelV1 = z.output<typeof PrivateBrokerDataViewCancelV1Schema>;
+
+export function createPrivateBrokerDataViewCancelSigningInputV1(request: PrivateBrokerDataViewCancelV1): Uint8Array {
+    return new TextEncoder().encode(`happier:private-deployment-broker:data-view-cancel:v1\0${createCanonicalJsonSigningInput(request)}`);
+}
+
 export const PrivateBrokerDataViewAnalyticsAddressV1Schema = lazyZodSchema(() => z.strictObject({
     serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
 }));
@@ -126,3 +139,6 @@ export type PrivateBrokerDataViewRunV1 = z.output<typeof PrivateBrokerDataViewRu
 export const PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1 = '/v1/data-views/broker/arming';
 export const PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1 = '/v1/private/data-views/arming';
 export const PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 = '/v1/private/data-views/run';
+
+export const PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1 = '/v1/data-views/broker/cancel';
+export const PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1 = '/v1/private/data-views/cancel';

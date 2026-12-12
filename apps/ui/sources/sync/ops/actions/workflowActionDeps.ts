@@ -101,6 +101,7 @@ import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/ses
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
+import { disarmHostedDataViewTriggers } from '@/sync/domains/workflows/hostedDataViewBroker';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { parseCompatSessionByIdResponse } from '@/sync/engine/sessions/sessionHttpCompat';
 import { createSessionDataKeyHydrationPlan, hydrateSessionDataKeys, readSessionDataKeyCredentialKind } from '@/sync/encryption/sessionDataKeyHydration';
@@ -368,11 +369,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
         }),
         create: (input) => current(() => createAutomationDefinition(account.credentials, input, account)),
-        reconcile: async (automationId, input, _previous, _beforeWrite, signal) => {
-            if (!input.enabled || input.removedTriggers.length > 0
-                || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.enabled === false)) {
-                const { disarmHostedDataViewBroker } = await import('@/sync/domains/workflows/hostedDataViewBroker');
-                await disarmHostedDataViewBroker(automationId, triggerId => !input.enabled
+        reconcile: async (automationId, input, previous, _beforeWrite, signal) => {
+            if (previous?.hostedDataViewArtifactId) {
+                await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
                     || input.removedTriggers.some(trigger => trigger.triggerId === triggerId)
                     || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
                 { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
@@ -383,10 +382,11 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             }
             return detail;
         },
-        delete: async (automationId, _previous, signal) => {
-            const { disarmHostedDataViewBroker } = await import('@/sync/domains/workflows/hostedDataViewBroker');
-            await disarmHostedDataViewBroker(automationId, () => true,
-                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
+        delete: async (automationId, previous, signal) => {
+            if (previous?.hostedDataViewArtifactId) {
+                await disarmHostedDataViewTriggers(previous, () => true,
+                    { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
+            }
             return current(() => deleteAutomationDefinition(account.credentials, automationId, account));
         },
         runNow: (automationId, options) => current(() => runAutomationDefinitionNow(account.credentials, automationId, account, options)),

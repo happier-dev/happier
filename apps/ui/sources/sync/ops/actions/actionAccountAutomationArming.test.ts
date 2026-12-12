@@ -371,3 +371,28 @@ describe('reviewed private Vercel inspection signer', () => {
             decodeBase64(signed.signature, 'base64url'), decodeBase64(key, 'base64url'))).resolves.toBe(true);
     });
 });
+
+describe('installed Data View cancellation signer', () => {
+    it('signs the reviewed trigger revision without local enrollment and refuses stale Account custody', async () => {
+        const { authority, expected } = await fixture();
+        const { signInstalledPrivateBrokerProof } = await import('./actionAccountAutomationArming');
+        const { createPrivateBrokerDataViewCancelSigningInputV1 } = await import('@happier-dev/protocol/dataViews/privateBrokerDataViewV1');
+        const { AutomationTriggerRevisionSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const request = {
+            homeId, accountId, automationId: expected.scope.automationId,
+            triggerId: 'approved-trigger', triggerRevision: AutomationTriggerRevisionSchema.parse(2), issuedAt: Date.now(),
+        };
+        const message = createPrivateBrokerDataViewCancelSigningInputV1(request);
+        const signature = decodeCanonicalBase64UrlFixedLength(
+            (await signInstalledPrivateBrokerProof(authority, null, message)) ?? '', ACCOUNT_ML_DSA_65_SIGNATURE_BYTES,
+        );
+        const pinnedKey = decodeCanonicalBase64UrlFixedLength(expected.requesterBinding.binding.mlDsa65Pk, ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES);
+        if (!pinnedKey || !signature) throw new Error('Expected the installed Account signature and its pinned public key');
+        await expect(verifyAccountMlDsa65(message, signature, pinnedKey)).resolves.toBe(true);
+        const substituted = createPrivateBrokerDataViewCancelSigningInputV1({
+            ...request, triggerRevision: AutomationTriggerRevisionSchema.parse(3),
+        });
+        await expect(verifyAccountMlDsa65(substituted, signature, pinnedKey)).resolves.toBe(false);
+        await expect(signInstalledPrivateBrokerProof({ ...authority, isCurrent: () => false }, null, message)).resolves.toBeNull();
+    });
+});

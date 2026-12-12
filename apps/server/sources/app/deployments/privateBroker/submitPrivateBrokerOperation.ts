@@ -14,7 +14,8 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
-    type SignedPrivateBrokerDataViewArmV1,
+    PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, type SignedPrivateBrokerDataViewArmV1,
+    type SignedPrivateBrokerDataViewCancelV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import type { z } from 'zod/mini';
 
@@ -23,10 +24,14 @@ const uncertain = { ok: false, errorCode: 'broker_operation_outcome_uncertain', 
 
 /** This process authenticates only to the private transport. The worker decides broker authority. */
 export async function submitPrivateBrokerOperation<T extends z.ZodMiniType>(
-    signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1 | SignedPrivateBrokerDataViewArmV1,
+    signed: z.infer<typeof SignedPrivateBrokerOperationV1Schema> | SignedPrivateBrokerEffectV1 | SignedPrivateBrokerDataViewArmV1
+        | z.output<typeof SignedPrivateBrokerDataViewCancelV1Schema>,
     resultSchema: T,
     signal: AbortSignal,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
+    if (!('operation' in signed.request)) {
+        return submitPrivateBrokerRequest(PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, signed, resultSchema, signal);
+    }
     const operation = signed.request.operation;
     const path = operation === 'vercel.inspect' ? DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1
         : operation === 'vercel.deploy' || operation === 'vercel.rollback' ? DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1
@@ -39,7 +44,7 @@ type PrivateBrokerPath = typeof DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 |
     | typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1
     | typeof MACHINE_REPAIR_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 | typeof MACHINE_REPAIR_BROKER_PRIVATE_OPERATION_HTTP_PATH_V1
     | typeof DEPLOYMENT_BROKER_PRIVATE_EFFECT_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1
-    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1;
+    | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1;
 
 /** Fixed private broker routes share origin pinning and typed transport outcomes. */
 export async function submitPrivateBrokerRequest<T extends z.ZodMiniType>(

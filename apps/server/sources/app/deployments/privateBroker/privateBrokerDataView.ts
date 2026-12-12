@@ -6,6 +6,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { openPrivateBrokerCredentialV1, type PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
     PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+    PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, SignedPrivateBrokerDataViewCancelV1Schema,
+    createPrivateBrokerDataViewCancelSigningInputV1,
     PrivateBrokerDataViewRunV1Schema, SignedPrivateBrokerDataViewArmV1Schema, computePrivateBrokerDataViewSourceDigestV1,
     createPrivateBrokerDataViewArmSigningInputV1, type PrivateBrokerDataViewArmV1, type PrivateBrokerDataViewPinV1,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
@@ -93,6 +95,36 @@ export function registerPrivateBrokerDataViewRoutes(app: FastifyInstance, store:
         const operation = input.operation === 'dataView.enroll' ? 'enroll' : 'rotate';
         return await store.mutate({ ...scope, operation, envelope: input.envelope })
             ? { ok: true } : reply.code(409).send(brokerUnavailable());
+    });
+
+    app.post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_CANCEL_HTTP_PATH_V1, async (request, reply) => {
+        const signed = SignedPrivateBrokerDataViewCancelV1Schema.safeParse(request.body);
+        if (!signed.success) return reply.code(400).send(brokerUnavailable());
+        const { request: input, signature } = signed.data;
+        if (input.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
+        const standing = await store.readStandingDataViewForCancellation(input).catch(() => null);
+        if (standing === null) return reply.code(503).send(brokerUncertain());
+        // An unarmed schedule and a tombstone both already have no protected effect to withdraw.
+        if (!standing?.arm) return { ok: true };
+        if (standing.automation_id !== input.automationId || Number(standing.revision) !== input.triggerRevision) {
+            return reply.code(409).send(brokerFailure('data_view_rearm_required'));
+        }
+        const { brokerId, homeId, accountId, tenantId, projectId, resourceId, resourceRevision } = standing.arm;
+        const binding = await store.read(resourceId).catch(() => null);
+        if (binding === null) return reply.code(503).send(brokerUncertain());
+        if (!binding || brokerId !== settings.brokerId || !('kind' in binding.target)) {
+            return reply.code(403).send(brokerFailure('broker_signer_unavailable'));
+        }
+        const scope = { brokerId, homeId, accountId, tenantId, projectId, resourceId, resourceRevision };
+        const refusal = await verifyBrokerRequest(binding, { ...scope, issuedAt: input.issuedAt,
+            expiresAt: input.issuedAt + Number(binding.proof_lifetime_ms) }, signature, createPrivateBrokerDataViewCancelSigningInputV1(input));
+        if (refusal) return reply.code(refusal.status).send(refusal.result);
+        const { automationId, triggerId, triggerRevision } = input;
+        const consent = { ...scope, operation: 'dataView.disarm' as const, automationId, triggerId, triggerRevision };
+        const digest = createHash('sha256').update(createCanonicalJsonSigningInput(consent)).digest('base64url');
+        const applied = await store.writeStandingDataView({ ...consent, issuedAt: input.issuedAt,
+            expiresAt: input.issuedAt + Number(binding.proof_lifetime_ms) }, digest);
+        return applied ? { ok: true } : reply.code(409).send(brokerFailure('data_view_rearm_required'));
     });
 
     app.post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, async (request, reply) => {

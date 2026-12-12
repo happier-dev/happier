@@ -16,6 +16,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1,
+    PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1,
     PrivateBrokerAnalyticsViewDefinitionV1Schema,
 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import {
@@ -283,6 +284,29 @@ describe('hosted analytics Data View source', () => {
                     where: { ownerId: owner.id, metric: 'hosted_ingress_events' },
                     select: { settled: true },
                 })).toEqual([{ settled: 1 }]);
+
+                // A different installed client can sign this exact trigger from its definition.
+                // This path has no browser-local copy of the original enrollment or arming request.
+                const cancellation = await account.signDataViewCancel({
+                    homeId: serverId, accountId: owner.id, automationId, triggerId, triggerRevision: trigger.revision, issuedAt: Date.now(),
+                });
+                const withdraw = (userHeaders: typeof headers, payload: typeof cancellation) => app.inject({
+                    method: 'POST', url: PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1, headers: userHeaders, payload,
+                });
+                const foreignWithdrawal = await withdraw({ 'x-test-user-id': other.id }, cancellation);
+                expect(foreignWithdrawal.statusCode, foreignWithdrawal.body).toBe(403);
+                const wrongRevision = await withdraw(headers, { ...cancellation,
+                    request: { ...cancellation.request, triggerRevision: trigger.revision + 1 },
+                });
+                expect(wrongRevision.statusCode, wrongRevision.body).toBe(409);
+                for (let attempt = 0; attempt < 2; attempt++) {
+                    const removal = await withdraw(headers, cancellation);
+                    expect(removal.statusCode, removal.body).toBe(200);
+                }
+                const afterWithdrawal = await workerBroker.app.inject({ method: 'POST',
+                    url: PRIVATE_BROKER_DATA_VIEW_PRIVATE_RUN_HTTP_PATH_V1, headers: brokerHeaders, payload: privateRun });
+                expect(afterWithdrawal.statusCode, afterWithdrawal.body).toBe(409);
+                expect(afterWithdrawal.json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
 
                 await db.artifact.update({ where: { id: artifact.id }, data: { bodyVersion: 2 } });
                 const invalidated = await app.inject({ method: 'POST',

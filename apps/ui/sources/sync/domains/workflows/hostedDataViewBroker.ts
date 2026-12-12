@@ -10,7 +10,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import {
-    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PrivateBrokerAnalyticsViewDefinitionV1Schema,
+    PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1,
+    PrivateBrokerAnalyticsViewDefinitionV1Schema, createPrivateBrokerDataViewCancelSigningInputV1,
     PrivateBrokerDataViewArmResultV1Schema, PrivateBrokerDataViewEnrollmentPackageV1Schema, PrivateBrokerDataViewRequestV1Schema,
     computePrivateBrokerDataViewSourceDigestV1, createPrivateBrokerDataViewArmSigningInputV1,
     type PrivateBrokerDataViewArmV1, type PrivateBrokerDataViewEnrollmentPackageV1,
@@ -21,9 +22,10 @@ import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machi
 import { readDeviceLocalStorageString, writeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { digest } from '@/platform/digest';
+import { listAutomationDefinitions } from '@/sync/api/automations/apiAutomations';
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
-import { serverAccountScopeKeySuffix, serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import { signInstalledPrivateBrokerProof } from '@/sync/ops/actions/actionAccountAutomationArming';
@@ -173,7 +175,7 @@ async function captureInstalledBrokerAccount(operation: Operation, binding?: Enr
         const plainSignerKey = mode === 'plain' ? await plainSignerStorageKey(homeId, account.accountId) : null;
         account.assertCurrent();
         signal?.throwIfAborted();
-        return { account, plainSignerKey };
+        return { account, plainSignerKey, homeId };
     } catch (error) {
         account.dispose();
         throw error;
@@ -231,12 +233,12 @@ export async function assertHostedDataViewBrokerAccount(enrollment: Enrollment, 
     }
 }
 
-async function signPlainDataViewBrokerProof(key: string, publicKey: string, message: Uint8Array) {
+async function signPlainDataViewBrokerProof(key: string, publicKey: string | null, message: Uint8Array) {
     const seed = await readPlainSignerSeed(key);
     if (!seed) return null;
     try {
         const signature = await signAccountMlDsa65(message, seed, getRandomBytes);
-        return await verifyAccountMlDsa65(message, signature, decodeBase64(publicKey, 'base64url'))
+        return publicKey === null || await verifyAccountMlDsa65(message, signature, decodeBase64(publicKey, 'base64url'))
             ? encodeBase64(signature, 'base64url') : null;
     } finally {
         seed.fill(0);
@@ -270,36 +272,75 @@ export async function writeHostedDataViewBroker(
             signed = { request, signature };
             if (pending) pending.signed = signed;
         }
-        const result = await requestHomeDomain({ scope: accountLifetime.scope, requestAuthority: {
-            ...account, requestWithResponse: account.requestHomeAction, isAccountCurrent: account.accountOnlyLifetime.isCurrent,
-        },
-            path: PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, method: 'POST', effect: 'write', signal,
-            schema: PrivateBrokerDataViewArmResultV1Schema, errorSchema: ActionExecuteFailureSchema.shape.errorCode, input: signed });
-        if (!result.ok) {
-            const actionFailure = homeDomainActionFailureFromDomainFailure(PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, result.failure);
-            throw new WorkflowActionError({ rawCode: actionFailure.errorCode, message: actionFailure.error,
-                rawDetails: actionFailure.details, actionFailure });
-        }
+        await submitSignedDataViewRequest(account, PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1, signed, operation);
         if (pending) delete pending.signed;
     } finally {
         account.dispose();
     }
 }
 
-export async function disarmHostedDataViewBroker(
-    automationId: string, removesEffect: (triggerId: string) => boolean, operation: Operation,
+async function submitSignedDataViewRequest(account: Awaited<ReturnType<typeof captureLazyActionAccountContext>>,
+    path: typeof PRIVATE_BROKER_DATA_VIEW_ARM_HTTP_PATH_V1 | typeof PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1,
+    input: unknown, { accountLifetime, signal }: Operation) {
+    const result = await requestHomeDomain({ scope: accountLifetime.scope, requestAuthority: {
+        ...account, requestWithResponse: account.requestHomeAction, isAccountCurrent: account.accountOnlyLifetime.isCurrent,
+    }, path, method: 'POST', effect: 'write', signal, schema: PrivateBrokerDataViewArmResultV1Schema,
+        errorSchema: ActionExecuteFailureSchema.shape.errorCode, input });
+    if (!result.ok) {
+        const actionFailure = homeDomainActionFailureFromDomainFailure(path, result.failure);
+        throw new WorkflowActionError({ rawCode: actionFailure.errorCode, message: actionFailure.error,
+            rawDetails: actionFailure.details, actionFailure });
+    }
+}
+
+/** Cancel the exact admitted trigger. A local copy of the original enrollment is unnecessary. */
+export async function disarmHostedDataViewBroker(arm: TriggerPin, operation: Operation) {
+    const { account, plainSignerKey, homeId } = await captureInstalledBrokerAccount(operation);
+    try {
+        const request = { ...arm, homeId, accountId: account.accountId, issuedAt: Date.now() };
+        const message = createPrivateBrokerDataViewCancelSigningInputV1(request);
+        const signature = plainSignerKey ? await signPlainDataViewBrokerProof(plainSignerKey, null, message)
+            : await signInstalledPrivateBrokerProof({ homeId, accountId: account.accountId, credentials: account.credentials,
+                isCurrent: () => operation.accountLifetime.isCurrent() && !operation.signal?.aborted }, null, message);
+        account.assertCurrent();
+        operation.signal?.throwIfAborted();
+        if (!signature) brokerRefusal('broker_signer_unavailable');
+        await submitSignedDataViewRequest(account, PRIVATE_BROKER_DATA_VIEW_CANCEL_HTTP_PATH_V1, { request, signature }, operation);
+    } finally {
+        account.dispose();
+    }
+}
+
+export async function disarmHostedDataViewTriggers(
+    definition: Readonly<{ id: string; triggers: readonly Readonly<{ id: string; revision: number; kind: string; enabled: boolean }>[] }>,
+    removesEffect: (triggerId: string) => boolean,
+    operation: Operation,
 ) {
-    const stored = readHostedDataViewBrokerArm(operation.accountLifetime, automationId);
-    if (stored && removesEffect(stored.arm.triggerId)) {
-        await writeHostedDataViewBroker(stored.enrollment, { operation: 'dataView.disarm', ...stored.arm }, operation);
+    for (const trigger of definition.triggers) {
+        if (trigger.kind === 'schedule' && trigger.enabled && removesEffect(trigger.id)) {
+            await disarmHostedDataViewBroker({ automationId: definition.id, triggerId: trigger.id,
+                triggerRevision: trigger.revision }, operation);
+        }
     }
 }
 
 export async function disarmHostedDataViewBrokerForArtifact(artifactId: string, operation: Operation) {
-    const arms = localEnrollments.observe(serverAccountScopeKeySuffix(operation.accountLifetime.scope)).read();
-    for (const stored of Object.values(arms)) {
-        if (stored?.artifactId === artifactId) {
-            await writeHostedDataViewBroker(stored.enrollment, { operation: 'dataView.disarm', ...stored.arm }, operation);
-        }
+    const { accountLifetime, signal } = operation;
+    const account = await captureLazyActionAccountContext(accountLifetime.scope.serverId, signal, undefined, accountLifetime.scope);
+    try {
+        let cursor: string | null = null;
+        do {
+            const page = await listAutomationDefinitions(account.credentials, cursor ? { cursor } : {}, account);
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            for (const definition of page.automations) {
+                if (definition.hostedDataViewArtifactId === artifactId) {
+                    await disarmHostedDataViewTriggers(definition, () => true, operation);
+                }
+            }
+            cursor = page.nextCursor;
+        } while (cursor !== null);
+    } finally {
+        account.dispose();
     }
 }

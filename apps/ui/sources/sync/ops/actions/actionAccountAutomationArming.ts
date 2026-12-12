@@ -6,7 +6,7 @@ import {
     type ArmedWorkflowRunMaterialScopeV1,
     type PrepareAutomationArmingGrantV1Input,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { signInitialAccountMlDsa65Proof, signPinnedInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createBrokerOperationSigningInputV1, DeploymentBrokerEnrollmentPackageV1Schema, PrivateBrokerOperationRequestV1Schema,
@@ -87,14 +87,17 @@ function readInstalledAccountSigningAuthority(authority: InstalledAccountSigning
 }
 
 export async function signInstalledPrivateBrokerProof(authority: InstalledAccountSigningAuthority,
-    accountSigningPublicKey: string, message: Uint8Array): Promise<string | null> {
+    accountSigningPublicKey: string | null, message: Uint8Array): Promise<string | null> {
     const admitted = readInstalledAccountSigningAuthority(authority);
     if (!admitted) return null;
     const recoverySecret = decodeCanonicalBase64UrlFixedLength(admitted.credentials.secret, 32);
     if (!recoverySecret) return null;
     try {
-        const signature = await signPinnedInitialAccountMlDsa65Proof({ message, recoverySecret, randomBytes: getRandomBytes,
-            accountMlDsa65Pk: accountSigningPublicKey });
+        // Recovered cancellation has no local enrollment. The Broker checks its independently stored pin.
+        const signature = accountSigningPublicKey === null
+            ? encodeBase64(await signInitialAccountMlDsa65Proof(message, recoverySecret, getRandomBytes), 'base64url')
+            : await signPinnedInitialAccountMlDsa65Proof({ message, recoverySecret, randomBytes: getRandomBytes,
+                accountMlDsa65Pk: accountSigningPublicKey });
         return authority.isCurrent() ? signature : null;
     } finally {
         recoverySecret.fill(0);

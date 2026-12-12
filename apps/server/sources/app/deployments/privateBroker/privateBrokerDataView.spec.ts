@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -107,9 +108,29 @@ describe('broker admission for scheduled Data Views', () => {
                     expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, unrelatedCancellation)).statusCode).toBe(409);
                     expect((await run(definition)).json()).toEqual(result);
                 }
-                const disarm = await signDataView({ ...binding, ...scope, ...time(), operation: 'dataView.disarm' });
-                expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, disarm)).json()).toEqual({ ok: true });
-                expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, disarm)).json()).toEqual({ ok: true });
+                // A recovered installed signer can withdraw an exact reviewed trigger without
+                // retaining its original credential enrollment package on this device.
+                const cancelPath = '/v1/private/data-views/cancel';
+                const cancellation = { homeId: binding.homeId, accountId: binding.accountId,
+                    ...scope, issuedAt: Date.now() };
+                const signCancellation = async (input: typeof cancellation, seed: Uint8Array) => ({
+                    request: input, signature: encodeBase64(await signAccountMlDsa65(new TextEncoder().encode(
+                        `happier:private-deployment-broker:data-view-cancel:v1\0${createCanonicalJsonSigningInput(input)}`,
+                    ), seed, randomBytes), 'base64url'),
+                });
+                const exact = await signCancellation(cancellation, signingSeed);
+                const wrongSigner = randomBytes(32);
+                try {
+                    const forgedCancel = await signCancellation(cancellation, wrongSigner);
+                    expect((await post(cancelPath, forgedCancel)).statusCode).toBe(403);
+                } finally {
+                    wrongSigner.fill(0);
+                }
+                const future = await signCancellation({ ...cancellation, triggerRevision: cancellation.triggerRevision + 1 }, signingSeed);
+                expect((await post(cancelPath, future)).statusCode).toBe(409);
+                expect((await run(definition)).json()).toEqual(result);
+                expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
+                expect((await post(cancelPath, exact)).json()).toEqual({ ok: true });
                 expect((await post(PRIVATE_BROKER_DATA_VIEW_PRIVATE_ARM_HTTP_PATH_V1, signed)).statusCode).toBe(409);
                 expect((await run(definition)).json()).toMatchObject({ ok: false, errorCode: 'data_view_rearm_required' });
             } finally {

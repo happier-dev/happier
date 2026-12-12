@@ -8,7 +8,8 @@ import { deriveEd25519KeyPair, signEd25519Message } from '@happier-dev/protocol/
 import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createBrokerOperationSigningInputV1, type PrivateBrokerOperationRequestV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createPrivateBrokerDataViewArmSigningInputV1, type PrivateBrokerDataViewRequestV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
+import { createPrivateBrokerDataViewArmSigningInputV1, createPrivateBrokerDataViewCancelSigningInputV1,
+    type PrivateBrokerDataViewRequestV1, type PrivateBrokerDataViewCancelV1 } from '@happier-dev/protocol/dataViews/privateBrokerDataViewV1';
 import { createBrokerEffectSigningInputV1, type PrivateBrokerEffectRequestV1 } from '@happier-dev/protocol/deployments/deploymentBrokerEffectV1';
 
 import { FramedPgliteSocketServer } from '@/storage/pgliteFramedSocketServer.mjs';
@@ -47,6 +48,7 @@ export async function createBrokerTestAccount(scope: Readonly<{ homeId: string; 
         },
         sign: (request: PrivateBrokerOperationRequestV1) => sign(request, createBrokerOperationSigningInputV1(request)),
         signDataView: (request: PrivateBrokerDataViewRequestV1) => sign(request, createPrivateBrokerDataViewArmSigningInputV1(request)),
+        signDataViewCancel: (request: PrivateBrokerDataViewCancelV1) => sign(request, createPrivateBrokerDataViewCancelSigningInputV1(request)),
         signEffect: (request: PrivateBrokerEffectRequestV1) => sign(request, createBrokerEffectSigningInputV1(request)),
     };
 }

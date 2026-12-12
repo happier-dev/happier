@@ -1,3 +1,4 @@
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -463,10 +464,6 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.delete': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
-                    if (context.surface === 'ui' && context.authority === 'present_user') {
-                        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
-                        await disarmHostedDataViewBrokerForArtifact(args.artifactId, { accountLifetime: account.accountLifetime, signal });
-                    }
                     const rawSettings = await account.readRawSettings();
                     account.assertCurrent();
                     signal?.throwIfAborted();
@@ -482,6 +479,11 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                             signal?.throwIfAborted();
                             return typeof target?.header.kind === 'string' ? target.header.kind : undefined;
                         } });
+                    if (context.surface === 'ui' && context.authority === 'present_user'
+                        && (await readTarget())?.header.kind === ANALYTICS_VIEW_ARTIFACT_KIND_V1) {
+                        const { disarmHostedDataViewBrokerForArtifact } = await import('@/sync/domains/workflows/hostedDataViewBroker');
+                        await disarmHostedDataViewBrokerForArtifact(args.artifactId, { accountLifetime: account.accountLifetime, signal });
+                    }
                     const result = await account.workflowArtifacts.delete(args.artifactId, { expectedRevision: args.expectedRevision, signal });
                     return result.ok ? { artifactId: args.artifactId, deleted: true } : result;
                 }

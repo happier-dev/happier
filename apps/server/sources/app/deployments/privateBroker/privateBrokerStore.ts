@@ -112,6 +112,12 @@ export async function connectPrivateBrokerStore(databaseUrl: string) {
                 )`, [...address, request]);
             return result.rowCount === 1;
         },
+        async readStandingDataViewForCancellation({ homeId, accountId, triggerId }: StandingAddress) {
+            const { rows } = await pool.query<{ automation_id: string; revision: string; arm: PrivateBrokerDataViewArmV1 | null }>(
+                'SELECT automation_id, revision, arm FROM broker_data_view_arm WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3',
+                [homeId, accountId, triggerId]);
+            return rows[0];
+        },
         async readStandingDataView({ homeId, accountId, triggerId }: StandingAddress) {
             const { rows } = await pool.query<{ arm: PrivateBrokerDataViewArmV1; digest: string }>(
                 'SELECT arm, digest FROM broker_data_view_arm WHERE home_id = $1 AND account_id = $2 AND trigger_id = $3 AND arm IS NOT NULL',
