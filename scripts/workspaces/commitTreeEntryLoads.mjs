@@ -715,6 +715,13 @@ async function prepareBundledManifestCheck({ repo, git = gitAt(repo), tree, path
   return { paths: capturePaths, graph, args, run, selected };
 }
 
+class BundledManifestPublicationValidationError extends Error {
+  constructor(findings) {
+    super(`bundled plugin generator failed:\n- ${findings.join('\n- ')}`);
+    this.findings = findings;
+  }
+}
+
 export async function renderBundledManifestPublication({ repo, tree, paths, env, installDir = repo }) {
   const git = gitAt(repo);
   const graph = BUNDLED_MANIFEST_GRAPH;
@@ -732,14 +739,19 @@ export async function renderBundledManifestPublication({ repo, tree, paths, env,
       ? [`apps/cli/assets/bundled-plugin-manifests/${id}.json`] : [];
   });
   if (!outputs.length) return;
-  const entries = await regenerateCommitOutputs({
-    repo, tree, outputs, env, installDir, capturePaths: candidate.paths, recordInputs() {},
-  });
-  const files = entries.map(([path, entry]) => {
-    if (!entry) throw new Error(`Bundled manifest generator did not produce ${path}`);
-    return [path, git(['cat-file', 'blob', entry.blob]).toString('base64')];
-  });
-  return { inputs, files };
+  try {
+    const entries = await regenerateCommitOutputs({
+      repo, tree, outputs, env, installDir, capturePaths: candidate.paths, recordInputs() {},
+    });
+    const files = entries.map(([path, entry]) => {
+      if (!entry) throw new Error(`Bundled manifest generator did not produce ${path}`);
+      return [path, git(['cat-file', 'blob', entry.blob]).toString('base64')];
+    });
+    return { inputs, files };
+  } catch (error) {
+    if (error instanceof BundledManifestPublicationValidationError) return { findings: error.findings };
+    throw error;
+  }
 }
 
 async function prepareManifestInputs(dir, repo, env) {
@@ -992,7 +1004,7 @@ export async function regenerateCommitOutputs({ repo, tree, outputs, env, record
             const detail = diagnostic.message.replaceAll(`${dir}/`, '');
             return `${packageName}: ${isPublicRuntimeImportDiagnostic(detail) ? detail : diagnostic.code}`;
           });
-          throw new Error(`bundled plugin generator failed:\n- ${diagnostics.join('\n- ')}`);
+          throw new BundledManifestPublicationValidationError(diagnostics);
         }
         retain('cli', staging, staged);
         if (website) {

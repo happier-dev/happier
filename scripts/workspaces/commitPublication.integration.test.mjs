@@ -78,6 +78,47 @@ test('commit publication refuses a bundled manifest with stale section lengths i
   assert.equal(git('rev-parse', 'HEAD'), control);
 });
 
+test('commit publication refuses a validly indexed asset with an invalid declaration from the writer', t => {
+  const codec = 'apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+  const asset = 'apps/cli/assets/bundled-plugin-manifests/design.json';
+  const source = 'packages/plugins/design/src/manifest.ts';
+  const failureWriter = new URL('./bundledPluginPublicationFailure.mjs', import.meta.url).href;
+  const diagnostic = 'contributes.registrySources.0.kinds.0: unsupported registry kind';
+  const render = kind => renderIndexedBundledDeclaration({
+    summary: {
+      v: 1, manifest: { contributes: { registrySources: [{ kinds: [kind] }] } }, inputHintsByActionId: {},
+      declarationDigest: kind, canonicalDeclarationDigest: kind,
+    },
+    inputSchema: { valuesByActionId: {} }, resultSchema: { valuesByActionId: {} },
+  });
+  const { base, git, commit, publish } = fixture(t, {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+    'packages/cli-common/registerSourceRuntime.mjs': 'export {};',
+    'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+    'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+    'packages/plugins/design/package.json': '{"name":"@happier-dev/plugins-design"}',
+    [source]: 'export const kind = "app";',
+    [codec]: readFileSync(new URL('../../' + codec, import.meta.url)),
+    [asset]: render('app'),
+    'apps/cli/scripts/build-owned/generateBundledPluginEntries.ts': `
+      import { writeBundledPluginPublicationFailures } from ${JSON.stringify(failureWriter)};
+      const output = process.argv[process.argv.indexOf('--daemon-output-root') + 1];
+      writeBundledPluginPublicationFailures(output, [{
+        packageName: '@happier-dev/plugins-design', pluginId: 'happier.design',
+        diagnostic: { code: 'plugin_manifest_invalid', message: ${JSON.stringify(diagnostic)} },
+      }]);
+    `,
+  });
+  commit(source, 'export const kind = "asset";');
+  const candidate = commit(asset, render('asset'));
+  const result = publish(candidate);
+  assert.equal(result.status, 10, result.stdout + result.stderr);
+  assert.match(result.stderr, /bundled manifest generation/u);
+  assert.ok(result.stderr.includes(diagnostic), result.stderr);
+  assert.equal(git('rev-parse', 'HEAD'), base);
+});
+
 test('existing migrations are immutable, including adding a sibling file in an existing directory', t => {
   const { base, git, migration, commit, publish } = fixture(t);
   const result = publish(commit(dirname(migration) + '/extra.sql', 'SELECT 2;\n'));

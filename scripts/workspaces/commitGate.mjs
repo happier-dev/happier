@@ -206,6 +206,10 @@ export async function finalizeFrozenCommit({
     return { tree, packet };
   };
   let manifests = renderManifests ? await renderManifestPacket(originalTree) : undefined;
+  const manifestRefusal = () => manifests?.packet?.findings?.length
+    ? { gate: refusal('bundled manifest generation', manifests.packet.findings) } : undefined;
+  const initialManifestRefusal = manifestRefusal();
+  if (initialManifestRefusal) return initialManifestRefusal;
   let scratch;
   let syncIndex = false;
   const replayDelta = regenerateSdkApi => git(['diff', '--binary', '--full-index', '--no-renames',
@@ -321,6 +325,8 @@ export async function finalizeFrozenCommit({
     while (result.renderManifestTree) {
       // Re-render outside the writer lock so unrelated packets can keep publishing.
       manifests = await renderManifestPacket(result.renderManifestTree);
+      const replayManifestRefusal = manifestRefusal();
+      if (replayManifestRefusal) return replayManifestRefusal;
       result = dry ? await publish() : await withPublicationLock({ repo, lane }, publish);
     }
   } finally {
