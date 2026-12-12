@@ -5730,22 +5730,27 @@ describe('startDaemon spawn resume wiring (integration)', () => {
           flavor: 'codex',
         },
       });
+      const acceptExistingRunner = vi.fn(async () => {});
+      const beforeLaunch = vi.fn(async () => { throw new Error('an existing runner is already tracked'); });
       const resumeIn = (directory: string) => spawnSession({
         directory,
         backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
         existingSessionId: 'sess_already_running',
         approvedNewDirectoryCreation: false,
         attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
-      });
+      }, { onBeforeRunnerLaunchAccepted: beforeLaunch, onBeforeExistingRunnerAccepted: acceptExistingRunner });
       await expect(resumeIn(process.cwd())).resolves.toMatchObject({
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
       });
+      expect(acceptExistingRunner).not.toHaveBeenCalled();
       await expect(resumeIn(tmpdir())).resolves.toMatchObject({
         type: 'success',
         sessionId: 'sess_already_running',
         runnerAcceptance: 'preexisting_or_adopted',
       });
+      expect(acceptExistingRunner).toHaveBeenCalledOnce();
+      expect(beforeLaunch).not.toHaveBeenCalled();
       expect(trackedSessionCapture.current.get(12345)?.spawnOptions?.directory).toBe(reportedDirectory);
       expect(spawnHappyCLI).not.toHaveBeenCalled();
 

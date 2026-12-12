@@ -52,13 +52,13 @@ import { validateDirectMachineSource } from '@/api/directSessions/security/valid
 import { findTrustedDirectSessionOwner } from '@/api/directSessions/takeover/findTrustedDirectSessionOwner';
 import { loadLinkedDirectSession } from '@/api/directSessions/takeover/loadLinkedDirectSession';
 import { resolveDirectTakeoverSpawnOptions } from '@/api/directSessions/takeover/resolveDirectTakeoverSpawnOptions';
-import { ensureSessionDirectory, readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
+import { ensureSessionDirectory, isSameSessionDirectory, readSessionDirectoryPlatformError } from '@/daemon/startup/ensureSessionDirectory';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { logger } from '@/utils/logger';
 
 import type { RpcHandlerRegistrar } from '../rpc/types';
-import type { SpawnSessionOptions, SpawnSessionResult } from '@/rpc/handlers/registerSessionHandlers';
+import type { SpawnSessionOptions, SpawnSessionResult, SpawnSessionRunnerAcceptanceHooks } from '@/rpc/handlers/registerSessionHandlers';
 
 type DirectSessionImportControl = Readonly<{
   signal: AbortSignal;
@@ -146,7 +146,7 @@ function isPidAlive(pid: number): boolean {
 
 export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
   rpcHandlerManager: RpcHandlerRegistrar;
-  spawnSession?: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
+  spawnSession?: (options: SpawnSessionOptions, acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks) => Promise<SpawnSessionResult>;
   stopSession?: (sessionId: string) => Promise<boolean>;
   actionOperations?: Readonly<{ runner: ActionOperationRunner; getScope: () => Promise<ActionOperationAccessScope> }>;
   emitDirectSessionTranscriptUpdate?: (payload: DirectSessionTranscriptDeltaEphemeral) => void;
@@ -685,7 +685,9 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
     if (!spawnOptions) return err('invalid_request', 'direct_session_directory_unavailable');
     const originalDirectoryError = readSessionDirectoryPlatformError(spawnOptions.directory);
     if (request.workspaceDirectory) {
-      if (!originalDirectoryError) return err('invalid_request', 'direct_session_workspace_selection_unavailable');
+      if (!originalDirectoryError && !await isSameSessionDirectory(spawnOptions.directory, request.workspaceDirectory)) {
+        return err('invalid_request', 'direct_session_workspace_selection_unavailable');
+      }
       const directory = await ensureSessionDirectory({
         directory: request.workspaceDirectory,
         approvedNewDirectoryCreation: false,
@@ -731,28 +733,37 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
     if (!prepared.ok) return prepared;
     if (prepared.alreadyRunning) return { ok: true };
     const { linked, credentials, spawnOptions: directSpawnOptions } = prepared;
-    control.signal.throwIfAborted();
-    control.update({ phase: 'reading' });
-    try {
-      await importDirectSessionTranscript({
-        linked,
-        credentials,
-        sessionId: request.sessionId,
-        workingDirectory: directSpawnOptions.directory,
-        signal: control.signal,
-        onProgress: (progress) => control.update({ phase: 'importing', ...progress }),
-      });
-    } catch (error) {
-      if (control.signal.aborted && error instanceof Error && error.name === 'AbortError') throw error;
-      return err('internal_error', 'direct_session_import_failed') satisfies DirectSessionTakeoverPersistResponse;
-    }
+    let historyImport: 'completed' | 'failed' | undefined;
+    const importHistory = async () => {
+      control.signal.throwIfAborted();
+      control.update({ phase: 'reading' });
+      try {
+        await importDirectSessionTranscript({
+          linked,
+          credentials,
+          sessionId: request.sessionId,
+          workingDirectory: directSpawnOptions.directory,
+          signal: control.signal,
+          onProgress: (progress) => control.update({ phase: 'importing', ...progress }),
+        });
+      } catch (error) {
+        historyImport = 'failed';
+        throw error;
+      }
+      control.update({ phase: 'starting' });
+      historyImport = 'completed';
+    };
 
-    control.update({ phase: 'starting' });
     const persistedSpawnOptions: SpawnSessionOptions = {
       ...directSpawnOptions,
       transcriptStorage: 'persisted',
     };
-    const spawnResult = await params.spawnSession!(persistedSpawnOptions);
+    const spawnResult = await params.spawnSession!(persistedSpawnOptions, {
+      onBeforeRunnerLaunchAccepted: importHistory,
+      onBeforeExistingRunnerAccepted: importHistory,
+    });
+    control.signal.throwIfAborted();
+    if (historyImport === 'failed') return err('internal_error', 'direct_session_import_failed');
     if (spawnResult.type !== 'success') {
       return err(
         'internal_error',
@@ -760,6 +771,7 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
       ) satisfies DirectSessionTakeoverPersistResponse;
     }
 
+    if (historyImport !== 'completed') return err('internal_error', 'direct_session_import_failed');
     control.update({ phase: 'converting' });
     await updateSessionMetadataWithRetry({
       token: credentials.token,

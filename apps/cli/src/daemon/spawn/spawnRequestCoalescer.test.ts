@@ -670,6 +670,26 @@ describe('createSpawnRequestCoalescer', () => {
     expect(starts).toEqual(['first', 'second']);
   });
 
+  it('runs a request-specific acceptance effect after an equivalent regular spawn', async () => {
+    const coalescer = createSpawnRequestCoalescer({ recentSuccessTtlMs: 0 });
+    const options = { directory: '/tmp/selected', existingSessionId: 'sess_1' };
+    const result = { type: 'success' as const, sessionId: 'sess_1' };
+    let finishRegularSpawn!: () => void;
+    const pending = new Promise<void>((resolve) => { finishRegularSpawn = resolve; });
+    const regular = coalescer.run(computeDaemonSpawnRequestKey(options), async () => {
+      await pending;
+      return result;
+    });
+    const accept = vi.fn(async () => result);
+    const withAcceptance = coalescer.run(computeDaemonSpawnRequestKey(options, 'import-request'), accept);
+
+    expect(accept).not.toHaveBeenCalled();
+    finishRegularSpawn();
+    await expect(regular).resolves.toEqual(result);
+    await expect(withAcceptance).resolves.toEqual(result);
+    expect(accept).toHaveBeenCalledOnce();
+  });
+
   it('coalesces a concurrent replay of the same exact existing-session request', async () => {
     const coalescer = createSpawnRequestCoalescer({ recentSuccessTtlMs: 0 });
     const key = computeExactExistingSessionKey('same');

@@ -260,7 +260,7 @@ import { buildHappySessionControlArgs } from './sessionSpawnArgs';
 import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY } from '@/agent/runtime/sessionInitialGoal';
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
-import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
+import { ensureSessionDirectory, isSameSessionDirectory } from './startup/ensureSessionDirectory';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { resolveDaemonDiagnosticSubsystemGates } from './startup/diagnosticSubsystemGates';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
@@ -1346,17 +1346,28 @@ async function validateExistingRunnerWorkspace(
   if (!checkedDirectory.ok) return checkedDirectory.response;
   if (options.attachMetadataIdentityPolicy !== 'replace_with_runtime_identity') return null;
   const runningDirectory = tracked && readTrackedRunnerWorkspace(tracked);
-  if (runningDirectory === options.directory) return null;
-  if (runningDirectory) {
-    const sameDirectory = await Promise.all([fs.realpath(runningDirectory), fs.realpath(options.directory)])
-      .then(([runningPath, selectedPath]) => runningPath === selectedPath, () => false);
-    if (sameDirectory) return null;
-  }
+  if (runningDirectory && await isSameSessionDirectory(runningDirectory, options.directory)) return null;
   return {
     type: 'error',
     errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
     errorMessage: 'This session is already running. Stop it and retry Resume to use the selected workspace.',
   };
+}
+
+async function runRunnerAcceptanceHook(
+  accept: (() => Promise<void>) | undefined,
+): Promise<Extract<SpawnSessionResult, { type: 'error' }> | null> {
+  if (!accept) return null;
+  try {
+    await accept();
+    return null;
+  } catch (error) {
+    return {
+      type: 'error',
+      errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+      errorMessage: `Failed to accept session runner: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
 }
 
 async function refreshTrackedSessionsRuntimeSnapshot(params: Readonly<{
@@ -3144,7 +3155,10 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               return trackedResult;
             }
           }
-          const key = computeDaemonSpawnRequestKey(normalizedOptions);
+          const key = computeDaemonSpawnRequestKey(
+            normalizedOptions,
+            acceptanceHooks ? requestedSpawnNonce ?? randomUUID() : undefined,
+          );
           let transitionLaunch: ReturnType<typeof observeTransitionTargetSpawn>;
           return await spawnRequestCoalescer.run(key, async () => {
             if (typeof normalizedOptions.accountSettingsVersionHint === 'number') {
@@ -3233,6 +3247,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               );
               if (acceptedExistingSessionStartup) {
                 if (acceptedExistingSessionStartup.type === 'success') {
+                  const acceptanceFailure = await runRunnerAcceptanceHook(acceptanceHooks?.onBeforeExistingRunnerAccepted);
+                  if (acceptanceFailure) return acceptanceFailure;
                   logger.debug('[DAEMON RUN] Rejoining accepted existing-session launch while its exact child awaits the session webhook', {
                     sessionId: normalizedExistingSessionId,
                   });
@@ -3300,6 +3316,8 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   const tracked = trackedSessions.length === 1 ? trackedSessions[0] : undefined;
                   const refusal = await validateExistingRunnerWorkspace(normalizedOptions, tracked);
                   if (refusal) return refusal;
+                  const acceptanceFailure = await runRunnerAcceptanceHook(acceptanceHooks?.onBeforeExistingRunnerAccepted);
+                  if (acceptanceFailure) return acceptanceFailure;
                   const runnerAcceptance = resolveExistingRunnerAcceptance({
                     requestedSpawnNonce: normalizedOptions.spawnNonce,
                     trackedSpawnNonces: trackedSessions.map((tracked) => tracked.spawnOptions?.spawnNonce),
@@ -4025,18 +4043,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               logger.debug('[DAEMON RUN] tmux requested but tmux is not available; falling back to regular spawning');
             }
 
-            if (acceptanceHooks) {
-              try {
-                await acceptanceHooks.onBeforeRunnerLaunchAccepted();
-              } catch (error) {
-                cleanupSpawnResources();
-                await cleanupSessionAttachResources(error);
-                return {
-                  type: 'error',
-                  errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                  errorMessage: `Failed to accept handoff runner launch: ${error instanceof Error ? error.message : String(error)}`,
-                };
-              }
+            const acceptanceFailure = await runRunnerAcceptanceHook(acceptanceHooks?.onBeforeRunnerLaunchAccepted);
+            if (acceptanceFailure) {
+              cleanupSpawnResources();
+              await cleanupSessionAttachResources(new Error(acceptanceFailure.errorMessage));
+              return acceptanceFailure;
             }
 
             const liveRunnerSnapshotFingerprints = resolveLiveRunnerSnapshotFingerprints(getCurrentChildren());

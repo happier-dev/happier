@@ -11,6 +11,7 @@ import {
   SPAWN_SESSION_ERROR_CODES,
   type SpawnSessionOptions,
   type SpawnSessionResult,
+  type SpawnSessionRunnerAcceptanceHooks,
 } from '@/rpc/handlers/registerSessionHandlers';
 import { resolveCanonicalCodexBackendMode } from '@/rpc/handlers/codexBackendMode';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -242,11 +243,11 @@ function normalizeMachineStopSessionResult(result: MachineStopSessionHandlerResu
 }
 
 export type MachineRpcHandlers = {
-  spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>;
+  spawnSession: (options: SpawnSessionOptions, acceptanceHooks?: SpawnSessionRunnerAcceptanceHooks) => Promise<SpawnSessionResult>;
   connectedServiceAdmission?: NonNullable<Parameters<typeof runSessionAgentTransition>[0]['deps']>['connectedServiceAdmission'];
   spawnSessionForHandoff?: (
     options: SpawnSessionOptions,
-    hooks: import('@/rpc/handlers/registerSessionHandlers').SpawnSessionRunnerAcceptanceHooks,
+    hooks: SpawnSessionRunnerAcceptanceHooks,
   ) => Promise<SpawnSessionResult>;
   resolveSpawnSessionByNonce?: (spawnNonce: string) => Promise<
     import('@happier-dev/protocol').SpawnSessionNonceResolution

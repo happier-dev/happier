@@ -15,6 +15,16 @@ export function readSessionDirectoryPlatformError(directory: string): Extract<Sp
   };
 }
 
+export async function isSameSessionDirectory(first: string, second: string): Promise<boolean> {
+  if (first === second) return true;
+  try {
+    const [firstPath, secondPath] = await Promise.all([fs.realpath(first), fs.realpath(second)]);
+    return firstPath === secondPath;
+  } catch {
+    return false;
+  }
+}
+
 export type EnsureSessionDirectoryResult =
   | { ok: true; directoryCreated: boolean }
   | {

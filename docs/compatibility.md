@@ -514,12 +514,16 @@ session-local and is cleared when that work is observed again. These local
 preferences are not synchronized across devices. Older UIs ignore the new key;
 upgrading cannot recover acknowledgements lost by a previous app restart.
 
+Persisted takeover checks the target runner's workspace before committing history.
+A retry can choose the saved workspace again if another client has already updated
+it. A running session in a different workspace blocks the takeover before import.
+
 Cancellation is cooperative during transcript reading and uploading. The current
-page/media/upload effect may finish before cancellation settles; no next message
-or runner startup follows. Accepted messages remain stored with the existing
+page, media or upload effect may finish before cancellation settles. No further
+message or runner startup follows. Accepted messages remain stored with the existing
 stable import IDs, so retry deduplicates them. Cancellation becomes unavailable
-when runner startup begins. Completion still requires the existing metadata
-conversion. Operations follow the shared daemon-local retention and recovery
+when the daemon proceeds with runner acceptance. Completion still requires the
+existing metadata conversion. Operations follow the shared daemon-local retention and recovery
 rules: reopening the session recovers status, while daemon restart loses the
 operation record. An authoritative missing record marks status unavailable and
 settles pending UI work without claiming completion. Retry uses a new request

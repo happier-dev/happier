@@ -10,7 +10,7 @@ import { accountSettingsParse } from '@happier-dev/protocol';
 import { writeFakeCodexAppServerThreadListScript } from '@/backends/codex/appServer/testkit/fakeCodexAppServer';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import type { SpawnSessionOptions, SpawnSessionResult } from '@/rpc/handlers/registerSessionHandlers';
+import type { SpawnSessionOptions, SpawnSessionResult, SpawnSessionRunnerAcceptanceHooks } from '@/rpc/handlers/registerSessionHandlers';
 import type { RpcHandlerMap, RpcHandlerRegistrar } from '@/api/rpc/types';
 
 const readCredentialsMock = vi.fn();
@@ -348,6 +348,18 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
         directory, existingSessionId: request.sessionId, approvedNewDirectoryCreation: false,
       }));
       expect(stopSession).not.toHaveBeenCalled();
+
+      const linkedSession = await fetchSessionByIdMock();
+      fetchSessionByIdMock.mockResolvedValue({
+        ...linkedSession,
+        metadata: JSON.stringify({ ...JSON.parse(linkedSession.metadata), path: directory }),
+      });
+      expect(await takeover({ ...request, workspaceDirectory: directory + '/' })).toEqual({ ok: true });
+      const differentDirectory = join(directory, 'elsewhere');
+      await mkdir(differentDirectory);
+      expect(await takeover({ ...request, workspaceDirectory: differentDirectory })).toMatchObject({
+        ok: false, errorCode: 'invalid_request',
+      });
     });
   });
 
@@ -531,7 +543,7 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
     }
   });
 
-  it('converts a direct session to persisted mode by importing transcript, then respawning before flipping persisted metadata', async () => {
+  it.each(['launch', 'adoption'] as const)('imports transcript before runner %s and flips persisted metadata afterwards', async (disposition) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-directSessions-rpc-persist-'));
     const configDir = join(root, '.claude');
     const sessionFile = join(configDir, 'projects', 'proj-persist', 'sess-claude-persist.jsonl');
@@ -602,10 +614,14 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
       metadata: updater(metadata),
     }));
 
-    const spawnSession = vi.fn(async (_options: SpawnSessionOptions): Promise<SpawnSessionResult> => ({
-      type: 'success',
-      sessionId: 'sess_happy_persist',
-    }));
+    const spawnSession = vi.fn(async (
+      _options: SpawnSessionOptions,
+      hooks?: SpawnSessionRunnerAcceptanceHooks,
+    ): Promise<SpawnSessionResult> => {
+      if (disposition === 'launch') await hooks?.onBeforeRunnerLaunchAccepted();
+      else await hooks?.onBeforeExistingRunnerAccepted?.();
+      return { type: 'success', sessionId: 'sess_happy_persist' };
+    });
     const stopSession = vi.fn(async () => true);
     const registered = new Map<string, (params: any) => Promise<any>>();
     const rpcHandlerManager = {
@@ -640,12 +656,9 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
         resume: 'sess-claude-persist',
         approvedNewDirectoryCreation: true,
       }),
+      expect.any(Object),
     );
-    expect(spawnSession).toHaveBeenCalledWith(
-      expect.not.objectContaining({
-        transcriptStorage: 'direct',
-      }),
-    );
+    expect(spawnSession.mock.calls[0]?.[0].transcriptStorage).toBe('persisted');
     const metadataUpdateArgs = updateSessionMetadataWithRetryMock.mock.calls[0]?.[0];
     const updatedMetadata = metadataUpdateArgs?.updater?.(metadata);
     expect(updatedMetadata.directSessionV1).toBeUndefined();
@@ -658,7 +671,10 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
     });
   });
 
-  it('does not remove direct-session metadata when persisted respawn fails after import', async () => {
+  it.each([
+    { targetConflict: false, expectedWrites: 2 },
+    ...(process.platform === 'win32' ? [] : [{ targetConflict: true, expectedWrites: 0 }]),
+  ])('keeps the direct link and commits $expectedWrites messages when spawn fails (workspace conflict: $targetConflict)', async ({ targetConflict, expectedWrites }) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-directSessions-rpc-persist-fail-'));
     const configDir = join(root, '.claude');
     const sessionFile = join(configDir, 'projects', 'proj-persist', 'sess-claude-persist.jsonl');
@@ -673,8 +689,10 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
     );
     vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
 
+    const workspaceDirectory = join(root, 'selected');
+    await mkdir(workspaceDirectory);
     const metadata = {
-      path: '',
+      path: targetConflict ? 'C:\\Users\\me\\work' : '',
       machineId: 'm1',
       flavor: 'claude',
       claudeSessionId: 'sess-claude-persist',
@@ -705,11 +723,17 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
       createdAt: Date.now(),
     });
 
-    const spawnSession = vi.fn(async (_options: SpawnSessionOptions): Promise<SpawnSessionResult> => ({
-      type: 'error',
-      errorCode: 'UNEXPECTED',
-      errorMessage: 'persisted_spawn_failed',
-    }));
+    const spawnSession = vi.fn(async (
+      _options: SpawnSessionOptions,
+      hooks?: SpawnSessionRunnerAcceptanceHooks,
+    ): Promise<SpawnSessionResult> => {
+      if (!targetConflict) await hooks?.onBeforeRunnerLaunchAccepted();
+      return {
+        type: 'error',
+        errorCode: targetConflict ? 'INVALID_REQUEST' : 'UNEXPECTED',
+        errorMessage: 'persisted_spawn_failed',
+      };
+    });
     const stopSession = vi.fn(async () => true);
     const registered = new Map<string, (params: any) => Promise<any>>();
     const rpcHandlerManager = {
@@ -726,10 +750,11 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
     const res = await handler!({
       machineId: 'm1',
       sessionId: 'sess_happy_persist',
+      ...(targetConflict ? { workspaceDirectory } : {}),
     });
 
     expect(res).toEqual({ ok: false, errorCode: 'internal_error', error: 'persisted_spawn_failed' });
-    expect(commitSessionStoredMessageMock).toHaveBeenCalledTimes(2);
+    expect(commitSessionStoredMessageMock).toHaveBeenCalledTimes(expectedWrites);
     expect(spawnSession).toHaveBeenCalledTimes(1);
     expect(updateSessionMetadataWithRetryMock).not.toHaveBeenCalled();
   });
