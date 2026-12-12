@@ -4,6 +4,7 @@ import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
@@ -34,7 +35,7 @@ export function createCliGoalActionDeps(
     sessionId: string,
     operation: 'get' | 'set' | 'clear',
     request: Record<string, unknown>,
-    options?: Readonly<{ resumeInactiveWithInitialGoal?: boolean; context?: ActionExecutorContext; signal?: AbortSignal; actionRequestId?: string; serverId?: string | null }>,
+    options?: Readonly<{ resumeInactiveWithInitialGoal?: boolean; context?: RpcActionExecutorContext; signal?: AbortSignal; actionRequestId?: string; serverId?: string | null }>,
   ): Promise<unknown> => {
     const preparationStartedAt = performance.now();
     const signal = options?.signal ?? options?.context?.signal;
@@ -46,6 +47,14 @@ export function createCliGoalActionDeps(
         { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' },
         { sessionId },
       );
+    }
+
+    // Received work for another person already runs as their Account. Without it, the installed Account cannot stand in.
+    const { resolveReceivedSessionRequester } = await import('@/daemon/sessionEncryption/requesterAccountActionContext');
+    if (resolveReceivedSessionRequester(options?.context) === 'unavailable') {
+      const { normalizeUsageLimitRecoveryOperationResult } = await import("@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult");
+      return normalizeUsageLimitRecoveryOperationResult(
+        { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, { sessionId });
     }
 
     const relayGoal: NonNullable<Parameters<typeof routeSessionGoalControl>[0]['callMachineGoalRpc']> = async ({ machineId,
