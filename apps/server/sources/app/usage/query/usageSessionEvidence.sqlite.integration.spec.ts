@@ -305,31 +305,39 @@ describe('Usage-owned Session evidence demand', () => {
         });
     });
 
-    it('hydrates only matching plain Machine subjects while retaining opaque E2EE candidates', async () => {
+    it.each([1, 950])('applies %i Machine and Agent filters to named and window Session evidence', async filterCount => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const make = async (machineId: string | null) => {
-            const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+        const foreign = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const make = async (machineId: string | null, agentId: string | null, accountId = owner.id) => {
+            const session = await db.session.create({ data: { accountId, tag: randomUUID(),
                 createdAt: new Date(10), encryptionMode: machineId === null ? 'e2ee' : 'plain',
                 metadata: machineId === null ? 'sealed-metadata' : JSON.stringify({ machineId, path: '/work' }) } });
-            await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'window-turn', status: 'completed',
+            await db.sessionTurn.create({ data: { sessionId: session.id, turnId: 'window-turn', agentId, status: 'completed',
                 startedAt: 250, updatedAt: 300, terminalAt: 300 } });
-            return session;
+            return session.id;
         };
-        const matching = await make('requested-machine');
-        const nonmatching = await make('other-machine');
-        const opaque = await make(null);
-        const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 }, machines: ['requested-machine'],
-            includeWorkEvidence: false, includeTranscriptEvidence: false });
+        const machinePrefix = 'm'.repeat(191);
+        const selectedMachine = `${machinePrefix}-requested`;
+        const matching = await make(selectedMachine, 'codex');
+        const machineMiss = await make(machinePrefix, 'codex');
+        const agentMiss = await make(selectedMachine, 'claude');
+        const opaque = await make(null, null);
+        const foreignMatch = await make(selectedMachine, 'codex', foreign.id);
+        const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
+            machines: [selectedMachine, ...Array.from({ length: filterCount - 1 }, (_, index) => `machine-${index}`)],
+            agents: ['codex', ...Array.from({ length: filterCount - 1 }, (_, index) => `agent-${index}`)],
+            includeWorkEvidence: true, includeTranscriptEvidence: false });
         await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const candidateSessionIds = [matching, machineMiss, agentMiss, opaque, foreignMatch];
             const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
                 headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
-                payload: { nowMs: 400, requests: [{ query }] } });
-            expect(response.statusCode).toBe(200);
-            expect(response.json().requests[0].sessionIds.sort()).toEqual([matching.id, opaque.id].sort());
+                payload: { nowMs: 400, requests: [{ query, candidateSessionIds }, { query }] } });
+            expect(response.statusCode, response.body).toBe(200);
+            const selected = [matching, opaque].sort();
+            expect(response.json().requests.map((part: { sessionIds: string[] }) => part.sessionIds.sort())).toEqual([selected, selected]);
             const hydrated = response.json().results;
-            expect(hydrated.map((part: { sessionId: string }) => part.sessionId).sort()).toEqual([matching.id, opaque.id].sort());
+            expect(hydrated.map((part: { sessionId: string }) => part.sessionId).sort()).toEqual(selected);
             expect(hydrated.every((part: { detail: { status: number } }) => part.detail.status === 200)).toBe(true);
-            expect(hydrated.some((part: { sessionId: string }) => part.sessionId === nonmatching.id)).toBe(false);
         });
     });
 });
