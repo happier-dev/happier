@@ -13,6 +13,7 @@ import {
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
 import {
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1,
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
 } from '../deployments/deploymentActionIdsV1.js';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '../deployments/hostedAnalyticsQueryV1.js';
@@ -154,6 +155,19 @@ describe('Home runtime Action parity', () => {
       details: { ok: false, error: 'machine_access_denied' },
     });
   });
+
+  it('lets an Agent request raw Hosted Analytics export with the egress review default', () => {
+    const actionId = DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1;
+    const spec = getActionSpec(actionId);
+    expect(isActionDiscoverableOnToolSurface(spec, 'agent')).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId, spec,
+      context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+    for (const surface of ['ui', 'cli', 'api'] as const) {
+      expect(resolveActionApprovalRouting({ actionId, spec,
+        context: { surface, authority: 'present_user' } }).required).toBe(false);
+    }
+  });
+
   it('exposes Machine Drive Reach get/set Actions across UI, CLI, SDK, Agent, and MCP with approval on set', () => {
     const machineGet = getActionSpec(MACHINE_DRIVE_REACH_GET_ACTION_ID_V1);
     const machineSet = getActionSpec(MACHINE_DRIVE_REACH_SET_ACTION_ID_V1);

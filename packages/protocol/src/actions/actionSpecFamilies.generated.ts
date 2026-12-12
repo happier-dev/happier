@@ -1333,6 +1333,7 @@ export const ACTION_SPEC_MCP_TOOL_BINDINGS: readonly (readonly [name: string, id
   ["deployments_environments_update", "deployments.environments.update"],
   ["deployments_environments_telemetry_set", "deployments.environments.telemetry.set"],
   ["deployments_environments_analytics_query", "deployments.environments.analytics.query"],
+  ["deployments_environments_analytics_export", "deployments.environments.analytics.export"],
   ["deployments_environments_controller_set", "deployments.environments.controller.set"],
   ["deployments_targets_link", "deployments.targets.link"],
   ["deployments_targets_unlink", "deployments.targets.unlink"],

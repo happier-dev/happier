@@ -70,9 +70,11 @@ describe('External Home-domain reads on an encrypted Account', () => {
         return app.inject({ url: request.path, method: request.method as 'GET' | 'POST', payload: request.body, headers: bearer });
     };
     const mcp = async (actionId: ActionId, input: object, headers = bearer) => {
+        const name = getActionSpec(actionId).bindings?.mcpToolName;
+        if (!name) throw new Error(`No MCP tool for ${actionId}`);
         const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp', headers, payload: {
             jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-                name: getActionSpec(actionId).bindings?.mcpToolName, arguments: input,
+                name, arguments: input,
             },
         } }));
         expect(response.statusCode, response.body).toBe(200);
@@ -180,11 +182,31 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const actionId = DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1;
         const grant = await issue([actionId]);
         const { serverId, environmentId, since, until } = analyticsCase.input.input;
-        const response = await invoke(actionId, { operation: 'export', input: {
+        const input = { operation: 'export', input: {
             serverId, environmentId, since, until, limit: 1,
-        } }, grant);
+        } };
+        const response = await invoke(actionId, input, grant);
         expect(response.statusCode, response.body).toBe(200);
         expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
+        await expect(mcp(actionId, input, grant)).resolves.toMatchObject({ errorCode: 'e2ee_machine_required' });
+    });
+
+    it('requests approval by default for raw event export on external MCP', async () => {
+        const actionId = DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1;
+        const { id } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const token = await auth.createToken(id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+        });
+        const { serverId, environmentId, since, until } = analyticsCase.input.input;
+        const result = await mcp(actionId, { operation: 'export', input: {
+            serverId, environmentId, since, until, limit: 1,
+        } }, { authorization: `Bearer ${token}` });
+        expect(result).toMatchObject({
+            errorCode: 'approval_required', details: { artifactId: expect.any(String), status: 'open' },
+        });
+        expect(result).not.toHaveProperty('result');
+        expect(await db.artifact.findUnique({ where: { id: result.details.artifactId }, select: { accountId: true } }))
+            .toEqual({ accountId: id });
     });
 
     it('refuses another Action on the same origin when the scoped credential only grants Account Plan', async () => {
