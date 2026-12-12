@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { WORKFLOW_REPOSITORY_DIRECTORY_V1, WorkflowRepositoryPathV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -10,6 +10,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { useBottomEdgeBar } from '@/modal/components/card/bottomFooterExtent';
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { exportRepositoryWorkflowCopy, readRepositoryCopyDestination, writeRepositoryWorkflowCopy } from '@/sync/domains/workflows/workflowRepositoryActions';
@@ -45,6 +46,9 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
     const pathValid = WorkflowRepositoryPathV1Schema.safeParse(path).success;
     const approval = useActionApprovalContinuation({ scopeKey: `workflow-repository-copy:${serverAccountScopeKeySuffix(lifetime.scope)}`,
         serverId: lifetime.scope.serverId, onExecuted: () => {} });
+    const { theme } = useUnistyles();
+    // On a phone sheet the action row ends the content: it reports its reach so a notice stands above it.
+    const onActionsLayout = useBottomEdgeBar(theme.space.s12);
 
     React.useEffect(() => {
         if (!lifetime.isCurrent()) { onClose(); return; }
@@ -102,7 +106,7 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
     if (!lifetime.isCurrent()) return null;
     if (written) return <View style={styles.sheet} testID="workflow-repository-copy:saved">
         <SurfaceStateCard size="line" kind="success" title={t('workflows.destination.repository.copySucceeded')} reason={written} />
-        <View style={styles.actions}>
+        <View onLayout={onActionsLayout} style={styles.actions}>
             {onRemove ? <RoundButton size="small" display="inverted" title={t('workflows.destination.repository.removeFromLibrary')}
                 testID="workflow-repository-copy:remove" onPress={() => { if (!lifetime.isCurrent()) return; onClose(); onRemove(); }} /> : null}
             <RoundButton size="small" title={t('common.close')} onPress={onClose} />
@@ -123,7 +127,7 @@ function WorkflowRepositoryCopySheet({ definitionId, lifetime, onRemove, onClose
             action={exported ? undefined : { label: t('common.retry'), onPress: retry }} /> : null}
         {approval.approvalPending ? <ActionApprovalPendingNotice presentation="line" message={t('approvals.waitingForYou')}
             summary={approval.approvalSummary} onOpenApproval={approval.openApproval} /> : null}
-        <View style={styles.actions}>
+        <View onLayout={onActionsLayout} style={styles.actions}>
             <RoundButton size="small" display="inverted" title={t('common.cancel')} onPress={onClose} />
             {exported ? <RoundButton size="small" title={t(replacement ? 'workflows.destination.repository.replace' : 'workflows.destination.repository.copy')}
                 disabled={!project || !pathValid || pending} loading={pending} testID="workflow-repository-copy:write" onPress={() => { void copy(); }} /> : null}

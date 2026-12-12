@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Popover } from '@/components/ui/popover';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -9,6 +9,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
+import { useBottomEdgeBar } from '@/modal/components/card/bottomFooterExtent';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
 import { useSaveMessageAsPrompt } from './useSaveMessageAsPrompt';
@@ -29,6 +30,9 @@ export function SaveMessagePromptForm(props: SaveProps) {
     const { title, setTitle, favorite, setFavorite, shortcutExpanded, setShortcutExpanded, shortcut, setShortcut,
         error, setError, isSaving, canSave, save } = useSaveMessageAsPrompt({ text: props.text, serverId: props.serverId,
         onSaved: (saved) => props.onSaved(saved.artifactId) });
+    const { theme } = useUnistyles();
+    // On a phone sheet the Cancel / Save row ends the content: it reports its reach so a notice stands above it.
+    const onButtonsLayout = useBottomEdgeBar(theme.space.s16);
     return <View testID="save-message-prompt-form" style={styles.form}>
         <Text style={styles.heading} accessibilityRole="header">{t('committedMessageActions.savePrompt')}</Text>
         <FieldTextInput testID="save-message-prompt-name" accessibilityLabel={t('committedMessageActions.name')}
@@ -47,7 +51,7 @@ export function SaveMessagePromptForm(props: SaveProps) {
                     label={t('committedMessageActions.addShortcut')} onPress={() => setShortcutExpanded(true)} />
             </View>}
         {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
-        <View style={styles.buttons}>
+        <View testID="save-message-prompt-actions" onLayout={onButtonsLayout} style={styles.buttons}>
             <RoundButton testID="save-message-prompt-cancel" size="small" display="inverted" title={t('common.cancel')} onPress={props.onClose} />
             <RoundButton testID="save-message-prompt-save" size="small" title={t('common.save')} disabled={!canSave} loading={isSaving} action={save} />
         </View>
