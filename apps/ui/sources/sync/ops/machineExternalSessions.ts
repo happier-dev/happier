@@ -434,17 +434,19 @@ async function runCloudExternalSessionTranscriptAction(
     input: ExternalSessionTranscriptPageRequest | ExternalSessionTranscriptReadAfterRequest,
     opts: MachineExternalSessionTranscriptOpts | undefined,
 ): Promise<unknown> {
-    const result = await executeExternalSessionTranscriptAction(actionId, input, {
+    const context = {
         surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
         ...(opts?.serverId ? { serverId: opts.serverId } : {}),
         ...(opts?.accountId ? { expectedAccountId: opts.accountId } : {}),
         ...(opts?.signal ? { signal: opts.signal } : {}),
         defaultSessionMachineId: input.machineId,
         ...(opts?.linkedSessionId ? { defaultSessionId: opts.linkedSessionId } : {}),
-        ...(actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID
-            ? { externalActionTarget: { kind: 'machine', machineId: input.machineId } as const }
-            : {}),
-    });
+    } as const;
+    const result = actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID
+        ? await executeExternalSessionTranscriptAction(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, input, {
+            ...context, externalActionTarget: { kind: 'machine', machineId: input.machineId },
+        })
+        : await executeExternalSessionTranscriptAction(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, input, context);
     requireActionSuccess(result, actionId);
     return result.result;
 }
