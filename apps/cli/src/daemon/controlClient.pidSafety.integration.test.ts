@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { uptime } from 'node:os';
+import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { mockCurrentProcessAsDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
@@ -85,8 +85,11 @@ describe.sequential('daemon control client PID safety', () => {
         'utf-8',
       );
 
-      // A verified unrelated PID means the published daemon is gone: there is nothing to stop.
-      await expect(stopDaemon()).resolves.toEqual({ status: 'not_running' });
+      await expect(stopDaemon()).rejects.toMatchObject({
+        code: 'daemon_stop_incomplete',
+        reason: 'process_identity_unverified',
+        pid: child.pid,
+      });
 
       // Process should still be alive (PID reuse safety).
       expect(() => process.kill(child.pid!, 0)).not.toThrow();
@@ -128,7 +131,7 @@ describe.sequential('daemon control client PID safety', () => {
         configuration.daemonStateFile,
         JSON.stringify({
           pid: child.pid,
-          httpPort: 1,
+          httpPort: await reserveEphemeralPort(),
           startedAt: Date.now() - 60_000,
           lastHeartbeatAt: Date.now() - 60_000,
           startedWithCliVersion: '0.2.10',
@@ -633,7 +636,7 @@ describe.sequential('daemon control client PID safety', () => {
     }
   }, 90_000);
 
-  it('keeps a state or lock from the current boot fail-closed when a non-daemon PID denies the signal probe', async () => {
+  it('preserves a state or lock when a non-daemon PID denies the signal probe', async () => {
     const homeDir = createTempDirSync('happier-cli-daemon-permission-current-boot-');
     envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_DAEMON_HTTP_TIMEOUT: '150' });
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
@@ -658,8 +661,7 @@ describe.sequential('daemon control client PID safety', () => {
         import('@/configuration'),
         import('./controlClient'),
       ]);
-      // Written halfway through the current boot: access denial cannot prove that the PID was reused.
-      const writtenAt = Date.now() - uptime() * 500;
+      const writtenAt = Date.now() - 60_000;
       writeDaemonStateFixture(configuration.daemonStateFile, JSON.stringify({
         pid: child.pid,
         httpPort: 1,

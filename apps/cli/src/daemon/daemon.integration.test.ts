@@ -8,7 +8,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach } from 'vitest';
 import { execSync, spawn } from 'child_process';
 import { randomUUID } from 'crypto';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'fs';
 import { mkdtemp, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -26,6 +26,8 @@ import { readCredentials, readDaemonState, clearDaemonStateForTests, writeDaemon
 import { Metadata } from '@/api/types';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { waitForCondition } from '@/testkit/async/waitFor';
+import { reserveEphemeralPort } from '@/testkit/http/portUtils';
+import { spawnSleepyDetachedProcess } from './testkit/fakeDaemonLifecycle.testkit';
 import {
   ensureDaemonIntegrationCredentialsForActiveServer,
   prepareIsolatedDaemonTestHome,
@@ -662,6 +664,40 @@ describe.skipIf(!daemonIntegrationSuiteEnabled)('Daemon Integration Tests', { ti
 
     // Optional: keep message flexible
     expect(captured.output().toLowerCase()).toMatch(/already running|lock|another daemon/i);
+  });
+
+  it.each(['state and lock', 'lock only'] as const)('starts over a recycled PID in %s', async (publication) => {
+    await ensureDaemonFullyStoppedBeforeRestart(daemonPid);
+    daemonPid = null;
+    const unrelated = spawnSleepyDetachedProcess();
+    let replacement: ReturnType<typeof spawn> | undefined;
+    try {
+      writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+      if (publication === 'state and lock') {
+        writeDaemonState({
+          pid: unrelated.pid,
+          httpPort: await reserveEphemeralPort(),
+          controlToken: randomUUID(),
+          startedAt: Date.now() - 60_000,
+          startedWithCliVersion: configuration.currentCliVersion,
+        });
+      }
+
+      replacement = startDaemonProcessForStartSync();
+      const captured = captureChildOutput(replacement);
+      await waitForCondition(async () => {
+        if (replacement?.exitCode !== null) throw new Error(captured.output());
+        const state = await readDaemonState();
+        return state?.pid === replacement.pid && await checkIfDaemonRunningAndCleanupStaleState();
+      }, { ...DAEMON_READY_WAIT, debug: captured.output });
+      expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(replacement.pid));
+      expect(isProcessAlive(unrelated.pid)).toBe(true);
+      await stopDaemon();
+      expect(await waitForChildExit(replacement)).toBe(0);
+    } finally {
+      if (replacement?.exitCode === null) replacement.kill('SIGKILL');
+      await unrelated.kill();
+    }
   });
 
   it('should handle concurrent session operations', { timeout: 60_000 }, async () => {

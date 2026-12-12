@@ -263,9 +263,9 @@ async function resetAutomationDaemonTestDefaults(): Promise<void> {
     machine: createRegisteredMachine(machineId),
   }));
 
-  const { isDaemonRunningCurrentlyInstalledHappyVersion } = await import('./controlClient');
-  vi.mocked(isDaemonRunningCurrentlyInstalledHappyVersion).mockReset();
-  vi.mocked(isDaemonRunningCurrentlyInstalledHappyVersion).mockResolvedValue(false);
+  const { daemonInspectionMatchesInstalledHappyVersion } = await import('./controlClient');
+  vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockReset();
+  vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockReturnValue(false);
 
   const { fetchAccountProfile } = await import('@/api/accountProfile');
   vi.mocked(fetchAccountProfile).mockReset();
@@ -701,7 +701,8 @@ vi.mock('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion', ()
 
 vi.mock('./controlClient', () => ({
   cleanupDaemonState: vi.fn(async () => {}),
-  isDaemonRunningCurrentlyInstalledHappyVersion: vi.fn(async () => false),
+  daemonInspectionMatchesInstalledHappyVersion: vi.fn(() => false),
+  inspectDaemonRunningStateAndCleanupStaleState: vi.fn(async () => ({ status: 'not-running' as const })),
   resolveDaemonSpawnSessionByNonce: vi.fn(async () => null),
   stopDaemon: vi.fn(async () => {}),
 }));
@@ -1529,14 +1530,16 @@ describe('startDaemon automation wiring (integration)', () => {
 
     try {
       const { authAndSetupMachineIfNeeded } = await import('@/ui/auth');
-      const { isDaemonRunningCurrentlyInstalledHappyVersion } = await import('./controlClient');
-      (isDaemonRunningCurrentlyInstalledHappyVersion as unknown as { mockResolvedValueOnce: (value: unknown) => void }).mockResolvedValueOnce(true);
+      const { daemonInspectionMatchesInstalledHappyVersion, inspectDaemonRunningStateAndCleanupStaleState } = await import('./controlClient');
+      const incumbent = { status: 'starting' as const, pid: process.pid };
+      vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockResolvedValueOnce(incumbent);
+      vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockReturnValueOnce(true);
 
       const { startDaemon } = await import('./startDaemon');
       await startDaemon();
 
       expect(authAndSetupMachineIfNeeded).toHaveBeenCalledTimes(1);
-      expect(isDaemonRunningCurrentlyInstalledHappyVersion).toHaveBeenCalledWith({
+      expect(daemonInspectionMatchesInstalledHappyVersion).toHaveBeenCalledWith(incumbent, {
         expectedMachineId: 'machine-automation',
       });
       expect(exitSpy).toHaveBeenCalledWith(0);
@@ -1562,10 +1565,9 @@ describe('startDaemon automation wiring (integration)', () => {
         };
       });
 
-      const { isDaemonRunningCurrentlyInstalledHappyVersion, stopDaemon } = await import('./controlClient');
-      (isDaemonRunningCurrentlyInstalledHappyVersion as unknown as {
-        mockImplementation: (impl: (params?: { expectedMachineId?: string | null }) => boolean) => void;
-      }).mockImplementation((params?: { expectedMachineId?: string | null }) => (
+      const { daemonInspectionMatchesInstalledHappyVersion, inspectDaemonRunningStateAndCleanupStaleState, stopDaemon } = await import('./controlClient');
+      vi.mocked(inspectDaemonRunningStateAndCleanupStaleState).mockResolvedValueOnce({ status: 'starting', pid: process.pid });
+      vi.mocked(daemonInspectionMatchesInstalledHappyVersion).mockImplementation((_, params) => (
         params?.expectedMachineId === 'machine-automation'
       ));
 

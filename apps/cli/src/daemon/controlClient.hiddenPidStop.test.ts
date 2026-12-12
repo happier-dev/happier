@@ -17,6 +17,53 @@ beforeAll(async () => {
 // The HTTP service and child are real. Only the caller's PID namespace is an OS boundary fixture.
 describe('confirmed stop across a hidden daemon PID namespace', () => {
 
+  it('keeps an authenticated daemon protected when its PID names an unrelated local process and Stop fails', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-hidden-colliding-pid-' }, async ({ homeDir }) => {
+      const port = await reserveEphemeralPort();
+      const unrelated = spawnSleepyDetachedProcess();
+      const daemon = spawnStoppableHttpDaemon(port, 503, { controlToken: 'owned-token' });
+      try {
+        expect(await waitForHttpReady(port)).toBe(true);
+        const state = await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+          pid: unrelated.pid, httpPort: port, controlToken: 'owned-token',
+        });
+        writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+        await expect(controlClient.stopDaemon()).rejects.toMatchObject({
+          code: 'daemon_stop_incomplete', reason: 'process_identity_unverified', pid: unrelated.pid,
+        });
+        expect(() => process.kill(unrelated.pid, 0)).not.toThrow();
+        expect(existsSync(state)).toBe(true);
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        await daemon.kill();
+        await unrelated.kill();
+      }
+    });
+  });
+
+  it.each([200, 503])('preserves a published daemon lock for a colliding PID when /ping returns %i', async (pingStatus) => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-colliding-lock-' }, async ({ homeDir }) => {
+      const port = await reserveEphemeralPort();
+      const unrelated = spawnSleepyDetachedProcess();
+      const daemon = spawnStoppableHttpDaemon(port, 503, { controlToken: 'owned-token', pingStatus });
+      const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+      try {
+        expect(await waitForHttpReady(port)).toBe(true);
+        await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+          pid: unrelated.pid, httpPort: port, controlToken: 'owned-token',
+        });
+        writeFileSync(configuration.daemonLockFile, String(unrelated.pid));
+        const acquired = await acquireDaemonLock(2, 1);
+        if (acquired) await releaseDaemonLock(acquired);
+        expect(acquired).toBeNull();
+        expect(readFileSync(configuration.daemonLockFile, 'utf8')).toBe(String(unrelated.pid));
+      } finally {
+        await daemon.kill();
+        await unrelated.kill();
+      }
+    });
+  });
+
   it('preserves another departed lock owner when force stop targets a different PID', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'daemon-dead-other-lock-' }, async () => {
       const target = spawnSleepyDetachedProcess();

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirname } from 'node:path';
-import { mkdir, readFile, readdir, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, unlink, utimes, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -122,6 +122,20 @@ describe('acquireDaemonLock', () => {
     expect(existsSync(configuration.daemonLockFile)).toBe(true);
   });
 
+  it('preserves a successor with the same PID when releasing an old lock handle', async () => {
+    const { configuration } = await import('@/configuration');
+    const { acquireDaemonLock, releaseDaemonLock } = await import('@/persistence');
+    const fileHandle = await acquireDaemonLock(1, 1);
+    expect(fileHandle).not.toBeNull();
+    const successor = `${configuration.daemonLockFile}.successor`;
+    await writeFile(successor, String(process.pid), 'utf8');
+    await rename(successor, configuration.daemonLockFile);
+
+    await releaseDaemonLock(fileHandle!);
+
+    await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(process.pid));
+  });
+
   it('preserves a successor lock that replaces the observed owner during release', async () => {
     let reclaimGuardPublished = false;
     vi.doMock('node:fs/promises', async () => {
@@ -158,7 +172,7 @@ describe('acquireDaemonLock', () => {
     );
   });
 
-  it('preserves a successor lock that replaces a stale observation during acquisition', async () => {
+  it.each([999_997, 999_999])('preserves a successor lock for PID %i that replaces a stale observation', async (successorPid) => {
     const staleLockPid = 999_997;
     const killSpy = vi.spyOn(process, 'kill').mockImplementation(((pid: number) => {
       if (pid === staleLockPid) return true;
@@ -175,8 +189,9 @@ describe('acquireDaemonLock', () => {
           if (guardPath.endsWith('.lock.reclaim')) {
             reclaimGuardPublished = true;
             const lockPath = guardPath.slice(0, -'.reclaim'.length);
-            await actual.unlink(lockPath);
-            await actual.writeFile(lockPath, '999999', { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+            const successorPath = `${lockPath}.successor`;
+            await actual.writeFile(successorPath, String(successorPid), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+            await actual.rename(successorPath, lockPath);
           }
         },
       };
@@ -193,7 +208,7 @@ describe('acquireDaemonLock', () => {
 
       await expect(acquireDaemonLock(2, 1)).resolves.toBeNull();
       expect(reclaimGuardPublished).toBe(true);
-      await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe('999999');
+      await expect(readFile(configuration.daemonLockFile, 'utf8')).resolves.toBe(String(successorPid));
     } finally {
       killSpy.mockRestore();
     }

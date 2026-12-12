@@ -70,16 +70,28 @@ export type DaemonPublicationPresenceInspection = Readonly<
   | { status: 'not_running' | 'unverified' }
 >;
 
-/** Coarse publication presence, shared by status projections and confirmed stop. */
+/** Decide whether published coordinates still identify a live owner. */
 export async function inspectDaemonPublicationPresence(input: Readonly<{
   pid: number;
   httpPort: number;
   controlToken?: string;
   timeoutMs: number;
 }>): Promise<DaemonPublicationPresenceInspection> {
-  if (isPidAliveBySignal(input.pid)) return { status: 'running', hiddenPid: false };
-  if (!input.controlToken) return { status: 'not_running' };
-  const liveness = await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken });
-  if (liveness === 'running') return { status: 'running', hiddenPid: true };
-  return { status: liveness === 'unreachable' ? 'unverified' : 'not_running' };
+  let pidUnverified = false;
+  const pidAlive = isPidAliveBySignal(input.pid, () => { pidUnverified = true; });
+  if (pidUnverified) return { status: 'unverified' };
+
+  if (input.controlToken) {
+    const liveness = await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken });
+    if (liveness === 'running') return { status: 'running', hiddenPid: !pidAlive };
+    if (liveness === 'unreachable') return { status: 'unverified' };
+    if (liveness === 'unauthorized') return { status: 'not_running' };
+  }
+  if (!pidAlive) return { status: 'not_running' };
+
+  const { classifyDaemonLifecycleProcessByPid } = await import('./doctor');
+  const owner = await classifyDaemonLifecycleProcessByPid(input.pid)
+    .catch(() => ({ kind: 'unknown' as const }));
+  if (owner.kind === 'not_daemon') return { status: 'not_running' };
+  return input.controlToken ? { status: 'unverified' } : { status: 'running', hiddenPid: false };
 }

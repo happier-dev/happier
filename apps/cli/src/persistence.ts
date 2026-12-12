@@ -24,7 +24,7 @@ import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { logger } from '@/ui/logger';
 import { resolveMachineIdForServerFromSettings } from '@/daemon/resolveMachineIdForServerFromSettings';
 import { cleanupAtomicWriteTempFiles, cleanupAtomicWriteTempFilesSync, writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
-import { reclaimJsonOwnerFileLockSnapshot } from '@/utils/fs/jsonOwnerFileLock';
+import { readJsonOwnerFileLockSnapshot, reclaimJsonOwnerFileLockSnapshot } from '@/utils/fs/jsonOwnerFileLock';
 import { isPidAliveBySignal } from '@/daemon/processRunState';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { createServerUrlComparableKey } from '@happier-dev/protocol';
@@ -1134,6 +1134,12 @@ export async function clearDaemonStateForTests(options: Readonly<{
   }
 }
 
+export function parseDaemonLockPid(raw: string): number | null {
+  const content = raw.trim();
+  const pid = /^\d+$/.test(content) ? Number(content) : Number.NaN;
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
 /**
  * Reclaim a departed publication through the exact-owner file primitive. Stop observers
  * capture the lock before probing control; a replaced lock or state cancels cleanup.
@@ -1157,7 +1163,7 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
   try {
     const lockRaw = options.expectedLockRaw === undefined ? readOptional(lockFile) : options.expectedLockRaw;
     const expected = options.expectedState ?? null;
-    const lockPid = lockRaw === null ? null : Number(lockRaw.trim());
+    const lockPid = lockRaw === null ? null : parseDaemonLockPid(lockRaw);
     const pid = expected?.pid ?? lockPid;
     if (options.expectedPid !== undefined && pid !== options.expectedPid) return false;
     if (!pid || !Number.isSafeInteger(pid) || pid <= 0 || isPidAliveBySignal(pid)) return false;
@@ -1228,47 +1234,33 @@ export async function acquireDaemonLock(
       if (error.code === 'EEXIST') {
         // Lock file exists, check if process is still running
         try {
-          const observedRaw = readFileSync(configuration.daemonLockFile, 'utf-8');
-          const lockPid = observedRaw.trim();
-          if (lockPid && !isNaN(Number(lockPid))) {
-            const pid = Number(lockPid);
-            const reclaimObservedOwner = async (): Promise<boolean> => (
-              await reclaimJsonOwnerFileLockSnapshot(
-                configuration.daemonLockFile,
-                observedRaw,
-              ).catch(() => 'ownership_unknown' as const)
-            ) === 'reclaimed';
-
-            // Raw PID bytes cannot distinguish stale PID reuse from another live acquisition in
-            // this process (including concurrent self-restart handoff callers). Preserve fail-closed.
-            if (pid === process.pid) {
-              return null;
-            }
-
-            const processExists = isPidAliveBySignal(pid);
-            if (processExists) {
-              // PID reuse safety: only treat the lock as valid if the PID looks like a happier daemon.
-              // Otherwise a recycled PID can wedge daemon startup forever.
+          const observed = await readJsonOwnerFileLockSnapshot(configuration.daemonLockFile);
+          if (!observed) continue;
+          const pid = parseDaemonLockPid(observed.raw);
+          if (pid !== null) {
+            // Legacy locks identify only a PID. Keep a live or unverified claimant, including
+            // our own PID, until the same observed lock can be safely reclaimed.
+            if (pid === process.pid) return null;
+            let pidUnverified = false;
+            if (isPidAliveBySignal(pid, () => { pidUnverified = true; })) {
+              if (pidUnverified) return null;
               const ownerProcess = await classifyDaemonLifecycleProcessByPid(pid)
                 .catch(() => ({ kind: 'unknown' as const }));
-              if (ownerProcess.kind === 'unknown') {
-                // We can see the PID exists, but we can't reliably classify the process.
-                // Be conservative and treat the lock as valid to avoid starting a second daemon instance.
-                return null;
-              }
-              if (ownerProcess.kind === 'not_daemon') {
-                if (await reclaimObservedOwner()) {
-                  continue;
-                }
-                return null;
-              }
-            } else {
-              // Process doesn't exist, remove stale lock
-              if (await reclaimObservedOwner()) {
+              if (ownerProcess.kind === 'daemon') {
+                if (attempt < maxAttempts) await new Promise(resolve => setTimeout(resolve, attempt * delayIncrementMs));
                 continue;
               }
-              return null;
+              if (ownerProcess.kind === 'unknown') return null;
             }
+
+            const state = await readDaemonState();
+            if (state?.pid === pid) {
+              const { inspectPublishedDaemonPresence } = await import('@/daemon/controlClient');
+              if ((await inspectPublishedDaemonPresence(state)).status !== 'not_running') return null;
+            }
+            const cleanup = await reclaimJsonOwnerFileLockSnapshot(configuration.daemonLockFile, observed);
+            if (cleanup === 'reclaimed') continue;
+            return null;
           } else if (attempt > 1) {
             const info = await stat(configuration.daemonLockFile).catch(() => null);
             const isOldIncompletePublication = info !== null
@@ -1276,7 +1268,7 @@ export async function acquireDaemonLock(
             if (isOldIncompletePublication) {
               const cleanup = await reclaimJsonOwnerFileLockSnapshot(
                 configuration.daemonLockFile,
-                observedRaw,
+                observed,
               ).catch(() => 'ownership_unknown' as const);
               if (cleanup === 'reclaimed') {
                 continue;
@@ -1299,23 +1291,15 @@ export async function acquireDaemonLock(
   return null;
 }
 
-/**
- * Release daemon lock by closing handle and deleting lock file
- */
+/** Release only the lock file this handle owns. */
 export async function releaseDaemonLock(lockHandle: FileHandle): Promise<void> {
-  try {
-    await lockHandle.close();
-  } catch { }
+  const lockPath = configuration.daemonLockFile;
+  const owner = await lockHandle.stat().catch(() => null);
+  const observed = owner ? await readJsonOwnerFileLockSnapshot(lockPath) : null;
+  await lockHandle.close().catch(() => {});
 
-  try {
-    if (existsSync(configuration.daemonLockFile)) {
-      const observedRaw = readFileSync(configuration.daemonLockFile, 'utf-8');
-      if (observedRaw.trim() === String(process.pid)) {
-        await reclaimJsonOwnerFileLockSnapshot(
-          configuration.daemonLockFile,
-          observedRaw,
-        );
-      }
-    }
-  } catch { }
+  if (owner && observed && observed.identity.dev === owner.dev && observed.identity.ino === owner.ino
+    && observed.raw.trim() === String(process.pid)) {
+    await reclaimJsonOwnerFileLockSnapshot(lockPath, observed).catch(() => {});
+  }
 }
