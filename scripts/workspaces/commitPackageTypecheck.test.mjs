@@ -11,7 +11,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
-import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { observeWorkspaceBundleLockPriority, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
@@ -2849,15 +2849,18 @@ test('exact gate worktree jobs can hold four distinct turns at once', async t =>
   const jobs = Array.from({ length: 5 }, () => withExactGateWorktree(state, async slot => {
     turns.add(slot);
     await release;
-  }));
+  }, { reportWaiting: true }));
+  const queue = () => JSON.parse(observeWorkspaceBundleLockPriority(join(state, 'worktree.lock')));
   try {
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(turns.size, 4);
+    assert.equal(queue().length, 1, 'one queued packet registers one claim across the pool');
   } finally {
     finish();
     await Promise.all(jobs);
   }
+  assert.deepEqual(queue(), []);
 });
 
 test('an exact worker request reaches SSH stdin while overlap evidence can arrive before exit', async () => {

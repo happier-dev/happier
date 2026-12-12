@@ -2233,6 +2233,19 @@ test('Git-tree worker selection uses AUTO capacity and leaves payload dispatch t
   assert.doesNotMatch(trace, /dispatch:|starved-host/u);
 });
 
+test('Git-tree worker selection ranks a queued worktree behind an idle peer', async t => {
+  const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
+  const sample = (await readFile(fixture.samplePath, 'utf8')).trimEnd();
+  await writeFile(fixture.samplePath, sample + ' 0 28000000 0 8 0 8 0 28311552 0 0 6\n');
+  const result = spawnSync('/bin/sh', [launcher, '--select-git-worker', '--',
+    'apps/stack/bin/hstack-exec', '--heavyweight-admission', '--class=gate-entry-loads', '--', 'node', '-e', 'process.exit(0)'], {
+    ...fixture.invocation,
+    env: { ...fixture.invocation.env, HSTACK_EXEC_GIT_WORKER_LOCK_SCOPE: '.happier-stack/cache/commit-typecheck-worker/fixture/lane-entryloads/worktree.lock' },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'roomy\n');
+});
+
 test('the worker connection query applies the dispatch pool and exclusions before SSH', async t => {
   const fixture = await memoryRoutingFixture(t, { availableKiB: 28000000, roomyLoad: 12 });
   fixture.config.targets[1].autoHostMemoryFloorKiB = 30 * 1024 * 1024;

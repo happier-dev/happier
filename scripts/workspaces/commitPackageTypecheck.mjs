@@ -44,7 +44,8 @@ import { TEST_FILE_RE } from '../testing/lib/testFileNames.mjs';
 import { COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT_TYPE_COHERENCE_WORKTREE_SLOTS as EXACT_GATE_WORKTREE_SLOTS } from '../../apps/stack/scripts/utils/dev_targets/command_resources.mjs';
 import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
-import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, createWorkspaceBundleLockPriorityScope,
+  isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -2087,7 +2088,7 @@ function typecheckWorkerConnections(repo, env, resourceClass) {
   return connections;
 }
 
-function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, resourceClass) {
+function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, resourceClass, lockScope) {
   const primary = gitAt(repo)(['worktree', 'list', '--porcelain', '-z']).split('\0', 1)[0].slice('worktree '.length);
   const launcher = join(primary, 'apps/stack/bin/hstack-exec');
   // Rank the remote admission envelope. The direct coherence command owns a
@@ -2098,7 +2099,8 @@ function selectGitTypecheckWorker(repo, env, scope, candidates, excluded, log, r
       '--', 'node', 'scripts/workspaces/commitPackageTypecheck.mjs', '--compiler-admitted'];
   const blocked = [env.HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS, ...excluded].filter(Boolean).join(' ');
   const selected = spawnSync(launcher, ['--select-git-worker', ...argv], {
-    cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked }, encoding: 'utf8',
+    cwd: primary, env: { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: blocked,
+      HSTACK_EXEC_GIT_WORKER_LOCK_SCOPE: lockScope ?? '' }, encoding: 'utf8',
   });
   const worker = selected.stdout?.trim();
   if (selected.status === 0 && candidates.includes(worker)) return worker;
@@ -2307,8 +2309,10 @@ function gitTreeWorker({ repo, state, env, log, workers, lane = '', entry, trans
     const candidates = transport ? filterExecutionWorkers(workers ?? [], env)
       : (workers ?? configured).filter(worker => connections.has(worker));
     const remaining = new Set(candidates);
+    const lockScope = lane === RUNTIME_ENTRY_LANE
+      ? `${WORKER_STATE}/${slug}/lane-${lane}/worktree.lock` : undefined;
     const select = transport?.selectWorker ?? ((eligible, excluded) =>
-      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log, resourceClass));
+      selectGitTypecheckWorker(repo, env, rankingScope, eligible, excluded, log, resourceClass, lockScope));
     let lastFailure = unavailable('worker-unavailable');
     while (remaining.size) {
       signal?.throwIfAborted();
@@ -2777,7 +2781,7 @@ export async function workerBundledManifestPublication({ repo, tree, paths, env,
   const workers = (env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? LINUX_ENTRY_LOAD_WORKERS)
     .filter(worker => LINUX_ENTRY_LOAD_WORKERS.includes(worker));
   const dispatch = gitTreeWorker({ repo, state, env, log: console.error, workers, lane: RUNTIME_ENTRY_LANE,
-    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads' });
+    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', rankingScope: 'packages' });
   const run = await dispatch([tree], {
     label: `bundled manifest generation ${tree}`, unavailable: code => code, request: paths, toolingTree,
     args: ['--worker-runtime-entry-loads', '--render-bundled-manifests', `--base=${tree}`, `--tree=${tree}`, '--graphs=[]'],
@@ -2791,7 +2795,7 @@ export async function workerBundledManifestPublication({ repo, tree, paths, env,
 
 // Keep the first slot's existing warm checkout and lock. Older workers can
 // finish on it while the remaining slots start under the same worker broker.
-export async function withExactGateWorktree(state, run) {
+export async function withExactGateWorktree(state, run, { reportWaiting = false } = {}) {
   mkdirSync(state, { recursive: true });
   const slots = Array.from({ length: EXACT_GATE_WORKTREE_SLOTS }, (_, index) => {
     const dir = index === 0 ? state : join(state, `slot-${index + 1}`);
@@ -2804,19 +2808,31 @@ export async function withExactGateWorktree(state, run) {
     onError: error => console.error(`[exact-commit-worker] worktree notification unavailable: ${error.message}`),
   });
   const available = () => slots.filter(({ lockPath }) => !isWorkspaceBundleLockActive(lockPath));
+  let waiter;
   try {
     for (;;) {
       for (const { dir, lockPath, slot } of available()) {
         try {
-          return await withWorkspaceBundleLock(() => run(dir, slot), { lockPath, timeoutMs: null, wait: false });
+          return await withWorkspaceBundleLock(() => {
+            waiter?.dispose();
+            waiter = undefined;
+            return run(dir, slot);
+          }, { lockPath, timeoutMs: null, wait: false });
         } catch (error) {
           if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
         }
       }
+      if (reportWaiting && !waiter) {
+        waiter = createWorkspaceBundleLockPriorityScope({ resources: [{ path: slots[0].lockPath }] });
+        waiter.activate();
+      }
       await observer.wait({ snapshot: false, readSnapshot: () => available().length > 0,
         maxWaitMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS });
     }
-  } finally { observer.close(); }
+  } finally {
+    observer.close();
+    waiter?.dispose();
+  }
 }
 
 async function prepareExactGateWorktree({ repo, state, ref, tree, entry }) {
@@ -2933,7 +2949,7 @@ async function workerRuntimeEntryLoads(argv, entry) {
     const child = spawn(command[0], command.slice(1), { cwd: worktree, stdio: 'inherit' });
     const [status] = await once(child, 'close');
     return status ?? 75;
-  });
+  }, { reportWaiting: true });
 }
 
 async function workerCoherence(argv, entry) {
