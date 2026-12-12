@@ -96,7 +96,9 @@ it('plays full screen on a phone and as one card on a wide window, by key, tap a
                 await at('usage');
                 await page.keyboard.press('ArrowRight');
                 await at('streak');
-                await page.getByText('Exact values', { exact: false }).first().click();
+                // Enter on a focused control runs that control; it does not also turn the page.
+                await page.getByTestId('usage-recap-activity-values-toggle').focus();
+                await page.keyboard.press('Enter');
                 await page.getByTestId('usage-recap-activity-values-header-1').waitFor({ timeout: 10_000 });
                 if (shots) await page.screenshot({ path: path.join(shots, `values-${viewport.width}x${viewport.height}-${theme}.png`) });
                 await at('streak');
