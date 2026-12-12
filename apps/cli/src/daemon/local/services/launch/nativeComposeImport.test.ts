@@ -101,6 +101,7 @@ describe('native Compose adoption source', () => {
             const boundary = join(root, 'docker.cjs');
             await writeFile(source.configFiles[0]!, JSON.stringify(model));
             await writeFile(boundary, `const args=process.argv.slice(2);
+if (args.includes('-') && !${'env_file' in worker}) process.exit(25);
 process.stdout.write(JSON.stringify(args.includes('--variables') ? ${JSON.stringify(variables)}
     : args.includes('--no-env-resolution') ? ${JSON.stringify(model)} : ${JSON.stringify(inventory)}));`);
             const exec = createStablePluginExecService({ signal: new AbortController().signal, isOccurrenceCurrent: () => true,

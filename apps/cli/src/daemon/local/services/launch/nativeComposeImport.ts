@@ -65,11 +65,13 @@ export async function captureNativeComposeDefinition(input: Readonly<{
     // Compose still owns env_file parsing and precedence; discard its values.
     const keyProjection = { services: Object.fromEntries(Object.entries(model.services).map(([name, service]) => {
         if (!record(service)) unavailable();
-        return [name, service.env_file === undefined ? {} : { env_file: service.env_file }];
+        const files = service.env_file;
+        return [name, files === undefined || Array.isArray(files) && files.length === 0 ? {} : { env_file: files }];
     })) };
-    const inventory = await run([...prefix, '--file', '-', 'config', '--format', 'json', '--no-consistency'],
-        Buffer.from(JSON.stringify(keyProjection)));
-    const inventoryServices = inventory.services;
+    const inventoryServices = Object.values(keyProjection.services).some(service => 'env_file' in service)
+        ? (await run([...prefix, '--file', '-', 'config', '--format', 'json', '--no-consistency'],
+            Buffer.from(JSON.stringify(keyProjection)))).services
+        : keyProjection.services;
     if (!record(inventoryServices)) unavailable();
     const placeholder = (name: string, required: boolean) => `\${${name}${required ? ':?required' : ''}}`;
     // This erases expression operands, not a second variable/default decision.
