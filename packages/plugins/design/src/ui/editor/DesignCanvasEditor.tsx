@@ -204,7 +204,6 @@ export type DesignCanvasEditorProps = Readonly<{
     editBasis?: Readonly<Record<string, JsonValue>>;
   }>;
   onEditWithAgent?: () => void;
-  linkedSession?: Readonly<{ title: string; activity?: string }> | null;
   people?: readonly DesignEditorPerson[];
   agent?: DesignEditorAgent | null;
   /** Device-local preferences (rail widths, pin state, focus); absent in tests and previews. */
@@ -212,17 +211,12 @@ export type DesignCanvasEditorProps = Readonly<{
   resolveAsset?: (assetId: string) => string | null;
   useLinkedPhotoHotlinks?: boolean;
   fonts?: readonly DesignFontFace[];
-  initialPageId?: string;
   initialSelection?: Readonly<{ frameId: string; layerId: string }> | null;
-  initialCamera?: Readonly<{ x: number; y: number; zoom: number }>;
   /** The scene node whose frames the canvas shows (a page, a screen, a variant); defaults to the first page. */
   focusNodeId?: string;
   /** Details on a generated result: draw the level bar from the result's structure. */
   showLevels?: boolean;
   initialTool?: DesignCanvasTool;
-  initialSheet?: 'layers' | 'tokens' | 'style' | null;
-  initialTokenView?: 'list' | 'grid';
-  initialToken?: string | null;
   initialMix?: Readonly<{ parts: readonly DesignMixPart[]; prompt: string }> | null;
   /** The result's Implement for the variant in view (Details footer); absent outside a Session result. */
   onImplement?: (frameId: string) => void;
@@ -246,7 +240,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** Add a page; resolves with the new page once the Work shows it, so the editor opens it. */
   onCreatePage?: () => void | Promise<string | undefined>;
   /** Resolve a comment thread (its Discussion closes). */
-  onResolveThread?: (threadId: string) => void;
+  onResolveThread?: (threadId: string) => Promise<boolean>;
   /** Hide, show or delete one guest comment on the Work's preview link. */
   onModerateComment?: (thread: DesignCommentThread, messageId: string, change: DesignCommentModeration) => void;
   onBack?: () => void;
@@ -295,7 +289,6 @@ export type DesignCanvasEditorProps = Readonly<{
     onCancel?: () => void;
   }>;
   onPresentedFrames?: (placements: readonly DesignFramePlacement[], modeId: string | null) => void;
-  onExpandToStudio?: () => void;
   /** How this Work can be shared: one choice shares at once; several open the Share menu. */
   share?: readonly DesignShareChoice[];
   onCommitCheckout?: () => void;
@@ -505,10 +498,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const collaboration = live && props.collaboration !== false;
   const editorScope = useRef<HTMLDivElement>(null);
   const agent = live ? (props.agent ?? null) : null;
-  const linkedSession = live ? (props.linkedSession ?? null) : null;
   const store = useMemo(() => {
     const created = createDesignCanvasStore({
-      camera: props.initialCamera ?? { x: 48, y: 120, zoom: 0.28 },
+      camera: { x: 48, y: 120, zoom: 0.28 },
       tool: props.initialTool,
     });
     // The first fit already sees the selection, so a phone can bring it into view.
@@ -517,9 +509,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const tool = useStoreValue(store, 'tool', store.tool);
   const selection = useStoreValue(store, 'selection', store.selection);
-  const [chosenPageId, setPageId] = useState(
-    props.initialPageId ?? work.roots[0] ?? '',
-  );
+  const [chosenPageId, setPageId] = useState(work.roots[0] ?? '');
   // A page that is gone (or a fresh work's first page) falls back to the work's first page.
   const pageId = work.nodes[chosenPageId] ? chosenPageId : (work.roots[0] ?? '');
   const canvasCommands = useRef<CanvasCommands>(NO_COMMANDS);
@@ -551,7 +541,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
   const surfaceSwitch = fillable ? <Segmented name="Fill or Design" value={surface} options={SURFACES} onPick={pickSurface} /> : null;
   const [inspectorTab, setInspectorTab] = useState<'auto' | 'tokens' | 'style' | 'code' | 'export'>(
-    props.initialSheet === 'tokens' ? 'tokens' : props.initialSheet === 'style' ? 'style' : 'auto',
+    'auto',
   );
   const [drawer, setDrawer] = useState<{ layers: boolean; inspector: boolean }>(
     { layers: false, inspector: Boolean(props.initialSelection) },
@@ -573,7 +563,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   );
   const [nodeId, setNodeId] = useState<string | null>(props.focusNodeId ?? null);
   const [mix, setMix] = useState<{ parts: readonly DesignMixPart[]; prompt: string } | null>(props.initialMix ?? null);
-  const [sheet, setSheet] = useState<DesignTouchSheet>(props.initialSheet === 'layers' ? 'layers' : props.initialSheet ? 'inspector' : null);
+  const [sheet, setSheet] = useState<DesignTouchSheet>(null);
   // The layer being saved to a library while the Save to library sheet is open.
   const [libraryTarget, setLibraryTarget] = useState<DesignLayerInsertTarget | null>();
   const [librarySource, setLibrarySource] = useState<Readonly<{ frameId: string; nodeId: string; name: string }> | null>(null);
@@ -583,8 +573,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const studioMenu = useRef<HTMLDivElement>(null);
   const [duplicating, setDuplicating] = useState(false);
   const studioMenuId = useId();
-  const [tokenView, setTokenView] = useState<'list' | 'grid'>(props.initialTokenView ?? 'list');
-  const [selectedToken, setSelectedToken] = useState<string | null>(props.initialToken ?? null);
+  const [tokenView, setTokenView] = useState<'list' | 'grid'>('list');
+  const [selectedToken, setSelectedToken] = useState<string | null>(null);
   const [strokes, setStrokes] = useState<readonly DesignMarkupStroke[]>([]);
   const [markNote, setMarkNote] = useState('');
   const [thread, setThread] = useState<{ threadId: string | null; frameId: string; nodeId: string; x: number; y: number } | null>(null);
@@ -1373,7 +1363,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
         const threadId = await props.onAskAgent?.({ frameId: thread.frameId, nodeId: thread.nodeId }, draft, openedThread?.parent ?? null);
         if (threadId) setThread(current => current === thread ? { ...current, threadId } : current);
       }}
-      {...(props.onResolveThread && openedThread && openedThread.source !== 'link' ? { onResolve: () => { props.onResolveThread?.(openedThread.id); setThread(null); } } : {})}
+      {...(props.onResolveThread && openedThread && openedThread.source !== 'link' ? { onResolve: async () => {
+        if (await props.onResolveThread?.(openedThread.id)) setThread(current => current === thread ? null : current);
+      } } : {})}
       {...(props.onModerateComment && openedThread?.source === 'link'
         ? { onModerate: (messageId: string, change: DesignCommentModeration) => props.onModerateComment?.(openedThread, messageId, change) } : {})}
       onClose={() => setThread(null)}
@@ -1389,7 +1381,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const markupBar = strokes.length ? (
     <DesignMarkupBar
       count={strokes.length}
-      target={linkedSession ? linkedSession.title : 'session'}
+      target="session"
       note={markNote}
       onNote={setMarkNote}
       onClear={() => { setStrokes([]); setMarkNote(''); }}
@@ -1543,7 +1535,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           {markupLayer}
           {strokes.length && !sheet ? markupBar : null}
         </Canvas>
-        <DesignTouchTopBar title={props.title} subtitle={linkedSession ? `Linked · ${linkedSession.title}` : undefined} onBack={props.onBack} onShare={shareNow} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
+        <DesignTouchTopBar title={props.title} onBack={props.onBack} onShare={shareNow} onMore={quickBar || sheet || threadOpen ? undefined : openMore}
           {...(surfaceSwitch ? { center: surfaceSwitch } : {})} />
         {props.notice}
         {quickBar ? (
@@ -1627,27 +1619,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
                 <DesignIcon name="redo" />
               </button>
             </span>
-          ) : null}
-          {linkedSession ? (
-            <>
-              <i className="dce-dv" />
-              <span
-                className="dce-sess"
-                role="button"
-                aria-label={`Open linked session: ${linkedSession.title}`}
-              >
-                <span className="t">
-                  <b>{linkedSession.title}</b>
-                  {linkedSession.activity ? (
-                    <span>
-                      <i className="dce-spin" />
-                      {linkedSession.activity}
-                    </span>
-                  ) : null}
-                </span>
-                <DesignIcon name="chevR" />
-              </span>
-            </>
           ) : null}
           {surfaceSwitch}
           <span className="sp" />
@@ -1768,16 +1739,6 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
           >
             <DesignIcon name="inspector" />
           </button>
-          {props.onExpandToStudio ? (
-            <button
-              type="button"
-              className="dce-btn ghost"
-              onClick={props.onExpandToStudio}
-            >
-              <DesignIcon name="expand" />
-              Expand to Studio
-            </button>
-          ) : null}
         </header>
       ) : null}
       {chrome === 'details' && nav ? (

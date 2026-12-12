@@ -598,7 +598,7 @@ describe('hosted Design editor mounted observation', () => {
         expect(watchPresence.mock.calls[0]?.[2].signal.aborted).toBe(true);
     });
 
-    it.each([false, true])('opens Studio Export and sends the selected node and viewport to the code Action (pinned: %s)', async (readOnly) => {
+    it.each([false, true])('exports selected code and tokens from the open Work revision (readOnly: %s)', async (readOnly) => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -606,9 +606,14 @@ describe('hosted Design editor mounted observation', () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
         const layerId = layerIdByName(work, frameId, 'Start a Team');
-        const executeAction = vi.fn(async (id: string) => {
+        const revision = { headerVersion: 3, bodyVersion: 2 };
+        const executeAction = vi.fn(async (id: string, input: unknown) => {
             if (id === DESIGN_ACTION_IDS.commentsList) return emptyDiscussions;
-            if (id === DESIGN_ACTION_IDS.exportCode || id === DESIGN_ACTION_IDS.exportTokens) return { code: 'Selected content' };
+            if (id === DESIGN_ACTION_IDS.exportCode || id === DESIGN_ACTION_IDS.exportTokens) {
+                return { code: input && typeof input === 'object' && 'revision' in input
+                    ? 'Selected revision content'
+                    : 'Different content from latest revision' };
+            }
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -620,19 +625,19 @@ describe('hosted Design editor mounted observation', () => {
         });
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
-            opened: { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Pricing', work },
+            opened: { artifactId: 'work', revision, title: 'Pricing', work },
             editorOptions: { initialSelection: { frameId, layerId } }, onStatus: () => {}, readOnly,
         }); });
         await act(async () => [...host.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Export / Code')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportCode,
-            expect.objectContaining({ frameId, nodeId: layerId, viewportId: expect.any(String) }), expect.anything());
+            expect.objectContaining({ frameId, nodeId: layerId, viewportId: expect.any(String), revision }), expect.anything());
+        expect(host.textContent).toContain('Selected revision content');
         await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Export format"]')!.click());
         const formats = [...host.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Export formats"] [role="menuitemradio"]')];
         expect(formats).toHaveLength(10);
         await act(async () => formats.find(option => option.textContent === 'tokens-json')!.click());
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.exportTokens,
-            { ref: { serverId: 'home', artifactId: 'work' }, format: 'tokens-json',
-                ...(readOnly ? { revision: { headerVersion: 1, bodyVersion: 1 } } : {}) }, expect.anything());
+            { ref: { serverId: 'home', artifactId: 'work' }, format: 'tokens-json', revision }, expect.anything());
     });
 
     it('imports a Studio file through the Figma Action and gives the new work and diagnostics to the page', async () => {
@@ -699,6 +704,7 @@ describe('hosted Design editor mounted observation', () => {
             docEditProposalDispositionV1: { state: 'declined', decidedBy: { accountId: 'designer', atMs: 1 } } };
         const remoteOpen = { ...declined, docEditProposalDispositionV1: { state: 'open' } };
         const remote = message('remote', 6, { v: 1, parts: [{ t: 'text', text: 'An answer from the thread.' }] });
+        let archiveRequiresApproval = true;
         let pushDiscussion: (() => void) | undefined;
         const disposeDiscussion = vi.fn();
         const watchDiscussion = vi.fn<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchDiscussion']>>(async (_id, listener) => {
@@ -733,7 +739,9 @@ describe('hosted Design editor mounted observation', () => {
                 docEditProposalDispositionV1: declined.docEditProposalDispositionV1 };
             if (id === DESIGN_ACTION_IDS.commentsReply) return { v: 1, serverId: 'home', messageSeq: 5,
                 message: message('latest-reply', 5, { v: 1, parts: [{ t: 'text', text: 'Looks clearer now.' }] }) };
-            if (id === 'discussion.archive') return {};
+            if (id === 'discussion.archive') return archiveRequiresApproval
+                ? { kind: 'approval_request_created', artifactId: 'archive-approval', actionId: id }
+                : { discussion: { id: discussionId, archivedAt: 20 } };
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -805,6 +813,13 @@ describe('hosted Design editor mounted observation', () => {
         expect(executeAction).toHaveBeenLastCalledWith('discussion.read', { discussionId, afterSeq: 7 }, expect.anything());
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Resolve"]')!.click());
         expect(executeAction).toHaveBeenCalledWith('discussion.archive', { discussionId }, expect.anything());
+        expect(host.querySelector('.dce-thread')?.textContent).toContain('Raise contrast here.');
+        expect(host.querySelector('.dce-pin')).not.toBeNull();
+
+        archiveRequiresApproval = false;
+        await act(async () => host.querySelector<HTMLButtonElement>('.dce-thread [aria-label="Resolve"]')!.click());
+        expect(host.querySelector('.dce-thread')).toBeNull();
+        expect(host.querySelector('.dce-pin')).toBeNull();
         expect(disposeDiscussion).toHaveBeenCalledTimes(3);
     });
 
@@ -1414,7 +1429,11 @@ describe('hosted Studio parity', () => {
                 revisions: [{ bodyVersion: 3, createdAt: 3, sizeBytes: 123 }, { bodyVersion: 1, createdAt: 1, sizeBytes: 100 }] };
             if (id === DESIGN_ACTION_IDS.read) return { artifactId: 'work', revision: prior, header: { title: 'Original pricing' }, work };
             if (id === DESIGN_ACTION_IDS.restore) {
-                if (refuseRestore) throw new Error('The Work has changed.');
+                if (refuseRestore) throw new PluginError({
+                    code: 'version_mismatch',
+                    message: 'The Work has changed.',
+                    details: { expectedRevision: revision, actualRevision: { ...revision, bodyVersion: 4 } },
+                });
                 return { revision: { headerVersion: 2, bodyVersion: 4 } };
             }
             if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
@@ -1455,15 +1474,13 @@ describe('hosted Studio parity', () => {
         expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
             { ref, expectedRevision: revision, bodyVersion: 1 }, expect.anything());
         if (refuseRestore) {
-            expect(onStatus).toHaveBeenCalledWith('The Work has changed.');
             expect(host.querySelector('[role=dialog][aria-label=History]')).toBe(history);
+            expect(history.querySelector('[role=alert]')?.textContent).toBe('The Work has changed.');
+            expect(history.textContent).toContain('Original pricing');
+            expect(executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.restore)).toHaveLength(1);
             refuseRestore = false;
-            await act(async () => button('Close History', history).click());
-            await act(async () => button('History').click());
-            const refreshed = host.querySelector('[role=dialog][aria-label=History]')!;
-            await act(async () => button('Version 1', refreshed).click());
-            await act(async () => button('Restore version 1', refreshed).click());
-            expect(executeAction).toHaveBeenCalledWith(DESIGN_ACTION_IDS.restore,
+            await act(async () => button('Retry restore', history).click());
+            expect(executeAction).toHaveBeenLastCalledWith(DESIGN_ACTION_IDS.restore,
                 { ref, expectedRevision: { ...revision, bodyVersion: 4 }, bodyVersion: 1 }, expect.anything());
         }
         expect(reopen).toHaveBeenCalledTimes(chrome === 'studio' ? 2 : 1);

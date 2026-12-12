@@ -1,10 +1,17 @@
 import { useEffect, useState } from 'react';
+import type { PluginError } from '@happier-dev/plugin-sdk';
 import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+
+type DesignHistoryRestoreResult =
+    | { kind: 'restored' }
+    | { kind: 'approval' }
+    | { kind: 'refused'; error: unknown }
+    | { kind: 'conflict'; error: PluginError; current?: ArtifactRevisionV1 };
 
 export type DesignHistoryActions = Readonly<{
     list(signal: AbortSignal): Promise<{ current: ArtifactRevisionV1; versions: readonly number[] }>;
     read(revision: ArtifactRevisionV1): Promise<{ title: string; frames: number }>;
-    restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<boolean>;
+    restore(expectedRevision: ArtifactRevisionV1, bodyVersion: number): Promise<DesignHistoryRestoreResult>;
 }>;
 
 export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHistoryActions; onRestored(): void }) {
@@ -12,6 +19,7 @@ export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHist
     const [selected, setSelected] = useState<{ version: number; title: string; frames: number }>();
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState<string>();
+    const [restoreResult, setRestoreResult] = useState<DesignHistoryRestoreResult>();
 
     useEffect(() => {
         const request = new AbortController();
@@ -41,23 +49,41 @@ export function DesignWorkHistory({ actions, onRestored }: { actions: DesignHist
     async function restore() {
         if (!history || !selected) return;
         setBusy(true);
+        setFailure(undefined);
         try {
-            if (await actions.restore(history.current, selected.version)) onRestored();
+            const result = await actions.restore(history.current, selected.version);
+            if (result.kind === 'restored') {
+                onRestored();
+                return;
+            }
+            if (result.kind === 'conflict' && result.current) {
+                setHistory({ ...history, current: result.current });
+            }
+            setRestoreResult(result);
         } finally {
             setBusy(false);
         }
     }
 
+    const restoreRefusal = restoreResult?.kind === 'refused' || restoreResult?.kind === 'conflict'
+        ? restoreResult.error instanceof Error ? restoreResult.error.message : 'This version could not be restored.'
+        : undefined;
+    const showRetry = restoreResult?.kind === 'conflict' && restoreResult.current !== undefined;
+
     return <section className="dce-history" aria-busy={busy}>
         <strong>Version history</strong>
         {failure ? <p role="alert">{failure}</p> : null}
+        {restoreRefusal ? <p role="alert">{restoreRefusal}</p> : null}
+        {restoreResult?.kind === 'approval' ? <p role="status">Approve the request to restore this version.</p> : null}
         {!history && !failure ? <p role="status">Loading versions…</p> : null}
         {history && !history.versions.length ? <p>No earlier versions are available.</p> : null}
         {history?.versions.map(version => <button key={version} type="button" className="dce-btn ghost"
             disabled={busy} aria-pressed={selected?.version === version} onClick={() => void read(version)}>Version {version}</button>)}
         {selected ? <div className="dce-history-selection">
             <span>{selected.title} · {selected.frames} {selected.frames === 1 ? 'frame' : 'frames'}</span>
-            <button type="button" className="dce-btn primary" disabled={busy} onClick={() => void restore()}>Restore version {selected.version}</button>
+            <button type="button" className="dce-btn primary"
+                disabled={busy || (restoreResult?.kind === 'conflict' && !restoreResult.current)}
+                onClick={() => void restore()}>{showRetry ? 'Retry restore' : `Restore version ${selected.version}`}</button>
         </div> : null}
     </section>;
 }

@@ -707,9 +707,14 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (root && !input.signal.aborted) input.onStatus(error instanceof Error ? error.message : 'The comment could not be changed.');
     });
   }
-  function resolveThread(discussionId: string) {
-    void input.executeAction('discussion.archive', { discussionId }, options).then(() => {
-      if (!root || input.signal.aborted) return;
+  async function resolveThread(discussionId: string): Promise<boolean> {
+    try {
+      const result = await input.executeAction('discussion.archive', { discussionId }, options);
+      if (!root || input.signal.aborted) return false;
+      if (isPluginActionApprovalRequestCreated(result)) {
+        input.onStatus('Approve the request to resolve this discussion.');
+        return false;
+      }
       discussions.delete(discussionId);
       if (selectedThread?.discussion.discussionId === discussionId) {
         selectedThread = undefined;
@@ -717,7 +722,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       projected = undefined;
       render();
-    }).catch(error => input.onStatus(error instanceof Error ? error.message : 'The discussion could not be resolved.'));
+      return true;
+    } catch (error) {
+      if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The discussion could not be resolved.'));
+      return false;
+    }
   }
 
   let disposePresence: (() => void) | null = null;
@@ -1389,7 +1398,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const result = await input.executeAction(
       frameFormat ? DESIGN_ACTION_IDS.exportCode : DESIGN_ACTION_IDS.exportTokens,
       {
-        ref: workRef, format, ...(input.readOnly && artifact ? { revision: artifact.revision } : {}),
+        ref: workRef, format, ...(artifact ? { revision: artifact.revision } : {}),
         ...(frameFormat ? { frameId, ...(modeId ? { modeId } : {}), ...(viewportId ? { viewportId } : {}), ...(nodeId ? { nodeId } : {}) } : {}),
       },
       options,
@@ -1488,16 +1497,32 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         frames: Object.keys(snapshot.frames).length };
     },
     async restore(expectedRevision, bodyVersion) {
-      let restored = false;
+      let outcome: Awaited<ReturnType<DesignHistoryActions['restore']>> = {
+        kind: 'refused', error: new Error('This Design version is unavailable.'),
+      };
       await enqueue(async () => {
         const { ref } = artifactBasis();
-        const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ref, expectedRevision, bodyVersion }, options);
-        if (isPluginActionApprovalRequestCreated(result)) return;
-        readRevision(result);
+        try {
+          const result = await input.executeAction(DESIGN_ACTION_IDS.restore, { ref, expectedRevision, bodyVersion }, options);
+          if (isPluginActionApprovalRequestCreated(result)) {
+            outcome = { kind: 'approval' };
+            return;
+          }
+          readRevision(result);
+          outcome = { kind: 'restored' };
+        } catch (error) {
+          if (!isPluginError(error) || error.code !== 'version_mismatch') {
+            outcome = { kind: 'refused', error };
+            return;
+          }
+          outcome = { kind: 'conflict', error };
+          await reopen();
+          if (committed) outcome = { kind: 'conflict', error, current: artifactBasis().revision };
+          return;
+        }
         await reopen();
-        restored = true;
       });
-      return restored;
+      return outcome;
     },
   };
 

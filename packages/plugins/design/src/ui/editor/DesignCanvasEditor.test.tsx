@@ -26,6 +26,12 @@ afterEach(() => {
   for (const container of containers.splice(0)) container.remove();
 });
 
+async function zoomToActualSize(container: HTMLElement) {
+  await act(async () => container.querySelector('.dce')!.dispatchEvent(
+    new KeyboardEvent('keydown', { key: '1', ctrlKey: true, bubbles: true, cancelable: true }),
+  ));
+}
+
 async function mount(
   props: Partial<DesignCanvasEditorProps> &
     Pick<DesignCanvasEditorProps, 'work' | 'chrome'>,
@@ -341,12 +347,12 @@ describe('DesignCanvasEditor', () => {
     const editor = await mount({
       work,
       chrome: 'touch',
-      initialSheet: 'layers',
       initialSelection: {
         frameId: 'pricing-page',
         layerId: layerIdByName(work, 'pricing-page', 'Start a Team'),
       },
     });
+    await act(async () => editor.button('Layers')!.click());
     expect(editor.container.querySelector('.dce-tpill')).toBeNull();
     const sheet = editor.container.querySelector(
       '.dce-sheet[aria-label=Layers]',
@@ -516,7 +522,9 @@ describe('DesignCanvasEditor', () => {
   it('Phone tokens: the radius token is a slider that writes once, when the drag ends', async () => {
     const work = createPricingWork();
     const onSetTokens = vi.fn();
-    const editor = await mount({ work, chrome: 'touch', initialSheet: 'tokens', initialTokenView: 'grid', initialSelection: null, onSetTokens });
+    const editor = await mount({ work, chrome: 'touch', initialSelection: null, onSetTokens });
+    await act(async () => editor.button('Tokens')!.click());
+    await act(async () => editor.button('Grid')!.click());
     const slider = editor.container.querySelector<HTMLInputElement>('.dce-sheet input[type=range]')!;
     expect(slider).not.toBeNull();
     expect(slider.value).toBe('14');
@@ -583,8 +591,10 @@ describe('DesignCanvasEditor', () => {
     const work = createPricingWork();
     work.themeModes[0]!.tokens = { ...work.themeModes[0]!.tokens, '--sc-primary': 'oklch(0.62 0.14 152)' };
     const onSetTokens = vi.fn();
-    const editor = await mount({ work, chrome: 'studio', initialSelection: null, initialToken: '--sc-primary', onSetTokens });
+    const editor = await mount({ work, chrome: 'studio', initialSelection: null, onSetTokens });
     try {
+      await act(async () => [...editor.container.querySelectorAll<HTMLButtonElement>('.dce-toklist [role="option"]')]
+        .find(row => row.querySelector('.n')?.textContent === '--primary')!.click());
       const lightness = editor.container.querySelector<HTMLInputElement>('.dce-tokcap input[type="range"][aria-label="Lightness"]')!;
       await act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(lightness, '0.5');
@@ -1123,7 +1133,7 @@ it.each([true, false])('accumulates authored position and anchors NW/SE releases
     render();
   });
   const render = () => root.render(<DesignCanvasEditor work={work} title="Studio" chrome="studio" canEdit={canEdit}
-    initialCamera={{ x: 0, y: 0, zoom: 1 }} initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />);
+    initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />);
   const styles = () => {
     const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
     if (layer.kind !== 'element') throw new Error('Expected element');
@@ -1144,6 +1154,7 @@ it.each([true, false])('accumulates authored position and anchors NW/SE releases
   };
   try {
     await act(async () => render());
+    await zoomToActualSize(element);
     await gesture(node(), 110, 110, 10, 15);
     await gesture(node(), 120, 125, 10, 15);
     if (!canEdit) {
@@ -1178,14 +1189,13 @@ it('draws gradient vector handles on the selected layer and a handle drag lands 
     render();
   });
   const render = () => root.render(<DesignCanvasEditor work={work} title="Studio" chrome="studio" canEdit
-    initialCamera={{ x: 0, y: 0, zoom: 1 }} initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />);
+    initialSelection={{ frameId, layerId }} onEdit={onEdit} readCode={async () => ''} />);
   try {
     await act(async () => render());
     const node = element.querySelector<HTMLElement>('[data-dce-placement]')!.shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${layerId}"]`)!;
     node.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
-    // A camera nudge repaints the overlay against the mocked layout.
-    await act(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Zoom in"]')?.click());
-    await act(async () => element.querySelector<HTMLButtonElement>('button[aria-label="Zoom out"]')?.click());
+    // Switching to 100% repaints the overlay against the measured layout.
+    await zoomToActualSize(element);
     const handles = () => [...element.querySelectorAll<HTMLElement>('[data-design-gradient-handle]')];
     expect(handles().map(handle => handle.getAttribute('data-design-gradient-handle'))).toEqual(['start', 'end', 'stop:0', 'stop:1']);
     const end = handles().find(handle => handle.dataset.designGradientHandle === 'end')!;
@@ -1218,13 +1228,14 @@ it.each(['mask', 'progressive'] as const)('focuses a %s fade on the canvas along
     work = editDesignWorkLayers(work, frameId, addDesignProgressiveBlur(work.frames[frameId]!.layerTree, layerId,
       layer.styles, { mode: 'glass', amount: 24, fade: { angle: 180, from: 0, to: 100 } }, () => targetId)!, 2).work;
   }
-  const editor = await mount({ work, chrome: 'studio', canEdit: true, initialCamera: { x: 0, y: 0, zoom: 1 },
+  const editor = await mount({ work, chrome: 'studio', canEdit: true,
     initialSelection: { frameId, layerId } });
   try {
     const shadow = editor.container.querySelector('[data-dce-placement]')!.shadowRoot!;
     for (const id of new Set([layerId, targetId])) {
       shadow.querySelector(`[data-sc-layer="${id}"]`)!.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
     }
+    await zoomToActualSize(editor.container);
     const caption = kind === 'mask' ? 'Gradient mask canvas handles' : 'Progressive blur canvas handles';
     await act(async () => editor.button(caption)!.click());
     const handle = editor.container.querySelector<HTMLElement>('[data-design-gradient-handle=end]')!;
@@ -1397,8 +1408,11 @@ describe('Studio visible controls', () => {
   it('Insert on a blank page seeds its first frame with the shape, and an image waits for that frame', async () => {
     const onCreateFrame = vi.fn(async (_pageId: string | null, _layerTree?: DesignLayerTreeV1) => 'seeded');
     const onInsertImage = vi.fn<NonNullable<DesignCanvasEditorProps['onInsertImage']>>(async () => undefined);
-    const studio = await live({ initialPageId: 'components', onCreateFrame, onInsertImage });
+    const studio = await live({ onCreateFrame, onInsertImage });
     try {
+      const components = [...studio.element.querySelectorAll<HTMLButtonElement>('.dce-pg')]
+        .find(page => page.querySelector('.t')?.textContent === 'Components')!;
+      await act(async () => components.click());
       await studio.choose('Rectangle');
       expect(studio.onEdit).not.toHaveBeenCalled();
       expect(onCreateFrame).toHaveBeenLastCalledWith('components', expect.objectContaining({ roots: [expect.any(String)] }));
@@ -1537,7 +1551,7 @@ describe('Studio visible controls', () => {
   });
 
   it('L-R4-1 the zoom pill has one readout whose menu offers 100% and Fit, beside − and +; ⌘1 / Ctrl+1 set 100% too', async () => {
-    const editor = await mount({ work: createPricingWork(), chrome: 'studio', initialCamera: { x: 0, y: 0, zoom: 0.28 } });
+    const editor = await mount({ work: createPricingWork(), chrome: 'studio' });
     try {
       const zoom = editor.container.querySelector<HTMLElement>('.dce-tools .dce-zoomctl')!;
       const readout = () => zoom.querySelector('[aria-label^="Zoom level"]')?.textContent;
@@ -1752,7 +1766,7 @@ describe('Studio visible controls', () => {
       kind: 'element', namespace: 'html', tag: 'div', attributes: { 'data-name': id }, children: [],
       styles: { position: 'absolute', left: '0px', top: '0px', width: '20px', height: '20px' },
     }])) };
-    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialCamera: { x: 0.4, y: 0.3, zoom: 1 } });
+    const editor = await mount({ work, chrome: 'studio', canEdit: true });
     try {
       const host = editor.container.querySelector<HTMLElement>('[data-dce-placement]')!;
       const layer = (id: string) => host.shadowRoot!.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)!;
@@ -1761,6 +1775,11 @@ describe('Studio visible controls', () => {
       const press = (target: Element, type: string, x: number, y: number) => target.dispatchEvent(new MouseEvent(type, {
         bubbles: true, composed: true, button: 0, buttons: type === 'pointerup' ? 0 : 1, clientX: x, clientY: y,
       }));
+      await zoomToActualSize(editor.container);
+      // A subpixel pan exercises the guide's screen-pixel rounding at 100%.
+      await act(async () => editor.container.querySelector('.dce-canvas')!.dispatchEvent(
+        new WheelEvent('wheel', { deltaX: -0.4, deltaY: -0.3, cancelable: true }),
+      ));
       await act(async () => {
         press(layer('moved'), 'pointerdown', 30, 40);
         press(host, 'pointermove', 43, 40);

@@ -87,9 +87,8 @@ describe('Design Studio inner visual fidelity contracts', () => {
     }
   });
 
-  it('defines canonical stylesheet fixes for dark segmented tabs, session pill height, code wrap, library block actions, layout pad, switches, and fill textareas', () => {
+  it('defines canonical stylesheet fixes for dark segmented tabs, code wrap, library block actions, layout pad, switches, and fill textareas', () => {
     expect(DESIGN_EDITOR_CSS).toContain('.dce[data-appearance=dark] .dce-seg button.on');
-    expect(DESIGN_EDITOR_CSS).toContain('.dce-sess{display:inline-flex;align-items:center;gap:8px;height:36px;');
     expect(DESIGN_EDITOR_CSS).toContain('.dce-row2.wrap{flex-wrap:wrap;gap:6px}');
     expect(DESIGN_LIBRARY_CSS).toContain('.dce-libins-actions{display:flex;flex-wrap:wrap;gap:6px}');
     expect(DESIGN_LIBRARY_CSS).toContain('.dce-libins .dce-sh .dce-hint{');

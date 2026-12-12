@@ -188,17 +188,15 @@ describe('Design collaboration', () => {
         }
     });
 
-    it('a frozen preview is outside the live room and read-only: no agent at work, no Session, no edit tools or slots', async () => {
+    it('a frozen preview is outside the live room and read-only: no agent at work, edit tools or slots', async () => {
         const work = createPricingWork();
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const editor = await mount({
             work, frozenPreview: { revision: 12 }, initialSelection: { frameId: 'pricing-page', layerId: cta },
             agent: { frameId: 'pricing-page', layerId: cta, name: 'Claude', activity: 'Editing the headline' },
-            linkedSession: { title: 'Pricing page copy', activity: 'Editing the headline' },
             onCreateFrame: vi.fn(), onAddViewport: vi.fn(), onCreatePage: vi.fn(),
         });
         expect(editor.container.querySelector('.dce-frl .ed')).toBeNull();
-        expect(editor.container.querySelector('.dce-sess')).toBeNull();
         expect(editor.container.querySelector('.dce-hand')?.getAttribute('style') ?? '').not.toContain('display: flex');
         expect(editor.container.querySelector('.dce-addvp')).toBeNull();
         expect(editor.button('New page')).toBeUndefined();
@@ -215,7 +213,7 @@ describe('Design collaboration', () => {
         const cta = layerIdByName(work, 'pricing-page', 'Start a Team');
         const thread: DesignCommentThread = { id: 't1', frameId: 'pricing-page', nodeId: cta, where: 'Pricing › Start a Team', resolved: false, parent: null,
             messages: [{ id: 'm1', author: { name: 'Jules Ortega', initials: 'JO', color: '#E0862D', agent: false }, text: 'More contrast?', at: '10:14' }] };
-        const onResolveThread = vi.fn();
+        const onResolveThread = vi.fn(async () => true);
         const editor = await mount({ work, comments: [thread], onResolveThread, initialSelection: null });
         await act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
         await act(async () => editor.button('Resolve')!.click());
