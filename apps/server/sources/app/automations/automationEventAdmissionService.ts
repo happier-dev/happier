@@ -1,5 +1,5 @@
 import { buildSep3415EventDedupeKeyV1 } from '@happier-dev/protocol/mcp/protocol2026V1';
-import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1, type AutomationEventFilterV1 } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpRequestV1Schema, AutomationEventTriggerDefinitionStoredPayloadV1Schema, evaluateAutomationEventFilterResultV1, isAutomationEventObservationFreshV1, isSameAutomationEventDeclarationReleaseV1, type AutomationEventAdmitHostEvidenceV1 } from '@happier-dev/protocol/automations/event';
 import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitContinuationV1, type AutomationEventAdmitHttpInputV1, type AutomationEventAdmitItemResultV1, type AutomationEventAdmitHttpResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { AutomationStoredContentEnvelopeV1Schema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
@@ -22,7 +22,6 @@ import type { Prisma } from "@prisma/client";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import {
-    evaluateWorkflowTriggerPreflightV1,
     resolveWorkflowOverlapAdmissionV1,
     type WorkflowActiveRunSnapshotV1,
 } from "@/app/workflows/workflowPreflightAndDedupe";
@@ -181,7 +180,6 @@ type Candidate = Readonly<{
     triggerEvidenceEnvelope: string;
     executionTriggerEvidenceEnvelope: string;
     overlapPolicy?: AutomationOverlapPolicyV1;
-    terminalSkippedReason?: "no_work";
 }>;
 
 type EncryptedCandidate = Readonly<{
@@ -1358,7 +1356,6 @@ export type VerifiedSep3415WebhookEventInputV1 = Readonly<{
     occurredAt: number;
     observationReceivedAt: number;
     payload: Readonly<Record<string, unknown>>;
-    fallbackFilter?: AutomationEventFilterV1 | null;
 }>;
 
 export type VerifiedSep3415WebhookEventAdmissionResultV1 =
@@ -1456,7 +1453,6 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
         sourceInstanceId: string;
         filterVersion: number | null;
         overlapPolicy?: AutomationOverlapPolicyV1;
-        terminalSkippedReason?: "no_work";
     }>;
     const candidates: SepCandidate[] = [];
     const entries: AutomationTriggerDispositionWrite[] = [];
@@ -1551,31 +1547,16 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             skipTrigger(item.trigger, "outsideFreshness");
             continue;
         }
-        const effectiveFilter = triggerDefinition.data.filter ?? event.fallbackFilter ?? null;
-        const filterResult = evaluateAutomationEventFilterResultV1(effectiveFilter, event.payload);
+        const filter = triggerDefinition.data.filter;
+        const filterResult = evaluateAutomationEventFilterResultV1(filter, event.payload);
         if (!filterResult.matched) {
             skipTrigger(item.trigger, "filtered", filterResult.filterRuleIndex);
             continue;
         }
-        let terminalSkippedReason: "no_work" | undefined;
-        if (triggerDefinition.data.preflightFilter) {
-            const preflight = evaluateWorkflowTriggerPreflightV1({
-                preflightFilter: triggerDefinition.data.preflightFilter,
-                eventFacts: event.payload,
-            });
-            if (!preflight.admit) {
-                if (preflight.skippedReason === "source_unavailable") {
-                    skipTrigger(item.trigger, "temporarilyUnavailable");
-                    continue;
-                }
-                terminalSkippedReason = preflight.skippedReason;
-            }
-        }
         candidates.push({
             item,
             sourceInstanceId: triggerDefinition.data.sourceInstanceId,
-            filterVersion: effectiveFilter?.v ?? null,
-            ...(terminalSkippedReason ? { terminalSkippedReason } : {}),
+            filterVersion: filter?.v ?? null,
             ...(triggerDefinition.data.overlapPolicy !== undefined
                 ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
                 : {}),
@@ -1584,7 +1565,7 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     const overlapTriggerIds = [...new Set(
         candidates
-            .filter((candidate) => !candidate.terminalSkippedReason && candidate.overlapPolicy !== undefined && candidate.overlapPolicy !== "allow_concurrent")
+            .filter((candidate) => candidate.overlapPolicy !== undefined && candidate.overlapPolicy !== "allow_concurrent")
             .map((candidate) => candidate.item.triggerId),
     )];
     const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
@@ -1612,17 +1593,15 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
 
     const admissibleCandidates: SepCandidate[] = [];
     for (const candidate of candidates) {
-        if (!candidate.terminalSkippedReason) {
-            const overlap = resolveWorkflowOverlapAdmissionV1({
-                triggerKind: "pluginEvent",
-                overlapPolicy: candidate.overlapPolicy,
-                subjectKey: null,
-                activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
-            });
-            if (overlap.action === "skip") {
-                skipTrigger(candidate.item.trigger, "overlap_coalesced");
-                continue;
-            }
+        const overlap = resolveWorkflowOverlapAdmissionV1({
+            triggerKind: "pluginEvent",
+            overlapPolicy: candidate.overlapPolicy,
+            subjectKey: null,
+            activeRuns: activeRunsByTriggerId.get(candidate.item.triggerId) ?? [],
+        });
+        if (overlap.action === "skip") {
+            skipTrigger(candidate.item.trigger, "overlap_coalesced");
+            continue;
         }
         admissibleCandidates.push(candidate);
     }
@@ -1653,7 +1632,6 @@ async function admitVerifiedSep3415WebhookEventInTx(params: Readonly<{
             admissions: admissibleCandidates.map((candidate) => ({
                 automationId: candidate.item.trigger.automationId,
                 now,
-                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
                 triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(candidate.item.evidence),
                 executionTriggerEvidenceEnvelope: encodeExecutionTriggerEvidence({
                     ...candidate.item.evidence,
@@ -2203,23 +2181,6 @@ export async function admitAutomationEventV1(
                 collectTriggerDisposition(entries, trigger, result, { filterRuleIndex: filterResult.filterRuleIndex });
                 continue;
             }
-            let preflightSkippedReason: "no_work" | undefined;
-            if (triggerDefinition.data.preflightFilter) {
-                const preflight = evaluateWorkflowTriggerPreflightV1({
-                    preflightFilter: triggerDefinition.data.preflightFilter,
-                    eventFacts: input.payload as Readonly<Record<string, unknown>>,
-                });
-                if (!preflight.admit) {
-                    if (preflight.skippedReason === "source_unavailable") {
-                        assignGroupResult(results, group, blocked("temporarilyUnavailable"));
-                        continue;
-                    }
-                    // D1-C05 / FD1-1: preflight-filtered events settle an observable skipped/no_work
-                    // Run through canonical admission with 0 workspace/sandbox acquisitions.
-                    preflightSkippedReason = "no_work";
-                }
-            }
-
             const frozenTriggerEvidence = {
                 ...evidence,
                 ...(subjectContexts.length ? { subjectContexts } : {}),
@@ -2248,14 +2209,13 @@ export async function admitAutomationEventV1(
                 ...(triggerDefinition.data.overlapPolicy !== undefined
                     ? { overlapPolicy: triggerDefinition.data.overlapPolicy }
                     : {}),
-                ...(preflightSkippedReason ? { terminalSkippedReason: preflightSkippedReason } : {}),
             });
         }
 
         const groupsByKey = new Map(groups.map((group) => [group.key, group]));
         const overlapTriggerIds = [...new Set(
             candidates
-                .filter((candidate) => !candidate.terminalSkippedReason && candidate.overlapPolicy !== "allow_concurrent")
+                .filter((candidate) => candidate.overlapPolicy !== "allow_concurrent")
                 .map((candidate) => candidate.triggerId),
         )];
         const activeRunsByTriggerId = new Map<string, WorkflowActiveRunSnapshotV1[]>();
@@ -2282,10 +2242,6 @@ export async function admitAutomationEventV1(
         }
         const admissibleCandidates: Candidate[] = [];
         for (const candidate of candidates) {
-            if (candidate.terminalSkippedReason) {
-                admissibleCandidates.push(candidate);
-                continue;
-            }
             const overlap = resolveWorkflowOverlapAdmissionV1({
                 triggerKind: "pluginEvent",
                 overlapPolicy: candidate.overlapPolicy,
@@ -2342,7 +2298,6 @@ export async function admitAutomationEventV1(
                 triggerEvidenceEnvelope: candidate.triggerEvidenceEnvelope,
                 executionTriggerEvidenceEnvelope: candidate.executionTriggerEvidenceEnvelope,
                 occurrenceEvidenceEqualityTag: candidate.occurrenceEvidenceEqualityTag,
-                ...(candidate.terminalSkippedReason ? { terminalSkippedReason: candidate.terminalSkippedReason } : {}),
             })),
         });
         for (const [index, candidate] of admissibleCandidates.entries()) {

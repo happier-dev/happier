@@ -492,6 +492,7 @@ describe("Automation schedule trigger firing (integration)", () => {
 
     it.each([128, 384])("scans each retained page only once before finding the final deadline (%i open Runs)", async (heldCount) => {
         await seedTwoScheduleTriggers();
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { schedulePolicyEnvelope: null } });
         const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
         const heldIds = [fastTriggerId, ...Array.from({ length: heldCount - 1 }, () => randomUUID())];
         await db.automationTrigger.createMany({ data: heldIds.slice(1).map(id => ({ ...template, id, nextRunAt: dueAt })) });
@@ -563,6 +564,7 @@ describe("Automation schedule trigger firing (integration)", () => {
 
     it("retains admission failure recovery after later scan pages make no progress", async () => {
         await seedTwoScheduleTriggers();
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { schedulePolicyEnvelope: null } });
         const failedDueAt = new Date(Date.now() - 1_000);
         const template = await db.automationTrigger.findUniqueOrThrow({ where: { id: fastTriggerId } });
         const heldIds = Array.from({ length: 127 }, () => randomUUID());
@@ -731,6 +733,7 @@ describe("Automation schedule trigger firing (integration)", () => {
 
     it("keeps open-Run suppression scoped to one trigger so a terminal sibling fires again", async () => {
         await seedTwoScheduleTriggers();
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { schedulePolicyEnvelope: null } });
         await db.automationTrigger.update({
             where: { id: fastTriggerId },
             data: { nextRunAt: dueAt },

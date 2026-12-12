@@ -11,12 +11,14 @@ beforeEach(() => vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite"));
 afterEach(() => vi.unstubAllEnvs());
 // Only Prisma is faked; Run admission, Account changes and after-commit behavior stay real.
 vi.mock("@/storage/db", () => ({ db: { $transaction: transaction } }));
-import { encodeScheduleTriggerPolicyEnvelopeV1 } from "../workflows/workflowPreflightAndDedupe";
+vi.mock("@/storage/prisma", async (original) => {
+    const prisma = await original<typeof import("@/storage/prisma")>();
+    return { ...prisma, getActivePrismaRuntime: () => prisma.prismaRuntime };
+});
 import { inTx, type ResolvedTransactionResult, type Tx } from "@/storage/inTx";
 
 import {
     admitDueAutomationScheduleTriggerTx as admitDueAutomationScheduleTriggerOwner,
-    admitDueAutomationScheduleTriggersTx as admitDueAutomationScheduleTriggersOwner,
     ensureAutomationScheduleCursorsTx as ensureAutomationScheduleCursorsOwner,
     resolveScheduledRunDueAt,
 } from "./automationRunQueueService";
@@ -28,10 +30,6 @@ async function inFixtureTransaction<T>(tx: Tx, operation: (tx: Tx) => Promise<T>
 
 function admitDueAutomationScheduleTriggerTx(params: Parameters<typeof admitDueAutomationScheduleTriggerOwner>[0]) {
     return inFixtureTransaction(params.tx, (tx) => admitDueAutomationScheduleTriggerOwner({ ...params, tx }));
-}
-
-function admitDueAutomationScheduleTriggersTx(params: Parameters<typeof admitDueAutomationScheduleTriggersOwner>[0]) {
-    return inFixtureTransaction(params.tx, (tx) => admitDueAutomationScheduleTriggersOwner({ ...params, tx }));
 }
 
 function ensureAutomationScheduleCursorsTx(params: Parameters<typeof ensureAutomationScheduleCursorsOwner>[0]) {
@@ -75,7 +73,6 @@ function txFixture(params: Readonly<{
         everyMs: number | null;
         timezone: string | null;
         nextRunAt: Date | null;
-        schedulePolicyEnvelope?: string | null;
     }>[];
 }> = {}) {
     let recipe = params.recipe ?? strictRecipe({ templateVersion: 1, prompt: "current recipe" });
@@ -90,6 +87,7 @@ function txFixture(params: Readonly<{
                 accountId: "account",
                 revokedAt: null,
                 replacedByMachineId: null,
+                managedResource: null,
             },
         };
     });
@@ -119,6 +117,9 @@ function txFixture(params: Readonly<{
                 id: "automation",
                 enabled: true,
                 scopeSessionId: null,
+                cloudJobKind: null,
+                cloudSiteId: null,
+                cloudDataViewId: null,
                 targetType: "new_session",
                 templateVersion,
                 templateCiphertext: recipe,
@@ -156,7 +157,8 @@ function txFixture(params: Readonly<{
                     remainingOccurrences: null,
                     sourceSessionId: null,
                     sourceTurnId: null,
-                    automation: { accountId: "account", scopeSessionId: null },
+                    schedulePolicyEnvelope: null,
+                    automation: { accountId: "account", scopeSessionId: null, cloudJobKind: null },
                 }))),
             findFirst: vi.fn(async ({ where }: { where: {
                 id: string;
@@ -267,6 +269,7 @@ function txFixture(params: Readonly<{
                     accountId: "account",
                     revokedAt: null,
                     replacedByMachineId: null,
+                    managedResource: null,
                 },
             }));
         },
@@ -526,79 +529,6 @@ describe("Automation Run queue admission", () => {
 
         expect(suppressed).toBeNull();
         expect(fixture.created).toHaveLength(1);
-    });
-
-    it("advances nextRunAt cleanly when a scheduled trigger is rejected by preflightFilter", async () => {
-        const dueAt = new Date("2026-08-27T12:00:00.000Z");
-        const fixture = txFixture({
-            triggers: [{
-                id: "schedule-preflight-recurring",
-                revision: 2,
-                scheduleKind: "interval",
-                scheduleExpr: null,
-                everyMs: 60_000,
-                timezone: null,
-                nextRunAt: dueAt,
-                schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
-                    preflightFilter: { v: 1, all: [{ op: "eq", field: "/triggerId", value: "nonmatching-trigger" }] },
-                }),
-            }],
-        });
-
-        const admitted = await admitDueAutomationScheduleTriggersTx({
-            tx: fixture.tx,
-            accountId: "account",
-            candidates: [{
-                triggerId: "schedule-preflight-recurring",
-                expectedRevision: 2,
-                expectedNextRunAt: dueAt,
-            }],
-            now: dueAt,
-        });
-
-        expect(admitted).toMatchObject([{ run: { state: "skipped", errorCode: "no_work" } }]);
-        expect(fixture.created).toHaveLength(1);
-        expect(fixture.triggerUpdates).toHaveLength(1);
-        expect(fixture.triggerUpdates[0]?.data).toEqual({
-            nextRunAt: new Date("2026-08-27T12:01:00.000Z"),
-        });
-    });
-
-    it("tombstones a once schedule trigger when rejected by preflightFilter", async () => {
-        const dueAt = new Date("2026-08-27T12:00:00.000Z");
-        const fixture = txFixture({
-            triggers: [{
-                id: "schedule-preflight-once",
-                revision: 3,
-                scheduleKind: "once",
-                scheduleExpr: null,
-                everyMs: null,
-                timezone: null,
-                nextRunAt: dueAt,
-                schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
-                    preflightFilter: { v: 1, all: [{ op: "eq", field: "/triggerId", value: "nonmatching-trigger" }] },
-                }),
-            }],
-        });
-
-        const admitted = await admitDueAutomationScheduleTriggersTx({
-            tx: fixture.tx,
-            accountId: "account",
-            candidates: [{
-                triggerId: "schedule-preflight-once",
-                expectedRevision: 3,
-                expectedNextRunAt: dueAt,
-            }],
-            now: dueAt,
-        });
-
-        expect(admitted).toMatchObject([{ run: { state: "skipped", errorCode: "no_work" } }]);
-        expect(fixture.created).toHaveLength(1);
-        expect(fixture.triggerUpdates).toHaveLength(1);
-        expect(fixture.triggerUpdates[0]?.data).toEqual({
-            nextRunAt: null,
-            remainingOccurrences: 0,
-        });
     });
 
 });

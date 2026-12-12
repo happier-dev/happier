@@ -2373,12 +2373,15 @@ describe("Automation Event admission", () => {
             select: { id: true, observedAt: true },
         });
         const oldest = inserted.find(entry => entry.observedAt.getTime() === oldestObservedAt.getTime())!;
-        await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: input() })).resolves.toMatchObject({
-            results: [{ kind: "skipped", reason: "filtered" }],
-        });
         const app = createAuthenticatedTestApp();
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
         registerAutomationV3Routes(app);
         try {
+            await expect(admitAutomationEventV1({ accountId: ACCOUNT_ID, caller, input: input() })).resolves.toMatchObject({
+                results: [{ kind: "skipped", reason: "filtered" }],
+            });
+            expect(emitUpdate.mock.calls.some(([update]) => update.userId === ACCOUNT_ID
+                && update.recipientFilter?.type === "machine-only")).toBe(false);
             const response = await app.inject({
                 method: "GET", url: `/v3/automations/${AUTOMATION_ID}/runs`,
                 headers: { "x-test-user-id": ACCOUNT_ID },
@@ -2415,7 +2418,10 @@ describe("Automation Event admission", () => {
             expect(await db.accountChange.findUniqueOrThrow({
                 where: { accountId_kind_entityId: changeKey }, select: { cursor: true },
             })).toEqual(beforeRollback);
-        } finally { await app.close(); }
+        } finally {
+            emitUpdate.mockRestore();
+            await app.close();
+        }
     });
 
     it("keeps two same-source triggers independent through replay, currentness, pause, and deletion", async () => {

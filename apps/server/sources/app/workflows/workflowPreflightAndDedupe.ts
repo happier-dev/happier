@@ -1,65 +1,9 @@
 import {
-    AutomationEventFilterV1Schema,
-    type AutomationEventFilterV1,
-} from '@happier-dev/protocol/automations/automationEventFilterV1';
-import { evaluateAutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventV1';
-import {
     AutomationOverlapPolicyV1Schema,
     resolveDefaultAutomationOverlapPolicyV1,
     type AutomationOverlapPolicyV1,
 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-
-export type WorkflowTriggerPreflightResultV1 =
-    | Readonly<{ admit: true }>
-    | Readonly<{
-        admit: false;
-        state: 'skipped';
-        skippedReason: Extract<WorkflowSkippedReasonV1, 'no_work' | 'source_unavailable'>;
-        errorCode: string;
-        summary?: string;
-    }>;
-
-/**
- * Evaluates a declarative server-side trigger filter on server-visible event facts
- * at Automation trigger admission, BEFORE `resolveLeafWorkspace` or sandbox acquisition.
- *
- * Unavailable sources retain a typed `source_unavailable` cause and never falsely
- * settle as `no_work`.
- */
-export function evaluateWorkflowTriggerPreflightV1(params: Readonly<{
-    preflightFilter?: AutomationEventFilterV1 | null;
-    eventFacts: Readonly<Record<string, unknown>> | null | undefined;
-    sourceAvailable?: boolean;
-    sourceErrorCode?: string;
-}>): WorkflowTriggerPreflightResultV1 {
-    if (params.sourceAvailable === false) {
-        return {
-            admit: false,
-            state: 'skipped',
-            skippedReason: 'source_unavailable',
-            errorCode: params.sourceErrorCode ?? 'source_unavailable',
-            summary: 'Event source unavailable during trigger preflight',
-        };
-    }
-
-    if (!params.preflightFilter) {
-        return { admit: true };
-    }
-
-    const matched = evaluateAutomationEventFilterV1(params.preflightFilter, params.eventFacts ?? {});
-    if (!matched) {
-        return {
-            admit: false,
-            state: 'skipped',
-            skippedReason: 'no_work',
-            errorCode: 'no_work',
-            summary: 'Filtered at trigger preflight (0 workspace/sandbox acquisitions)',
-        };
-    }
-
-    return { admit: true };
-}
 
 export type WorkflowOverlapAdmissionResultV1 =
     | Readonly<{ action: 'admit'; preserveScheduleNextRunAt: boolean }>
@@ -138,37 +82,24 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
 }
 
 export type ScheduleTriggerPolicyV1 = Readonly<{
-    preflightFilter?: AutomationEventFilterV1;
     overlapPolicy?: AutomationOverlapPolicyV1;
 }>;
 
 /**
  * Encodes schedule policy for a write or semantic replay. An existing null
- * envelope keeps the predecessor's one-open behavior when neither field is
- * supplied. New schedules use the current default.
+ * envelope keeps the predecessor's one-open behavior when no policy is
+ * supplied. New schedules use the current overlap default.
  */
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
-    preflightFilter?: AutomationEventFilterV1 | null;
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
 }>, existingEnvelope?: string | null): string | null {
-    const preflightFilter = policy.preflightFilter ?? undefined;
     const overlapPolicy = policy.overlapPolicy
-        ?? (existingEnvelope === null && preflightFilter === undefined
-            ? undefined
-            : resolveDefaultAutomationOverlapPolicyV1('schedule'));
-    if (preflightFilter === undefined && overlapPolicy === undefined) {
-        return null;
-    }
-    return JSON.stringify({
-        v: 1,
-        ...(preflightFilter !== undefined ? { preflightFilter } : {}),
-        ...(overlapPolicy !== undefined ? { overlapPolicy } : {}),
-    });
+        ?? (existingEnvelope === null ? undefined : resolveDefaultAutomationOverlapPolicyV1('schedule'));
+    return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
 }
 
 /**
- * Decodes persisted schedule `preflightFilter` and `overlapPolicy` from
- * `AutomationTrigger.schedulePolicyEnvelope`. Invalid or absent envelopes return `{}`.
+ * Decodes the closed schedule overlap policy envelope. Invalid or absent envelopes return `{}`.
  */
 export function decodeScheduleTriggerPolicyEnvelopeV1(
     raw: string | null | undefined,
@@ -182,16 +113,9 @@ export function decodeScheduleTriggerPolicyEnvelopeV1(
             return {};
         }
         const record = parsed as Record<string, unknown>;
-        const preflightParsed = record.preflightFilter !== undefined
-            ? AutomationEventFilterV1Schema.safeParse(record.preflightFilter)
-            : null;
-        const overlapParsed = record.overlapPolicy !== undefined
-            ? AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy)
-            : null;
-        return {
-            ...(preflightParsed?.success ? { preflightFilter: preflightParsed.data } : {}),
-            ...(overlapParsed?.success ? { overlapPolicy: overlapParsed.data } : {}),
-        };
+        if (record.v !== 1 || Object.keys(record).length !== 2) return {};
+        const overlap = AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy);
+        return overlap.success ? { overlapPolicy: overlap.data } : {};
     } catch {
         return {};
     }

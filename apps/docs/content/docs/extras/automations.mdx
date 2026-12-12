@@ -597,6 +597,8 @@ event matches without replaying the event, saving the draft, or starting a Run.
 
 In 0.3 development builds, open a trigger’s **History** to see its recent
 observations and their outcomes, including filter rejections and failed Runs.
+An event that fails your filter appears as **Filter rejected**. It creates no Run
+and sends no Run wake to the execution Machine.
 A Run appears as completed only after it finishes. If a Run settles quietly
 because its observation was unchanged or its request was already answered,
 History shows the same reason as Run detail. Home keeps protected event content

@@ -64,7 +64,6 @@ export const AutomationScheduleTriggerSchema = lazyZodSchema(() => z.strictObjec
   schedule: AutomationScheduleSchema,
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
-  preflightFilter: z.optional(z.nullable(AutomationEventFilterV1Schema)),
   /** Request a new admitted revision when a schedule's approved effect changes at the same time. */
   advanceRevision: z.optional(z.literal(true)),
 }));
@@ -163,7 +162,6 @@ export const AutomationPluginEventDefinitionTriggerSchema = lazyZodSchema(() => 
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   observationTransport: AutomationPluginEventObservationTransportInputSchema,
   filter: z.nullable(AutomationEventFilterV1Schema),
-  preflightFilter: z.optional(z.nullable(AutomationEventFilterV1Schema)),
   overlapPolicy: z.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: z.nullable(z.number().check(z.int(), z.nonnegative(), z.int())),
   defaultApprovalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),

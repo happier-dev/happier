@@ -18,11 +18,9 @@ import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readK
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
 import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WorkflowSkippedReasonV1Schema, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowSkippedReasonV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 export {
-    evaluateWorkflowTriggerPreflightV1,
     resolveWorkflowOverlapAdmissionV1,
     encodeScheduleTriggerPolicyEnvelopeV1,
     decodeScheduleTriggerPolicyEnvelopeV1,
-    type WorkflowTriggerPreflightResultV1,
     type WorkflowOverlapAdmissionResultV1,
     type WorkflowActiveRunSnapshotV1,
     type ScheduleTriggerPolicyV1,

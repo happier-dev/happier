@@ -88,7 +88,6 @@ export function createAutomationPluginEventTriggerDefinitionV1(
     sourceConfig: definition.sourceConfig,
     displayLabel: definition.displayLabel,
     filter: definition.filter,
-    ...(definition.preflightFilter === undefined ? {} : { preflightFilter: definition.preflightFilter }),
     ...(definition.overlapPolicy === undefined ? {} : { overlapPolicy: definition.overlapPolicy }),
     maximumObservationAgeMs: definition.maximumObservationAgeMs,
     ...(definition.defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId: definition.defaultApprovalProfileId }),

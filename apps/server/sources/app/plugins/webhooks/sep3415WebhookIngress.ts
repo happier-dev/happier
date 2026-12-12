@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/event";
 import type { AutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
@@ -322,7 +321,6 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
     triggerRevision: number;
     eventRef: Readonly<{ pluginId: string; localId: string }>;
     sourceSelectorId: string;
-    filter?: AutomationEventFilterV1 | null;
     now?: Date;
 }>): Promise<Sep3415WebhookAdmissionResultV1> {
     const now = params.now ?? new Date();
@@ -371,7 +369,6 @@ export async function admitSep3415StandardWebhookV1(params: Readonly<{
             occurredAt: parseEventOccurredAtMs(untrustedEvent.timestamp, now),
             observationReceivedAt: now.getTime(),
             payload: untrustedEvent as Record<string, unknown>,
-            ...(params.filter !== undefined ? { fallbackFilter: params.filter } : {}),
         },
     });
 

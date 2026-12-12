@@ -8,6 +8,7 @@ import {
     sealAutomationTriggerDefinitionStoredEnvelopeV1,
 } from "@happier-dev/protocol";
 import type { AutomationEventFilterV1 } from "@happier-dev/protocol/automations/automationEventFilterV1";
+import { AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from "@happier-dev/protocol/automations/automationWorkflowRecipeV2";
 import { formatPluginWebhookEndpointIdV1 } from "@happier-dev/protocol/plugins/webhooks/endpointV1";
 import {
@@ -17,7 +18,10 @@ import {
     McpUntrustedExternalEventEnvelopeV1Schema,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
+import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerPluginWebhookIngressRoute } from "@/app/api/routes/plugins/webhooks/registerPluginWebhookIngressRoute";
+import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
+import { eventRouter } from "@/app/events/eventRouter";
 import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
 import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
 import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
@@ -75,7 +79,7 @@ function signStandardWebhook(params: Readonly<{
     return `v1,${digest}`;
 }
 
-async function seedOfflineAutomationTriggerFixture(preflightFilter?: AutomationEventFilterV1) {
+async function seedOfflineAutomationTriggerFixture(filter: AutomationEventFilterV1 | null = null) {
     const account = await db.account.create({
         data: { publicKey: randomUUID(), encryptionMode: "plain" },
     });
@@ -147,8 +151,7 @@ async function seedOfflineAutomationTriggerFixture(preflightFilter?: AutomationE
                         sourceInstanceId: "mcp:linear-server:issues.opened",
                         sourceConfig: { serverId: "linear-server", event: "issues.opened" },
                         displayLabel: "MCP event",
-                        filter: null,
-                        ...(preflightFilter ? { preflightFilter } : {}),
+                        filter,
                         maximumObservationAgeMs: null,
                     },
                 }),
@@ -350,7 +353,10 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
     });
 
     it("short-circuits before DB admission when a declarative trigger filter does not match", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture();
+        const fixture = await seedOfflineAutomationTriggerFixture({
+            v: 1,
+            all: [{ field: "/data/severity", op: "eq", value: "critical" }],
+        });
         const now = new Date("2026-12-06T12:00:00.000Z");
         const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
         const sourceIdentity = buildSep3415EventSourceIdentityV1({
@@ -382,10 +388,6 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             triggerRevision: 1,
             eventRef: fixture.eventRef,
             sourceSelectorId: fixture.sourceSelectorId,
-            filter: {
-                v: 1,
-                all: [{ field: "/data/severity", op: "eq", value: "critical" }],
-            },
             now,
         });
         expect(result.kind).toBe("skipped");
@@ -397,48 +399,6 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             where: { automationId: fixture.automation.id },
         });
         expect(runs).toHaveLength(0);
-    });
-
-    it("settles a rejected preflight as a durable skipped Run and rejoins a webhook retry", async () => {
-        const fixture = await seedOfflineAutomationTriggerFixture({
-            v: 1,
-            all: [{ field: "/data/severity", op: "eq", value: "critical" }],
-        });
-        const now = new Date("2026-12-06T12:00:00.000Z");
-        const webhookId = "msg_preflight_rejected";
-        const webhookTimestamp = String(Math.floor(now.getTime() / 1_000));
-        const rawBody = Buffer.from(JSON.stringify({
-            eventId: "evt_preflight_rejected",
-            name: "issues.opened",
-            timestamp: now.toISOString(),
-            data: { severity: "low" },
-        }));
-        const request = {
-            headers: {
-                "webhook-id": webhookId,
-                "webhook-timestamp": webhookTimestamp,
-                "webhook-signature": signStandardWebhook({ webhookId, webhookTimestamp, rawBody }),
-            },
-            rawBody,
-            signingSecrets: [SIGNING_SECRET],
-            sourceIdentity: buildSep3415EventSourceIdentityV1({
-                serverId: "linear-server",
-                eventName: "issues.opened",
-                inputArgs: {},
-            }),
-            accountId: fixture.account.id,
-            automationId: fixture.automation.id,
-            triggerId: fixture.triggerId,
-            triggerRevision: 1,
-            eventRef: fixture.eventRef,
-            sourceSelectorId: fixture.sourceSelectorId,
-            now,
-        };
-
-        expect(await admitSep3415StandardWebhookV1(request)).toMatchObject({ kind: "admitted" });
-        expect(await admitSep3415StandardWebhookV1(request)).toMatchObject({ kind: "duplicate" });
-        const runs = await db.automationRun.findMany({ where: { automationId: fixture.automation.id } });
-        expect(runs).toMatchObject([{ state: "skipped", errorCode: "no_work" }]);
     });
 
     it("honors OQ-MCP-3 TTL renewal policy (Home sweep only when no Machine-only secret is required)", () => {
@@ -674,7 +634,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
         }
     });
 
-    it("MCP-R3: enforces canonical preflightFilter, overlapPolicy, freshness, source binding, and malformed/E2EE fail-closed via automationEventAdmissionService", async () => {
+    it("MCP-R3: records filter rejection in Trigger History without waking a Machine or queuing a Run", async () => {
         const seedHttpEndpoint = async (opts: Readonly<{
             encryptionMode?: "plain" | "e2ee";
             definitionEnvelope?: string | null;
@@ -810,9 +770,8 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             return { account, automation, triggerId, opaqueRouteId, endpointId, sourceIdentity };
         };
 
-        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        const app = createAuthenticatedTestApp();
+        registerAutomationV3Routes(app);
         registerPluginWebhookIngressRoute(app as never, {
             env: {
                 HAPPIER_FEATURE_PLUGINS__ENABLED: "1",
@@ -843,32 +802,43 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
         };
 
+        const emitUpdate = vi.spyOn(eventRouter, "emitUpdate");
         try {
-            // 1. D.1 preflightFilter rejection -> one terminal skipped Run
-            const preflightFixture = await seedHttpEndpoint({
+            const filterFixture = await seedHttpEndpoint({
                 definitionOverrides: {
-                    preflightFilter: { v: 1, all: [{ field: "/data/severity", op: "eq", value: "critical" }] },
+                    filter: { v: 1, all: [{ field: "/data/severity", op: "eq", value: "critical" }] },
                 },
             });
-            const preflightRejectRes = await postEvent(preflightFixture.opaqueRouteId, {
-                eventId: "evt_preflight_reject",
+            const rejectResponse = await postEvent(filterFixture.opaqueRouteId, {
+                eventId: "evt_filter_reject",
                 name: "issues.opened",
                 timestamp: new Date().toISOString(),
                 data: { severity: "low" },
             });
-            expect(preflightRejectRes.statusCode).toBe(202);
-            expect(await db.automationRun.findMany({ where: { automationId: preflightFixture.automation.id } }))
-                .toMatchObject([{ state: "skipped", errorCode: "no_work" }]);
+            expect(rejectResponse.statusCode, rejectResponse.body).toBe(202);
+            const response = await app.inject({
+                method: "GET", url: `/v3/automations/${filterFixture.automation.id}/runs`,
+                headers: { "x-test-user-id": filterFixture.account.id },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            const { runs, dispositions } = AutomationV3RunListResponseSchema.parse(response.json());
+            expect(runs).toEqual([]);
+            expect(dispositions).toEqual([expect.objectContaining({
+                triggerId: filterFixture.triggerId, disposition: "filter_rejected",
+                reasonCode: "filtered", filterRuleIndex: 0, contentLocked: false,
+            })]);
+            const machineWakes = () => emitUpdate.mock.calls.filter(([update]) => update.userId === filterFixture.account.id
+                && update.recipientFilter?.type === "machine-only");
+            expect(machineWakes()).toEqual([]);
 
-            // Matching preflightFilter admits 1 run
-            const preflightMatchRes = await postEvent(preflightFixture.opaqueRouteId, {
-                eventId: "evt_preflight_match",
+            const matchResponse = await postEvent(filterFixture.opaqueRouteId, {
+                eventId: "evt_filter_match",
                 name: "issues.opened",
                 timestamp: new Date().toISOString(),
                 data: { severity: "critical" },
             });
-            expect(preflightMatchRes.statusCode).toBe(202);
-            expect(await db.automationRun.findMany({ where: { automationId: preflightFixture.automation.id, state: "queued" } })).toHaveLength(1);
+            expect(matchResponse.statusCode, matchResponse.body).toBe(202);
+            expect(await db.automationRun.count({ where: { automationId: filterFixture.automation.id, state: "queued" } })).toBe(1);
 
             // 2. overlapPolicy skip_duplicate -> 2nd distinct event while 1st run is active admits 0 new runs
             const overlapFixture = await seedHttpEndpoint({
@@ -955,6 +925,7 @@ describe("SEP-3415 Standard Webhooks -> Home durablePush ingress", () => {
             });
             expect(await db.automationRun.findMany({ where: { automationId: mismatchFixture.automation.id } })).toHaveLength(0);
         } finally {
+            emitUpdate.mockRestore();
             await app.close();
         }
     });

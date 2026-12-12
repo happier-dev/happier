@@ -147,8 +147,8 @@ export type AutomationRunAdmissionRequest = Readonly<{
     replyHandoff?: AutomationRunReplyHandoffAdmission;
     /** Host-authenticated PR correspondence, revalidated after the existing scoped lock. */
     scopedConversationTrigger?: AutomationConversationScopedTriggerRefV1 | Omit<AutomationConversationScopedTriggerRefV1, 'pullRequest'>;
-    /** Pre-admission quiet settlement (e.g. declarative preflight filter -> skipped/no_work with 0 acquisitions). */
-    terminalSkippedReason?: "no_work" | "overlap_coalesced" | "source_unavailable";
+    /** Coalesced occurrences settle without acquiring a worker. */
+    terminalSkippedReason?: "overlap_coalesced";
 }>;
 
 /** Material Action requests and admitted PR feedback retain each queued occurrence. */

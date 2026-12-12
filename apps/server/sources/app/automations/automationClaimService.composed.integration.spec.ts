@@ -733,7 +733,7 @@ describe("automationClaimService (integration)", () => {
             watcherMachineInstallationId: installationId, watcherPluginId: eventRef.pluginId,
             watcherMaterializationId: 'fixture-watcher', definitionEnvelope: original,
         } });
-        const admitOccurrence = (terminalSkippedReason?: 'no_work') => {
+        const admitOccurrence = (terminalSkippedReason?: 'overlap_coalesced') => {
             const now = new Date();
             const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({
                 eventRef, sourceSelectorId, occurrenceId: randomUUID(), occurredAt: now.getTime(), payload: {},
@@ -749,7 +749,7 @@ describe("automationClaimService (integration)", () => {
         };
         const admitted = await admitOccurrence();
         if (admitted.kind !== 'admitted') throw new Error(`Fixture admission returned ${admitted.kind}`);
-        const skipped = await admitOccurrence('no_work');
+        const skipped = await admitOccurrence('overlap_coalesced');
         expect(skipped).toMatchObject({ kind: 'admitted', run: { state: 'skipped' } });
         const migration = await inTx(tx => inspectAutomationAccountEncryptionTransitionInTx({ tx, accountId, sourceMode: 'plain' }));
         expect(migration).toMatchObject({ status: 'complete' });

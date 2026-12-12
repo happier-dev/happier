@@ -695,7 +695,6 @@ export const AutomationEventTriggerDefinitionStoredPayloadV1Schema = lazyZodSche
   sourceConfig: asProtocolZod(AutomationEventSourceConfigV1Schema),
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   filter: zMini.nullable(AutomationEventFilterV1Schema),
-  preflightFilter: zMini.optional(zMini.nullable(AutomationEventFilterV1Schema)),
   overlapPolicy: zMini.optional(AutomationOverlapPolicyV1Schema),
   maximumObservationAgeMs: zMini.nullable(NONNEGATIVE_SAFE_INTEGER_SCHEMA),
   defaultApprovalProfileId: zMini.optional(zMini.nullable(ApprovalProfileIdV1Schema)),

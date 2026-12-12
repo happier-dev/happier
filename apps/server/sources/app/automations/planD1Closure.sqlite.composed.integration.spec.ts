@@ -218,8 +218,8 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         expect(await reserve(next)).toEqual({ reserved: true, runId: next.id });
     });
 
-    it("D1-C04-C05: records both preflight rejection and default scheduled-check coalescing through the worker", async () => {
-        const preflightTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
+    it("rejects an unsupported persisted schedule policy while admitting and coalescing its valid sibling", async () => {
+        const invalidPolicyTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const overlapTriggerId = AutomationTriggerIdSchema.parse(randomUUID());
         const dueAt = new Date("2026-12-09T13:00:00.000Z");
 
@@ -233,12 +233,11 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                 assignments: [{ machineId: MACHINE_ID }],
                 triggers: [
                     {
-                        triggerId: preflightTriggerId,
+                        triggerId: invalidPolicyTriggerId,
                         trigger: {
                             kind: "schedule",
                             enabled: true,
                             schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
-                            preflightFilter: { v: 1, all: [{ field: "/triggerId", op: "eq", value: "never-matches" }] },
                         },
                     },
                     {
@@ -247,7 +246,6 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                             kind: "schedule",
                             enabled: true,
                             schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
-                            preflightFilter: { v: 1, all: [{ field: "/triggerId", op: "eq", value: overlapTriggerId }] },
                         },
                     },
                 ],
@@ -255,8 +253,11 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
 
         await db.automationTrigger.update({
-            where: { id: preflightTriggerId },
-            data: { nextRunAt: dueAt },
+            where: { id: invalidPolicyTriggerId },
+            data: {
+                nextRunAt: dueAt,
+                schedulePolicyEnvelope: JSON.stringify({ v: 1, overlapPolicy: "allow_concurrent", unsupported: true }),
+            },
         });
         await db.automationTrigger.update({
             where: { id: overlapTriggerId },
@@ -264,15 +265,14 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
         await runAutomationScheduleWorkerPass({ now: dueAt });
 
-        const tick1PreflightRuns = await db.automationRun.findMany({
-            where: { automationId: created.id, triggerId: preflightTriggerId },
-        });
-        expect(tick1PreflightRuns).toMatchObject([{ state: "skipped", errorCode: "no_work" }]);
-        const preflightTriggerAfter1 = await db.automationTrigger.findUniqueOrThrow({
-            where: { id: preflightTriggerId },
+        await expect(db.automationRun.count({
+            where: { automationId: created.id, triggerId: invalidPolicyTriggerId },
+        })).resolves.toBe(0);
+        const invalidPolicyTriggerAfter1 = await db.automationTrigger.findUniqueOrThrow({
+            where: { id: invalidPolicyTriggerId },
             select: { nextRunAt: true },
         });
-        expect(preflightTriggerAfter1.nextRunAt?.getTime()).toBe(dueAt.getTime() + 60_000);
+        expect(invalidPolicyTriggerAfter1.nextRunAt).toEqual(dueAt);
 
         const tick1OverlapRuns = await db.automationRun.findMany({
             where: { automationId: created.id, triggerId: overlapTriggerId },

@@ -40,6 +40,7 @@ import {
 } from '../automations/automationTriggerDefinition.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from './builtins/examples.js';
 import { WorkflowDefinitionCreateRequestV1Schema } from './actionsV1.js';
+import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../automations/automationEventV1.js';
 
 describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exit Codes, Overlap, 5 Templates)', () => {
   it('parses and validates kind: finish and kind: code blocks with observationFingerprint', () => {
@@ -225,12 +226,27 @@ describe('PLAN-D1 r2 Protocol Contracts (Check-First, Code, Skipped Reasons, Exi
       kind: 'schedule',
       schedule: { kind: 'interval', scheduleExpr: null, everyMs: 300_000, timezone: null },
       overlapPolicy: 'keep_latest',
-      preflightFilter: { v: 1, all: [{ op: 'eq', field: '/conclusion', value: 'failure' }] },
     });
     expect(scheduleTrigger.overlapPolicy).toBe('keep_latest');
-    expect(scheduleTrigger.preflightFilter?.all).toHaveLength(1);
+  });
 
-    expect(AutomationPluginEventDefinitionTriggerSchema).toBeDefined();
+  it('accepts one Event filter in the trigger and its stored definition', () => {
+    const filter = { v: 1, all: [{ op: 'eq', field: '/conclusion', value: 'failure' }] };
+    const facts = { sourceInstanceId: 'repository:77', sourceConfig: {}, displayLabel: 'Repository',
+      filter, maximumObservationAgeMs: null };
+    const eventRef = { pluginId: 'com.acme.github', localId: 'repository-event' };
+    const event = { ...facts, kind: 'pluginEvent', eventRef, sourceContractVersion: 1,
+      observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+        machineId: 'machine-1', materializationId: 'materialization-1', pluginId: eventRef.pluginId,
+      } } };
+    const stored = { ...facts, v: 1 };
+    expect(AutomationPluginEventDefinitionTriggerSchema.parse(event).filter).toEqual(filter);
+    expect(AutomationEventTriggerDefinitionStoredPayloadV1Schema.parse(stored).filter).toEqual(filter);
+    expect(AutomationEventTriggerDefinitionStoredPayloadV1Schema.safeParse({ ...stored, preflightFilter: filter }).success).toBe(false);
+    expect(AutomationPluginEventDefinitionTriggerSchema.safeParse({ ...event, preflightFilter: filter }).success).toBe(false);
+    expect(AutomationScheduleTriggerSchema.safeParse({ kind: 'schedule',
+      schedule: { kind: 'interval', scheduleExpr: null, everyMs: 300_000, timezone: null },
+      preflightFilter: filter }).success).toBe(false);
   });
 
   it('ships all 5 read-only-first check-first starter templates that validate cleanly and never auto-merge', () => {

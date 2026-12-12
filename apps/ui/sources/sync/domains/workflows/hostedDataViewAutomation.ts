@@ -331,7 +331,7 @@ export async function renewHostedDataViewAutomation(
         brokerRefusal('data_view_rearm_required');
     }
     if (!enable && (!definition.enabled || !scheduleTrigger.enabled)) brokerRefusal('data_view_rearm_required');
-    const { kind, schedule, overlapPolicy, preflightFilter, defaultApprovalProfileId } = scheduleTrigger;
+    const { kind, schedule, overlapPolicy, defaultApprovalProfileId } = scheduleTrigger;
     const identity = { automationId: target.automationId, triggerId: scheduleTrigger.id };
     const delivery = definition.hostedDataViewDeliveryReview;
     if (!delivery) brokerRefusal('data_view_rearm_required');
@@ -357,7 +357,7 @@ export async function renewHostedDataViewAutomation(
         return false;
     }
     // The broker only replaces an incumbent with different signed inputs at a later revision.
-    const trigger = { kind, schedule, overlapPolicy, preflightFilter, defaultApprovalProfileId, advanceRevision: true } as const;
+    const trigger = { kind, schedule, overlapPolicy, defaultApprovalProfileId, advanceRevision: true } as const;
     const reconcile = async (expectedRevision: number, activate: boolean, intervalStartsAt?: number) => (await updateWorkflowTrigger({
         ...identity, expectedRevision,
         patch: {
