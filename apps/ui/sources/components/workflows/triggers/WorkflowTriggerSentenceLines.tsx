@@ -351,6 +351,12 @@ function WorkflowSentenceRowsChip(
         <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
           {props.renderRows()}
         </TriggerEventStepProvider>
+        {stepping ? null : <Item
+          testID={`${props.testID}-destination`}
+          title={t('workflows.sentence.rows.do')}
+          detail={t('workflows.inputs.runSheetTitle')}
+          mode="info"
+        />}
         {props.payloadless ? <Text variant="meta" style={styles.note}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
       </ScrollView>}
     />

@@ -98,6 +98,21 @@ it('collapses the Input tab for a schedule and retains that trigger’s Settings
   } finally { await screen.unmount(); }
 });
 
+it('shows the fixed Workflow destination in a trigger’s Settings without an action control', async () => {
+  const screen = await renderScreen(<WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
+    onAdd={() => {}} onStartsOpenChange={() => {}} editable={false}
+    lines={[{ key: 'schedule', startId: null, startTitle: 'On a schedule', detail: 'Weekdays', enabled: true,
+      incomplete: false, payloadless: true, onSelectStart: () => {}, onRemove: () => {}, renderRows: () => null }]}
+  />);
+  try {
+    await screen.pressByTestIdAsync('p-sentence-trigger:schedule-detail');
+    const destination = screen.findByTestId('p-sentence-trigger:schedule-detail-destination');
+    expect(destination).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('workflows.inputs.runSheetTitle'));
+    expect(destination?.props.onPress).toBeUndefined();
+  } finally { await screen.unmount(); }
+});
+
 it('names a trigger once and shows no Input until its event declares fields', async () => {
   const when: TriggerWhenValue = { kind: 'turnEnds' };
   const Line = ({ fields }: Readonly<{ fields: boolean }>) => <WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}

@@ -387,6 +387,7 @@ export const en = {
             when: 'When',
             or: 'Or',
             then: 'Then',
+            do: 'Do',
             machine: 'Machine',
             folder: 'Folder',
             details: 'Details',
