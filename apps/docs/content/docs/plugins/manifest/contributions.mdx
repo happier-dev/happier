@@ -1407,6 +1407,40 @@ with the opaque file binding to read content within the host's byte limit.
 `ArtifactHtmlBundleV1` in the host's document frame. Include local resources in
 the bundle and request `network: 'none'` for offline document content.
 
+### Artifact viewer example
+
+In the `contributes` section of your bundled plugin's `definePlugin` manifest,
+declare the exact Artifact kind and the browser entry:
+
+```ts
+openableContentViewers: {
+  'release-summary': {
+    artifactKinds: ['release_summary.v1'],
+    browserEntry: './src/releaseSummaryViewer.ts',
+  },
+},
+```
+
+The host provides the opened Artifact and a mount element. This entry displays
+the text body and lets the host use its default presentation for other bodies:
+
+```ts
+import type { ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
+
+const viewer: ArtifactReadOnlyViewerV1 = {
+  mount(root, { body, signal }) {
+    if (signal.aborted || body?.kind !== 'text') return null;
+
+    const summary = root.ownerDocument.createElement('p');
+    summary.textContent = body.text;
+    root.replaceChildren(summary);
+    return () => summary.remove();
+  },
+};
+
+export default viewer;
+```
+
 ## Search providers
 
 `contributes.searchProviders` declares a provider for the universal Search
