@@ -275,6 +275,7 @@ import ViewOffSlashIcon from '@hugeicons/core-free-icons/ViewOffSlashIcon';
 import VolumeHighIcon from '@hugeicons/core-free-icons/VolumeHighIcon';
 import VolumeLowIcon from '@hugeicons/core-free-icons/VolumeLowIcon';
 import VolumeMute01Icon from '@hugeicons/core-free-icons/VolumeMute01Icon';
+import WebhookIcon from '@hugeicons/core-free-icons/WebhookIcon';
 import WheelchairIcon from '@hugeicons/core-free-icons/WheelchairIcon';
 import WifiFullSignalIcon from '@hugeicons/core-free-icons/WifiFullSignalIcon';
 import WindowsNewIcon from '@hugeicons/core-free-icons/WindowsNewIcon';
@@ -560,6 +561,7 @@ export const HUGE_ICON_REGISTRY = {
     get 'video-camera'() { return Video01Icon; },
     get 'warning'() { return Alert01Icon; },
     get 'warning-circle'() { return AlertCircleIcon; },
+    get 'webhooks-logo'() { return WebhookIcon; },
     get 'wheelchair'() { return WheelchairIcon; },
     get 'wifi-high'() { return WifiFullSignalIcon; },
     get 'windows-logo'() { return WindowsNewIcon; },

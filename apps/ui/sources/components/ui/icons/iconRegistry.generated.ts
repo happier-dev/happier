@@ -284,6 +284,7 @@ import { VideoCameraIcon } from 'phosphor-react-native/src/icons/VideoCamera';
 import { WarningCircleIcon } from 'phosphor-react-native/src/icons/WarningCircle';
 import { WarningIcon } from 'phosphor-react-native/src/icons/Warning';
 import { WaveformIcon } from 'phosphor-react-native/src/icons/Waveform';
+import { WebhooksLogoIcon } from 'phosphor-react-native/src/icons/WebhooksLogo';
 import { WheelchairIcon } from 'phosphor-react-native/src/icons/Wheelchair';
 import { WifiHighIcon } from 'phosphor-react-native/src/icons/WifiHigh';
 import { WifiSlashIcon } from 'phosphor-react-native/src/icons/WifiSlash';
@@ -579,6 +580,7 @@ export const ICON_REGISTRY = {
     get 'warning'() { return WarningIcon; },
     get 'warning-circle'() { return WarningCircleIcon; },
     get 'waveform'() { return WaveformIcon; },
+    get 'webhooks-logo'() { return WebhooksLogoIcon; },
     get 'wheelchair'() { return WheelchairIcon; },
     get 'wifi-high'() { return WifiHighIcon; },
     get 'wifi-slash'() { return WifiSlashIcon; },
