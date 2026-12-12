@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { SessionTurnMutationReceiptV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
+import { registerSessionTurnMutationRoute } from "@/app/api/routes/session/registerSessionTurnMutationRoute";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { isReservedAccountScopedKvKey } from "@/app/kv/accountScopedKv";
@@ -30,9 +32,11 @@ describe("account asks on SQLite", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it("requires five completed user turns, separates the asks, and closes each permanently", async () => {
-        const account = await db.account.create({ data: { publicKey: randomUUID() } });
-        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: "{}" } });
+    it("shows the star ask after the fifth Session turn is completed and keeps each ask closed for the Account", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: "plain", metadata: JSON.stringify({ t: "plain", v: {} }),
+        } });
         const addTurn = (status: string, initiator: "user" | "workflow" = "user") => db.sessionTurn.create({
             data: { sessionId: session.id, turnId: randomUUID(), status, initiator, startedAt: 0n, updatedAt: 1n },
         });
@@ -44,7 +48,10 @@ describe("account asks on SQLite", () => {
         await addTurn("failed");
         await addTurn("completed", "workflow");
 
-        await withAuthenticatedTestApp(billingRoutes, async (app) => {
+        await withAuthenticatedTestApp(app => {
+            billingRoutes(app);
+            registerSessionTurnMutationRoute(app);
+        }, async (app) => {
             const headers = { "x-test-user-id": account.id };
             const expectDue = async (due: "star" | "supporter_prompt" | null) => {
                 const response = await app.inject({ url: "/v1/account/asks", headers });
@@ -54,7 +61,23 @@ describe("account asks on SQLite", () => {
             const close = (ask: string) => app.inject({ method: "POST", url: "/v1/account/asks/close", headers, payload: { ask } });
 
             await expectDue(null);
-            await addTurn("completed");
+            const turnId = randomUUID();
+            const observedAt = Date.now();
+            const writeTurn = async (action: "begin" | "complete") => {
+                const mutationId = randomUUID();
+                const response = await app.inject({
+                    method: "POST", url: `/v1/sessions/${session.id}/turns/mutations`, headers,
+                    payload: { v: 1, sessionId: session.id, turnId, mutationId, action,
+                        observedAt: observedAt + (action === "complete" ? 1 : 0) },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const result = response.json();
+                expect(result).toMatchObject({ success: true });
+                expect(SessionTurnMutationReceiptV1Schema.parse(result.receipt)).toMatchObject({ turnId, mutationId, action });
+            };
+            await writeTurn("begin");
+            await expectDue(null);
+            await writeTurn("complete");
             await expectDue("star");
             const starClose = await close("star");
             expect(starClose.statusCode).toBe(200);
