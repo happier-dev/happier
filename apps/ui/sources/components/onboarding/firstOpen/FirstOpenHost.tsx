@@ -57,15 +57,30 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     const welcomePainted = useRef(false);
     const [destinationPainted, setDestinationPainted] = useState(false);
     const buildSettled = useRef(false);
+    // Only a Welcome planet on screen reports a paint. A Welcome left before its planet drew, or a destination without
+    // one (a Home that cannot be reached), has nothing to wait for.
+    const planets = useRef(0);
+    const [planetMounted, setPlanetMounted] = useState(false);
+    const mountPlanet = useCallback(() => {
+        planets.current++;
+        setPlanetMounted(true);
+        return () => {
+            planets.current--;
+            if (planets.current > 0) return;
+            setPlanetMounted(false);
+            if (activePlay.current && buildSettled.current) settle();
+        };
+    }, [settle]);
     const welcomePaint = useMemo(() => ({
         onPainted: () => {
             welcomePainted.current = true;
             setDestinationPainted(true);
             if (activePlay.current && buildSettled.current) settle();
         },
+        mountPlanet,
         planet: scene ? { create: scene.createOpeningPlanet, durationS: scene.openingSceneSeconds } : undefined,
-    }), [scene, settle]);
-    const stillPaint = useMemo(() => ({ onPainted: welcomePaint.onPainted }), [welcomePaint]);
+    }), [mountPlanet, scene, settle]);
+    const stillPaint = useMemo(() => ({ onPainted: welcomePaint.onPainted, mountPlanet }), [mountPlanet, welcomePaint]);
     const fadeToRest = useCallback(() => {
         activePlay.current = false;
         opacity.setValue(0.65);
@@ -146,7 +161,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
             void scene.buildFirstOpenDestination(epoch, { interactive: true }).then(outcome => {
                 if (!activePlay.current) return;
                 if (outcome !== 'settled') fadeToRest();
-                else if (welcomePainted.current) settle();
+                else if (welcomePainted.current || planets.current === 0) settle();
                 else buildSettled.current = true;
             }, () => skip());
             return;
@@ -185,7 +200,7 @@ export function FirstOpenHost({ opening, children, bootPending = false }: Readon
     const contentLayout = phase === 'preparing' ? onFirstLayout : null;
     // A cold start's Loading planet stays until the opening's first frame (or its Still) is up.
     const waitsForPaint = decision !== 'overlay-eligible' && !destinationPainted;
-    useLaunchCurtainHold((decision !== 'overlay-eligible' && phase === 'preparing') || (waitsForPaint && !playing));
+    useLaunchCurtainHold((decision !== 'overlay-eligible' && phase === 'preparing') || (waitsForPaint && planetMounted && !playing));
     const Scene = scene?.FirstOpenScene;
     const holdingDestination = decision === 'in-app' && phase === 'preparing';
     return (

@@ -28,12 +28,22 @@ export const FirstOpenWelcomeEpoch = createContext<number | null>(null);
  */
 export type FirstOpenWelcomePaint = Readonly<{
     onPainted?: (status: GlyphSurfaceReadiness) => void;
+    /** A planet that will report its paint is on screen; returns its release. The opening waits for no other destination. */
+    mountPlanet?: () => () => void;
     planet?: Readonly<{
         create: (frame: Readonly<{ width: number; height: number }>, destinationPose: WelcomePlanetState) => (seconds: number) => GlyphLayer | null;
         durationS: number;
     }>;
 }>;
 export const FirstOpenOwnsWelcomePaint = createContext<FirstOpenWelcomePaint | null>(null);
+
+/** The opening's paint channel for the surface that draws the Welcome planet, which the opening waits for while mounted. */
+export function useFirstOpenWelcomePlanet(): FirstOpenWelcomePaint | null {
+    const paint = useContext(FirstOpenOwnsWelcomePaint);
+    const mountPlanet = paint?.mountPlanet;
+    useLayoutEffect(() => mountPlanet?.(), [mountPlanet]);
+    return paint;
+}
 
 export function usePublishFirstOpenWelcomeModel(model: WelcomeEntryViewModel | null): void {
     const publish = useContext(FirstOpenWelcomeModelContext);

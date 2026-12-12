@@ -15,13 +15,13 @@ import { WelcomeDecisionPanel } from '@/components/onboarding/preAuth/WelcomeDec
 import { UnauthenticatedSplitShell } from '@/components/onboarding/unauthShell/UnauthenticatedSplitShell';
 import { createDesktopHostInternals } from '@/dev/testkit/harness/desktopHttpHost';
 import { FirstOpenHost } from './FirstOpenHost';
-import { FirstOpenOwnsWelcomePaint, useFirstOpenContentLayout } from './FirstOpenWelcomeModelContext';
+import { useFirstOpenContentLayout, useFirstOpenWelcomePlanet } from './FirstOpenWelcomeModelContext';
 import { resolveFirstOpen } from './resolveFirstOpen';
 import { createFirstOpenLayoutRecorder, useFirstOpenBoot } from './useFirstOpenBoot';
 
 function Destination({ onPress }: { onPress: () => void }) {
     const onLayout = useFirstOpenContentLayout();
-    const paint = React.useContext(FirstOpenOwnsWelcomePaint);
+    const paint = useFirstOpenWelcomePlanet();
     return <View onLayout={onLayout ?? undefined} onTouchEnd={() => paint?.onPainted?.('still')} testID="first-open.fixture-layout">
         <Pressable onPress={onPress} testID="first-open.fixture-action" />
     </View>;

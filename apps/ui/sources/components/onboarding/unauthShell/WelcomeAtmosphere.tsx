@@ -26,7 +26,7 @@ import { easeInOutCubic } from '@/components/ui/motion/stepMotion/stepMotionChor
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { FirstOpenOwnsWelcomePaint, FirstOpenWelcomeEpoch } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
+import { FirstOpenWelcomeEpoch, useFirstOpenWelcomePlanet } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 
 type WelcomePoseMove = Readonly<{ from: WelcomePlanetGeometry; startS: number }>;
 
@@ -56,7 +56,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
   const reducedMotion = useReducedMotionPreference();
   const viewed = useHostActivelyViewed();
   const arrivalEpoch = React.useContext(FirstOpenWelcomeEpoch);
-  const openingPaint = React.useContext(FirstOpenOwnsWelcomePaint);
+  const openingPaint = useFirstOpenWelcomePlanet();
   const replicaPaints = openingPaint !== null && openingPaint.onPainted === undefined;
   const [pane, setPane] = React.useState<Readonly<{
     width: number;
