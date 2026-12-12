@@ -96,7 +96,6 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
     if (!status) return null;
     const port = parsePort(row.portLabel);
     const pid = readRowPid(row);
-    const isHttp = row.scheme === 'http' || row.scheme === 'https';
     const openTarget = row.primaryAction?.kind === 'open' ? row.primaryAction.openTarget : undefined;
     return {
         id: row.id,
@@ -105,7 +104,7 @@ function toProgramItem(row: ServiceRow): SessionRunningProgramItem | null {
         ...(pid !== undefined ? { pid } : {}),
         status,
         ...(port !== undefined ? { port } : {}),
-        ...(isHttp && openTarget ? { browserOpenTarget: openTarget } : {}),
+        ...(openTarget ? { browserOpenTarget: openTarget } : {}),
     };
 }
 

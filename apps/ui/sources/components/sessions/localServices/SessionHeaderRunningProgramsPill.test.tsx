@@ -342,13 +342,13 @@ describe('SessionHeaderRunningProgramsPill', () => {
         resolveDetected();
     });
 
-    it('opens the listening program’s canonical preview and stops the exact Session program', async () => {
+    it('opens the listening program before scheme detection and stops the exact Session program', async () => {
         const inventoryId = 'listener-1';
         const backgroundId = 'bg:sess-1:term-1:7711';
         const target = { id: `inventory:${inventoryId}`, source: 'inventory_entry',
             sourceClass: { kind: 'inventory_entry', inventoryEntryId: inventoryId } };
         buildRowsMock.mockReturnValue([{
-            id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: 'http',
+            id: target.id, scope: 'thisSession', title: 'HTTP worker', status: 'running', scheme: null,
             portLabel: ':8080', primaryAction: { kind: 'open', openTarget: target }, target, internal: false,
         }]);
         const screen = await renderScreen(<SessionHeaderRunningProgramsPill
