@@ -62,8 +62,8 @@ function asRecord(value) {
     : {};
 }
 
-/** @param {string} url @param {string} token */
-async function githubJson(url, token) {
+/** @param {string} url @param {string} token @param {boolean} [allowMissing] */
+async function githubJson(url, token, allowMissing = false) {
   const response = await fetch(url, {
     signal: AbortSignal.timeout(30_000),
     headers: {
@@ -73,6 +73,7 @@ async function githubJson(url, token) {
       'User-Agent': 'happier-release-candidate-verification',
     },
   });
+  if (allowMissing && response.status === 404) return null;
   if (!response.ok) {
     throw new Error(`[release] candidate identity lookup failed (${response.status})`);
   }
@@ -107,6 +108,31 @@ async function resolveTagCommit(baseUrl, repository, tag, token) {
     throw new Error(`[release] ${tag} does not resolve to a commit`);
   }
   return commitSha;
+}
+
+/**
+ * A published immutable release can be reused only at its admitted source.
+ * Drafts remain with the publisher, which owns completing partial uploads.
+ * @param {{ repository: string; channel: string; product: string; version: string; sourceSha: string }} input
+ * @param {Record<string, string | undefined>} [environment]
+ */
+export async function resolvePublishedCandidate(input, environment = process.env) {
+  const product = input.product === 'hstack' ? 'stack' : input.product;
+  const identity = resolveImmutableCandidateIdentity({ product, version: input.version });
+  const token = String(environment.GITHUB_TOKEN || environment.GH_TOKEN || '').trim();
+  if (!token) throw new Error('[release] GITHUB_TOKEN or GH_TOKEN is required to inspect an existing candidate');
+  const release = await githubJson(
+    `https://api.github.com/repos/${input.repository}/releases/tags/${encodeURIComponent(identity.sourceTag)}`,
+    token, true,
+  );
+  if (release === null || release.draft === true) return null;
+  if (release.draft !== false) throw new Error('[release] candidate publication state is invalid');
+  await main([
+    '--repository', input.repository, '--channel', input.channel,
+    '--candidate-product', product, '--candidate-version', input.version,
+    '--candidate-source-sha', input.sourceSha,
+  ], { ...environment, GITHUB_TOKEN: token });
+  return { version: input.version, sourceSha: input.sourceSha, tag: identity.sourceTag };
 }
 
 /**
