@@ -619,7 +619,7 @@ export function createBrokerOperationSigningInputV1(request: PrivateBrokerOperat
     return new TextEncoder().encode(`happier:private-deployment-broker:operation:v1\0${createCanonicalJsonSigningInput(request)}`);
 }
 
-export const PRIVATE_VERCEL_BROKER_PLUGIN_ID = 'happier.deploy.vercel';
+export { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 as PRIVATE_VERCEL_BROKER_PLUGIN_ID } from './vercelDeploymentIdentityV1.js';
 export const DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1 = '/v1/deployments/broker/credential';
 export const DEPLOYMENT_BROKER_PRIVATE_INSPECT_HTTP_PATH_V1 = '/v1/private/deployments/inspect';
 export const DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 = '/v1/private/deployments/credential';

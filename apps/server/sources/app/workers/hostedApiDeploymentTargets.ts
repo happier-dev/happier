@@ -1,5 +1,7 @@
+import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+
 export const hostedApiDeploymentTargets = {
-    'happier.deploy.vercel/vercel': {
+    [`${VERCEL_DEPLOYMENT_PLUGIN_ID_V1}/vercel`]: {
         origin: 'https://api.vercel.com', purpose: 'deploy.manage',
         contributionId: 'runtime', inspectActionId: 'targets-inspect-v1',
         load: () => import('@happier-dev/plugins-deploy-vercel/hosted').then(module => ({

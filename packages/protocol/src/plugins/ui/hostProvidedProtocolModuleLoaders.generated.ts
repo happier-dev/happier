@@ -1280,6 +1280,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/deployments/targetLinkInput': () => require('@happier-dev/protocol/deployments/targetLinkInput'),
     '@happier-dev/protocol/deployments/teardownInput': () => require('@happier-dev/protocol/deployments/teardownInput'),
     '@happier-dev/protocol/deployments/telemetryAnalyticsV1': () => require('@happier-dev/protocol/deployments/telemetryAnalyticsV1'),
+    '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1': () => require('@happier-dev/protocol/deployments/vercelDeploymentIdentityV1'),
     '@happier-dev/protocol/devices/index': () => require('@happier-dev/protocol/devices/index'),
     '@happier-dev/protocol/devices/simulator/accessibilityV1': () => require('@happier-dev/protocol/devices/simulator/accessibilityV1'),
     '@happier-dev/protocol/devices/simulator/actionBuilders': () => require('@happier-dev/protocol/devices/simulator/actionBuilders'),

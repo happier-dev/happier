@@ -6,10 +6,11 @@ import type { InputOption, PluginAccountActionContext, PluginActionDeclaration, 
 import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/resources';
 import { readVercelProjectCoordinates, vercelAccountIo, vercelEndpoint, vercelRequest, type VercelAccountIo, type VercelPlatformContext } from './operations.js';
 import { vercelRoleSchema } from './selection.js';
+import { pluginIdentity } from '../identity.js';
 
 const DEPLOYED_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 
-const pluginId = 'happier.deploy.vercel';
+const pluginId = pluginIdentity.id;
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const base = vercelRoleSchema(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema).properties!;
 const paths = ['providerAccountId', 'projectId', 'providerEnvironment'] as const;

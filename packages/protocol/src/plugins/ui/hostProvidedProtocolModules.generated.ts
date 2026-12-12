@@ -1281,6 +1281,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/deployments/targetLinkInput': () => import('../../deployments/targetLinkInput.js'),
     '@happier-dev/protocol/deployments/teardownInput': () => import('../../deployments/teardownInput.js'),
     '@happier-dev/protocol/deployments/telemetryAnalyticsV1': () => import('../../deployments/telemetryAnalyticsV1.js'),
+    '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1': () => import('../../deployments/vercelDeploymentIdentityV1.js'),
     '@happier-dev/protocol/devices/index': () => import('../../devices/index.js'),
     '@happier-dev/protocol/devices/simulator/accessibilityV1': () => import('../../devices/simulator/accessibilityV1.js'),
     '@happier-dev/protocol/devices/simulator/actionBuilders': () => import('../../devices/simulator/actionBuilders.js'),

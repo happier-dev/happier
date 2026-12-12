@@ -1279,6 +1279,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/deployments/targetLinkInput',
     '@happier-dev/protocol/deployments/teardownInput',
     '@happier-dev/protocol/deployments/telemetryAnalyticsV1',
+    '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1',
     '@happier-dev/protocol/devices/index',
     '@happier-dev/protocol/devices/simulator/accessibilityV1',
     '@happier-dev/protocol/devices/simulator/actionBuilders',

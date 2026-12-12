@@ -9,6 +9,7 @@ import type { PluginAccountActionContext, PluginActionDeclaration } from '@happi
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 import { vercelGitGrantUrl, supportsVercelGitRepository, readVercelGitLink, vercelEndpoint, vercelRequest } from './operations.js';
 import { productionEnvironment, targetInputHints } from './options.js';
+import { pluginIdentity } from '../identity.js';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 
 type CreateInput = VercelRoleInput<DeploymentTargetCreateInputV1>;
@@ -52,7 +53,7 @@ export const projectCreateAction: AccountAction = {
     { path: 'productionBranch', title: 'Production branch', widget: 'text',
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } },
     { path: 'providerEnvironment', title: 'Environment', widget: 'select', required: true,
-      inputType: { pluginId: 'happier.deploy.vercel', localId: 'new-project-environment' },
+      inputType: { pluginId: pluginIdentity.id, localId: 'new-project-environment' },
       defaultValue: productionEnvironment, options: [{ value: productionEnvironment, label: 'Production', icon: 'globe' }] },
   ] },
   async run(value, context) {
