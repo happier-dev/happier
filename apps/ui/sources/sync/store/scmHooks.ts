@@ -65,7 +65,8 @@ function buildSessionScmScopeSubscriptionPaths(
 function useSessionScmValue<T>(sessionId: string | null, serverId: string | null | undefined,
     read: (state: StorageState) => T, gate = ALWAYS_ACTIVE): T {
     const store = getStorage();
-    const profileGeneration = useServerProfilesGeneration();
+    // A row with no Session reads nothing, so it keeps no Home-profile reader attached.
+    const profileGeneration = useServerProfilesGeneration(sessionId !== null);
     const resolveScopeId = React.useMemo(() => captureServerProfileScopeResolver(), [profileGeneration]);
     const scopePaths = React.useMemo(
         () => buildSessionScmScopeSubscriptionPaths(sessionId, serverId, resolveScopeId),
