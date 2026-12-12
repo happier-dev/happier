@@ -19,7 +19,10 @@ import { QUIET_SESSION_PERSONAL_ATTENTION_V1 } from '@happier-dev/protocol/sessi
 import { createDeferred, createMachineFixture, createSessionFixture, createRootLayoutFeaturesResponse, flushHookEffects, renderScreen as renderScreenWithTestkit, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
-import { createHydratedPlainMachineFixture, createPlainMachineReadHttpResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountTokenForTests, createHomeGovernanceHarness, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -33,6 +36,8 @@ import type { WorkspaceFileEditorState } from '@/components/workspaces/files/det
 
 const HOME_A = 'srv_fsp_controller_a';
 const HOME_B = 'srv_fsp_controller_b';
+/** The Home B Account token carries the present-user claims Actions on its Machine are admitted with. */
+const homeBToken = () => createAccountTokenForTests('account-1', { currentAccount: true });
 let localHomeB = '';
 let controllerConnection: Awaited<ReturnType<typeof import('@/dev/testkit/harness/serverAccountConnectionHarness').restoreServerAccountForTest>> | undefined;
 const harness = vi.hoisted(() => ({
@@ -65,6 +70,9 @@ vi.mock('expo-router', async () => {
 });
 
 const network = await installSessionOpsNetworkBoundary();
+// Machine Actions (`daemon.filesystem.listFiles`) travel through the Home to the Machine's daemon; both need the installation key the Home publishes.
+const installationPublicKey = await servedMachineActionRelayInstallationPublicKey();
+let machineActionRelay: Awaited<ReturnType<typeof createServedMachineActionRelay>> | null = null;
 const selectedHomes = createHomeGovernanceHarness();
 let concurrentFixtureStarted = false;
 const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
@@ -198,9 +206,19 @@ async function prepareControllerFixture() {
             id: serverId === HOME_A ? 'machine-a' : machine.id,
             accountId: serverId === HOME_A ? 'account-a' : 'account-1',
         }),
-            active: machine.active, activeAt: machine.activeAt,
+            active: machine.active, activeAt: machine.activeAt, installationPublicKey,
         }] : []);
-        if (url.pathname.startsWith('/v1/machines/')) return createPlainMachineReadHttpResponseFixture(url.pathname, init, serverId === HOME_A ? 'account-a' : 'account-1');
+        if (url.pathname.startsWith('/v1/actions/') && machineActionRelay) {
+            return machineActionRelay.handle({ url, method: init?.method ?? 'GET', headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : null });
+        }
+        if (url.pathname.startsWith('/v1/machines/')) {
+            const rowFor = (id: string) => ({ ...createPlainMachineRowFixture({ id, accountId: serverId === HOME_A ? 'account-a' : 'account-1' }),
+                ...(machine ? { installationPublicKey } : {}) });
+            if (url.pathname === '/v1/machines/read-batch' && init?.method === 'POST') return createMachineReadBatchResponseFixture(init.body, rowFor);
+            const exact = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname);
+            if (exact && (init?.method ?? 'GET') === 'GET') return Response.json({ machine: rowFor(decodeURIComponent(exact[1]!)) });
+            return null;
+        }
         if (url.pathname.startsWith('/v2/sessions/')) {
             if (url.pathname === '/v2/sessions/active') return Response.json({ sessions: [], hasNext: false, nextCursor: null });
             if (url.pathname === '/v2/sessions/archived') return Response.json({ sessions: fixture.sessionListRows.filter(row => row.serverId === serverId && row.session.archivedAt).map(row => wireSession(row.session.id, row.session.metadata, row.session.archivedAt, row.session.updatedAt)), hasNext: false, nextCursor: null });
@@ -217,6 +235,13 @@ async function prepareControllerFixture() {
         }
         return null;
     };
+    machineActionRelay = machine ? await createServedMachineActionRelay({
+        homes: [{ serverId: HOME_A, serverUrl: homeUrl(HOME_A), serverIdentityId: HOME_A, accountId: 'account-a' },
+            { serverId: HOME_B, serverUrl: homeUrl(HOME_B), serverIdentityId: HOME_B, accountId: 'account-1' }],
+        machineIds: ['machine-a', machine.id], actionIds: [FILESYSTEM_BROWSER_ACTION_IDS_V1.listFiles],
+        execute: (actionId, input, target) => fixture.daemonRpc({ method: getActionSpec(actionId).bindings!.rpcMethod!,
+            payload: input, serverId: target.serverId, accountId: target.accountId, machineId: target.machineId }),
+    }) : null;
     const sessionReadResponse = createSessionReadBatchFetchBoundary(httpResponse);
     network.setHttpResponder(sessionReadResponse);
     network.setRpcAckResponder(async call => {
@@ -241,7 +266,8 @@ async function prepareControllerFixture() {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         controllerConnection = await restoreServerAccountForTest({ serverUrl: homeUrl(fixture.singleHome ? HOME_B : HOME_A),
             serverIdentityId: fixture.singleHome ? HOME_B : HOME_A, accountId: fixture.singleHome ? 'account-1' : 'account-a',
-            additionalRequestOrigins: [homeUrl(HOME_B)], request: sessionReadResponse });
+            additionalRequestOrigins: [homeUrl(HOME_B)], request: sessionReadResponse,
+            ...(fixture.singleHome ? { credentials: { token: homeBToken() } } : {}) });
         await waitForHomeGovernance(() => {
             if (!storage.getState().isDataReady) throw new Error('Controller fixture Sync bootstrap is not ready');
         });
