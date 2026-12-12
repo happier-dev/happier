@@ -5,6 +5,11 @@ import url from 'node:url';
 import { createRequire } from 'node:module';
 import esbuild from 'esbuild';
 
+import {
+    EMBEDDED_FEATURE_POLICIES_OUTPUT,
+    writeEmbeddedFeaturePolicies,
+} from '../../../../packages/protocol/scripts/generate-embedded-feature-policies.mjs';
+
 const require = createRequire(import.meta.url);
 
 function writeIfChanged(filePath, contents) {
@@ -111,6 +116,11 @@ export async function buildTiptapWebViewBundle({ expoAppDir, repoRootDir }) {
     const entryPath = path.resolve(expoAppDir, ENTRY_RELATIVE_PATH);
     if (!fs.existsSync(entryPath)) {
         throw new Error(`TipTap WebView entry not found at ${entryPath}`);
+    }
+
+    // UI postinstall can bundle workspace sources before Protocol has built.
+    if (!fs.existsSync(path.resolve(repoRootDir, EMBEDDED_FEATURE_POLICIES_OUTPUT))) {
+        await writeEmbeddedFeaturePolicies({ repoRoot: repoRootDir });
     }
 
     const result = await esbuild.build({

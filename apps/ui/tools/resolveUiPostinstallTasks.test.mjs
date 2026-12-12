@@ -1,6 +1,9 @@
 // @happier-test-preparation source
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative } from 'node:path';
 
 import { resolveUiPostinstallTasks } from './resolveUiPostinstallTasks.mjs';
 
@@ -76,6 +79,26 @@ test('UI postinstall vendors the TipTap WebView bundle with other web assets', (
     const tasks = resolveUiPostinstallTasks({ env: { HAPPIER_UI_VENDOR_WEB_ASSETS: '1' } });
 
     assert.ok(tasks.includes('vendor-tiptap-webview-bundle'));
+});
+
+test('the TipTap source build resolves embedded policy on a fresh checkout', async (t) => {
+    const { buildTiptapWebViewBundle } = await import('./tiptap/buildTiptapWebViewBundle.mjs');
+    const { EMBEDDED_FEATURE_POLICIES_OUTPUT } = await import('../../../packages/protocol/scripts/generate-embedded-feature-policies.mjs');
+    const repoRootDir = await mkdtemp(join(tmpdir(), 'happier-tiptap-policy-'));
+    t.after(() => rm(repoRootDir, { recursive: true, force: true }));
+    const expoAppDir = join(repoRootDir, 'apps', 'ui');
+    const policyDir = join(repoRootDir, '.github', 'feature-policy');
+    await mkdir(policyDir, { recursive: true });
+    for (const profile of ['preview', 'production']) {
+        await writeFile(join(policyDir, `${profile}.json`), JSON.stringify({ buildPolicy: { allow: [], deny: [] } }));
+    }
+    const entry = join(expoAppDir, 'sources/components/ui/markdown/editor/bridge/tiptapWebViewEntry.ts');
+    const policyImport = relative(dirname(entry), join(repoRootDir, EMBEDDED_FEATURE_POLICIES_OUTPUT))
+        .replaceAll('\\', '/').replace(/\.ts$/, '.js');
+    await mkdir(dirname(entry), { recursive: true });
+    await writeFile(entry, `import * as policy from '${policyImport}'; globalThis.HAPPIER_TIPTAP_WEBVIEW = policy;`);
+    const result = await buildTiptapWebViewBundle({ expoAppDir, repoRootDir });
+    assert.ok(result.bundleBytes > 0);
 });
 
 test('UI postinstall never packages browser Iroh assets, however it is asked', () => {
