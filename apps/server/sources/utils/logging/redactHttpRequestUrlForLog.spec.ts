@@ -1,8 +1,17 @@
 import { describe, expect, it } from 'vitest';
 
-import { redactHttpRequestUrlForLog } from './redactHttpRequestUrlForLog';
+import { projectHttpRequestAddressForRefusalLog, redactHttpRequestUrlForLog } from './redactHttpRequestUrlForLog';
 
 describe('redactHttpRequestUrlForLog', () => {
+    it('identifies the currentness query in refusals without logging values or arbitrary names', () => {
+        const path = '/v1/account/encryption/currentness';
+        expect(projectHttpRequestAddressForRefusalLog(path)).toEqual({ path });
+        expect(projectHttpRequestAddressForRefusalLog(`${path}?recipient=SENTINEL_VALUE&SENTINEL_NAME#fragment`)).toEqual({
+            path, queryParameterNames: ['recipient'],
+        });
+        expect(projectHttpRequestAddressForRefusalLog('/auth/callback?recipient=SENTINEL_VALUE')).toEqual({ path: '/auth/callback' });
+    });
+
     it('removes OAuth code and state query material universally and preserves the pathname', () => {
         const code = 'SENTINEL_OAUTH_CODE';
         const state = 'SENTINEL_OAUTH_STATE';

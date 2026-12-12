@@ -1,3 +1,4 @@
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { redactPublicShareCapabilityUrl } from '@happier-dev/protocol/crypto/publicShareCapabilityUrl';
 import { mightContainPublicShareCapabilityPath } from './redactServerLogValue';
 
@@ -31,4 +32,17 @@ export function redactHttpRequestUrlForLog(rawUrl: string): string {
     return pathname.includes('/') && mightContainPublicShareCapabilityPath(pathname)
         ? redactPublicShareCapabilityUrl(pathname)
         : pathname;
+}
+
+/** Refusal diagnostics may name a declared query field. Arbitrary names can contain secrets too. */
+export function projectHttpRequestAddressForRefusalLog(rawUrl: string): Readonly<{
+    path: string;
+    queryParameterNames?: readonly string[];
+}> {
+    const path = redactHttpRequestUrlForLog(rawUrl);
+    if (path !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 || rawUrl[path.length] !== '?') return { path };
+    const queryStart = path.length + 1;
+    const fragment = rawUrl.indexOf('#', queryStart);
+    const query = new URLSearchParams(rawUrl.slice(queryStart, fragment === -1 ? undefined : fragment));
+    return query.has('recipient') ? { path, queryParameterNames: ['recipient'] } : { path };
 }

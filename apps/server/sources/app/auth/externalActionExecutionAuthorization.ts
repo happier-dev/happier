@@ -324,7 +324,7 @@ import { SESSION_FOLLOW_RULES_ROUTE_V1 } from '@happier-dev/protocol/sessions/fo
 import { isMemoryWriteActionV1 } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { warn } from '@/utils/logging/log';
-import { redactHttpRequestUrlForLog } from '@/utils/logging/redactHttpRequestUrlForLog';
+import { projectHttpRequestAddressForRefusalLog } from '@/utils/logging/redactHttpRequestUrlForLog';
 import { readDeploymentChildAdmissionInTx, readDeploymentChildMachineReadInTx, isDeploymentPreparationMachineReadHttpPurposeInTx,
     type DeploymentChildAdmission, type DeploymentChildMachineRead } from '@/app/deployments/deploymentChildAuthorization';
 import { projectAcceptedDeploymentDomainSecretLaunchAdmissionInTx } from '@/app/deployments/deploymentDomainService';
@@ -2015,7 +2015,7 @@ export function refuseExternalActionExecutionRequest(phase: ExternalActionAuthor
     reason?: DeploymentChildHttpRefusalReason,
 ): null {
     warn({ module: 'external-action-authorization-refusal', phase,
-        ...('rpc' in request ? { rpc: request.rpc } : { method: request.method, path: redactHttpRequestUrlForLog(request.path) }),
+        ...('rpc' in request ? { rpc: request.rpc } : { method: request.method, ...projectHttpRequestAddressForRefusalLog(request.path) }),
         ...(actionIds ? { rootActionId: actionIds.rootActionId, effectActionId: actionIds.effectActionId } : {}),
         ...(reason ? { reason } : {}) });
     if ('onRefusal' in request) request.onRefusal?.(phase, failure);
