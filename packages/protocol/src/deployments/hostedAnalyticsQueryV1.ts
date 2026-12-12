@@ -92,6 +92,6 @@ export const HostedAnalyticsQueryFailureV1Schema = lazyZodSchema(() => z.strictO
     'invalid_analytics_query', 'hosted_analytics_not_configured', 'hosted_analytics_not_included',
     'plan_config_unavailable', 'account_not_found', 'team_not_found', 'hosted_analytics_events_limit',
     'analytics_store_unavailable', 'deployment_access_denied', 'deployment_unavailable',
-    'deployment_content_unavailable', 'deployment_conflict', 'funnel_not_found',
+    'deployment_content_unavailable', 'deployment_conflict', 'funnel_not_found', 'data_view_rearm_required',
   ]),
 }));
