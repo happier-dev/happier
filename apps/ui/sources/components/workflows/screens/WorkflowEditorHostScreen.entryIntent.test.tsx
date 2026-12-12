@@ -188,7 +188,7 @@ it('expands a sentence with no verb into the editable empty draft', async () => 
     expectNoWorkflowWrites();
 });
 
-it('saves an observed Folder draft with one definition write and one disabled trigger write', async () => {
+it('saves an observed Folder draft once and links its disabled trigger to exact History', async () => {
     const { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryMutationRequestV1Schema, buildWorkflowProjectMemoryKeyV1 } =
         await import('@happier-dev/protocol/account/authoringMemory');
     const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
@@ -236,6 +236,8 @@ it('saves an observed Folder draft with one definition write and one disabled tr
     await waitForHomeGovernance(() => expect(home.requests.some(({ method, path }) =>
         method === 'GET' && path === AUTHORING_MEMORY_ROUTE_V1)).toBe(true));
     expectNoWorkflowWrites();
+    expect(screen.findAll(node => typeof node.props.testID === 'string'
+        && node.props.testID.endsWith('-open-history'))).toHaveLength(0);
     // The new artifact id addresses its own placement memory. Accept only that row at the Home boundary.
     const readyMemoryRow = home.subscribe(() => {
         const artifact = home.requests.at(-1);
@@ -270,6 +272,14 @@ it('saves an observed Folder draft with one definition write and one disabled tr
         observation: { kind: 'checkpointedPull', watcher: observer } }] }]);
     expect(automation.creates).toHaveLength(1);
     expect(automation.reconciles).toHaveLength(0);
+    const savedSet = sets[0]!;
+    const savedTrigger = savedSet.triggers[0]!;
+    const historyId = `workflow-editor-sentence-trigger:saved:${savedTrigger.id}-open-history`;
+    const history = screen.findAll(node => node.props.testID === historyId && node.props.href !== undefined)[0];
+    expect(history, 'the saved Event has a direct Trigger History link in Sentence view').toBeDefined();
+    expect(history?.props.href).toEqual({ pathname: '/workflows', params: {
+        serverId: lifetime.scope.serverId, trigger: savedSet.automationId, triggerId: savedTrigger.id, view: 'history',
+    } });
     await screen.unmount();
 });
 

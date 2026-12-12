@@ -58,6 +58,7 @@ import { TriggerCustodyAction, TriggerCustodyItem, useTriggerPresetCustody } fro
 import { TriggerRow } from './TriggerRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
+import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
@@ -538,6 +539,10 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? presentSpentOnceSchedule(row.trigger)?.line : undefined;
                 const summary = formatTriggerSummary(row.trigger);
                 const title = edited !== undefined ? startTitle(edited) : startId === null ? summary : startTitle(when!) || summary;
+                const historyHref = row.kind === 'saved' && row.trigger.kind === 'pluginEvent' && props.set && serverId
+                    ? resolveTriggerEditorHref({ automationId: props.set.automationId, triggerId: row.triggerId,
+                        serverId, scopeSessionId: props.set.scopeSessionId, view: 'history' })
+                    : undefined;
                 return { key: row.key, startId, startTitle: title, enabled: row.enabled, incomplete: edited !== undefined,
                     // A session event's summary is its start again ("When a turn ends"), so the chip says where it listens,
                     // from the trigger's stored subject: "When a session finishes a turn in any session" (NF-29).
@@ -556,6 +561,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     payloadless: when?.kind === 'schedule',
                     readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
+                    historyHref,
                     renderRows: () => blocks[index] };
             }),
             ...pendingRows.map(({ item, title, nativeSourceName, incomplete }, index): WorkflowTriggerSentenceLine => ({ key: `new:${item.clientId}`,

@@ -3,6 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
+import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
@@ -26,6 +27,7 @@ import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
 import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/stepIo/WorkflowStepIoPane';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
+import type { TriggerEditorHref } from './triggerEditorDestination';
 import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
 
 /** One trigger of the workflow, as `WorkflowTriggerSection` already models and writes it. */
@@ -51,6 +53,7 @@ export type WorkflowTriggerSentenceLine = Readonly<{
   payloadless?: boolean;
   readInputSchema?: () => PluginJsonSchemaV2 | null;
   renderOutput?: () => React.ReactNode;
+  historyHref?: TriggerEditorHref;
 }>;
 
 const REMOVE_ID = 'sentence:remove';
@@ -212,6 +215,13 @@ export function WorkflowTriggerSentenceLines(
                 />
               </WorkflowSentenceUnit>
             )}
+            {line.historyHref ? (
+              <WorkflowSentenceUnit>
+                <Link href={line.historyHref} testID={`${props.testIDPrefix}-sentence-trigger:${line.key}-open-history`}>
+                  <Text variant="meta" style={styles.historyLink}>{t('workflows.destination.history.title')}</Text>
+                </Link>
+              </WorkflowSentenceUnit>
+            ) : null}
             {index === last && props.editable ? (
               <WorkflowSentenceStartMenu
                 testID={`${props.testIDPrefix}-sentence-add-trigger`}
@@ -375,6 +385,7 @@ function WorkflowTriggerInputPane({ fields }: Readonly<{ fields: ReturnType<type
 }
 
 const styles = StyleSheet.create((theme) => ({
+  historyLink: { textDecorationLine: 'underline' },
   fill: { flex: 1, minHeight: 0 },
   settings: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16, gap: theme.space.s8 },
   note: { color: theme.colors.text.secondary },
