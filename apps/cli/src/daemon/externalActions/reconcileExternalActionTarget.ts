@@ -216,8 +216,10 @@ export function reconcileExternalActionTarget(input: Readonly<{
   // Fluent History names an exact Session. The Machine-placed reader also
   // supports explicit Machine reads, so bind only an explicit Session route.
   const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && sessionSelectorId !== null;
+  // Pending reset controls are Account-placed but their native proof binds the exact Session.
+  const isExactPendingResetStart = spec.originalExecution?.nativePurpose === 'pending_reset_start' && sessionSelectorId !== null;
   const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
-    || isExactTranscriptRead || executionPlacement === 'client' || input.actionId.startsWith('computer.');
+    || isExactTranscriptRead || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.');
   const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !sessionSelectorId;
   const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId
     ? { kind: 'session' as const, sessionId: input.selectedSessionId }
