@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Request } from '@playwright/test';
 import { parseTerminalConnectLinkV4Parameters } from '@happier-dev/protocol/auth/terminalConnectLinkV4';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { ensureQaUiUrlHasHmrDisabled, resolveQaUiUrl } from '../../../../scripts/qa/resolveQaUiUrl.mjs';
@@ -90,7 +91,16 @@ async function openApp(page: Page, path = '/') {
 
 async function expectHome(page: Page) {
     await expect(page.getByTestId('home-hub')).toBeVisible({ timeout: 60_000 });
-    await expect(page.getByTestId('welcome-decision-panel')).toBeHidden();
+    await expect(page.getByTestId('welcome-decision-panel')).toBeHidden({ timeout: 60_000 });
+}
+
+function homeComposer(page: Page) {
+    return page.getByTestId('hub-composer.open')
+        .or(page.getByTestId('hub-composer.intent').getByTestId('new-session-composer-input'));
+}
+
+function emptyMyWork(page: Page) {
+    return page.getByTestId('navigation-sidebar').getByTestId('sessions-empty-state-list');
 }
 
 async function waitForWelcomeMethods(page: Page) {
@@ -277,10 +287,13 @@ for (const phase of ['covered', 'revealed'] as const) {
     });
 }
 
-test('firstOpen.F1.newHere | firstOpen.03.F1 provisions one Account and reaches Home in one tap', async ({ page }) => {
+test('J1 | firstOpen.F1.newHere | firstOpen.03.F1 keeps Welcome in front until Home is ready for typing', async ({ page }, testInfo) => {
     await openApp(page);
+    await waitForWelcomeMethods(page);
+    await expect(page.getByTestId('first-open.scene')).toBeHidden();
     const start = page.getByTestId('welcome-primary-start');
     const provision = countRequests(page, '/v1/auth', 'POST');
+    const checkContinuity = await sampleWelcomeMove(page, 'home-hero');
     const sidebarDuringArrival = await page.evaluateHandle(() => {
         const state = { moving: false, showedLoading: false };
         const observer = new MutationObserver(() => {
@@ -296,22 +309,60 @@ test('firstOpen.F1.newHere | firstOpen.03.F1 provisions one Account and reaches 
         return { state, observer };
     });
     try {
-        await expect(page.getByTestId('welcome-decision-panel')).toBeVisible({ timeout: 60_000 });
         await start.click();
         await expectHome(page);
+        await expect(homeComposer(page).filter({ visible: true }).and(page.locator(':focus'))).toHaveCount(1);
+        await checkContinuity();
         expect(await sidebarDuringArrival.evaluate(probe => probe.state)).toEqual({
             moving: true, showedLoading: false,
         });
         expect(provision.value()).toBe(1);
+    } catch (error) {
+        const layout = await page.evaluate(() => {
+            const ids = ['welcome-decision-panel', 'home-hub', 'home-hero', 'home-planet', 'hub-composer.open', 'hub-composer.intent'];
+            return {
+                path: location.pathname,
+                elements: Object.fromEntries(ids.map(id => {
+                    const element = document.querySelector(`[data-testid="${id}"]`);
+                    const box = element?.getBoundingClientRect();
+                    return [id, box ? { width: box.width, height: box.height } : null];
+                })),
+                focus: document.activeElement?.getAttribute('data-testid') ?? null,
+            };
+        }).catch(() => null);
+        await writeFile(testInfo.outputPath('signup-arrival-state.json'), JSON.stringify({ layout, signupRequests: provision.value() })).catch(() => {});
+        throw error;
     } finally {
         await sidebarDuringArrival.evaluate(probe => probe.observer.disconnect());
         await sidebarDuringArrival.dispose();
         provision.stop();
     }
 
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+    await expect(page.getByTestId('app-sidebar-nav:sessions').filter({ visible: true })).toBeVisible();
+    const empty = emptyMyWork(page);
+    await expect(empty).toBeVisible();
+    await expect(empty.getByTestId('sessions-empty-state-first-run-action')).toBeVisible();
+    await expect(page.getByTestId('navigation-sidebar').locator('[data-testid^="session-list-item-"]')).toHaveCount(0);
+
     // A reload proves the real landing persisted an Account on this device.
     await page.reload({ waitUntil: 'commit' });
     await expectHome(page);
+});
+
+test('J4 | phone signup lands at the root tab shell', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openApp(page);
+    await waitForWelcomeMethods(page);
+    await expect(page.getByTestId('first-open.scene')).toBeHidden();
+    await page.getByTestId('welcome-primary-start').click();
+    await expectHome(page);
+    await expect.poll(() => new URL(page.url()).pathname).toBe('/');
+    const nav = page.getByTestId('home-hub-phone-nav-row');
+    await expect(nav.getByTestId('main-header-home-line')).toBeVisible();
+    await expect(nav.getByTestId('main-header-account-avatar')).toBeVisible();
+    await expect(page.getByTestId('tabbar-start-new-session')).toBeVisible();
+    await expect(page.getByTestId('home-back')).toBeHidden();
 });
 
 test('firstOpen.F13.terminal reads the CLI request at Accept and stops URL-only legacy links before transport', async ({ page }, testInfo) => {
@@ -778,7 +829,7 @@ for (const [width, height] of [[1224, 600], [390, 640], [1440, 900], [390, 844]]
 
 // Samples every painted frame of a Welcome step move: the departing heading (live or its paint copy) and the
 // arriving step's heading. A string keeps the transpiler's helper names out of the page.
-const welcomeMoveSampler = `(() => {
+const welcomeMoveSampler = `((incomingTestId) => {
     const frames = [];
     const opacity = (element) => {
         if (!element || !element.getBoundingClientRect().width) return 0;
@@ -794,17 +845,19 @@ const welcomeMoveSampler = `(() => {
     const tick = (at) => {
         const live = document.querySelector('[data-testid="welcome-decision-panel"] [role="heading"]');
         const copy = document.querySelector('body > [inert][aria-hidden="true"] [role="heading"]');
-        const incoming = Array.from(document.querySelectorAll('[role="heading"]'))
-            .find(element => !element.closest('[data-testid="welcome-decision-panel"]') && !element.closest('body > [inert]'));
+        const incoming = incomingTestId
+            ? document.querySelector('[data-testid="' + incomingTestId + '"] [role="heading"]')
+            : Array.from(document.querySelectorAll('[role="heading"]'))
+                .find(element => !element.closest('[data-testid="welcome-decision-panel"]') && !element.closest('body > [inert]'));
         frames.push({ at, outgoing: Math.max(opacity(live), opacity(copy)), incoming: opacity(incoming ?? null) });
         state.frame = requestAnimationFrame(tick);
     };
     state.frame = requestAnimationFrame(tick);
     return state;
-})()`;
+})`;
 
-async function sampleWelcomeMove(page: Page) {
-    const probe = await page.evaluateHandle(welcomeMoveSampler);
+async function sampleWelcomeMove(page: Page, incomingTestId?: string) {
+    const probe = await page.evaluateHandle(`${welcomeMoveSampler}(${JSON.stringify(incomingTestId ?? null)})`);
     return async () => {
         const frames = await probe.evaluate((state: { frame: number; frames: Array<{ at: number; outgoing: number; incoming: number }> }) => {
             cancelAnimationFrame(state.frame);
