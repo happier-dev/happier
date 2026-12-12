@@ -455,7 +455,7 @@ export function resolveServerStartLaunchSpec(params: {
 }
 
 export function resolveSharedDepsBuildArgs(): string[] {
-  return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'build:shared'];
+  return ['--filter', resolveServerAppWorkspaceName(), 'run', '--silent', 'build:shared', '--first-required-failure'];
 }
 
 export { shouldSkipServerSharedDepsBuild };

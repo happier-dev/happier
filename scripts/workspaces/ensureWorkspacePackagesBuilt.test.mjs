@@ -1356,6 +1356,39 @@ test('a relocated copy of a built checkout reuses unchanged package outputs and 
   assert.deepEqual(compiled.slice(2), ['@happier-dev/plugins-beta'], 'one edited package rebuilds alone');
 });
 
+test('required test preparation stops admitting workspace builds after the first error', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'workspace-first-preparation-failure-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writePnpmWorkspaceFixture(root, { workspaces: ['apps/*', 'packages/*'] });
+  for (const app of ['cli', 'ui', 'server']) {
+    mkdirSync(join(root, 'apps', app), { recursive: true });
+    const dependencies = app === 'server' ? { '@fixture/alpha': 'workspace:*', '@fixture/beta': 'workspace:*' } : {};
+    writeFileSync(join(root, 'apps', app, 'package.json'), JSON.stringify({ name: `@fixture/${app}`, dependencies }));
+  }
+  for (const name of ['alpha', 'beta']) {
+    const dir = join(root, 'packages', name);
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    writeFileSync(join(dir, 'src/index.ts'), 'export const value = 1;\n');
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({
+      name: `@fixture/${name}`, main: './dist/index.js', scripts: { build: 'fixture-compiler' },
+    }));
+  }
+  const started = [];
+  await assert.rejects(ensureWorkspacePackagesBuiltForComponent(join(root, 'apps/server'), {
+    quiet: true, maxConcurrentBuilds: 1, failFast: true,
+    workspaceBuildBoundary: {
+      prepareEnv: async (_dir, env) => ({ ...env }),
+      runPackageBuild: async (dir, { env }) => {
+        const name = readFixturePackageName(dir);
+        started.push(name);
+        if (name === '@fixture/alpha') throw new Error('packages/alpha/src/index.ts(1,1): TS2322 invalid value');
+        writeFileSync(join(env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR, 'index.js'), 'export const value = 1;\n');
+      },
+    },
+  }), /@fixture\/alpha[\s\S]*packages\/alpha\/src\/index.ts/u);
+  assert.deepEqual(started, ['@fixture/alpha']);
+});
+
 test('CLI plugin preparation preserves package-owner shared failures and optional plugin isolation', async (t) => {
   for (const failedName of ['plugin-sdk', 'plugins-failed']) await t.test(failedName, async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'workspace-plugin-preparation-owner-'));

@@ -2050,12 +2050,14 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
   inheritedAdmission,
   waitForAdmission,
   isolatePluginFailures = false,
+  failFast = false,
   signal,
 }) {
   const built = [];
   const refreshed = [];
   const pluginFailures = [];
   const stalePackages = new Map();
+  let firstBuildError;
   signal?.throwIfAborted();
   const forced = new Set(forcePackageNames);
   const closureBuildPromises = new Map();
@@ -2100,29 +2102,40 @@ async function ensureWorkspacePackageNamesBuiltPass(monorepoRoot, packageNames, 
       try {
         result = await schedulePackageBuild(packageJson, resolvedPackageDir, async () => {
           signal?.throwIfAborted();
+          if (firstBuildError) throw firstBuildError;
           startedAt = performance.now();
-          return await ensureWorkspacePackageBuilt(resolvedPackageDir, {
-            monorepoRoot,
-            plannedManifest: packageJson,
-            quiet,
-            env,
-            force: forced.has(packageName),
-            timeoutMs,
-            onPackageBuildStart,
-            onPackageBuildDone,
-            workspaceBuildBoundary,
-            publicationMode,
-            buildMode,
-            dependencyDirs,
-            signal,
-            inheritedAdmission,
-            waitForAdmission,
-          });
+          try {
+            return await ensureWorkspacePackageBuilt(resolvedPackageDir, {
+              monorepoRoot,
+              plannedManifest: packageJson,
+              quiet,
+              env,
+              force: forced.has(packageName),
+              timeoutMs,
+              onPackageBuildStart,
+              onPackageBuildDone,
+              workspaceBuildBoundary,
+              publicationMode,
+              buildMode,
+              dependencyDirs,
+              signal,
+              inheritedAdmission,
+              waitForAdmission,
+            });
+          } catch (error) {
+            if (!failFast || signal?.aborted || error instanceof BuildInputDriftError) throw error;
+            const diagnostic = Object.assign(new Error(
+              `Required workspace ${packageName} (${relative(monorepoRoot, resolvedPackageDir)}): ${error.message}`,
+              { cause: error },
+            ), { code: error.code });
+            firstBuildError ??= new WorkspacePackageBuildError(diagnostic);
+            throw firstBuildError;
+          }
         });
       } catch (error) {
         await onPackageBuildResult?.({ packageDir: resolvedPackageDir, packageName, reason: 'failed',
           elapsedMs: performance.now() - startedAt, queueWaitMs: startedAt - queuedAt });
-        if (signal?.aborted || error instanceof BuildInputDriftError) throw error;
+        if (error === firstBuildError || signal?.aborted || error instanceof BuildInputDriftError) throw error;
         if (!isolatePluginFailures || publicationMode === 'artifact' || !packageName.startsWith('@happier-dev/plugins-')) throw error;
         pluginFailures.push(createBundledPluginPublicationFailure({
           repoRoot: monorepoRoot, packageName, error,
@@ -2369,6 +2382,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
   publicationMode = 'live',
   maxConcurrentBuilds = DEFAULT_MAX_CONCURRENT_WORKSPACE_BUILDS,
   isolatePluginFailures = false,
+  failFast = false,
   buildMode,
   signal,
   startup = false,
@@ -2382,7 +2396,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
   if (startup && resolveWorkspaceBuildMode({ buildMode, env }) !== 'strict' && publicationMode === 'live') {
     const prepare = () => ensureWorkspacePackagesBuiltForComponent(componentDir, {
       quiet, env, workspaceBuildBoundary, publicationMode, maxConcurrentBuilds,
-      isolatePluginFailures, buildMode, signal,
+      isolatePluginFailures, failFast, buildMode, signal,
       onPackageBuildResult, deferBundledWorkspaceSync,
       inheritedAdmission,
     });
@@ -2421,6 +2435,7 @@ export async function ensureWorkspacePackagesBuiltForComponent(componentDir, {
     buildMode: resolvedBuildMode,
     maxConcurrentBuilds,
     isolatePluginFailures,
+    failFast,
     signal,
     onPackageBuildResult,
     inheritedAdmission,
