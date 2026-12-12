@@ -11,6 +11,7 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
     operation: 'install' | 'remove';
     row: ModelCatalogRow;
     client: Pick<DaemonVoiceInferenceClient, 'installModel' | 'acceptModelPackLicense' | 'removeModel'>;
+    observation?: ReturnType<typeof captureDaemonVoiceModelCatalogObservation>;
     scope?: DaemonVoiceInferenceModelMachineScope;
     signal?: AbortSignal;
     isCurrent(): boolean | Promise<boolean>;
@@ -20,7 +21,7 @@ export async function invokeDaemonModelPackOperation(input: Readonly<{
         return admitted && !input.signal?.aborted;
     };
     const { row, client, scope } = input;
-    const observation = captureDaemonVoiceModelCatalogObservation(scope?.machineId ?? resolveVoiceExecutionMachineId());
+    const observation = input.observation ?? captureDaemonVoiceModelCatalogObservation(scope?.machineId ?? resolveVoiceExecutionMachineId());
     if (!await current()) return { status: 'cancelled' };
     if (input.operation === 'remove') {
         if (!row.canRemove) return { status: 'unavailable', reason: 'model_not_installed' };

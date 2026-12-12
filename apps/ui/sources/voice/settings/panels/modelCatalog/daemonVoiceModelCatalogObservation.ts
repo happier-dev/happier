@@ -262,8 +262,10 @@ export function getDaemonVoiceModelCatalogObservation(account: ActiveServerAccou
     return observation;
 }
 
-export function captureDaemonVoiceModelCatalogObservation(machineId: string | null) {
-    const account = captureActiveServerAccountScopeLifetime();
+export function captureDaemonVoiceModelCatalogObservation(
+    machineId: string | null,
+    account = captureActiveServerAccountScopeLifetime(),
+) {
     const observation = account && machineId ? getDaemonVoiceModelCatalogObservation(account, machineId)
         : createDaemonVoiceModelCatalogObservation({ account, machineId });
     return {

@@ -1,9 +1,9 @@
 import * as React from 'react';
 
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
-import { getModelPackCatalogEntry, resolveCanonicalModelPackId } from '@happier-dev/protocol/modelPacks/catalog';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { LOCAL_MODELS_SETTINGS } from '@/components/settings/localModels/localModelsSettings';
 import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VOICE_ADVANCED_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import {
@@ -33,18 +33,7 @@ import {
     type DaemonVoiceModelCatalogObservationState,
     type DaemonVoiceModelCatalogErrorCode,
 } from './daemonVoiceModelCatalogObservation';
-import { buildModelCatalogRowsForKind } from './buildModelCatalogRows';
-import { invokeDaemonModelPackOperation } from './invokeDaemonModelPackOperation';
 export type { DaemonVoiceModelCatalogErrorCode } from './daemonVoiceModelCatalogObservation';
-
-/** The current row for one pack on the shown target, from the same observation the screen renders. */
-function findTargetModelCatalogRow(snapshot: DaemonVoiceModelCatalogObservationState, packId: string) {
-    const canonical = resolveCanonicalModelPackId(packId);
-    const statusByPackId = new Map(snapshot.statuses.map(status => [resolveCanonicalModelPackId(status.packId), status]));
-    const kind = statusByPackId.get(canonical)?.kind ?? getModelPackCatalogEntry(canonical)?.kind;
-    return kind ? buildModelCatalogRowsForKind(kind, statusByPackId, null, snapshot.errorCode !== null, null)
-        .find(row => row.packId === canonical) ?? null : null;
-}
 
 export type DaemonVoiceModelCatalogState = Readonly<{
     /** Per-pack daemon status snapshots, keyed-by-pack-id in the consumer. */
@@ -83,8 +72,7 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     refreshKey?: unknown;
     /**
      * Who admits install and remove. Voice pages admit through their Settings Action on the
-     * Voice execution Machine; the Local models screen admits on the Machine it shows through
-     * the same shared model-pack owner, never changing Voice's Machine.
+     * Voice execution Machine; the Local models Settings Action admits on the Machine it shows.
      */
     mutationOwner?: 'voiceSettings' | 'target';
 }>): Readonly<{
@@ -300,22 +288,19 @@ export function useDaemonVoiceModelCatalogState(params?: Readonly<{
     const mutate = React.useCallback((packId: string, operation: 'install' | 'remove') =>
         runAction(packId, operation, async (id, isCurrent, signal) => {
             if (!isCurrent()) return;
-            if (mutationOwner === 'target') {
-                const row = findTargetModelCatalogRow(observation.getSnapshot(), id);
-                if (!row || !machineScope || !targetClient) return;
-                await invokeDaemonModelPackOperation({ operation, row, client: targetClient,
-                    scope: machineScope, signal, isCurrent });
-                return;
-            }
+            if (mutationOwner === 'target' && !machineScope) return;
+            const setting = mutationOwner === 'target'
+                ? LOCAL_MODELS_SETTINGS.settings[operation === 'install' ? 'installModel' : 'removeModel']
+                : VOICE_ADVANCED_SETTINGS.settings[operation === 'install' ? 'installSpeechModel' : 'removeSpeechModel'];
             const failure: { error?: unknown } = {};
             await actions.execute('settings.invoke', {
-                anchor: VOICE_ADVANCED_SETTINGS.settings[operation === 'install' ? 'installSpeechModel' : 'removeSpeechModel'].anchor,
+                anchor: setting.anchor,
                 input: { kind: 'model_pack', packId: id, ...(machineScope ? { machineId: machineScope.machineId } : {}) },
             }, { signal, executorOptions: { voiceModelPackPresentation: {
                 isCurrent, onError: error => { failure.error = error; },
             } } });
             if ('error' in failure) throw failure.error;
-        }), [actions.execute, machineScope, mutationOwner, observation, runAction, targetClient]);
+        }), [actions.execute, machineScope, mutationOwner, runAction]);
     const install = React.useCallback((packId: string) => mutate(packId, 'install'), [mutate]);
     const remove = React.useCallback((packId: string) => mutate(packId, 'remove'), [mutate]);
 

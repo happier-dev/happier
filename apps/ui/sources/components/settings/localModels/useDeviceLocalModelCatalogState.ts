@@ -1,14 +1,15 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import type { DaemonVoiceInferenceModelStatus } from '@happier-dev/protocol/daemon/voiceInference';
+import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import {
-    getModelPackCatalogEntry,
-    isPublishedModelPackCatalogEntry,
     listModelPackCatalogEntries,
     resolveCanonicalModelPackId,
     type ModelPackCatalogEntry,
 } from '@happier-dev/protocol/modelPacks/catalog';
 
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { parseDownloadProgress } from '@/voice/downloads/downloadProgress';
 import type { ModelPackInventoryEntry } from '@/voice/modelPacks/installer.native';
 import { getOptionalNativeModelPackInstaller } from '@/voice/modelPacks/installerHost';
@@ -16,7 +17,9 @@ import { isModelPackCancellation } from '@/voice/modelPacks/installer/network';
 import { readDaemonVoiceModelCatalogErrorCode } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 import type { DaemonVoiceModelCatalogState } from '@/voice/settings/panels/modelCatalog/useDaemonVoiceModelCatalogState';
 import { describeModelPackInstallError } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
-import { invokeVoiceDeviceModelPackOperation } from '@/voice/settings/voiceDeviceModelPackOperation';
+
+import { isDeviceCatalogEntry } from './invokeLocalModelPackSetting';
+import { LOCAL_MODELS_SETTINGS } from './localModelsSettings';
 
 export type DeviceLocalModelCatalogController = Readonly<{
     supported: boolean;
@@ -26,10 +29,6 @@ export type DeviceLocalModelCatalogController = Readonly<{
     remove: (packId: string) => Promise<void>;
     cancel: () => void;
 }>;
-
-function isDeviceCatalogEntry(entry: ModelPackCatalogEntry): entry is ModelPackCatalogEntry & { kind: 'stt_sherpa' | 'tts_sherpa' } {
-    return (entry.kind === 'stt_sherpa' || entry.kind === 'tts_sherpa') && isPublishedModelPackCatalogEntry(entry);
-}
 
 function toDeviceModelStatus(
     entry: ModelPackCatalogEntry,
@@ -62,6 +61,7 @@ function toDeviceModelStatus(
 }
 
 export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: boolean }>): DeviceLocalModelCatalogController {
+    const actions = useMountedActionExecution(useAccountSettingsScope());
     const supported = Platform.OS !== 'web';
     const enabled = supported && params.enabled;
     const [statuses, setStatuses] = React.useState<readonly DaemonVoiceInferenceModelStatus[]>([]);
@@ -122,8 +122,6 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
     const mutate = React.useCallback(async (operation: 'install' | 'remove', rawPackId: string) => {
         if (!enabled) return;
         const packId = resolveCanonicalModelPackId(rawPackId);
-        const entry = getModelPackCatalogEntry(packId);
-        if (!entry || !isDeviceCatalogEntry(entry)) return;
         mutation.current?.abort();
         const controller = new AbortController();
         mutation.current = controller;
@@ -131,11 +129,19 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
         setActionPackId(packId);
         setActionError(null);
         try {
-            const result = await invokeVoiceDeviceModelPackOperation({
-                operation, packId, role: entry.kind, signal: controller.signal, isCurrent,
-            });
-            if (isCurrent() && result.status === 'unavailable') {
-                setActionError({ packId, operation, errorCode: 'runtime_unavailable', message: result.reason });
+            const failure: { error?: unknown } = {};
+            const outcome = await actions.execute('settings.invoke', {
+                anchor: LOCAL_MODELS_SETTINGS.settings[operation === 'install' ? 'installModel' : 'removeModel'].anchor,
+                input: { kind: 'model_pack', packId },
+            }, { signal: controller.signal, executorOptions: { voiceModelPackPresentation: {
+                isCurrent, onError: error => { failure.error = error; },
+            } } });
+            if ('error' in failure) throw failure.error;
+            if (isCurrent() && outcome.ok) {
+                const result = SettingsDeclarationActionOutputSchemasV1['settings.invoke'].parse(outcome.result);
+                if (result.status === 'unavailable') {
+                    setActionError({ packId, operation, errorCode: 'runtime_unavailable', message: result.reason });
+                }
             }
         } catch (error) {
             if (mutation.current === controller && !isModelPackCancellation(error, controller.signal)) {
@@ -148,7 +154,7 @@ export function useDeviceLocalModelCatalogState(params: Readonly<{ enabled: bool
                 setActionPackId(null);
             }
         }
-    }, [enabled]);
+    }, [actions.execute, enabled]);
 
     const cancel = React.useCallback(() => mutation.current?.abort(), []);
     const install = React.useCallback((packId: string) => mutate('install', packId), [mutate]);

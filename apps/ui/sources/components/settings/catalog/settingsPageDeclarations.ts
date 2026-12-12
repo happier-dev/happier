@@ -80,6 +80,7 @@ import { HOME_OVERVIEW_SETTINGS } from '@/components/settings/home/governance/ho
 import { HOME_SERVER_SETTINGS } from '@/components/settings/home/governance/homeServerSettings';
 import { HOME_SIGN_IN_PROVIDERS_SETTINGS } from '@/components/settings/home/signInProviders/homeSignInProvidersSettings';
 import { HOME_TEAMS_POLICY_SETTINGS } from '@/components/settings/home/governance/homeTeamsPolicySettings';
+import { LOCAL_MODELS_SETTINGS } from '@/components/settings/localModels/localModelsSettings';
 import {
     VOICE_ADVANCED_SETTINGS,
     VOICE_CONVERSATIONS_SETTINGS,
@@ -187,6 +188,7 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     ATTACHMENTS_SETTINGS,
     CONNECTED_SERVICES_SETTINGS,
     MULTI_PROVIDER_POOL_SETTINGS,
+    LOCAL_MODELS_SETTINGS,
     VOICE_DICTATION_SETTINGS,
     VOICE_CONVERSATIONS_SETTINGS,
     VOICE_PRIVACY_SETTINGS,

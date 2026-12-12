@@ -130,8 +130,10 @@ describe('LocalModelsSettingsView', () => {
         const tree = await mount();
 
         const download = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-download`)[0]!;
-        await act(async () => { download.props.onPress(); });
-        await settle();
+        await act(async () => {
+            download.props.onPress();
+            await vi.waitFor(() => expect(installSignals).toHaveLength(1));
+        });
         expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
             .toEqual(['machine-b:daemon.inference.models.install']);
         const cancel = byTestId(tree, `local-model-${BIREFNET_GENERAL_MODEL_PACK_ID}-cancel`)[0]!;
@@ -152,12 +154,41 @@ describe('LocalModelsSettingsView', () => {
         })));
         const tree = await mount();
 
-        await act(async () => { byTestId(tree, `local-model-${packId}-download`)[0]!.props.onPress(); });
-        await settle();
+        const tasks = await import('@/utils/system/fireAndForget');
+        const dispatch = vi.spyOn(tasks, 'fireAndForget');
+        await act(async () => {
+            byTestId(tree, `local-model-${packId}-download`)[0]!.props.onPress();
+            const install = dispatch.mock.calls.find(([, options]) => options?.tag === 'LocalModelItem.install')?.[0];
+            if (!install) throw new Error('Expected the mounted shelf to start the install');
+            await install;
+        });
 
         expect(catalogReads().map(request => request.method)).toEqual(['machine-b:daemon.inference.models.status']);
         expect(byTestId(tree, `local-model-${packId}-more`).length).toBeGreaterThan(0);
         expect(byTestId(tree, `local-model-${packId}-download`)).toEqual([]);
+    });
+
+    it('admits a Local Models Settings Action for a Machine other than the Voice execution Machine', async () => {
+        const { serverId, accountId } = await restore();
+        const packId = BIREFNET_GENERAL_MODEL_PACK_ID;
+        reply([status(packId)], Promise.resolve(DaemonVoiceInferenceModelsInstallResponseSchema.parse({
+            ok: true, model: status(packId, { installState: 'installed' }),
+        })));
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const execute = createFrontDoorActionExecute();
+
+        await expect(execute.confirmed('settings.invoke', {
+            anchor: 'localModels.installModel',
+            input: { kind: 'model_pack', packId, machineId: 'machine-b' },
+        }, { surface: 'ui', serverId, expectedAccountId: accountId })).resolves.toMatchObject({
+            ok: true, result: { status: 'completed', value: { packId } },
+        });
+        expect(requests.filter(request => request.method.endsWith('.install')).map(request => request.method))
+            .toEqual(['machine-b:daemon.inference.models.install']);
+        expect(confirm).not.toHaveBeenCalled();
+        expect(storage.getState().settings.voice.executionMachine).toEqual({ mode: 'fixed', machineId: 'machine-a' });
     });
 
     it('says once when the Machine’s models cannot be read and retries the same batched read', async () => {
