@@ -19,7 +19,7 @@ import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/wor
 import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -53,6 +53,7 @@ import { WORKFLOW_STACKED_LABEL_TRACK, WorkflowKindCardLabelTrack } from '../Wor
 import { insertWorkflowStepValueReference } from '../workflowPromptSuggestions';
 import { WorkflowStepIoInputPane } from './WorkflowStepIoInputPane';
 import { WorkflowStepIoOutputPane } from './WorkflowStepIoOutputPane';
+import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
 import {
   fitWorkflowStepIoPaneWidths,
   maxWorkflowStepIoSideWidth,
@@ -161,7 +162,6 @@ export function WorkflowStepIoOverlay(
   }>,
 ): React.ReactElement | null {
   const { draftStore, blockId, testIDPrefix } = props;
-  const { theme } = useUnistyles();
   const id = `${testIDPrefix}-step-io`;
   const position = useWorkflowEditorSelector(draftStore, (draft) => readStepPosition(draft, blockId));
   const facts = useWorkflowEditorSelector(draftStore, (draft) =>
@@ -289,9 +289,7 @@ export function WorkflowStepIoOverlay(
   const header = (
     <>
       {glyph === null || glyph === undefined ? null : (
-        <View testID={`${id}-mark`} style={styles.mark}>
-          <Icon name={glyph} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
-        </View>
+        <StepIoMark name={glyph} testID={`${id}-mark`} />
       )}
       <View style={styles.title}>
         <InlineTextField
@@ -387,6 +385,15 @@ export function WorkflowStepIoOverlay(
   );
 }
 
+function StepIoMark(props: Readonly<{ name: IconName; testID?: string }>) {
+  const { theme } = useUnistyles();
+  return (
+    <View testID={props.testID} style={styles.mark}>
+      <Icon name={props.name} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
+    </View>
+  );
+}
+
 /** Shared Step I/O presentation for authored blocks and triggers. The subject supplies its content and writes. */
 export function WorkflowStepIoFrame(props: Readonly<{
   testID: string;
@@ -396,6 +403,9 @@ export function WorkflowStepIoFrame(props: Readonly<{
   anchorRef: React.RefObject<View | null>;
   onClose: () => void;
   header?: React.ReactNode;
+  /** A fixed heading's mark and the kind under its name, where the subject brings no `header` of its own. */
+  glyph?: IconName;
+  kindLine?: string;
   inputPane: React.ReactNode;
   outputPane: React.ReactNode;
   renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
@@ -456,7 +466,15 @@ export function WorkflowStepIoFrame(props: Readonly<{
 
   const header = (
     <View style={[styles.header, props.compact ? styles.headerCompact : null]}>
-      {props.header ?? <Text style={[styles.title, styles.titleText]}>{label}</Text>}
+      {props.header ?? (
+        <>
+          {props.glyph === undefined ? null : <StepIoMark name={props.glyph} />}
+          <View style={styles.title}>
+            <Text style={styles.titleText} numberOfLines={1}>{label}</Text>
+            {props.kindLine === undefined ? null : <Text style={styles.kindLine} numberOfLines={1}>{props.kindLine}</Text>}
+          </View>
+        </>
+      )}
       {tabs ? null : (
         <IconButton
           iconName={expanded ? 'arrows-in' : 'arrows-out'}
@@ -558,9 +576,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
         </View>
       </ResizableDockedPane> : null}
       <View style={styles.centre} testID={`${id}-centre`}>
-        <View style={styles.columnHeader}>
-          <Text style={styles.columnHeaderTitle}>{t('workflows.run.stepIo.settings')}</Text>
-        </View>
+        <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} />
         {centreTabs}
         <View style={styles.fill}>{centre}</View>
       </View>
@@ -690,19 +706,6 @@ const styles = StyleSheet.create((theme) => ({
   outputPaneFrame: {
     borderLeftWidth: RNStyleSheet.hairlineWidth,
     borderLeftColor: theme.colors.border.default,
-  },
-  columnHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.space.s8,
-    paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s16,
-    paddingBottom: theme.space.s8,
-  },
-  columnHeaderTitle: {
-    ...Typography.variant('label', 'semiBold'),
-    color: theme.colors.text.primary,
   },
   runSelectors: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   centre: { flex: 1, minWidth: 0, minHeight: 0 },

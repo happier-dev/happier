@@ -35,6 +35,7 @@ import {
 import { WorkflowFinalOutputEditor } from '../WorkflowFinalOutputEditor';
 import { WorkflowOutputPinControl } from '../WorkflowOutputPinControl';
 import { WorkflowResultFieldsEditor } from '../WorkflowResultFieldsEditor';
+import { WorkflowStepIoPaneHeading } from './WorkflowStepIoPane';
 
 const readDraft = (draft: WorkflowEditorDraft) => draft;
 
@@ -201,9 +202,7 @@ export function WorkflowStepIoOutputPane(
   );
   return (
     <View style={styles.root} testID={`${testIDPrefix}-output`}>
-      <View style={styles.headerRow}>
-        <Text style={styles.headerTitle}>{t('workflows.run.stepIo.output')}</Text>
-      </View>
+      <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
       {block !== null && (block.kind === 'step' || block.kind === 'wait' || block.kind === 'code') ? (
         <ItemGroup title={t('workflows.run.stepIo.result')}>
           <WorkflowResultFieldsEditor
@@ -275,10 +274,10 @@ export function WorkflowStepIoOutputPane(
               segmentSizing="content"
               testIDPrefix={`${testIDPrefix}-output-format`}
               tabs={[
-                { id: 'preview', label: 'Preview' },
-                { id: 'table', label: 'Table' },
+                { id: 'preview', label: t('common.preview') },
+                { id: 'table', label: t('sessionBoard.item.provenance.table') },
                 { id: 'json', label: 'JSON' },
-                { id: 'schema', label: 'Schema' },
+                { id: 'schema', label: t('workflows.run.stepIo.schema') },
               ]}
               activeTabId={format}
               onSelectTab={setFormat}
@@ -339,19 +338,6 @@ export function WorkflowStepIoOutputPane(
 
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s12, paddingBottom: theme.space.s16 },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.space.s8,
-    paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s16,
-    paddingBottom: theme.space.s4,
-  },
-  headerTitle: {
-    ...Typography.variant('label', 'semiBold'),
-    color: theme.colors.text.primary,
-  },
   inset: { paddingHorizontal: theme.space.s16 },
   metricsRow: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s4 },
   failureCard: {

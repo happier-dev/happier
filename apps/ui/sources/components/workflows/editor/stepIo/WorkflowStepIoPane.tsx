@@ -1,0 +1,47 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+
+/** The heading every Step I/O column opens with: its name, then the column's one control at the line's end. */
+export function WorkflowStepIoPaneHeading(props: Readonly<{ title: string; action?: React.ReactNode }>) {
+  return (
+    <View style={styles.headerRow}>
+      <Text style={styles.headerTitle} numberOfLines={1}>{props.title}</Text>
+      {props.action ?? null}
+    </View>
+  );
+}
+
+/** A Step I/O column with nothing to list: its heading over one quiet line. */
+export function WorkflowStepIoPaneNote(props: Readonly<{ title?: string; note: string; testID?: string }>) {
+  return (
+    <View testID={props.testID}>
+      {props.title === undefined ? null : <WorkflowStepIoPaneHeading title={props.title} />}
+      <View style={styles.note}><Text style={styles.noteText}>{props.note}</Text></View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: theme.space.s8,
+    // The compact tab bar's height, so a column with a control and one without open on the same line.
+    minHeight: theme.space.s24,
+    marginHorizontal: theme.space.s16,
+    marginTop: theme.space.s16,
+    marginBottom: theme.space.s4,
+  },
+  headerTitle: {
+    ...Typography.variant('label', 'semiBold'),
+    color: theme.colors.text.primary,
+    flexShrink: 1,
+  },
+  note: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
+  noteText: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+}));

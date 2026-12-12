@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
   DropdownMenu,
   type DropdownMenuItem,
@@ -23,6 +23,7 @@ import {
 } from '../sentence/WorkflowSentenceChip';
 import { listWorkflowEventPayloadFields } from '../editor/workflowConditionValueOptions';
 import { WorkflowStepIoFrame } from '../editor/stepIo/WorkflowStepIoOverlay';
+import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from '../editor/stepIo/WorkflowStepIoPane';
 import { workflowSentenceStyles } from '../sentence/workflowSentenceStyles';
 import { TriggerEventStepContext, type TriggerEventStep } from './TriggerPluginEventRows';
 import type { WorkflowTriggerStartOption } from './workflowTriggerStarts';
@@ -202,6 +203,7 @@ export function WorkflowTriggerSentenceLines(
                   placeholder={line.incomplete}
                   struck={!line.enabled}
                   title={line.startTitle}
+                  glyph={props.startOptions.find((option) => option.id === line.startId)?.glyph ?? 'lightning'}
                   renderRows={line.renderRows}
                   compact={rows}
                   payloadless={line.payloadless}
@@ -298,6 +300,7 @@ function WorkflowSentenceRowsChip(
     testID: string;
     label: string;
     title: string;
+    glyph: IconName;
     placeholder: boolean;
     struck: boolean;
     renderRows: () => React.ReactNode;
@@ -319,20 +322,27 @@ function WorkflowSentenceRowsChip(
   const layerPortal = useLayerOverlayPortal();
   const nearestPortal = useOverlayPortal();
   const portal = nearestPortal ?? layerPortal;
+  // A trigger that declares no fields (a schedule, or one not set up yet) has no Input column to show.
+  const fields = open && !props.payloadless ? listWorkflowEventPayloadFields(props.readInputSchema?.() ?? null) : [];
   const overlay = open ? (
     <WorkflowStepIoFrame
       testID={`${props.testID}-step-io`}
       label={stepping ? t('workflows.triggers.popover.configureEvent') : props.title}
+      glyph={props.glyph}
+      kindLine={t('workflows.destination.columns.trigger')}
       initialTab="settings"
       compact={props.compact}
       anchorRef={anchorRef}
       onClose={close}
-      inputPane={props.payloadless ? null : <WorkflowTriggerInputPane readSchema={props.readInputSchema} />}
-      outputPane={props.renderOutput?.() ?? <Text style={styles.rows}>{t('workflows.run.stepIo.noRunValue')}</Text>}
-      settings={<TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
-        {props.payloadless ? <Text style={styles.rows}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
-        {props.renderRows()}
-      </TriggerEventStepProvider>}
+      inputPane={fields.length === 0 ? null : <WorkflowTriggerInputPane fields={fields} />}
+      outputPane={props.renderOutput?.()
+        ?? <WorkflowStepIoPaneNote title={t('workflows.run.stepIo.output')} note={t('workflows.run.stepIo.noRunValue')} />}
+      settings={<ScrollView style={styles.fill} contentContainerStyle={styles.settings} keyboardShouldPersistTaps="handled">
+        <TriggerEventStepProvider editing={stepping} onEditingChange={setStepping}>
+          {props.renderRows()}
+        </TriggerEventStepProvider>
+        {props.payloadless ? <Text variant="meta" style={styles.note}>{t('workflows.run.stepIo.triggerNoPayload')}</Text> : null}
+      </ScrollView>}
     />
   ) : null;
   useNativeOverlayPortalNode({ overlayPortal: portal, portalId, enabled: open, content: overlay });
@@ -354,20 +364,20 @@ function WorkflowSentenceRowsChip(
   );
 }
 
-function WorkflowTriggerInputPane({ readSchema }: Readonly<{ readSchema?: () => PluginJsonSchemaV2 | null }>) {
-  const fields = listWorkflowEventPayloadFields(readSchema?.() ?? null);
-  return fields.length === 0
-    ? <Text style={styles.rows}>{t('workflows.run.stepIo.noValues')}</Text>
-    : <ItemGroup title={t('workflows.run.stepIo.input')}>
-        {fields.map(field => <Item key={JSON.stringify(field.path)} title={field.title} subtitle={field.typeLabel ?? undefined} mode="info" />)}
-      </ItemGroup>;
+/** What the trigger passes to the steps after it, one row per declared field. */
+function WorkflowTriggerInputPane({ fields }: Readonly<{ fields: ReturnType<typeof listWorkflowEventPayloadFields> }>) {
+  return <>
+    <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.input')} />
+    <ItemGroup>
+      {fields.map(field => <Item key={JSON.stringify(field.path)} title={field.title} detail={field.typeLabel ?? undefined} mode="info" />)}
+    </ItemGroup>
+  </>;
 }
 
 const styles = StyleSheet.create((theme) => ({
-  rows: {
-    paddingHorizontal: theme.space.s16,
-    paddingVertical: theme.space.s8,
-  },
+  fill: { flex: 1, minHeight: 0 },
+  settings: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s16, gap: theme.space.s8 },
+  note: { color: theme.colors.text.secondary },
 }));
 
 function TriggerEventStepProvider(props: Readonly<TriggerEventStep & { children: React.ReactNode }>): React.ReactElement {

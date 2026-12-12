@@ -38,6 +38,7 @@ import {
   useWorkflowEditorSelector,
 } from '../workflowEditorDraftStore';
 import { useWorkflowInputProducerOutputs } from '../useWorkflowTestRunPresentation';
+import { WorkflowStepIoPaneHeading, WorkflowStepIoPaneNote } from './WorkflowStepIoPane';
 import {
   resolveWorkflowProducerOccurrencePath,
   resolveWorkflowStepOccurrencePath,
@@ -237,27 +238,21 @@ export function WorkflowStepIoInputPane(
   // A payloadless trigger leading the workflow gives the first step nothing: the pane is its heading and one note.
   if (options.length === 0) {
     return (
-      <View style={styles.root} testID={`${testIDPrefix}-input-empty`}>
-        <View style={styles.headerRow}>
-          <Text style={styles.headerTitle} numberOfLines={1}>{t('workflows.run.stepIo.input')}</Text>
-        </View>
-        <View style={styles.note}>
-          <Text style={styles.noteText}>
-            {props.valueContext?.triggerEvents !== undefined &&
-            props.valueContext.triggerEvents.length > 0
-              ? t('workflows.run.stepIo.triggerNoPayload')
-              : t('workflows.run.stepIo.noValues')}
-          </Text>
-        </View>
-      </View>
+      <WorkflowStepIoPaneNote
+        testID={`${testIDPrefix}-input-empty`}
+        title={t('workflows.run.stepIo.input')}
+        note={props.valueContext?.triggerEvents !== undefined && props.valueContext.triggerEvents.length > 0
+          ? t('workflows.run.stepIo.triggerNoPayload')
+          : t('workflows.run.stepIo.noValues')}
+      />
     );
   }
 
   return (
     <View style={styles.root} testID={`${testIDPrefix}-input`}>
-      <View style={styles.headerRow}>
-        <Text style={styles.headerTitle} numberOfLines={1}>{t('workflows.run.stepIo.input')}</Text>
-        <View style={styles.headerToggle}>
+      <WorkflowStepIoPaneHeading
+        title={t('workflows.run.stepIo.input')}
+        action={
           <SegmentedTabBar<InputMode>
             compact
             segmentSizing="content"
@@ -271,8 +266,8 @@ export function WorkflowStepIoInputPane(
             testID={`${testIDPrefix}-input-mode`}
             testIDPrefix={`${testIDPrefix}-input-mode`}
           />
-        </View>
-      </View>
+        }
+      />
       <View style={styles.tools}>
         <CompactSearchField
           value={query}
@@ -399,23 +394,6 @@ export function WorkflowStepIoInputPane(
 
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s8, paddingBottom: theme.space.s16 },
-  headerRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.space.s8,
-    paddingHorizontal: theme.space.s16,
-    paddingTop: theme.space.s16,
-    paddingBottom: theme.space.s4,
-  },
-  headerTitle: {
-    ...Typography.variant('label', 'semiBold'),
-    color: theme.colors.text.primary,
-    flexShrink: 1,
-  },
-  headerToggle: {
-    flexShrink: 0,
-  },
   tools: {
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s16,

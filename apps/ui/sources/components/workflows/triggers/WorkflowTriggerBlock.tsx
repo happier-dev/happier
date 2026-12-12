@@ -291,34 +291,40 @@ export function WorkflowTriggerBlock(
       )}
     />
   ) : null;
+  const controls = (
+    <View style={styles.actions}>
+      {props.spentOnce ? null : <Switch
+        testID={`${props.testID}-toggle`}
+        value={props.enabled && !props.incomplete}
+        disabled={props.onToggleEnabled === undefined}
+        onValueChange={() => props.onToggleEnabled?.()}
+        accessibilityLabel={title}
+      />}
+      <WorkflowBlockActionsMenu
+        blockLabel={title}
+        actions={actions}
+        testID={`${props.testID}-more`}
+      />
+    </View>
+  );
   // The setup step stands alone: the When select above it would repeat the Event it sets up.
   if (eventStep.editing && eventRows) return hostedStep ? eventRows : <View testID={props.testID} style={styles.block}>{eventRows}</View>;
   return (
     <View testID={props.testID} style={styles.block}>
-      <View style={styles.header}>
-        <View style={styles.firstLine}><Icon
-          name={glyph}
-          size={ICON_SIZE.xs}
-          color={theme.colors.text.secondary}
-        /></View>
-        <Text testID={`${props.testID}-title`} style={styles.title}>
-          {title}
-        </Text>
-        <View style={styles.actions}>
-          {props.spentOnce ? null : <Switch
-            testID={`${props.testID}-toggle`}
-            value={props.enabled && !props.incomplete}
-            disabled={props.onToggleEnabled === undefined}
-            onValueChange={() => props.onToggleEnabled?.()}
-            accessibilityLabel={title}
-          />}
-          <WorkflowBlockActionsMenu
-            blockLabel={title}
-            actions={actions}
-            testID={`${props.testID}-more`}
-          />
+      {/* The Step I/O surface already names the trigger in its head: its switch and actions are one more row there. */}
+      {hostedStep ? null : (
+        <View style={styles.header}>
+          <View style={styles.firstLine}><Icon
+            name={glyph}
+            size={ICON_SIZE.xs}
+            color={theme.colors.text.secondary}
+          /></View>
+          <Text testID={`${props.testID}-title`} style={styles.title}>
+            {title}
+          </Text>
+          {controls}
         </View>
-      </View>
+      )}
       <TrackRow
         label={t('workflows.triggers.card.when')}
         trackKey={`${props.testID}-when`}
@@ -399,6 +405,7 @@ export function WorkflowTriggerBlock(
           {t('workflows.triggers.card.incomplete')}
         </Text>
       ) : null}
+      {hostedStep ? <TrackRow label={props.spentOnce ? t('common.actions') : t('common.enabled')} trackKey={`${props.testID}-enabled`}>{controls}</TrackRow> : null}
       {props.history ?? null}
     </View>
   );

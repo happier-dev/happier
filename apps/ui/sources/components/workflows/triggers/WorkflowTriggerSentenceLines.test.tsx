@@ -98,6 +98,30 @@ it('collapses the Input tab for a schedule and retains that trigger’s Settings
   } finally { await screen.unmount(); }
 });
 
+it('names a trigger once and shows no Input until its event declares fields', async () => {
+  const when: TriggerWhenValue = { kind: 'turnEnds' };
+  const Line = ({ fields }: Readonly<{ fields: boolean }>) => <WorkflowTriggerSentenceLines testIDPrefix="p" startOptions={[]}
+    onAdd={() => {}} onStartsOpenChange={() => {}} editable={false}
+    lines={[{ key: 'event', startId: null, startTitle: 'File arrived in folder', detail: 'Inbox', enabled: true, incomplete: false,
+      readInputSchema: () => fields ? { type: 'object', properties: { path: { type: 'string', title: 'Path' } } } : null,
+      onSelectStart: () => {}, onRemove: () => {},
+      renderRows: () => <WorkflowTriggerBlock testID="event" title="File arrived in folder" when={when} enabled incomplete={false}
+        startOptions={[]} onSelectStart={() => {}} onChangeWhen={() => {}} onRemove={() => {}} onToggleEnabled={() => {}}
+        machineId={null} serverId={null} /> }]} />;
+  const editor = 'p-sentence-trigger:event-detail-step-io';
+  const screen = await renderScreen(<Line fields={false} />);
+  try {
+    await screen.pressByTestIdAsync('p-sentence-trigger:event-detail');
+    expect(screen.findHostByTestId(`${editor}-input-pane`)).toBeNull();
+    // The surface's head names it; the rows keep the switch without a second title.
+    expect(screen.findByTestId('event-title')).toBeNull();
+    expect(screen.findByTestId('event-toggle')).not.toBeNull();
+    await screen.update(<Line fields />);
+    expect(screen.findHostByTestId(`${editor}-input-pane`)).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Path');
+  } finally { await screen.unmount(); }
+});
+
 describe('the sentence When clause as labelled rows (phone builder sheet)', () => {
   it('puts a workflow with no trigger on the When row, with its add chip in that row', async () => {
     const screen = await renderScreen(
@@ -164,16 +188,16 @@ describe('the sentence When clause as labelled rows (phone builder sheet)', () =
     );
     try {
       await screen.pressByTestIdAsync('p-sentence-trigger:e-detail');
-      expect(screen.findByTestId('b-title')).not.toBeNull();
+      expect(screen.findByTestId('b-toggle')).not.toBeNull();
       await screen.pressByTestIdAsync('b-configure-event');
       const rows = screen.findAllByType(TriggerPluginEventRows)[0]!;
       expect(rows.props.editing).toBe(true);
-      // The step replaces the trigger's rows: no title, no When above it, and no floating card around its own.
-      expect(screen.findByTestId('b-title')).toBeNull();
+      // The step replaces the trigger's rows: no switch, no When above it, and no floating card around its own.
+      expect(screen.findByTestId('b-toggle')).toBeNull();
       expect(screen.findAllByType(FloatingOverlay).filter((overlay) => overlay.findAllByType(TriggerPluginEventRows).length > 0
         && overlay.findAllByType(FloatingOverlay).length > 1)).toHaveLength(0);
       await act(async () => rows.props.onEditingChange(false));
-      expect(screen.findByTestId('b-title')).not.toBeNull();
+      expect(screen.findByTestId('b-toggle')).not.toBeNull();
     } finally { await screen.unmount(); }
   });
 });
