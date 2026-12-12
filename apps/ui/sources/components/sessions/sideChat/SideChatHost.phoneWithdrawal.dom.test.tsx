@@ -16,9 +16,11 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-unistyles', async () =>
     (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
-vi.mock('react-native-reanimated', async () =>
-    (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock(),
-);
+vi.mock('react-native-reanimated', async () => {
+    const { View, ScrollView, Text } = await import('react-native');
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
 vi.mock('@/components/sessions/panes/SessionInPane', () => ({
     SessionInPane: (props: { sessionId: string; active: boolean; focused?: boolean; visible?: boolean }) => {
         observedPaneProps.push({

@@ -21,6 +21,11 @@ vi.mock('react-native', async () => {
     return load(load.resolve('react-native-web'));
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('react-native-reanimated', async () => {
+    const { View, ScrollView, Text } = await import('react-native');
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
 vi.mock('@/utils/web/radixCjs', async () => (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsRealModule());
 vi.mock('@/utils/web/reactDomCjs', async () => {
     const dom = await import('react-dom');
