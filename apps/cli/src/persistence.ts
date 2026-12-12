@@ -24,7 +24,7 @@ import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { logger } from '@/ui/logger';
 import { resolveMachineIdForServerFromSettings } from '@/daemon/resolveMachineIdForServerFromSettings';
 import { cleanupAtomicWriteTempFiles, cleanupAtomicWriteTempFilesSync, writeJsonAtomicSync } from '@/utils/fs/writeJsonAtomicSync';
-import { readJsonOwnerFileLockSnapshot, reclaimJsonOwnerFileLockSnapshot } from '@/utils/fs/jsonOwnerFileLock';
+import { jsonOwnerFileLockSnapshotStillMatches, readJsonOwnerFileLockSnapshot, reclaimJsonOwnerFileLockSnapshot } from '@/utils/fs/jsonOwnerFileLock';
 import { isPidAliveBySignal } from '@/daemon/processRunState';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { createServerUrlComparableKey } from '@happier-dev/protocol';
@@ -1149,7 +1149,7 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
   stateFile?: string;
   expectedState?: Readonly<{ pid: number; httpPort: number; startedAt?: number; controlToken?: string }> | null;
   expectedPid?: number;
-  expectedLockRaw?: string | null;
+  expectedLock?: Awaited<ReturnType<typeof readJsonOwnerFileLockSnapshot>>;
 }> = {}): Promise<boolean> {
   const stateFile = options.stateFile ?? configuration.daemonStateFile;
   const lockFile = `${stateFile}.lock`;
@@ -1161,14 +1161,17 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
     }
   };
   try {
-    const lockRaw = options.expectedLockRaw === undefined ? readOptional(lockFile) : options.expectedLockRaw;
+    const lock = options.expectedLock === undefined ? await readJsonOwnerFileLockSnapshot(lockFile) : options.expectedLock;
+    const lockStillMatches = async () => lock
+      ? await jsonOwnerFileLockSnapshotStillMatches(lockFile, lock)
+      : readOptional(lockFile) === null;
     const expected = options.expectedState ?? null;
-    const lockPid = lockRaw === null ? null : parseDaemonLockPid(lockRaw);
+    const lockPid = lock ? parseDaemonLockPid(lock.raw) : null;
     const pid = expected?.pid ?? lockPid;
     if (options.expectedPid !== undefined && pid !== options.expectedPid) return false;
     if (!pid || !Number.isSafeInteger(pid) || pid <= 0 || isPidAliveBySignal(pid)) return false;
-    if (lockRaw !== null && lockPid !== pid) return false;
-    if (readOptional(lockFile) !== lockRaw) return false;
+    if (lock && lockPid !== pid) return false;
+    if (!await lockStillMatches()) return false;
     const stateRaw = readOptional(stateFile);
     if (stateRaw !== null) {
       const parsed = DaemonLocallyPersistedStateSchema.safeParse(JSON.parse(stateRaw));
@@ -1179,16 +1182,16 @@ export async function reclaimDeadDaemonPublication(options: Readonly<{
         || (expected.startedAt !== undefined && current.startedAt !== expected.startedAt)) return false;
       const reclaimed = await reclaimJsonOwnerFileLockSnapshot(stateFile, stateRaw, async (quarantinePath) => {
         const raw = await readFile(quarantinePath, 'utf8');
-        if (isPidAliveBySignal(pid) || readOptional(lockFile) !== lockRaw) throw new Error('Daemon owner changed during cleanup');
+        if (isPidAliveBySignal(pid) || !await lockStillMatches()) throw new Error('Daemon owner changed during cleanup');
         return raw;
       });
       if (reclaimed !== 'reclaimed') return false;
     } else if (expected) {
       // A daemon may have completed its own publication cleanup already.
-      if (readOptional(lockFile) !== lockRaw) return false;
+      if (!await lockStillMatches()) return false;
     }
-    if (lockRaw === null) return true;
-    return await reclaimJsonOwnerFileLockSnapshot(lockFile, lockRaw, async (quarantinePath) => {
+    if (!lock) return true;
+    return await reclaimJsonOwnerFileLockSnapshot(lockFile, lock, async (quarantinePath) => {
       const raw = await readFile(quarantinePath, 'utf8');
       if (isPidAliveBySignal(pid) || readOptional(stateFile) !== null) throw new Error('Daemon publication changed during cleanup');
       return raw;

@@ -66,6 +66,7 @@ import {
   StopSessionResultSchema,
   type StopSessionResult,
 } from './sessions/stopSessionContract';
+import { readJsonOwnerFileLockSnapshot } from '@/utils/fs/jsonOwnerFileLock';
 import { isPidAliveBySignal, readProcessRunState } from './processRunState';
 import { classifyDaemonLifecycleProcessByPid } from './doctor';
 import { readSpawnSessionNonceResolution } from '@/session/services/awaitSpawnedSessionId';
@@ -1090,32 +1091,22 @@ export function observePublishedDaemonOwner(
   lockFile = configuration.daemonLockFile,
   options: Readonly<{ unobservablePidIsUnverified?: boolean }> = {},
 ): PublishedDaemonOwnerObservation {
-  let observedLock = false;
-  let observedLockRaw: string | null | undefined;
+  const observedLock = readJsonOwnerFileLockSnapshot(lockFile);
   let hiddenPid = false;
   let unobservablePid = false;
-  try {
-    try { observedLockRaw = readFileSync(lockFile, 'utf8'); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      observedLockRaw = null;
-    }
-    observedLock = observedLockRaw !== null && parseDaemonLockPid(observedLockRaw) === state.pid;
-  } catch {
-    // No readable matching lifecycle lock means hidden-process exit cannot be confirmed.
-  }
   return {
     hasHiddenPid: () => hiddenPid,
     acknowledgeStop: () => { if (unobservablePid) hiddenPid = true; },
     async reclaimIfDead() {
-      if (hiddenPid || observedLockRaw === undefined || options.unobservablePidIsUnverified) return;
+      if (hiddenPid || options.unobservablePidIsUnverified) return;
       await reclaimDeadDaemonPublication({
         stateFile: lockFile.slice(0, -'.lock'.length),
         expectedState: state,
-        expectedLockRaw: observedLockRaw,
+        expectedLock: await observedLock,
       });
     },
     async isPresent() {
+      const lock = await observedLock;
       // Confirmed stop requires process exit even if control has stopped responding.
       if (isPidAliveBySignal(state.pid)) return true;
       if (state.controlToken) {
@@ -1134,7 +1125,7 @@ export function observePublishedDaemonOwner(
       // Ordinary dead publications remain absent. Stricter cleanup proof applies
       // only after authenticated control established the hidden owner in this operation.
       if (!hiddenPid) return options.unobservablePidIsUnverified === true;
-      if (!observedLock) return true;
+      if (!lock || parseDaemonLockPid(lock.raw) !== state.pid) return true;
       // Control closes before final cleanup. Only release of the observed owner lock
       // proves that the existing shutdown sequence reached its final exit phase.
       try {

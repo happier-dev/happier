@@ -633,8 +633,8 @@ remain unverified. After observing a hidden owner through authenticated ping or 
 authenticated stop, confirmed stop requires the matching lifecycle lock to release after control ceases, because control closes before final cleanup; without an
 observed lock confirmation remains incomplete. Ordinary dead publications remain absent, and stop
 reclaims their unchanged state and matching lifecycle lock through persistence's exact-owner file
-primitive. Cleanup requires proven process absence and the captured lock bytes; a replacement
-state or lock cancels reclamation. Live, inaccessible, unverified, and hidden owners are not
+primitive. Cleanup requires proven process absence and the captured lock identity. A replacement
+state or lock cancels reclamation, even when the new lock contains the same PID. Live, inaccessible, unverified, and hidden owners are not
 reclaimed by the stop observer. Status
 projections and service-update readers share the same presence owner. Relay inventory uses
 visible PID liveness without an authenticated control request. Full daemon health inspection also

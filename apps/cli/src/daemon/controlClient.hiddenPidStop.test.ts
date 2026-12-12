@@ -111,6 +111,33 @@ describe('confirmed stop across a hidden daemon PID namespace', () => {
     });
   });
 
+  it('preserves both publications when a successor replaces the lock with the same PID during Stop', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-same-pid-successor-' }, async ({ homeDir }) => {
+      const previous = spawnSleepyDetachedProcess();
+      expect(await previous.kill()).toBe(true);
+      await writeDaemonStateFixture(homeDir, configuration.activeServerId, {
+        pid: previous.pid,
+        httpPort: 43123,
+        controlToken: 'old-token',
+      });
+      const lockPath = configuration.daemonLockFile;
+      const successorPath = `${lockPath}.successor`;
+      writeFileSync(lockPath, String(previous.pid));
+      writeFileSync(successorPath, String(previous.pid));
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        renameSync(successorPath, lockPath);
+        throw Object.assign(new Error('control endpoint refused'), { cause: { code: 'ECONNREFUSED' } });
+      });
+      try {
+        await expect(controlClient.stopDaemon()).resolves.toEqual({ status: 'not_running' });
+        expect(readFileSync(lockPath, 'utf8')).toBe(String(previous.pid));
+        expect(existsSync(configuration.daemonStateFile)).toBe(true);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
   it.each(['state', 'lock'] as const)('preserves a replacement %s observed during a dead owner probe', async (changed) => {
     await withConfiguredDaemonTestHome({ prefix: 'daemon-dead-successor-' }, async ({ homeDir }) => {
       const child = spawnSleepyDetachedProcess();

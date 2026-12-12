@@ -366,7 +366,10 @@ async function publishReclaimGuard(path: string): Promise<{ snapshot: FileSnapsh
   }
 }
 
-export { readSnapshot as readJsonOwnerFileLockSnapshot };
+export {
+  readSnapshot as readJsonOwnerFileLockSnapshot,
+  snapshotStillMatches as jsonOwnerFileLockSnapshotStillMatches,
+};
 
 export async function reclaimJsonOwnerFileLockSnapshot(
   path: string,
