@@ -281,6 +281,8 @@ describe("Remote /mcp 2026 wire alignment (MCP-R1) & durable Ask approval (MCP-R
             expect(e2eeRes.statusCode).toBe(200);
             const e2eePayload = JSON.parse(e2eeRes.json().result.content[0].text);
             expect(e2eePayload.errorCode).toBe("e2ee_machine_required");
+            expect(e2eePayload.message).toMatch(/open .*happier/i);
+            expect(e2eePayload.message).toMatch(/metadata/i);
         } finally {
             await app.close();
         }

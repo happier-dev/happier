@@ -44,7 +44,7 @@ In **unreleased 0.3 development**, a Happier Home server also mounts a remote HT
 - **Server card**: `GET <home-url>/.well-known/mcp/server-card.json`
 - **Protocol versions**: negotiates `2025-11-25` and `2026-07-28`.
 
-The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. For plain Accounts, Machine-scoped Actions run through a connected daemon. On end-to-end encrypted Accounts, the development endpoint returns `e2ee_machine_required` for Actions that need protected content.
+The remote endpoint exposes the Happier Action catalog with read-only and destructive safety annotations. Home runs metadata Actions directly. For plain Accounts, Machine-scoped Actions run through a connected daemon. On end-to-end encrypted Accounts, the remote endpoint returns `e2ee_machine_required` for Actions that need protected content, even when a Machine is online. Open the protected content in the Happier app, or use a Home metadata Action from the MCP client.
 
 ### Authenticate with an Account API token
 
