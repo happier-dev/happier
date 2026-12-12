@@ -22,6 +22,8 @@ import { AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSche
 import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
+import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { buildAutomationTriggerDispositionChangeEntityIdV1 } from '@happier-dev/protocol/changes';
 import { appendAutomationTriggerDispositionsInTx } from '@/app/automations/automationTriggerDispositionStore';
 import type { Prisma } from "@prisma/client";
 
@@ -217,6 +219,74 @@ it("filters trigger history before paging and binds continuation to that trigger
         expect((await read({})).json().runs.map((run: { id: string }) => run.id)).toEqual([...runIds].reverse());
         expect((await read({ triggerId: siblingTriggerId, cursor: first.nextCursor })).statusCode).toBe(422);
         expect((await read({ cursor: first.nextCursor })).statusCode).toBe(422);
+    } finally { await app.close(); }
+});
+
+it('shows locked non-Run dispositions only to the selected Workflow Team and wakes that Team', async () => {
+    const owner = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+    const viewer = await db.account.create({ data: { encryptionMode: 'e2ee' } });
+    const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const team = await db.team.create({ data: { name: 'Selected trigger audience' } });
+    const otherTeam = await db.team.create({ data: { name: 'Other Workflow viewers' } });
+    await db.teamMembership.createMany({ data: [
+        { teamId: team.id, accountId: viewer.id, role: 'member' },
+        { teamId: otherTeam.id, accountId: other.id, role: 'member' },
+    ] });
+    const artifact = await db.artifact.create({ data: {
+        id: crypto.randomUUID(), accountId: owner.id, kind: 'workflow-definition.v1', header: new Uint8Array([1]),
+        body: new Uint8Array([2]), dataEncryptionKey: new Uint8Array([3]),
+    } });
+    await db.artifactGrant.createMany({ data: [team.id, otherTeam.id].map(teamId => ({
+        principalKind: 'team', artifactId: artifact.id, teamId, accessLevel: 'view', createdByAccountId: owner.id,
+    })) });
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({
+        v: 2, templateVersion: 1, workflow: { t: 'encrypted', c: 'retained private recipe' },
+        visibleTeamId: team.id, triggerEvidence: null,
+    });
+    if (recipe.kind !== 'available') throw new Error('Expected the encrypted stored recipe fixture');
+    const automation = await db.automation.create({ data: {
+        accountId: owner.id, name: 'Watch', workflowDefinitionId: artifact.id, templateCiphertext: recipe.serialized,
+    } });
+    const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+    await db.automationTrigger.create({ data: { id: triggerId, automationId: automation.id, kind: 'pluginEvent',
+        eventPluginId: 'acme.folder', eventLocalId: 'file-arrived', sourceSelectorId: 'inbox', sourceContractVersion: 1,
+        observationTransport: 'checkpointedPull', watcherMachineId: 'machine', watcherMachineInstallationId: 'installation',
+        watcherPluginId: 'acme.folder', watcherMaterializationId: 'materialization', definitionEnvelope: 'opaque trigger',
+    } });
+    const observedAt = new Date(Date.UTC(2026, 10, 1));
+    const record = (disposition: 'filter_rejected' | 'source_unavailable') => inTx(tx => appendAutomationTriggerDispositionsInTx(tx, {
+        accountId: owner.id, observedAt, entries: [{ automationId: automation.id, triggerId, disposition }],
+    }));
+    await record('filter_rejected');
+
+    const app = createAuthenticatedTestApp();
+    registerWorkflowRunStorageRoutes(app);
+    await app.ready();
+    const read = async (accountId: string) => {
+        const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+            headers: { 'x-test-user-id': accountId }, payload: { operation: 'list', pageByteLimit: 1_000_000,
+                request: { automationId: automation.id, triggerId, includeTriggerDispositions: true } } });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json();
+    };
+    const readWakes = () => db.accountChange.findMany({ where: {
+        kind: 'automation', entityId: buildAutomationTriggerDispositionChangeEntityIdV1(triggerId),
+    }, select: { accountId: true, cursor: true } });
+    try {
+        const own = await read(owner.id);
+        expect(own).toMatchObject({ runs: [], triggerDispositions: [
+            { triggerId, disposition: 'filter_rejected', contentLocked: true },
+        ] });
+        expect(await read(viewer.id)).toEqual(own);
+        expect(await read(other.id)).toMatchObject({ runs: [], triggerDispositions: [] });
+        const wakes = await readWakes();
+        expect(wakes.map(wake => wake.accountId).sort()).toEqual([owner.id, viewer.id].sort());
+
+        await db.artifactGrant.deleteMany({ where: { artifactId: artifact.id, teamId: team.id } });
+        await record('source_unavailable');
+        expect(await read(viewer.id)).toMatchObject({ runs: [], triggerDispositions: [] });
+        expect((await readWakes()).find(wake => wake.accountId === viewer.id))
+            .toEqual(wakes.find(wake => wake.accountId === viewer.id));
     } finally { await app.close(); }
 });
 

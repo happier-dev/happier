@@ -1,4 +1,5 @@
 import { listAutomationTriggerDispositionsInSnapshot } from "@/app/automations/automationTriggerDispositionStore";
+import { readSharedWorkflowTriggerAudienceInTx } from '@/app/automations/automationSharedWorkflowSummaries';
 import type { AutomationV3WorkerClaimRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     readArmedWorkflowStartForRunInTx,
@@ -1840,9 +1841,11 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
     }, { transactionClass: "workflow-list-runs" });
 }
 
-/** Discover frozen audiences from Run filters before resolving current access. */
-async function readWorkflowRunCandidateVisibilityInTx(tx: Tx, accountId: string, filters: readonly Prisma.AutomationRunWhereInput[]) {
+/** Discover frozen Run audiences and resolve them with the requested current trigger audience. */
+async function readWorkflowRunCandidateVisibilityInTx(tx: Tx, accountId: string, filters: readonly Prisma.AutomationRunWhereInput[],
+    triggerAudience?: WorkflowRunAudiencePair) {
     const pairs = new Map<string, WorkflowRunAudiencePair>();
+    if (triggerAudience) pairs.set(JSON.stringify([triggerAudience.sourceArtifactId, triggerAudience.visibleTeamId]), triggerAudience);
     for (const where of filters) {
         const candidates = await tx.automationRun.groupBy({
             by: ["sourceArtifactId", "visibleTeamId"],
@@ -1968,11 +1971,11 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
             ] }] : []),
         ],
     } satisfies Prisma.AutomationRunWhereInput);
-    const readVisibility = (tx: Tx) => {
+    const readVisibility = (tx: Tx, triggerAudience?: WorkflowRunAudiencePair) => {
         if (ownerOnly || selectedSourceIds?.length === 0) return [];
         return selectedSourceIds !== undefined && params.runId === undefined && params.runIds === undefined
             ? withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, { actorAccountId: accountId, sourceArtifactIds: selectedSourceIds }))
-            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)]);
+            : readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)], triggerAudience);
     };
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
@@ -2019,13 +2022,20 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         capture: async tx => {
             // Public membership consumes the captured access scope, not private key readiness.
             const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(accountId, ownerOnly ? "caller" : "audience");
-            const visibility = await readVisibility(tx);
+            const dispositionTriggerId = params.includeTriggerDispositions && !publicSelection ? params.triggerId : undefined;
+            const triggerAudience = dispositionTriggerId !== undefined && !ownerOnly && selectedSourceIds?.length !== 0
+                ? await readSharedWorkflowTriggerAudienceInTx(tx, { accountId, triggerId: dispositionTriggerId,
+                    automationId: params.automationId, sourceArtifactIds: selectedSourceIds })
+                : null;
+            const visibility = await readVisibility(tx, triggerAudience ?? undefined);
             const callerScope = visibility.length === 0 ? { accountId } : workflowRunVisibilityWhere(accountId, visibility);
+            const visibleTriggerAutomationId = triggerAudience && visibility.some(scope => scope.sourceArtifactId === triggerAudience.sourceArtifactId
+                && scope.visibleTeamIds.includes(triggerAudience.visibleTeamId)) ? triggerAudience.automationId : undefined;
             const [batch, triggerDispositions] = await Promise.all([
                 captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted),
-                params.includeTriggerDispositions && params.triggerId && !publicSelection
-                    ? listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: params.triggerId,
-                        automationId: params.automationId, visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
+                dispositionTriggerId !== undefined
+                    ? listAutomationTriggerDispositionsInSnapshot(tx, { accountId, triggerId: dispositionTriggerId,
+                        automationId: params.automationId, visibleTriggerAutomationId, visibleRunScope: workflowSummaryVisibilitySql(accountId, visibility) })
                     : undefined,
             ]);
             return { callerScope, readPageKeys, batch, triggerDispositions };

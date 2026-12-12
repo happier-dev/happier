@@ -12,6 +12,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { prismaRuntime } from '@/storage/prisma';
 
+import { readSharedWorkflowTriggerRecipientsInTx } from './automationSharedWorkflowSummaries';
 import { AUTOMATION_RUN_TERMINAL_STATES, type AutomationRunTerminalState } from './automationTypes';
 
 type NonRunDisposition = Exclude<AutomationTriggerDispositionCodeV1, 'admitted_ran' | 'failed'>;
@@ -58,12 +59,11 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     }
 
     // Linked evaluations wake through their Run. Non-run outcomes otherwise have no publisher.
-    const changes = new Map<string, readonly string[]>();
-    for (const entry of params.entries) {
-        if ('disposition' in entry) {
-            changes.set(buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId), [params.accountId]);
-        }
-    }
+    const nonRunEntries = params.entries.filter(entry => 'disposition' in entry);
+    const audiences = await readSharedWorkflowTriggerRecipientsInTx(tx, nonRunEntries.map(entry => entry.automationId));
+    const recipientsByAutomation = new Map(audiences.map(audience => [audience.automationId, audience.recipients]));
+    const changes = new Map(nonRunEntries.map(entry => [buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId),
+        recipientsByAutomation.get(entry.automationId) ?? [params.accountId]]));
     await markAccountProjectionChanges(tx, 'automation', changes);
 }
 
@@ -72,7 +72,8 @@ type TriggerDispositionSelection = Readonly<{
     /** The Workflow Run reader's authorized scope, with `r` as the AutomationRun alias. */
     visibleRunScope?: Prisma.Sql;
     limit?: number;
-}> & (Readonly<{ triggerId: string; automationId?: string }> | Readonly<{ triggerId?: undefined; automationId: string }>);
+}> & (Readonly<{ triggerId: string; automationId?: string; visibleTriggerAutomationId?: string }>
+    | Readonly<{ triggerId?: undefined; automationId: string; visibleTriggerAutomationId?: never }>);
 
 type TriggerDispositionRow = Readonly<{
     id: string;
@@ -95,6 +96,8 @@ export async function listAutomationTriggerDispositionsInSnapshot(
 ): Promise<AutomationTriggerDispositionEntryV1[]> {
     const { sql, empty } = prismaRuntime;
     const ownerScope = sql`a.${id('accountId')} = ${params.accountId}`;
+    const nonRunScope = params.visibleTriggerAutomationId === undefined ? ownerScope
+        : sql`(${ownerScope} OR d.${id('automationId')} = ${params.visibleTriggerAutomationId})`;
     const runScope = params.visibleRunScope ?? sql`r.${id('accountId')} = ${params.accountId}`;
     const triggerFilter = params.triggerId === undefined ? empty : sql`AND d.${id('triggerId')} = ${params.triggerId}`;
     const automationFilter = params.automationId === undefined ? empty : sql`AND d.${id('automationId')} = ${params.automationId}`;
@@ -110,7 +113,7 @@ export async function listAutomationTriggerDispositionsInSnapshot(
         JOIN ${id('Automation')} a ON a.${id('id')} = d.${id('automationId')}
         JOIN ${id('Account')} o ON o.${id('id')} = a.${id('accountId')}
         LEFT JOIN ${id('AutomationRun')} r ON r.${id('id')} = d.${id('runId')}
-        WHERE ((d.${id('disposition')} IS NOT NULL AND ${ownerScope})
+        WHERE ((d.${id('disposition')} IS NOT NULL AND ${nonRunScope})
             OR (r.${id('state')} IN (${terminal}) AND ${runScope}))
             ${triggerFilter} ${automationFilter}
         ORDER BY d.${id('observedAt')} DESC, d.${id('id')} DESC
