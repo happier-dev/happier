@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -1674,11 +1674,11 @@ function createFixture(
   options: Readonly<{
     transport: Extract<AgentAcpRuntimeOptions['transport'], { kind: 'stdio' }>;
   }>;
-  resolve: ReturnType<typeof vi.fn>;
+  resolve: Mock;
   requestInteraction: ReturnType<typeof createApprovalRequestMock>;
-  registerMediaSourceRoot: ReturnType<typeof vi.fn>;
-  publishGeneratedMedia: ReturnType<typeof vi.fn>;
-  disposeMediaSourceRoot: ReturnType<typeof vi.fn>;
+  registerMediaSourceRoot: Mock;
+  publishGeneratedMedia: Mock;
+  disposeMediaSourceRoot: Mock;
   setCurrent(value: boolean): void;
   readModes(): ReturnType<ReturnType<typeof createNativeAgentSessionPublications>['modesSource']['read']>;
   readModels(): ReturnType<Parameters<PublicAcpComposerDependencies['models']['bind']>[0]['read']>;

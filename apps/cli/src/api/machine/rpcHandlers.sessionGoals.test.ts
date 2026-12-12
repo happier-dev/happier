@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
@@ -53,7 +53,7 @@ describe('rpcHandlers.sessionGoals', () => {
   let sessionVendorPluginCatalogList: ReturnType<typeof vi.fn>;
   let sessionSkillCatalogList: ReturnType<typeof vi.fn>;
   let createCliActionDepsParams: unknown;
-  let stageUsageLimitRecoveryMutation: ReturnType<typeof vi.fn>;
+  let stageUsageLimitRecoveryMutation: Mock;
 
   beforeEach(() => {
     handlers = new Map();

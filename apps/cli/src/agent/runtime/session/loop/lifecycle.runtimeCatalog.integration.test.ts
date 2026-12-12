@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { CURSOR_PLUGIN } from '@happier-dev/plugins-cursor';
@@ -1535,7 +1535,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const promptLoopReleased = new Promise<void>((resolve) => {
       releasePromptLoop = resolve;
     });
-    const sessionClose = baseParams.session.close as unknown as ReturnType<typeof vi.fn>;
+    const sessionClose = baseParams.session.close as unknown as Mock;
     sessionClose.mockImplementation(async () => {
       order.push('close');
     });

@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 // The live adapter's contract is delegation to the canonical cli-common relay
 // host engine; the engine facade is the genuine system boundary this adapter
@@ -16,9 +16,9 @@ type RelayEngineStub = Readonly<{
 type AdapterHarness = Readonly<{
   engine: RelayEngineStub;
   engineFactoryDeps: unknown[];
-  ensureLocalRelayServerInstallCommand: ReturnType<typeof vi.fn>;
-  checkRelayRuntimeHealth: ReturnType<typeof vi.fn>;
-  createLocalPersonalHomeHost: ReturnType<typeof vi.fn>;
+  ensureLocalRelayServerInstallCommand: Mock;
+  checkRelayRuntimeHealth: Mock;
+  createLocalPersonalHomeHost: Mock;
   personalHomeSystemTaskOperations: Readonly<{ inspect: ReturnType<typeof vi.fn> }>;
   personalHomeRelocationDestinationOwner: Readonly<{ stage: ReturnType<typeof vi.fn> }>;
 }>;

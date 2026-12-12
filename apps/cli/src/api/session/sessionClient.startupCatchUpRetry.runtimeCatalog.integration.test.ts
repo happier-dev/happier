@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import axios from 'axios';
 import { HttpStatusError } from '../client/httpStatusError';
@@ -35,7 +35,7 @@ describe('ApiSessionClient startup transcript catch-up authentication', () => {
                 getState: () => ReturnType<typeof createOnlineConnectionState>;
                 reportProbeResult: ReturnType<typeof vi.fn>;
             };
-            handleUpdate: ReturnType<typeof vi.fn>;
+            handleUpdate: Mock;
             recoveryRuntime: ReturnType<typeof createSessionClientRecoveryRuntime>;
             catchUpSessionMessages: (request: SessionCatchUpRequest) => Promise<void>;
         };

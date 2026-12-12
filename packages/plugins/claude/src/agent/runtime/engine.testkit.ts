@@ -2,7 +2,7 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, relative } from 'node:path';
 
-import { expect, vi } from 'vitest';
+import { expect, vi, type Mock } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type {
   AgentSessionHostServices,
@@ -193,7 +193,7 @@ export function createSessionHooksFixture(): Readonly<{
   serverDispose: ReturnType<typeof vi.fn>;
   service: {
       startServer: ReturnType<typeof vi.fn>;
-      observeSessionHook: ReturnType<typeof vi.fn>;
+      observeSessionHook: Mock;
       resolveForwarderAssets: ReturnType<typeof vi.fn>;
       createPluginDir: ReturnType<typeof vi.fn>;
       disposePluginDir: ReturnType<typeof vi.fn>;
