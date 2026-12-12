@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 // Keep the rail, DropdownMenu, IconButton and HappierPressable real. Native
 // styling, routing and the web/native package adapters are platform boundaries.
 vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/' }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());

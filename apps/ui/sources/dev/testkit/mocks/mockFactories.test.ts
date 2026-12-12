@@ -423,6 +423,18 @@ describe('UI testkit mock factories', () => {
         });
     });
 
+    it('gives a react-dom suite real Animated hosts, so a React Native style array never reaches a DOM element as a DOM style', async () => {
+        const { createReanimatedModuleMock, createReanimatedWebHostsMock } = await import('./reanimated');
+
+        // The default hosts are strings a test renderer reads by type; the web hosts are components.
+        expect(createReanimatedModuleMock().View).toBe('Animated.View');
+        const web = await createReanimatedWebHostsMock();
+        for (const host of [web.View, web.ScrollView, web.Text]) expect(typeof host).not.toBe('string');
+        const { createReactNativeSkiaMock, createReactNativeSkiaWebHostsMock } = await import('./reactNativeSkia');
+        expect(createReactNativeSkiaMock().Canvas).toBe('Canvas');
+        expect(typeof (await createReactNativeSkiaWebHostsMock()).Canvas).not.toBe('string');
+    });
+
     it('preserves nested stub exports when overriding React Native module objects like Animated', async () => {
         const { createReactNativeWebMock } = await import('./reactNative');
 

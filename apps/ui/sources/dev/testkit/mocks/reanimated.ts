@@ -151,6 +151,17 @@ export type ReanimatedModuleMockOptions = Readonly<{
     settleTimingCallbacks?: boolean;
 }>;
 
+/**
+ * The Reanimated mock for a suite that renders with real react-dom beneath react-native-web. The default Animated hosts are
+ * strings (`'Animated.View'`) that a test renderer reads by type, but react-dom turns one into a DOM element and sets the
+ * React Native style array on it as a DOM style, which jsdom 31 refuses ("'set' on proxy"). Here the Animated hosts are
+ * the platform's own, which flatten styles as they do in a browser.
+ */
+export async function createReanimatedWebHostsMock(options: Omit<ReanimatedModuleMockOptions, 'hostComponents'> = {}) {
+    const { View, ScrollView, Text } = await import('react-native-web');
+    return createReanimatedModuleMock({ ...options, hostComponents: { View, ScrollView, Text } });
+}
+
 export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions = {}) {
     const Animated = {
         View: options.hostComponents?.View ?? 'Animated.View',

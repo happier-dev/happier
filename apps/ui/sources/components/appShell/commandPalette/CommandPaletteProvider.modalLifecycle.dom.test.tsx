@@ -31,11 +31,7 @@ vi.mock('expo-router', async () => {
 });
 // The palette's animated leading slot must draw real DOM hosts under jsdom: the default stub's string host
 // `Animated.View` is not a valid element and takes the style array as a DOM style.
-vi.mock('react-native-reanimated', async () => {
-    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
-    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
-});
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('@/utils/web/radixCjs', async () => {
     const { createRadixCjsRealModule } = await import('@/dev/testkit/mocks/radixCjs');
     return await createRadixCjsRealModule();

@@ -127,3 +127,13 @@ export async function createGlyphAtlasRasterMock({ w, h, chars }: { w: number; h
     const ch = Math.max(5, Math.round(h * dpr));
     return { cw, ch, chars, masks: new Uint8Array(cw * ch * chars.length) };
 }
+
+/**
+ * The Skia mock for a suite that renders with real react-dom beneath react-native-web: the default `Canvas` is a host string
+ * that react-dom would turn into a DOM element and hand a React Native style array (jsdom 31 refuses it), so the Canvas is
+ * react-native-web's own View. The sibling of `createReanimatedWebHostsMock`.
+ */
+export async function createReactNativeSkiaWebHostsMock() {
+    const { View } = await import('react-native-web');
+    return { ...createReactNativeSkiaMock(), Canvas: View };
+}

@@ -6,12 +6,9 @@ import { expect, it, vi } from 'vitest';
 
 // Use real RNW pressables and real modal/menu/selection owners; only native
 // styling, keyboard, and CJS platform adapters cross the test boundary.
-vi.mock('react-native', async () => vi.importActual<typeof import('react-native-web')>('react-native-web'));
-vi.mock('react-native-reanimated', async () => {
-    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
-    return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
-});
+vi.mock('react-native', async () =>
+    (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock());
+vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 vi.mock('@legendapp/list/react-native', async () => {
     const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
     return createLegendListModuleMock({ renderItems: true, memoizeItems: true });
