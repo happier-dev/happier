@@ -247,10 +247,18 @@ export function enableServeUi(app: AnyFastifyInstance, ui: UiConfig) {
         });
         app.get('/ui', async (_request, reply) => reply.redirect('/', 302));
         app.get('/ui/', async (_request, reply) => reply.redirect('/', 302));
-        app.get('/ui/*', async (request, reply) => {
-            const raw = (request.params as { '*': string | undefined })['*'] || '';
-            const decoded = decodeURIComponent(raw).replace(/^\/+/, '');
-            return reply.redirect(`/${decoded}`, 302);
+        app.get<{ Params: { '*': string } }>('/ui/*', async (request, reply) => {
+            // Fastify already decoded the wildcard. Encode it as a path before sending it back.
+            const path = request.params['*'] ?? '';
+            if (/[\\\u0000-\u001f\u007f]/u.test(path)) {
+                return reply.code(400).send({ error: 'Invalid UI path' });
+            }
+            const location = encodeURI(`/${path.replace(/^\/+/u, '')}`).replaceAll('?', '%3F').replaceAll('#', '%23');
+            const origin = 'http://localhost';
+            if (new URL(location, origin).origin !== origin) {
+                return reply.code(400).send({ error: 'Invalid UI path' });
+            }
+            return reply.redirect(location, 302);
         });
     } else {
         const prefix = ui.prefix;
