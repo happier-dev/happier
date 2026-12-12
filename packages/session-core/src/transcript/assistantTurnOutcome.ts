@@ -294,13 +294,16 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
     return candidate.status !== 'in_progress' && typeof end === 'number' && typeof currentEnd === 'number' && end < currentEnd
       ? Math.max(latest, end) : latest;
   }, 0) : undefined;
-  const scan = await scanAssistantTurnAfterCurrentUserTurn({ ...params, ...(turn ? { turn, precedingTurnEndSeq } : {}) });
+  const scanTurn = () => scanAssistantTurnAfterCurrentUserTurn({ ...params, ...(turn ? { turn, precedingTurnEndSeq } : {}) });
   if (turn?.status === 'failed' || turn?.status === 'cancelled') {
+    // The exact terminal Turn already owns the result. Its transcript only enriches usage.
+    const scan = await scanTurn().catch(() => undefined);
     return { kind: turn.status, message: formatStructuredTurnFailureMessage(turn.status,
       readStructuredIssuePreview(turn.lastRuntimeIssue)),
       ...(turn.status === 'failed' && turn.lastRuntimeIssue ? { runtimeIssueV1: turn.lastRuntimeIssue } : {}),
-      ...(scan.usage ? { usage: scan.usage } : {}) };
+      ...(scan?.usage ? { usage: scan.usage } : {}) };
   }
+  const scan = await scanTurn();
   if (scan.failure) {
     return scan.failure;
   }

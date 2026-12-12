@@ -578,6 +578,52 @@ describe('waitForSessionInputResult', () => {
     });
   });
 
+  it('wakes for the exact failed Turn without spending an unlinked startup failure', async () => {
+    const { httpGet, inputRow, waitWithObservation } = await arrange({ rowsAfterInput: () => [] });
+    const read = httpGet.getMockImplementation()!;
+    const firstTurnRead = createDeferred<void>();
+    const unrelatedTurnRead = createDeferred<void>();
+    const runtimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error', source: 'agent_session_error',
+      occurredAt: 103, sanitizedPreview: 'The current provider Turn failed',
+    } as const;
+    let reads = 0;
+    let failed = false;
+    httpGet.mockImplementation(async (url, config) => {
+      if (!url.endsWith('/turns')) return read(url, config);
+      reads += 1;
+      if (reads === 1) firstTurnRead.resolve();
+      if (reads === 2) unrelatedTurnRead.resolve();
+      return { status: 200, data: { v: 1, sessionId, updatedAt: failed ? 103 : 102, turns: [
+        { turnId: 'startup-turn', status: 'failed', startedAt: 97, updatedAt: 98, terminalAt: 98 },
+        { turnId: 'current-turn', status: failed ? 'failed' : 'in_progress', startedAt: 101, updatedAt: failed ? 103 : 101,
+          ...(failed ? { terminalAt: 103, lastRuntimeIssue: runtimeIssueV1 } : {}),
+          transcriptAnchors: { startUserMessageSeq: inputRow.seq, userMessageSeqs: [inputRow.seq], startSeqInclusive: inputRow.seq },
+        },
+      ] } };
+    });
+    const publishFailure = (turnId: string, seq: number) => observationSocket.emit('update', {
+      id: `turn-observation-${seq}`, seq, createdAt: seq,
+      body: { t: 'update-session', id: sessionId, latestTurnId: turnId, latestTurnStatus: 'failed', latestTurnStatusObservedAt: seq },
+    });
+    const cancellation = new AbortController();
+    const waiting = waitWithObservation({ kind: 'absolute_deadline', deadlineMs: Date.now() + 1_000 }, cancellation.signal);
+    const settled = waiting.then(() => 'settled' as const);
+    try {
+      await expect(Promise.race([firstTurnRead.promise, settled])).resolves.toBeUndefined();
+      publishFailure('startup-turn', 102);
+      await expect(Promise.race([unrelatedTurnRead.promise, settled])).resolves.toBeUndefined();
+      failed = true;
+      publishFailure('current-turn', 103);
+      await expect(waiting).resolves.toMatchObject({
+        ok: true, inputMessageRef, result: { kind: 'failed', runtimeIssueV1 },
+      });
+    } finally {
+      cancellation.abort();
+      await waiting;
+    }
+  });
+
   it.each([
     ['failed', rawLifecycle('turn_failed'), { kind: 'failed', message: 'Current turn failed' }],
     ['cancelled', rawLifecycle('turn_cancelled'), { kind: 'cancelled', message: 'Current turn cancelled' }],

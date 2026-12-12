@@ -39,6 +39,27 @@ it('keeps main results pending through a metadata-only child completion and stil
     });
 });
 
+it('preserves the exact failed Turn when its transcript page is unavailable', async () => {
+    const runtimeIssue = {
+        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: 'model_not_found',
+        occurredAt: 3, sanitizedPreview: 'Requested model is unavailable',
+    } as const;
+    const observe = (materializedSeq: number) => readAssistantTurnOutcomeAfterCurrentUserTurn({
+        localId: 'original-input', materializedSeq,
+        readTurns: async () => ({ turns: [{
+            turnId: 'original-turn', status: 'failed', startedAt: 2, updatedAt: 3, terminalAt: 3,
+            lastRuntimeIssue: runtimeIssue, transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7] },
+        }] }),
+        transcript: {
+            openContent: content => content.t === 'plain' ? content.v : null,
+            readPage: async () => { throw new Error('Transcript unavailable'); },
+        },
+    });
+
+    await expect(observe(8)).resolves.toEqual({ kind: 'missing' });
+    await expect(observe(7)).resolves.toMatchObject({ kind: 'failed', runtimeIssueV1: runtimeIssue });
+});
+
 it.each([
     { name: 'accepted steer without its own start', acceptedTurnId: 'incumbent-turn', turnStartWitnessId: undefined, related: true },
     { name: 'unrelated accepted Turn', acceptedTurnId: 'other-turn', turnStartWitnessId: undefined, related: false },
