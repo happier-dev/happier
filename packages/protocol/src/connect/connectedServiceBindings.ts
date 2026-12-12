@@ -9,6 +9,8 @@ export const ConnectedServiceIdSchema = lazySchema(() => z.enum([
     'gemini',
     'antigravity',
     'github',
+    'opencode-console',
+    'devin',
 ]));
 
 export type ConnectedServiceId = z.infer<typeof ConnectedServiceIdSchema>;

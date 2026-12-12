@@ -389,7 +389,10 @@ export const AGENTS_CORE = {
         detectKey: providerDetectKey('devin'),
         flavorAliases: ['devin-cli'],
         cloudConnect: null,
-        connectedServices: null,
+        connectedServices: {
+            supportedServiceIds: [],
+            usageServiceIds: ['devin'],
+        },
         resume: { vendorResume: 'supported', vendorResumeIdField: 'devinSessionId' },
         sessionStorage: { direct: true, persisted: true },
         sessionCapabilities: {
