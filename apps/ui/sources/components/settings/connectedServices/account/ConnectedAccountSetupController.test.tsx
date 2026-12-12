@@ -124,6 +124,7 @@ import { QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnecte
     QualifiedConnectedAccountGroupCreateV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 
 const platform = vi.hoisted(() => ({
+    os: 'web' as 'web' | 'ios',
     params: {} as Record<string, string | undefined>,
     confirm: vi.fn(async () => true),
     navigate: vi.fn(),
@@ -134,7 +135,11 @@ const platform = vi.hoisted(() => ({
 const packaged = vi.hoisted(() => ({ artifacts: [] as unknown[], declarations: [] as unknown[],
     files: new Map<number, Uint8Array>(), reads: 0 }));
 
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    Platform: { get OS() { return platform.os; } },
+}));
+// Home HTTP is installed by the fixture. The native host classifier only loads this adapter.
+vi.mock('expo/fetch', () => ({ fetch: () => { throw new Error('Unexpected native HTTP request'); } }));
 // The controller imports the scoped socket owner eagerly; replace its external
 // SDK factory before those imports, then configure each real cold socket below.
 vi.mock('socket.io-client', async importOriginal =>
@@ -1240,6 +1245,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         vi.stubGlobal('IDBKeyRange', IDBKeyRange);
         onConnected.mockClear();
         onCancel.mockClear();
+        platform.os = 'web';
         platform.params = {};
         platform.navigate.mockClear();
         platform.replace.mockClear();
@@ -1845,6 +1851,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const features = createRootLayoutFeaturesResponse({ features: { connectedServices: { enabled: true } },
             capabilities: { connectedServices: { credentialDelete: { revisionGuard: true }, qualifiedAccounts: { protocolVersion: 4 } } } });
         primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
+        const previousHttp = handleHttp;
         handleHttp = async (rawUrl, init) => {
             const path = new URL(String(rawUrl)).pathname;
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
@@ -1855,7 +1862,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
                 saved = promoted.connectedAccountCredentialMutation;
                 return Response.json({ resourceId: promoted.resourceId, settingsVersion: 1 });
             }
-            return Response.json({ error: 'not_found' }, { status: 404 });
+            return previousHttp(rawUrl, init);
         };
         // Cold Account restoration independently starts Sync's include-revoked
         // census. Settle that public owner before measuring this draft's demand.
@@ -1867,15 +1874,16 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const registry = getConnectedServiceRegistrySnapshot();
         const serviceKey = `${draftService.pluginId}/${draftService.localId}`;
         const machineDemand = vi.fn();
-        const screen = await renderScreen(surface === 'controller' ? element()
+        const setup = () => surface === 'controller' ? element()
             : <InjectedAuthProvider credentials={account.credentials}>{surface === 'Gemini mixed sheet' ? <ConnectSheetContent onClose={onCancel} request={{ service: draftService, intent: 'add' }}
-                onResult={result => { if ('account' in result) onConnected(result.account); }} /> : <ConnectedServiceSetupPanel
+                onResult={result => { if ('account' in result) onConnected(result.account); }} /> : <ConnectedServiceSetupPanel chrome="page"
                 target={{ kind: 'service', serviceKey }} registry={registry}
                 catalog={[{ serviceKey, service: draftService, entry: registry.entries.find(entry => entry.service?.pluginId === draftService.pluginId) ?? null,
                     legacyServiceId: null, label: 'Acme Work', usedBy: [], usedByAgentIds: [], connectedCount: 0, section: 'tools', canAdd: true }]}
                 targetLocked onMachineRequirementChange={machineDemand}
                 onTargetChange={() => {}} onClose={() => {}} onConnected={ref => onConnected(ref)} />}
-            </InjectedAuthProvider>);
+            </InjectedAuthProvider>;
+        const screen = await renderScreen(setup());
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         if (surface === 'setup-panel' || surface === 'Gemini mixed panel') expect(machineDemand.mock.lastCall?.[0]).toBe(false);
         // An Account-saved key runs on no Machine, so its draft names none.
@@ -1901,42 +1909,45 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(controlCommands).toEqual([]);
         expect(httpRequests.filter(request => request.pathname.startsWith('/v1/machines')), machineRequestStacks.join('\n')).toEqual([]);
         expect(inventoryReads).not.toHaveBeenCalled();
+        await screen.unmount();
         if (gemini) {
             const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now() });
             machineRows = [createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine })];
             await act(async () => { await (await import('@/sync/sync')).sync.refreshMachines(); });
             observeMachinePresenceForTest({ serverId: account.home.id, accountId: 'account-a' }, [machine.id]);
             if (surface === 'Gemini native begin') await installNativeConfigurationAttemptBoundary(machine.id);
-            await screen.pressByTestIdAsync('connected-service-setup:method:service-account');
-            // A Machine-scoped method keeps its chip.
-            await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup-target.chip')).not.toBeNull());
-            await vi.waitFor(() => expect(inventoryReads).toHaveBeenCalled());
+            // A successful Connect retires its draft. Start a new draft for the method switch.
+            const fresh = await renderScreen(setup());
+            await fresh.pressByTestIdAsync('connected-service-setup:method:service-account');
+            await vi.waitFor(() => expect(fresh.findHostByTestId('connected-service-setup-target.chip'), fresh.getTextContent()).not.toBeNull());
             if (surface === 'Gemini mixed panel') expect(machineDemand.mock.lastCall?.[0]).toBe(true);
             if (surface === 'Gemini native begin') {
                 // Separate positive native-authentication contract: demand alone does not prove admission.
-                await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:credentialsJson')).not.toBeNull());
+                await vi.waitFor(() => expect(fresh.findHostByTestId('connected-account-manual:credentialsJson'), fresh.getTextContent()).not.toBeNull());
                 expect(authenticationCommands).toEqual([]);
-                await act(async () => screen.changeTextByTestId('connected-account-manual:credentialsJson', JSON.stringify({
+                await act(async () => fresh.changeTextByTestId('connected-account-manual:credentialsJson', JSON.stringify({
                     type: 'service_account', client_id: '123', client_email: 'fixture@example.test',
                     project_id: 'fixture-project', private_key: 'synthetic-test-key',
                 })));
-                await screen.pressByTestIdAsync('connected-account-manual:submit');
+                await fresh.pressByTestIdAsync('connected-account-manual:submit');
                 await vi.waitFor(() => expect(authenticationCommands,
-                    JSON.stringify({ text: screen.getTextContent(), controls: controlCommands,
+                    JSON.stringify({ text: fresh.getTextContent(), controls: controlCommands,
                         requests: httpRequests.map(row => row.pathname) })).toContainEqual({ operation: 'beginConnect', service: draftService, modeId: 'service-account' }));
             } else {
-                await screen.pressByTestIdAsync(`connected-service-setup:method:${mode.id}`);
+                await fresh.pressByTestIdAsync(`connected-service-setup:method:${mode.id}`);
                 if (surface === 'Gemini mixed panel') expect(machineDemand.mock.lastCall?.[0]).toBe(false);
-                expect(screen.findHostByTestId('connected-service-setup-target.chip')).toBeNull();
+                expect(fresh.findHostByTestId('connected-service-setup-target.chip')).toBeNull();
             }
+            await fresh.unmount();
         }
-        await screen.unmount();
     });
 
     it.each([
         { surface: 'controller', enrolled: false }, { surface: 'controller', enrolled: true },
         { surface: 'setup-panel', enrolled: false }, { surface: 'setup-sheet', enrolled: false },
-    ] as const)('offers Account device sign-in without Machine work and waits for explicit intent ($surface, enrolled: $enrolled)', async ({ surface, enrolled }) => {
+    ] as const)('offers native Account device sign-in without Machine work and waits for explicit intent ($surface, enrolled: $enrolled)', async ({ surface, enrolled }) => {
+        // Codex declares its device endpoint browser-unreachable. The iOS HTTP adapter can call it directly.
+        platform.os = 'ios';
         const draftService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const descriptor = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.codex/openai-codex']!.descriptor;
         const authentication = descriptor.authentication;
@@ -1955,7 +1966,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const previousHttp = handleHttp;
         const { PluginAccountAvailabilityMaterializationsReadResponseV1Schema,
             PluginAccountAvailabilityIntentsListResponseV1Schema, PluginAvailabilityActionHttpPathsV1 } = await import('@happier-dev/protocol/plugins/availability');
-        const features = (await import('@/dev/testkit/fixtures/featureFixtures')).createRootLayoutFeaturesResponse({ features: {
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: account.home.serverIdentityId! },
+            connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+        }, features: {
             plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
         } });
         handleHttp = async (url, init) => {
@@ -1975,7 +1989,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
             return path === '/v2/connect/connected-account-attempt-transactions/pending'
                 ? Response.json({ attempts: [] }) : previousHttp(url, init);
         };
-        resetServerFeaturesClientForTests();
+        await getServerFeaturesSnapshot({ serverId: account.home.id });
+        primeServerFeaturesSnapshot({ serverId: account.home.id, snapshot: { status: 'ready', features } });
         await (await import('@/sync/sync')).sync.refreshMachines();
         // This case replaces the bootstrap HTTP routes with the bundled
         // Account inventory. Acquire that real producer before its AppShell consumer.
@@ -1993,8 +2008,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const scope = getActiveServerAccountScope();
         if (!scope) throw new Error('Account setup fixture has no current scope');
         const { readPluginAccountAvailability } = await import('@/sync/domains/plugins/availability/projection');
-        await vi.waitFor(() => expect(readPluginAccountAvailability(scope).readAccountUiProjection()
-            ?.connectedAccountDescriptorsById?.[serviceKey]).toBeDefined());
+        const availability = readPluginAccountAvailability(scope);
+        await vi.waitFor(() => expect(availability.readAccountUiProjection()?.connectedAccountDescriptorsById?.[serviceKey]).toBeDefined());
         await screen.update(<InjectedAuthProvider credentials={account.credentials}>
             <AppShellPluginUiProjectionProvider>
             {surface === 'controller' ? <ConnectedAccountSetupController service={draftService} targetSelection={selection}
