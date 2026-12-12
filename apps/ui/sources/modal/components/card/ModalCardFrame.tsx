@@ -20,6 +20,7 @@ import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFoo
 import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
+import { useReportBottomFooterExtent } from './bottomFooterExtent';
 import { useModalCardDimensions, type ModalCardDimensionOptions, type ModalCardSizePreset } from './useModalCardDimensions';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -372,6 +373,15 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
         bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
     }, [props.screenKey]);
     const [frameHeight, setFrameHeight] = React.useState(0);
+    // A bottom-anchored card (a phone sheet, a fullscreen page) owns the window's bottom edge and its footer carries the
+    // primary: it reports how far that footer reaches up, so what floats at the bottom stands above it.
+    const [footerHeight, setFooterHeight] = React.useState(0);
+    const onFooterLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const height = Math.round(event.nativeEvent.layout.height);
+        setFooterHeight(previous => (previous === height ? previous : height));
+    }, []);
+    const bottomEdgeInset = sheet ? props.sheetBottomInset ?? 0 : fullscreen ? props.safeAreaInsets?.bottom ?? 0 : null;
+    useReportBottomFooterExtent(framed && props.footer != null && bottomEdgeInset !== null ? footerHeight + bottomEdgeInset : null);
     const dragLayout = dismiss ? drag.onLayout : null;
     const reportFrameHeight = props.onFrameHeightChange;
     const onFrameLayout = React.useCallback((event: LayoutChangeEvent) => {
@@ -540,7 +550,7 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 </ContainedPageScopeProvider>
 
                 {framed && props.footer != null ? (
-                    <View testID="modal-card-footer" style={[styles.footer, props.header === 'question'
+                    <View testID="modal-card-footer" onLayout={onFooterLayout} style={[styles.footer, props.header === 'question'
                         ? [styles.questionFooter, { paddingHorizontal: resolveFlowSheetGutterPx(theme, sheet), ...(sheet ? { paddingTop: theme.space.s12, paddingBottom: theme.space.s24 } : null) }] : null, props.footerStyle]}>
                         {/* Dialog actions are one `normal`-tier family: primary, secondary and destructive all take
                             the same `label` words and geometry a WebAlert action uses. */}

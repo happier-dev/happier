@@ -300,6 +300,34 @@ it('brings Machines onto the rail once there is a Machine besides this computer,
   });
 });
 
+it('brings Machines onto the rail without a notice when the Account already had one before its list completed', async () => {
+  await withAccount(async (scope) => {
+    // The previous test moved Machines to More; a placement is this device's, so it outlives the Account harness.
+    await act(async () => {
+      storage.getState().applyLocalSettings(
+        { navigationSurfacePlacementsV1: { appRail: { orderedIds: [], placements: {} } } },
+        { persist: false },
+      );
+    });
+    const screen = await renderScreen(<Rail scope={scope} />);
+    expect(arrivedText(screen)).toBe('');
+
+    // Signing in: the Machine rows arrive from the socket or warm hydration before the list read completes.
+    await addMachine(scope, 'build-box');
+    await vi.waitFor(() =>
+      expect(arrivedText(screen)).toBe('app-rail-machines'),
+    );
+    // The completed list then confirms what the Account already had; it is not news.
+    await settleMachineList(scope);
+    await act(async () => {});
+    expect(
+      readPresentationNotices().some(
+        (notice) => notice.key === MACHINES_NOTICE,
+      ),
+    ).toBe(false);
+  });
+});
+
 it('leaves a destination the person placed alone: no arrival, no notice', async () => {
   await withAccount(async (scope) => {
     await act(async () => {

@@ -29,6 +29,7 @@ import { FLOATING_OVERLAY_METRICS } from '@/components/ui/overlays/floatingOverl
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { NOTICE_Z_INDEX } from '@/components/ui/overlays/overlayLayers';
 import { useVisibleModalKind } from '@/modal/ModalProvider';
+import { useBottomFooterExtent } from '@/modal/components/card/bottomFooterExtent';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useInPlaceApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -157,6 +158,8 @@ function PositionedNoticeStack(props: StackProps) {
     // A dialog or sheet keeps its title and Close at its top edge, and the notice floats above it so an Undo or an
     // error stays reachable: while one is in front the notice docks at the bottom of the window instead.
     const dialogInFront = useVisibleModalKind() !== null;
+    // A phone sheet or fullscreen page owns that edge and its footer carries the primary, so the dock stands above it.
+    const footerExtent = useBottomFooterExtent();
     const [sheetBounds, setSheetBounds] = React.useState<SheetBounds | null>(null);
 
     React.useLayoutEffect(() => {
@@ -180,7 +183,7 @@ function PositionedNoticeStack(props: StackProps) {
     const horizontalGutter = theme.space.s16;
     const restingTop = sheetBounds && desktopPane ? sheetBounds.top : column.present ? 0 : safeArea.top + headerHeight;
     const vertical: ViewStyle = dialogInFront
-        ? { bottom: safeArea.bottom + theme.space.s12 }
+        ? { bottom: Math.max(safeArea.bottom, footerExtent) + theme.space.s12 }
         : { top: restingTop + theme.space.s12 };
     const position: ViewStyle = sheetBounds && desktopPane
         ? {
