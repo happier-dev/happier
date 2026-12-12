@@ -27,7 +27,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useMachineListForServer, useStorage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
@@ -134,8 +134,10 @@ export function MachinePoolEditorScreen(props: MachinePoolEditorScreenProps) {
         [machines, props.serverId],
     );
     const poolProjection = useMachinePoolProjections(poolScopes)[0] ?? null;
+    // The draft belongs to the Account that opened it: a same-Account recheck keeps it, another Account or a sign-out replaces it.
+    const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(props.serverId);
     return <MachinePoolEditorContent
-        key={`${props.serverId}:${poolProjection?.accountId ?? 'unbound'}`}
+        key={`${props.serverId}:${displayBinding?.scope.accountId ?? 'unbound'}`}
         {...props}
         machines={machines}
         machineListStatus={machineListStatus}

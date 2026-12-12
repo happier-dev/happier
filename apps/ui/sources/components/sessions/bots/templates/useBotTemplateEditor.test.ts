@@ -203,4 +203,43 @@ describe('template pane and page Account buffer', () => {
         expect(home.boundary.readPlainBody(draft.releaseArtifactId)).toBeNull();
         await page.unmount();
     });
+
+    it('keeps an unsaved edit through a same-Account credential recheck and drops the editor when the Account signs out', async () => {
+        const url = 'https://template-editor-recheck.test';
+        const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+        await adoptHomeProfile({ descriptor: { serverUrl: url, homeServerIdentityId: 'srv_template_recheck', displayName: 'Recheck' },
+            source: 'manual', suggestedName: 'Recheck' });
+        const features = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } },
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_template_recheck' } } });
+        home = await createPlainArtifactHomeFixture(url, { currentAccount: true, serverFeatures: features,
+            handleRequest: async path => path === '/v1/features/authenticated' ? Response.json(features)
+                : path === '/v2/account/settings' ? Response.json({ version: 1, content: { t: 'plain', v: {} } }) : null });
+        await home.hydrateAccountSettings();
+        const serverId = home.home.id;
+        const artifactId = '3b0f4b9e-7c53-4a64-9c0e-6a1f8f0d2a11';
+        const draft: BotTemplateDraftV1 = { v: 1, state: 'draft', sourceSessionRef: { serverId, sessionId: 'source' },
+            releaseArtifactId: '9f2d86a4-2a3f-4e7c-8a45-0d2d3f4b5c66',
+            content: { v: 1, identity: { name: 'Garden', description: 'Plant care' }, instructions: { markdown: 'Original' },
+                memoryRules: [], skills: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } },
+            candidates: { memoryRules: [], skills: [] } };
+        home.boundary.replaceStoredRow({ id: artifactId, ownerAccountId: 'artifact-account', access: 'owner', publicAudience: 'none',
+            encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(projectBotTemplateArtifactHeaderV1(draft)), headerVersion: 1,
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(draft) }), bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+        const scopeId = resolveServerProfileScopeIdForIdentifier(serverId);
+        const editor = await renderHook(() => useBotTemplateEditor(artifactId, serverId));
+        await expect.poll(() => editor.getCurrent().buffer).not.toBeNull();
+        const buffer = editor.getCurrent().buffer!;
+        await act(async () => { buffer.edit(current => ({ ...current, content: { ...current.content, instructions: { markdown: 'Keep me' } } })); });
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(url, { serverId: scopeId }))!;
+        await act(async () => { await TokenStorage.setCredentialsForServerUrl(url, { serverId: scopeId }, credentials); });
+        await expect.poll(() => editor.getCurrent().buffer).toBe(buffer);
+        expect(buffer.getSnapshot()).toMatchObject({ status: 'unsaved', draft: { content: { instructions: { markdown: 'Keep me' } } } });
+        await act(async () => { await TokenStorage.removeCredentialsForServerUrl(url, { serverId: scopeId }); });
+        await expect.poll(() => editor.getCurrent().buffer).toBeNull();
+        await editor.unmount();
+    });
 });

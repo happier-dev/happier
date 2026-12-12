@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
@@ -18,8 +18,9 @@ export function DeploymentDefinitionDraftPage(props: Readonly<{ serverId: string
   initialMachineId?: string | null }>) {
   const explicitServerId = props.serverId?.trim() || null;
   const activeLifetime = useActiveDeploymentAccountLifetime();
-  const { binding } = useServerCredentialAccountScopeBinding(explicitServerId);
-  const lifetime = explicitServerId ? binding : activeLifetime;
+  // An unsent draft stays shown while the same Account's credential is rechecked; another Account or a sign-out drops it.
+  const { displayBinding } = useServerCredentialAccountScopeDisplayBinding(explicitServerId);
+  const lifetime = explicitServerId ? displayBinding : activeLifetime;
   const initialMachineId = props.initialMachineId ?? null;
   return lifetime ? <DefinitionDraft
     key={JSON.stringify([lifetime.scope.serverId, lifetime.scope.accountId, props.definitionKind, initialMachineId])}

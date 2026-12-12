@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -7,10 +8,18 @@ import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionLis
 import { storage } from '@/sync/domains/state/storage';
 import { LiveSessionAccessEditor } from './LiveSessionAccessEditor';
 
-const credentials = vi.hoisted(() => ({ serverId: '', accountId: 'collaboration-account', deviceStorageFails: false }));
-const credentialMutations = vi.hoisted(() => ({
-    listener: null as null | ((event: Readonly<{ kind: 'credentials_set' | 'credentials_removed'; serverId: string; serverUrl: string }>) => void),
-}));
+const credentials = vi.hoisted(() => ({ serverId: '', accountId: 'collaboration-account', deviceStorageFails: false, hold: null as null | Promise<void> }));
+type CredentialMutation = Readonly<{ kind: 'credentials_set' | 'credentials_removed'; serverId: string; serverUrl: string }>;
+const credentialMutations = vi.hoisted(() => {
+    const listeners = new Set<(event: CredentialMutation) => void>();
+    return {
+        /** The latest subscriber only. */
+        listener: null as null | ((event: CredentialMutation) => void),
+        listeners,
+        /** Every subscriber, as in the real store: the scope lifetime retires and the hook re-reads. */
+        emitToAll: (event: CredentialMutation) => { for (const listener of [...listeners]) listener(event); },
+    };
+});
 const editorLifecycle = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }));
 const editorProps = vi.hoisted(() => ({
     last: null as null | Readonly<{ onRequestClose?: () => void; onOpenFullSurface?: () => void }>,
@@ -22,7 +31,7 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
     return createTokenStorageModuleMock({
         importOriginal,
         tokenStorage: {
-            getCredentialsForServerUrl: async (_url, options) => credentials.deviceStorageFails
+            getCredentialsForServerUrl: async (_url, options) => (await credentials.hold, credentials.deviceStorageFails)
                 ? Promise.reject(new Error('device secure storage unavailable'))
                 : options?.serverId === credentials.serverId ? {
                 token: `header.${Buffer.from(JSON.stringify({ sub: credentials.accountId })).toString('base64')}.signature`,
@@ -31,7 +40,9 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
         },
         subscribeHomeCredentialMutations: (listener) => {
             credentialMutations.listener = listener;
+            credentialMutations.listeners.add(listener);
             return () => {
+                credentialMutations.listeners.delete(listener);
                 if (credentialMutations.listener === listener) credentialMutations.listener = null;
             };
         },
@@ -69,6 +80,7 @@ afterEach(() => {
     storage.setState(storage.getInitialState(), true);
     credentialMutations.listener = null;
     credentials.deviceStorageFails = false;
+    credentials.hold = null;
     editorLifecycle.mounts = 0;
     editorLifecycle.unmounts = 0;
     editorProps.last = null;
@@ -155,6 +167,32 @@ describe('LiveSessionAccessEditor', () => {
         });
         await screen.update(<LiveSessionAccessEditor target={{ serverId: profile.id, sessionId: 'left:tail' }} presentation="compact" testID="session-access-editor" />);
 
+        await vi.waitFor(() => expect(editorLifecycle.mounts).toBe(2));
+        expect(editorLifecycle.unmounts).toBe(1);
+    });
+
+    it('keeps the mounted editor through a same-Account credential recheck and drops it for a different Account', async () => {
+        const profile = await upsertServerProfile({ name: 'Recheck test Home', serverUrl: 'https://access-recheck.example.test' });
+        credentials.serverId = profile.id;
+        credentials.accountId = 'recheck-account';
+        const target = { serverId: profile.id, sessionId: 'recheck' };
+        const screen = await renderScreen(<LiveSessionAccessEditor target={target} presentation="compact" testID="session-access-editor" />);
+        await vi.waitFor(() => expect(screen.findByTestId('session-access-editor')).not.toBeNull());
+        let release: () => void = () => {};
+        credentials.hold = new Promise<void>(resolve => { release = resolve; });
+        await act(async () => {
+            credentialMutations.emitToAll({ kind: 'credentials_set', serverId: profile.id, serverUrl: profile.serverUrl });
+        });
+        expect(editorLifecycle.unmounts).toBe(0);
+        expect(screen.findByTestId('session-access-editor')).not.toBeNull();
+        release();
+        await vi.waitFor(() => expect(screen.findByTestId('session-access-editor')).not.toBeNull());
+        expect(editorLifecycle).toMatchObject({ mounts: 1, unmounts: 0 });
+        credentials.hold = null;
+        credentials.accountId = 'another-account';
+        await act(async () => {
+            credentialMutations.emitToAll({ kind: 'credentials_set', serverId: profile.id, serverUrl: profile.serverUrl });
+        });
         await vi.waitFor(() => expect(editorLifecycle.mounts).toBe(2));
         expect(editorLifecycle.unmounts).toBe(1);
     });

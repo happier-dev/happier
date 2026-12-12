@@ -1,7 +1,7 @@
 import { areServerProfileIdentifiersEquivalent, listServerProfiles, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import * as React from 'react';
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionCollaborationHandoff } from '@/components/sessions/collaboration/sessionCollaborationIntent';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -46,11 +46,11 @@ function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string
 
 /** Lazy composer host; exact Account resolution starts only when its popover mounts. */
 export function LiveSessionAccessEditor(props:Readonly<{target:SessionAddress;presentation:SessionAccessEditorPresentation;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
-    const resolution=useServerCredentialAccountScopeResolution(props.target.serverId);
-    if(resolution.kind!=='bound'){
+    const {displayBinding,resolution}=useServerCredentialAccountScopeDisplayBinding(props.target.serverId);
+    if(!displayBinding){
         return <UnboundSessionHomeScopeCard resolution={resolution} serverId={props.target.serverId} testIDPrefix="session-access-editor"/>;
     }
-    const {scope}=resolution;
+    const {scope}=displayBinding;
     const editorKey = JSON.stringify([
         scope.accountId,
         sessionAddressKey({ serverId: scope.serverId, sessionId: props.target.sessionId }),

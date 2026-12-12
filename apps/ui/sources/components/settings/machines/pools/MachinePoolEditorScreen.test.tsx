@@ -832,6 +832,39 @@ describe('MachinePoolEditorScreen', () => {
         );
     });
 
+    it('keeps the private draft through a same-Account credential recheck', async () => {
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        const name = () => screen.findByTestId('settings.machinePools.editor.name')?.props.value;
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Account A private draft'));
+        let release: () => void = () => {};
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const accountA = { token: createAccountTokenForTests('account-a') };
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockImplementation(async () => { await held; return accountA; });
+        try {
+            await act(async () => {
+                await TokenStorage.setCredentialsForServerUrl('https://machine-pools-editor.test', { serverId: boundaries.serverId }, accountA);
+            });
+            expect(name()).toBe('Account A private draft');
+            await act(async () => { release(); });
+            await vi.waitFor(() => expect(name()).toBe('Account A private draft'));
+        } finally {
+            release();
+            await TokenStorage.removeCredentialsForServerUrl('https://machine-pools-editor.test', { serverId: boundaries.serverId });
+        }
+    });
+
+    it('drops the private draft when the Account signs out', async () => {
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+        await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Account A private draft'));
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(null);
+        await act(async () => {
+            await TokenStorage.removeCredentialsForServerUrl('https://machine-pools-editor.test', { serverId: boundaries.serverId });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value ?? '').toBe(''));
+    });
+
     it('refuses a pending Delete inline review after the Home credential changes', async () => {
         boundaries.pools = [poolView(1)];
         await act(async () => publishBoundaryState());

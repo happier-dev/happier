@@ -112,4 +112,63 @@ describe('DeploymentDefinitionDraftPage', () => {
       await connection.dispose();
     }
   });
+
+  describe('an explicit Home across a credential recheck', () => {
+    async function openExplicitHome(suffix: string) {
+      const activeHomeId = `srv_${'a'.repeat(32)}`;
+      const activeUrl = `https://active-recheck-${suffix}.test`;
+      const targetHomeId = `srv_${'b'.repeat(32)}`;
+      const targetUrl = `https://target-recheck-${suffix}.test`;
+      const accountId = 'account-owner';
+      await homes.addHome({ name: 'Active Home', serverUrl: activeUrl, serverIdentityId: activeHomeId, accountId, currentAccount: true });
+      const targetServerId = await homes.addHome({ name: 'Target Home', serverUrl: targetUrl, serverIdentityId: targetHomeId, accountId, currentAccount: false });
+      homes.answer(targetServerId, 'GET /v1/projects/sources', { body: { ok: true, items: [], nextCursor: null } });
+      homes.answer(targetServerId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
+      homes.answer(targetServerId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+      const connection = await restoreServerAccountForTest({ serverUrl: activeUrl, serverIdentityId: activeHomeId, accountId,
+        credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }) },
+        configureSocket: configureConnectedServerSocketBoundary, request: homes.request });
+      const screen = await renderScreen(<DeploymentDefinitionDraftPage serverId={targetServerId} definitionKind="compose" />);
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(1);
+      });
+      return { screen, connection, targetServerId, targetUrl, accountId };
+    }
+
+    it('keeps the unsent draft mounted while the same Account is rechecked, not a loading page', async () => {
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const { createDeferred } = await import('@/dev/testkit');
+      const { screen, connection, targetServerId, targetUrl, accountId } = await openExplicitHome('same');
+      const release = createDeferred<void>();
+      const read = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+      const reader = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+        if (url === targetUrl) await release.promise;
+        return read(url, options);
+      });
+      try {
+        await act(async () => { void homes.switchAccount(targetServerId, accountId); });
+        expect(screen.findByTestId('project-deployments.definition.loading')).toBeNull();
+        expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(1);
+        await act(async () => release.resolve());
+        await waitForHomeGovernance(async () => {
+          await act(async () => {});
+          expect(screen.findAllByType(DeploymentEnvironmentDraft)[0]?.props.lifetime.isCurrent()).toBe(true);
+        });
+      } finally { release.resolve(); reader.mockRestore(); await screen.unmount(); await connection.dispose(); }
+    });
+
+    it('drops the draft when the Account signs out', async () => {
+      const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+      const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+      const { screen, connection, targetServerId, targetUrl } = await openExplicitHome('signed-out');
+      try {
+        await act(async () => { await TokenStorage.removeCredentialsForServerUrl(targetUrl, { serverId: resolveServerProfileScopeIdForIdentifier(targetServerId) }); });
+        await waitForHomeGovernance(async () => {
+          await act(async () => {});
+          expect(screen.findAllByType(DeploymentEnvironmentDraft)).toHaveLength(0);
+        });
+      } finally { await screen.unmount(); await connection.dispose(); }
+    });
+  });
 });
