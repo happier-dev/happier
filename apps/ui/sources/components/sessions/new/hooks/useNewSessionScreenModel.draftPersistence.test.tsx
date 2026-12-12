@@ -1652,7 +1652,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(model.sessionIsolation?.agentEnvironment, `Cloud placement for ${agentId}`).toBeDefined();
         const option = model.wizardProps.agent.agentPickerOptions?.find(entry => entry.id === backendTargetKey);
         expect(option, `Cloud picker row for ${agentId}`).toBeDefined();
-        const detail = option?.renderDetailContent?.();
+        const detail = option?.renderDetailContent?.({ onRequestClose: vi.fn() });
         const hasHostedDetail = React.isValidElement<{ runtimeDescriptorV1?: { agent: { source: string } } }>(detail)
             && detail.props.runtimeDescriptorV1?.agent.source === 'cloud';
         expect(hasHostedDetail, `Hosted catalog detail for ${agentId}`).toBe(offersModels);
