@@ -148,6 +148,8 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
 
     // Simulate Chrome extension on the other end of stdio
     const receivedFromDaemon: Array<Record<string, unknown>> = [];
+    const screenshotsDispatched = Promise.withResolvers<unknown>();
+    let screenshotCount = 0;
     const extDecoder = createNativeMessageFrameDecoder((msg) => {
       const record = msg as Record<string, unknown>;
       receivedFromDaemon.push(record);
@@ -180,15 +182,8 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
           }),
         );
       } else if (record.kind === 'cdp_command' && record.method === 'Page.captureScreenshot') {
-        // Leave in-flight so we can simulate Chrome Cancel infobar mid-command!
-        stdin.write(
-          encodeNativeMessageFrame({
-            kind: 'tab_lifecycle',
-            event: 'detached',
-            targetId: record.targetId,
-            reason: 'user_revoked',
-          }),
-        );
+        // Leave the commands in flight until the test sends a single Cancel event.
+        if (++screenshotCount === 2) screenshotsDispatched.resolve(record.targetId);
       } else if (record.kind === 'close_tab') {
         stdin.write(
           encodeNativeMessageFrame({
@@ -276,17 +271,24 @@ describe('extensionBridge composed transport + controlServer auth + custody', ()
     });
     expect(attached).toEqual({ targetId: expect.stringMatching(/:tab-55$/), sessionId: 'ext-tab-55', mine: false });
 
-    // 5. Mid-command Chrome Cancel infobar immediately settles pending promise with typed user_revoked
-    await expect(
-      bridge.dispatchPageCommand({
-        targetId: attached.targetId,
-        sessionId: 'ext-tab-55',
-        method: 'Page.captureScreenshot',
-        requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
-      }),
-    ).rejects.toSatisfy(
+    // One browser detach settles both outstanding commands for the revoked tab.
+    const pending = [1, 2].map(() => expect(bridge.dispatchPageCommand({
+      targetId: attached.targetId,
+      sessionId: 'ext-tab-55',
+      method: 'Page.captureScreenshot',
+      requester: { actorAccountId: 'acct-alice', custodianAccountId: 'acct-alice' },
+    })).rejects.toSatisfy(
       (err: unknown) => err instanceof ExtensionBridgeTransportError && err.code === 'user_revoked',
-    );
+    ));
+    const targetId = await screenshotsDispatched.promise;
+    stdin.write(encodeNativeMessageFrame({
+      kind: 'tab_lifecycle',
+      event: 'detached',
+      targetId,
+      reason: 'user_revoked',
+    }));
+    await Promise.all(pending);
+    expect(screenshotCount).toBe(2);
 
     await expect(bridge.closeTab({
       targetId: handle.targetId,
