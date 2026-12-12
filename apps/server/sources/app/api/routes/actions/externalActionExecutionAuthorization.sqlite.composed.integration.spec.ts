@@ -7104,7 +7104,8 @@ describe("external Action execution authorization", () => {
             const { received, envelope, exactBinding } = await mintAndDeliver(binding.requestId, transport, true);
             if (newerAsk) {
                 expect(received.statusCode, received.body).toBe(409);
-                expect(received.json()).toMatchObject({ code: 'requester_account_material_unavailable' });
+                expect(received.json()).toMatchObject({ code: 'requester_account_material_unavailable',
+                    failureCause: { nativeErrorReason: 'requester_settings_changed' } });
                 expect(effects).toEqual([]);
                 // The sender's next press carries the saved Ask, which the receiver then enforces.
                 const next = await mintAndDeliver(crypto.randomUUID(), transport, true, true, { policy: ask, version: 2 });

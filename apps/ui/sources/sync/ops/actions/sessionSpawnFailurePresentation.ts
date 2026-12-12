@@ -17,7 +17,7 @@ import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { connectedServicePoolExclusionCountsText } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
-import { resolveMachineAccessClassUpgradeCopy, resolveMachineUnsupportedOperationReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveRequesterAccountMaterialCauseCopy, resolveMachineUnsupportedOperationReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { SessionSpawnNewActionResult } from './sessionSpawnNewAction';
@@ -146,8 +146,8 @@ export function resolveSessionSpawnNewActionFailureMessage(
     codePlacement: SessionSpawnFailureCodePlacement = 'inline',
     machine?: MachineUnsupportedOperationContext,
 ): string {
-    const upgradeCopy = resolveMachineAccessClassUpgradeCopy(result.errorCode, result.failureCause, machine?.displayName);
-    if (upgradeCopy) return upgradeCopy;
+    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(result.errorCode, result.failureCause, machine?.displayName);
+    if (requesterMaterialCopy) return requesterMaterialCopy;
     const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(result.errorCode, result.failureCause, machine);
     if (machineUnsupported) return machineUnsupported;
     const refusal = readSessionSpawnNewFailure(result);
@@ -433,7 +433,7 @@ export function presentSessionSpawnNewConnectedAccountFailure(
 export function resolveSessionSpawnNewOperationFailureMessage(
     failure: ActionOperationFailureV1,
 ): string {
-    return resolveMachineAccessClassUpgradeCopy(failure.errorCode, failure.failureCause)
+    return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)
         ?? presentSessionCreationRefusal(failure.errorCode) ?? t('errors.errorWithCode', {
         message: t('newSession.failedToStart'),
         code: sessionSpawnFailureDisplayCode(failure),

@@ -29,7 +29,7 @@ import { discussionFailureLabel } from '@/components/discussions/discussionFailu
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from './sessionSpawnFailurePresentation';
-import { resolveMachineAvailabilityReasonCopy, resolveMachineAccessClassUpgradeCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveMachineAvailabilityReasonCopy, resolveRequesterAccountMaterialCauseCopy, resolveMachineCustodyRefusalCopy, resolveMachineTargetUnavailableReasonCopy, resolveMachineUnsupportedOperationReasonCopy, resolvePluginSurfaceStaleReasonMessage, resolveReasonCopy, type MachineUnsupportedOperationContext } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveFeatureAvailabilityArm } from '@/hooks/server/resolveFeatureAvailabilityArm';
 import { getUiFeatureDefinition } from '@/sync/domains/features/featureRegistry';
 import { readSessionInputHeldCauseV1, type SessionInputHeldCauseV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
@@ -266,8 +266,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
                     : t('settingsPlugins.webhookAdministration.endpointUnavailable');
         }
     }
-    const upgradeCopy = resolveMachineAccessClassUpgradeCopy(code, cause, options?.machine?.displayName ?? options?.serviceCommand?.machine);
-    if (upgradeCopy) return upgradeCopy;
+    const requesterMaterialCopy = resolveRequesterAccountMaterialCauseCopy(code, cause, options?.machine?.displayName ?? options?.serviceCommand?.machine);
+    if (requesterMaterialCopy) return requesterMaterialCopy;
     const custodyCopy = resolveMachineCustodyRefusalCopy(code, cause);
     if (custodyCopy) return custodyCopy;
     const machineUnsupported = resolveMachineUnsupportedOperationReasonCopy(code, cause, options?.machine);

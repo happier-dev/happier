@@ -8156,6 +8156,7 @@ export const zhHans: TranslationStructure = {
     machineSuspendedNamed: ({ machine }: { machine: string }) => `${machine} 已暂停。请等它运行后再试。`,
     requesterCredentialDisclosureRequired: "尚不支持设置同步到他人的机器，或将服务移到他人的机器。未发送任何内容。",
     requesterAccountMaterialUnavailable: ({ machine }: { machine: string }) => `这需要你的账户密钥，而${machine}对你是受限的，所以 Happier 没有发送它。没有运行任何内容。请在你自己的电脑上运行，或改为在${machine}上启动一个 Session。`,
+    requesterSettingsChanged: "发送过程中你的设置发生了变化，因此没有运行任何内容。请重新发送，以使用你当前的批准规则。",
     sessionHeldByPerson: "有人停止了此会话。消息会等待，直到有人恢复它。",
     sessionHeldByManager: "管理此会话的会话停止了它。消息会等待，直到该会话恢复它。",
     custodianOnly: "只有这台机器的所有者才能在这里执行此操作。",

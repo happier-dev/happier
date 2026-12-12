@@ -68,9 +68,13 @@ function captureInvocationSecretMaterial(
     ? { ...resource, resourceDataKey: new Uint8Array(resource.resourceDataKey) } : resource) };
 }
 
-export function createRequesterSettingsUnavailableError(requirement: 'requester_actions_policy' | 'requester_account_settings' | 'saved_secret') {
-  return createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
-    error: 'requester_account_material_unavailable', details: { requirement }, effectAttempted: false });
+export function createRequesterSettingsUnavailableError(requirement: 'requester_actions_policy' | 'requester_account_settings' | 'saved_secret',
+  /** The requester's Settings moved after it decided; sending again reads the current ones. */
+  reason?: 'requester_settings_changed') {
+  const errorCode = 'requester_account_material_unavailable';
+  return createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, details: { requirement }, effectAttempted: false,
+    ...(reason ? { failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode, httpStatus: null,
+      nativeErrorReason: reason } } : {}) });
 }
 
 export function createInvocationSavedSecretOperationContextV1(input: Readonly<{

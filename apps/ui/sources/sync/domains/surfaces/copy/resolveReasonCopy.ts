@@ -989,13 +989,15 @@ export type MachineUnsupportedOperationContext = Readonly<{
     displayName?: string | null;
 }>;
 
-/** A foreign Session spawn requires Home to affirm the requester's effective Machine class. */
-export function resolveMachineAccessClassUpgradeCopy(
+/** Copy for a requester-material refusal whose cause is not the Machine's Restricted access. */
+export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
 ): string | null {
     if (code !== 'requester_account_material_unavailable' || !cause || 'kind' in cause
-        || cause.phase !== 'execution_authorization'
-        || cause.nativeErrorReason !== 'effective_machine_access_class_unavailable') return null;
+        || cause.phase !== 'execution_authorization') return null;
+    if (cause.nativeErrorReason === 'requester_settings_changed') return t('errors.requesterSettingsChanged');
+    // A foreign Session spawn requires Home to affirm the requester's effective Machine class.
+    if (cause.nativeErrorReason !== 'effective_machine_access_class_unavailable') return null;
     return t('machines.sharing.upgradeRequired', { machine: machine?.trim() || t('machines.sharing.accessClass.thisMachine') });
 }
 

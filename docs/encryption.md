@@ -3515,7 +3515,9 @@ Action availability and approval policy from the Settings saved at the Home,
 and seals the decision with that Settings version for the exact signed request.
 The foreign custodian compares the version with the one the Home attests. It
 refuses a decision made from older Settings before the Action runs, so a newly
-saved Ask cannot be bypassed. Otherwise it uses the admitted decision and
+saved Ask cannot be bypassed. That refusal carries the cause
+`requester_settings_changed`, so the app asks the person to send again with their
+current Settings. Otherwise it uses the admitted decision and
 verifies its own execution requirements. Actions that need the requester's C2 Settings
 or saved secrets return a typed refusal when that material is unavailable.
 Same-Account Actions continue to use the Account's current frame. The SDK reads currentness

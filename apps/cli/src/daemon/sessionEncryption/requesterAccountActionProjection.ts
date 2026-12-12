@@ -981,9 +981,11 @@ async function admitRequesterAccountActionContextForAccount(
       // This receiver cannot read the requester's Settings. The sealed decision stands
       // only while the Home attests no Settings newer than the ones it was made from.
       if (policy?.actionId !== invocationRoot.actionId || policy.requestId !== invocationRoot.requestId
-        || policy.settingsVersion === undefined || attestedSettingsVersion === null
-        || policy.settingsVersion < attestedSettingsVersion) {
+        || policy.settingsVersion === undefined || attestedSettingsVersion === null) {
         throw createRequesterSettingsUnavailableError('requester_actions_policy');
+      }
+      if (policy.settingsVersion < attestedSettingsVersion) {
+        throw createRequesterSettingsUnavailableError('requester_actions_policy', 'requester_settings_changed');
       }
       accountSettingsContext = null;
     } else if (foreignDeploymentChild && usesRecipientSealedExternalActionTransportV2({
