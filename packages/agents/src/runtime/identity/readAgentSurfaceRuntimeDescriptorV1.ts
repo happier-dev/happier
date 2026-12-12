@@ -7,6 +7,12 @@ import { resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessi
 import { getRuntimeDescriptorReader } from './runtimeDescriptorReaderRegistry.js';
 import { asRecord } from './runtimeDescriptorShared.js';
 
+export function projectRuntimeDescriptorForAgentSurface(descriptor: RuntimeDescriptorV1): RuntimeDescriptorV1 {
+  if (!Object.hasOwn(descriptor, 'nativeExternalTranscriptSource')) return descriptor;
+  const { nativeExternalTranscriptSource: _hostNativeSource, ...agentDescriptor } = descriptor;
+  return agentDescriptor;
+}
+
 function reEnvelopeGeneratedLegacyDescriptor(
   metadata: Record<string, unknown>,
   expectedAgentId?: string,
@@ -48,8 +54,8 @@ export function readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(
   const metadataRecord = asRecord(metadata);
   if (!metadataRecord) return null;
 
-  return readRuntimeDescriptorV1FromMetadata(metadataRecord)
-    ?? reEnvelopeGeneratedLegacyDescriptor(metadataRecord);
+  const canonical = readRuntimeDescriptorV1FromMetadata(metadataRecord);
+  return canonical ? projectRuntimeDescriptorForAgentSurface(canonical) : reEnvelopeGeneratedLegacyDescriptor(metadataRecord);
 }
 
 export function readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(
@@ -62,7 +68,7 @@ export function readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(
   const canonical = readRuntimeDescriptorV1FromMetadata(metadataRecord);
   if (canonical) {
     if (!areSameAgentRoutingIdentity(canonical.agentId, agentId)) return null;
-    return { ...canonical, agentId: normalizeBundledAgentRoutingId(canonical.agentId) };
+    return { ...projectRuntimeDescriptorForAgentSurface(canonical), agentId: normalizeBundledAgentRoutingId(canonical.agentId) };
   }
   return reEnvelopeGeneratedLegacyDescriptor(metadataRecord, agentId);
 }

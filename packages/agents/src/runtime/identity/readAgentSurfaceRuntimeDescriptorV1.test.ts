@@ -63,6 +63,16 @@ describe('readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata', () => {
 });
 
 describe('readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata', () => {
+  it('passes Pi its resume descriptor without its host-owned external transcript source', () => {
+    const descriptor = { v: 1, agentId: 'pi', agent: { resumeStrategy: 'sessionFileAbsolutePreferred',
+      providerSessionId: 'pi-native', sessionFile: '/isolated/sessions/pi-native.jsonl' } } as const;
+    const metadata = { runtimeDescriptorV1: { ...descriptor, nativeExternalTranscriptSource: {
+      machineId: 'retained-owner', remoteSessionId: 'pi-native', source: { kind: 'piAgentDir', sessionFile: descriptor.agent.sessionFile },
+    } } };
+    expect(readAgentSurfaceRuntimeDescriptorV1FromSessionMetadata(metadata)).toEqual(descriptor);
+    expect(readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata('pi', metadata)).toEqual(descriptor);
+  });
+
   it('accepts the bundled qualified alias and refuses a different publisher with the same local id', () => {
     const runtimeDescriptorV1 = { v: 1, agentId: 'happier.agent.cursor/cursor', agent: { backendMode: 'cloud' } };
 

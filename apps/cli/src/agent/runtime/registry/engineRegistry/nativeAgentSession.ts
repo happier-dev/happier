@@ -65,7 +65,7 @@ import {
     resolvePermissionIntentFromSessionMetadata,
     type TerminalHostHandle,
 } from '@happier-dev/agents';
-import { readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
+import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { applyAcpConfigOptionIntentSessionMetadata, applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
@@ -4814,8 +4814,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             // Keep presentation and open on the same admitted driver. Retained
             // metadata only supplies a descriptor for the Agent being opened.
             const runtimeDescriptorV1 = sessionInput.bootstrap.runtimeDescriptorV1
-                ?? readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(identity.agentId, hostRuntimeParams.metadata)
-                ?? undefined;
+                ? projectRuntimeDescriptorForAgentSurface(sessionInput.bootstrap.runtimeDescriptorV1)
+                : readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata(identity.agentId, hostRuntimeParams.metadata) ?? undefined;
             if (!startupIdleCompaction) {
                 const selected = await resolveStartupPresentation({
                     cwd,
@@ -6797,7 +6797,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         && plan.opts.terminalRuntime?.mode === 'plain') {
         const selected = await resolveStartupPresentation({
             cwd: plan.opts.directory ?? sessionWorkingDirectory(),
-            runtimeDescriptorV1: plan.opts.runtimeDescriptorV1,
+            runtimeDescriptorV1: plan.opts.runtimeDescriptorV1
+                ? projectRuntimeDescriptorForAgentSurface(plan.opts.runtimeDescriptorV1) : undefined,
             launchEnvironment: { values: params.sessionInput.bootstrap.environmentVariables ?? {},
                 unset: params.sessionInput.bootstrap.unsetEnvironmentVariables ?? [] },
             configuration: { options: Object.fromEntries(Object.entries(params.sessionInput.runtimePreferences.configurationOptions?.overrides ?? {})
