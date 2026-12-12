@@ -1,7 +1,9 @@
+import { lockPendingWriteTargetsInTx } from '@/app/session/pending/lockPendingWriteTargetsInTx';
 import type { Prisma } from '@prisma/client';
-import { afterTx, inTx } from '@/storage/inTx';
+import { afterTx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { inSessionWriteTx } from '@/app/session/inSessionWriteTx';
 
 import { invalidateSessionRelayAuthorizationForSession } from '@/app/api/socket/sessionRelayAuthCache';
 
@@ -17,7 +19,7 @@ export async function deleteOwnedSession(params: {
     sessionWhereGuard?: Prisma.SessionWhereInput;
 }): Promise<boolean> {
     try {
-        return await inTx(async (tx) => {
+        return await inSessionWriteTx(params.sessionId, async (tx) => {
             const session = await loadSessionDeleteRecipients(tx, {
                 sessionId: params.sessionId,
                 ownerAccountId: params.ownerAccountId ?? null,
@@ -32,14 +34,10 @@ export async function deleteOwnedSession(params: {
                 return false;
             }
 
-            const recipientAccountIds = new Set<string>();
-            recipientAccountIds.add(session.accountId);
-            for (const share of session.shares) {
-                recipientAccountIds.add(share.sharedWithUserId);
-            }
+            await lockPendingWriteTargetsInTx(tx, params.sessionId);
 
             const recipientCursors: Array<{ accountId: string; cursor: number }> = [];
-            for (const accountId of recipientAccountIds) {
+            for (const accountId of session.recipientAccountIds) {
                 const cursor = await markAccountChanged(tx, {
                     accountId,
                     kind: 'session',
@@ -88,7 +86,7 @@ export async function deleteOwnedSession(params: {
             });
 
             return true;
-        });
+        }, { expectedOwnerAccountId: params.ownerAccountId || undefined });
     } catch (error) {
         if (error instanceof SessionDeleteConditionLostError) {
             return false;

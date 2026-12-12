@@ -65,14 +65,15 @@ test('Tauri source metadata rejects malicious versions before publishing workflo
     });
     assert.equal(resumed.status, 0, resumed.stderr);
     assert.match(fs.readFileSync(join(fixtureRoot, 'github-output'), 'utf8'), /^build_version=1\.2\.3-dev\.337$/m);
-    const forwarded = (sourceSha) => spawnSync('bash', ['-c', renderedRun], {
+    const forwarded = (sourceSha, environment = 'dev') => spawnSync('bash', ['-c', renderedRun], {
       cwd: fixtureRoot,
       env: { ...process.env, PATH: `${join(fixtureRoot, 'bin')}:${process.env.PATH ?? ''}`,
-        SOURCE_REF: 'a'.repeat(40), RELEASE_ENVIRONMENT: 'preview', RELEASE_MESSAGE: 'Recovery',
+        SOURCE_REF: 'a'.repeat(40), RELEASE_ENVIRONMENT: environment, RELEASE_MESSAGE: 'Recovery',
         RETRY_VERSION: '', RESUME_RUN_ID: '', RESUME_SOURCE_SHA: sourceSha, RELEASE_RUN_NUMBER: '337',
         GITHUB_RUN_NUMBER: '999', GITHUB_OUTPUT: join(fixtureRoot, 'forwarded-output') }, encoding: 'utf8',
     });
     assert.equal(forwarded('a'.repeat(40)).status, 0);
+    assert.notEqual(forwarded('a'.repeat(40), 'preview').status, 0, 'the retired Preview channel cannot build or publish a desktop release');
     assert.notEqual(forwarded('c'.repeat(40)).status, 0, 'forwarded admission cannot reuse artifacts for a different candidate source');
     for (const [environment, retryVersion, expectedVersion] of [['dev', '', '1.2.3-dev.999'], ['production', '1.2.2', '1.2.3']]) {
       const output = join(fixtureRoot, `${environment}-output`);

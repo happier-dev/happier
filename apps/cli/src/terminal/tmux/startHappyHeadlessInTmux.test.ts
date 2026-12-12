@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TmuxCommandResult, TmuxSpawnOptions } from '@/integrations/tmux';
+import { requireCatalogEntry } from '@/backends/catalog';
 import { parseAndStripTerminalRuntimeFlags } from '@/terminal/runtime/terminalRuntimeFlags';
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
@@ -67,7 +68,7 @@ describe.sequential('startHappyHeadlessInTmux', () => {
   it('preserves literal tmux and terminal flags in the provider argument tail', async () => {
     const { startHappyHeadlessInTmux } = await import('./startHappyHeadlessInTmux');
     const literal = ['--', '--tmux', '--happy-terminal-mode', 'plain'];
-    await startHappyHeadlessInTmux(['codex', '--tmux', ...literal]);
+    await startHappyHeadlessInTmux(['codex', ...literal], requireCatalogEntry('codex'));
     const parsed = parseAndStripTerminalRuntimeFlags(mockSpawnInTmux.mock.calls[0]![0]);
     expect(parsed.terminal).toMatchObject({ mode: 'tmux', requested: 'tmux' });
     expect(parsed.argv.slice(-literal.length)).toEqual(literal);
@@ -77,7 +78,7 @@ describe.sequential('startHappyHeadlessInTmux', () => {
     process.env.TMUX = '1';
     const { startHappyHeadlessInTmux } = await import('./startHappyHeadlessInTmux');
 
-    await startHappyHeadlessInTmux([]);
+    await startHappyHeadlessInTmux([], requireCatalogEntry('claude'));
 
     expect(output.lines.some((line) => line.includes('Started Happier in tmux'))).toBe(true);
     expect(output.lines.some((line) => line.includes('tmux select-window -t') && line.includes('picked:happy-123-claude'))).toBe(true);
@@ -88,7 +89,7 @@ describe.sequential('startHappyHeadlessInTmux', () => {
     delete process.env.TMUX;
     const { startHappyHeadlessInTmux } = await import('./startHappyHeadlessInTmux');
 
-    await startHappyHeadlessInTmux([]);
+    await startHappyHeadlessInTmux([], requireCatalogEntry('claude'));
 
     const attachIdx = output.lines.findIndex((line) => line.includes('tmux attach -t') && line.includes('happy'));
     const selectIdx = output.lines.findIndex((line) => line.includes('tmux select-window -t') && line.includes('happy:happy-123-claude'));
@@ -103,7 +104,7 @@ describe.sequential('startHappyHeadlessInTmux', () => {
     process.env.HAPPY_TEST_FOO = 'bar';
     const { startHappyHeadlessInTmux } = await import('./startHappyHeadlessInTmux');
 
-    await startHappyHeadlessInTmux([]);
+    await startHappyHeadlessInTmux([], requireCatalogEntry('claude'));
 
     const env = mockSpawnInTmux.mock.calls[0]?.[2] as Record<string, string> | undefined;
     expect(env).toBeDefined();
@@ -115,7 +116,7 @@ describe.sequential('startHappyHeadlessInTmux', () => {
   it('preserves explicit Claude unified startup mode for headless tmux', async () => {
     const { startHappyHeadlessInTmux } = await import('./startHappyHeadlessInTmux');
 
-    await startHappyHeadlessInTmux(['claude', '--happy-starting-mode', 'unified', '--tmux']);
+    await startHappyHeadlessInTmux(['claude', '--happy-starting-mode', 'unified'], requireCatalogEntry('claude'));
 
     expect(mockSpawnInTmux.mock.calls[0]?.[0]).toEqual(expect.arrayContaining([
       'claude',
@@ -127,7 +128,7 @@ describe.sequential('startHappyHeadlessInTmux', () => {
   it('hands the canonical attachment identity to the hosted runner', async () => {
     const { startHappyHeadlessInTmux } = await import('./startHappyHeadlessInTmux');
 
-    await startHappyHeadlessInTmux([]);
+    await startHappyHeadlessInTmux([], requireCatalogEntry('claude'));
 
     const parsed = parseAndStripTerminalRuntimeFlags(mockSpawnInTmux.mock.calls[0]![0]);
     expect(parsed.terminal?.attachmentId).toEqual(expect.any(String));

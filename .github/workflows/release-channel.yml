@@ -57,35 +57,16 @@ on:
       validation_profile:
         required: true
         type: string
-      planning_base_sha:
-        required: false
-        default: ""
-        type: string
-      hotfix_base_ref:
-        description: "Hotfix — immutable stable release tag used by the approved analysis"
-        required: false
-        default: ""
-        type: string
       dry_run:
         required: true
         type: boolean
       environment:
         required: true
         type: string
-      deploy_targets:
-        required: true
-        type: string
-      publish_ui_web:
-        required: false
-        default: true
-        type: boolean
       force_deploy:
         required: true
         type: boolean
       ui_expo_action:
-        required: true
-        type: string
-      desktop_mode:
         required: true
         type: string
       waive_ci:
@@ -99,23 +80,7 @@ on:
         required: false
         default: ""
         type: string
-      override_reason:
-        required: false
-        default: ""
-        type: string
       authorized_promotion_source_sha:
-        required: false
-        default: ""
-        type: string
-      workflow_control_sha:
-        required: false
-        default: ""
-        type: string
-      ci_run_id:
-        required: false
-        default: ""
-        type: string
-      resume_run_id:
         required: false
         default: ""
         type: string
@@ -365,7 +330,7 @@ jobs:
 
   finalize_ui:
     name: Finalize and validate prepared desktop candidates
-    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none' && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
+    if: ${{ !cancelled() && inputs.dry_run != true && needs.plan.result == 'success' && ((inputs.environment == 'dev' && inputs.shared_desktop_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete != 'true') || (inputs.environment != 'dev' && needs.prepare_ui.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').deploy_ui_desktop_mode != 'none')) && (needs.publish_cli_binaries.result == 'success' || fromJSON(needs.plan.outputs.value || '{}').publish_cli_binaries_needed != 'true') }}
     needs: [plan, prepare_ui, publish_cli_binaries]
     permissions:
       contents: write
@@ -441,31 +406,34 @@ jobs:
       eas_builder: eas_local
       release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
 
-  # Keep the optional build outside every terminal release gate. The reused build
-  # reports its own outcome and retains exact-build TestFlight reconciliation.
+  # iOS takes most of an hour and nothing in the release waits for it. Its own run keeps it
+  # from holding this channel's concurrency slot and blocking the next release.
   ios_testflight:
-    name: Best-effort iOS TestFlight (independent of release completion)
+    name: Start iOS TestFlight build (separate run)
     if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && needs.verify_release_candidates.result == 'success' && inputs.shared_dev_mobile_prepared && fromJSON(needs.plan.outputs.value || '{}').resume_mobile_complete != 'true' }}
     needs: [plan, verify_release_candidates]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
-      contents: write
       actions: write
-    uses: ./.github/workflows/build-ui-mobile-local.yml
-    secrets: inherit
-    with:
-      source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
-      environment: dev
-      platform: ios
-      profile: dev
-      action: build_and_submit
-      fingerprint_mode: if-changed
-      ios_best_effort: true
-      release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
+    steps:
+      - name: Dispatch the exact-source iOS build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
+          RELEASE_MESSAGE: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
+        run: |
+          set -euo pipefail
+          gh workflow run build-ui-mobile-local.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f source_ref="$SOURCE_SHA" -f environment=dev -f platform=ios -f profile=dev \
+            -f action=build_and_submit -f publish_apk_release=false -f fingerprint_mode=if-changed \
+            -f release_message="$RELEASE_MESSAGE"
+          echo "Started the iOS build for $SOURCE_SHA; follow it in the BUILD — UI Mobile workflow." >> "$GITHUB_STEP_SUMMARY"
 
   publish_ui_desktop:
     name: Publish verified dev desktop candidates
-    if: ${{ !cancelled() && inputs.environment == 'dev' && inputs.dry_run != true && needs.plan.result == 'success' && inputs.shared_desktop_prepared && needs.publish_cli_binaries.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true' && fromJSON(needs.plan.outputs.value || '{}').resume_desktop_complete != 'true' }}
-    needs: [plan, publish_cli_binaries, verify_candidates]
+    if: ${{ !cancelled() && inputs.environment == 'dev' && needs.finalize_ui.result == 'success' && needs.verify_candidates.outputs.cli_verified == 'true' }}
+    needs: [plan, finalize_ui, verify_candidates]
     permissions:
       contents: write
       actions: read
@@ -473,16 +441,11 @@ jobs:
     secrets: inherit
     with:
       environment: dev
-      resume_run_id: ${{ inputs.resume_run_id }}
       source_ref: ${{ fromJSON(needs.plan.outputs.value || '{}').source_sha }}
       use_prepared: true
+      publication_only: true
       publish_release: true
-      candidate_cli_version: ${{ needs.publish_cli_binaries.outputs.version }}
       release_message: ${{ fromJSON(needs.plan.outputs.value || '{}').release_notes_github_markdown }}
-      resume_desktop_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_artifacts }}
-      resume_desktop_finalized_artifacts: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_finalized_artifacts }}
-      resume_desktop_run_number: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_desktop_run_number }}
-      resume_source_sha: ${{ fromJSON(needs.plan.outputs.value || '{}').resume_source_sha }}
 
   deploy_server:
     if: ${{ inputs.dry_run != true && (always() && needs.plan.result == 'success' && fromJSON(needs.plan.outputs.value || '{}').resume_deploy_server_complete != 'true' && needs.plan.result == 'success' && ((needs.publish_server_runtime.result == 'success' && needs.verify_candidates.outputs.server_verified == 'true') || fromJSON(needs.plan.outputs.value || '{}').resume_server_rolling_complete == 'true') && inputs.dry_run != true && fromJSON(needs.plan.outputs.value || '{}').deploy_server_requested == 'true') }}

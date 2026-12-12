@@ -1,6 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createDbMocks, installDbModuleMock } from "../../api/testkit/dbMocks";
+import { createDbMocks, createDbTransactionMock, installDbModuleMock } from "../../api/testkit/dbMocks";
 
 const resolveSessionPendingOwnerAccess = vi.fn(async () => ({ ok: true as const }));
 vi.mock("@/app/session/pending/resolveSessionPendingAccess", () => ({
@@ -16,7 +16,6 @@ const dbMocks = createDbMocks({
     session: ["findUnique"],
     sessionPendingMessage: ["findFirst", "count"],
 } as const);
-installDbModuleMock({ db: dbMocks.db });
 
 const txSessionFindUnique = vi.fn();
 const txSessionFindUniqueOrThrow = vi.fn();
@@ -45,12 +44,8 @@ const tx = {
     },
 };
 
-const inTx = vi.fn(async (run: (txArg: typeof tx) => Promise<unknown>) => await run(tx));
-vi.mock("@/storage/inTx", () => ({
-    inTx,
-    isTransactionAcquisitionUnavailableError: () => false,
-    isTransactionDeadlineExceededError: () => false,
-}));
+const dbTransaction = createDbTransactionMock(() => tx);
+installDbModuleMock({ db: dbTransaction.wrapDb(dbMocks.db) });
 
 let materializeNextPendingMessage: typeof import("./materializeNextPendingMessage").materializeNextPendingMessage;
 
@@ -146,7 +141,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
 
         expect(resolveSessionPendingOwnerAccess).not.toHaveBeenCalled();
         expect(txSessionPendingMessageFindFirst).toHaveBeenCalledTimes(2);
-        expect(inTx).toHaveBeenCalledTimes(1);
+        expect(dbTransaction.transaction).toHaveBeenCalledTimes(1);
         expect(result).toEqual({
             ok: true,
             didMaterialize: false,
@@ -325,7 +320,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
     });
 
     it("does not start a second materialization transaction after an unexpected transaction failure", async () => {
-        inTx.mockRejectedValueOnce({ code: "P2002" });
+        dbTransaction.transaction.mockRejectedValueOnce({ code: "P2002" });
 
         const result = await materializeNextPendingMessage({
             actorUserId: "u1",
@@ -333,7 +328,7 @@ describe("materializeNextPendingMessage current Pending owner", () => {
             trustedPublisherFence,
         });
 
-        expect(inTx).toHaveBeenCalledTimes(1);
+        expect(dbTransaction.transaction).toHaveBeenCalledTimes(1);
         expect(result).toEqual({
             ok: false,
             error: "internal",

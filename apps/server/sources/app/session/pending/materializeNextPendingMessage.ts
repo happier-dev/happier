@@ -1,12 +1,14 @@
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { markPendingStateChangedParticipants } from "@/app/session/pending/markPendingStateChangedParticipants";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
 import { markPendingDeliveryRowBlocked } from "@/app/session/pending/markPendingDeliveryRowBlocked";
+import { lockPendingWriteTargetsInTx } from "@/app/session/pending/lockPendingWriteTargetsInTx";
 import {
     afterTx,
-    inTx,
     isTransactionAcquisitionUnavailableError,
     isTransactionDeadlineExceededError,
+    PostgresWriteReplayRequiredError,
     type Tx,
 } from "@/storage/inTx";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
@@ -118,6 +120,7 @@ async function tryRejoinProviderClaimInTx(params: Readonly<{
                 return { ok: false, error: "invalid-params" };
             }
             if (claimed.providerAction === null) {
+                await lockPendingWriteTargetsInTx(tx, params.sessionId, { observed: claimed });
                 const blocked = pendingDeliveryStatusV1ToPersistedFields({
                     status: "blocked",
                     reason: "delivery_outcome_uncertain",
@@ -238,9 +241,10 @@ export async function materializeNextPendingMessageForCurrentPublisher(params: R
     deadlineAtMs?: number;
 }>): Promise<MaterializeNextPendingMessageResult> {
     try {
-        return await inTx(
+        return await inSessionWriteTx(
+            params.sessionId,
             async (tx) => await materializeNextPendingMessageForCurrentPublisherInTx({ ...params, tx }),
-            params.deadlineAtMs === undefined ? {} : { deadlineAtMs: params.deadlineAtMs },
+            { deadlineAtMs: params.deadlineAtMs, postgresIsolationLevel: "ReadCommitted", publisherMachine: params.trustedPublisherFence },
         );
     } catch (error) {
         return mapPendingMaterializationError(error);
@@ -285,7 +289,8 @@ export async function materializeNextPendingMessage(
 
 export function mapPendingMaterializationError(error: unknown): MaterializeNextPendingMessageResult {
     if (error instanceof PublisherAuthorityLostError) return { ok: false, error: "forbidden" };
-    if (isTransactionDeadlineExceededError(error) || isTransactionAcquisitionUnavailableError(error)) {
+    if (isTransactionDeadlineExceededError(error) || isTransactionAcquisitionUnavailableError(error)
+        || error instanceof PostgresWriteReplayRequiredError) {
         return { ok: false, error: "transaction-unavailable", retryAfterMs: 1_000 };
     }
     return { ok: false, error: "internal" };
@@ -622,6 +627,7 @@ async function materializeNextPendingMessageInTx(
             }
 
             const localId = nextPending.localId;
+            await lockPendingWriteTargetsInTx(tx, sessionId, { observed: nextPending });
             const content = toSessionMessageContentFromPending(nextPending.content as PrismaJson.SessionPendingMessageContent);
             const messageRole = resolveSessionMessageRole({
                 content,

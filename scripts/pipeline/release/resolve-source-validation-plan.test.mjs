@@ -103,4 +103,6 @@ test('pre-release planner selects release-only checks for their owning paths and
     run_self_host_schtasks: false, run_packaged_cli: false, run_mobile_native: false,
   });
   assert.equal(select(['apps/cli/src/cli.ts']).run_mobile_native, false);
+  assert.equal(select(['apps/ui/src-tauri/src/lib.rs']).run_mobile_native, false, 'desktop-only native code never reaches a phone build');
+  assert.equal(select(['apps/ui/src-tauri/src/lib.rs', 'apps/ui/app.config.js']).run_mobile_native, true);
 });

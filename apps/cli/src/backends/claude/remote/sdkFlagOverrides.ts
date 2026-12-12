@@ -1,3 +1,6 @@
+import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
+import { countClaudeCliOptionValues } from '@/backends/claude/cli/flagArity';
+
 export type ClaudeSdkFlagOverrides = {
   maxTurns?: number;
   strictMcpConfig?: boolean;
@@ -8,7 +11,7 @@ export type ClaudeSdkFlagOverrides = {
   effort?: string;
 };
 
-export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkFlagOverrides {
+export function parseClaudeSdkFlagOverridesFromArgs(args?: readonly string[]): ClaudeSdkFlagOverrides {
   const input = args ?? [];
   let maxTurns: number | undefined;
   let strictMcpConfig: boolean | undefined;
@@ -21,7 +24,7 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
   const nextValue = (index: number): string | undefined => {
     const next = index + 1 < input.length ? input[index + 1] : undefined;
     if (typeof next !== 'string') return undefined;
-    if (next.startsWith('-')) return undefined;
+    if (next === '--') return undefined;
     return next;
   };
 
@@ -31,7 +34,7 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
     return value || undefined;
   };
 
-  for (let i = 0; i < input.length; i++) {
+  for (const i of argvOptionIndices(input, countClaudeCliOptionValues)) {
     const arg = input[i];
 
     const inlineMaxTurns = inlineValue(arg, '--max-turns');
@@ -43,7 +46,6 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
         if (Number.isFinite(parsed) && parsed > 0) {
           maxTurns = parsed;
         }
-        if (inlineMaxTurns === undefined) i++;
       }
       continue;
     }
@@ -59,7 +61,6 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
       const rawValue = inlineAppendSystemPrompt ?? next;
       if (typeof rawValue === 'string') {
         appendSystemPrompt = rawValue;
-        if (inlineAppendSystemPrompt === undefined) i++;
       }
       continue;
     }
@@ -70,7 +71,6 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
       const rawValue = inlineSystemPrompt ?? next;
       if (typeof rawValue === 'string') {
         customSystemPrompt = rawValue;
-        if (inlineSystemPrompt === undefined) i++;
       }
       continue;
     }
@@ -81,7 +81,6 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
       const rawValue = inlineModel ?? next;
       if (typeof rawValue === 'string') {
         model = rawValue;
-        if (inlineModel === undefined) i++;
       }
       continue;
     }
@@ -92,7 +91,6 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
       const rawValue = inlineFallbackModel ?? next;
       if (typeof rawValue === 'string') {
         fallbackModel = rawValue;
-        if (inlineFallbackModel === undefined) i++;
       }
       continue;
     }
@@ -103,7 +101,6 @@ export function parseClaudeSdkFlagOverridesFromArgs(args?: string[]): ClaudeSdkF
       const rawValue = inlineEffort ?? next;
       if (typeof rawValue === 'string') {
         effort = rawValue;
-        if (inlineEffort === undefined) i++;
       }
       continue;
     }

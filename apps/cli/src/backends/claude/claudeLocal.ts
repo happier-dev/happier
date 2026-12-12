@@ -1,3 +1,11 @@
+import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
+import { extractClaudeTerminalInitialPrompt } from './cli/terminalInitialPrompt';
+import {
+    CLAUDE_CONTINUE_FLAGS,
+    CLAUDE_RESUME_FLAGS,
+    CLAUDE_SESSION_ID_FLAGS,
+    findClaudeSessionOption,
+} from './utils/claudeResumeArgs';
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdirSync, existsSync } from "node:fs";
@@ -23,7 +31,7 @@ import { HAPPIER_BASE_SYSTEM_PROMPT_V1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { isNativeProcessExited, isProviderInLauncher } from '../../../scripts/native_process_exit.cjs';
 import { logClaudeRuntimeAuthEnvDiagnostic } from './spawn/logClaudeRuntimeAuthEnvDiagnostic';
-import { claudeCliFlagCanConsumeNextArg } from './cli/flagArity';
+import { countClaudeCliOptionValues, countClaudeTerminalOptionValues } from './cli/flagArity';
 import {
     buildClaudePermissionModeLaunchSettings,
     resolveClaudeLaunchSettingsOverlayArg,
@@ -85,6 +93,7 @@ export async function claudeLocal(opts: {
     sessionId: string | null,
     path: string,
     onSessionFound: (id: string) => void,
+    onProviderStarted?: () => void,
     onProcessExit?: (result: Readonly<{ providerStopped: boolean }>) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onLifecycleGapDetected?: ((event: Readonly<{
@@ -93,6 +102,7 @@ export async function claudeLocal(opts: {
         activeFetchCount: number,
     }>) => void) | undefined,
     claudeArgs?: string[],
+    initialPrompt?: string,
     /** Happier session identity to bind into the managed Claude subprocess environment. */
     happierSessionId?: string | null,
     /** Optional env overrides to apply to the spawned Claude Code subprocess. */
@@ -121,97 +131,35 @@ export async function claudeLocal(opts: {
     const projectDir = getProjectPath(opts.path, claudeConfigDir);
     mkdirSync(projectDir, { recursive: true });
 
-    // Check if claudeArgs contains --continue or --resume (user passed these flags)
-    const hasContinueFlag = opts.claudeArgs?.includes('--continue') || opts.claudeArgs?.includes('-c');
-    const hasResumeFlag = opts.claudeArgs?.includes('--resume') || opts.claudeArgs?.includes('-r');
-    const hasUserSessionControl = hasContinueFlag || hasResumeFlag;
+    let claudeArgs = opts.claudeArgs ?? [];
+    const resume = findClaudeSessionOption(claudeArgs, CLAUDE_RESUME_FLAGS);
+    const continueFlag = findClaudeSessionOption(claudeArgs, CLAUDE_CONTINUE_FLAGS);
+    const hasUserSessionControl = Boolean(resume || continueFlag);
 
-    // Determine if we have an existing session to resume
-    // Session ID will always be provided by hook (SessionStart) when Claude starts
     let startFrom = opts.sessionId;
-
-    // Handle session-related flags from claudeArgs to ensure transparent behavior
-    // We intercept these flags to use Happier CLI's session storage rather than Claude's default
-    //
-    // Supported patterns:
-    // --continue / -c           : Resume last session in current directory
-    // --resume / -r             : Resume last session (picker in Claude, but we handle)
-    // --resume <id> / -r <id>   : Resume specific session by ID
-    // --session-id <uuid>       : Use specific UUID for new session
-
-    // Helper to find and extract flag with optional value
-    const extractFlag = (flags: string[], withValue: boolean = false): { found: boolean; value?: string } => {
-        if (!opts.claudeArgs) return { found: false };
-
-        for (const flag of flags) {
-            const index = opts.claudeArgs.indexOf(flag);
-            if (index !== -1) {
-                if (withValue && index + 1 < opts.claudeArgs.length) {
-                    const nextArg = opts.claudeArgs[index + 1];
-                    // Check if next arg looks like a value (doesn't start with -)
-                    if (!nextArg.startsWith('-')) {
-                        const value = nextArg;
-                        // Remove both flag and value
-                        opts.claudeArgs = opts.claudeArgs.filter((_, i) => i !== index && i !== index + 1);
-                        return { found: true, value };
-                    }
-                }
-                // Don't extract if value was required but not found
-                if (!withValue) {
-                    opts.claudeArgs = opts.claudeArgs.filter((_, i) => i !== index);
-                    return { found: true };
-                }
-                return { found: false };
-            }
-        }
-        return { found: false };
+    let explicitSessionId: string | null = null;
+    const removeOption = (option: NonNullable<ReturnType<typeof findClaudeSessionOption>>) => {
+        claudeArgs = [...claudeArgs.slice(0, option.index), ...claudeArgs.slice(option.index + option.length)];
     };
 
-    // Session-flag interception is only needed in offline mode (no hook server),
-    // where we must determine the session ID ourselves.
-    let sessionIdFlag: { found: boolean; value?: string } = { found: false };
+    // Offline starts resolve known native sessions here. With hooks, Claude owns the selection.
     if (!opts.hookSettingsPath) {
-        // 1. Check for --session-id <uuid> (explicit new session with specific ID)
-        sessionIdFlag = extractFlag(['--session-id'], true);
-        if (sessionIdFlag.found && sessionIdFlag.value) {
-            startFrom = null; // Force new session mode, will use this ID below
-            logger.debug(`[ClaudeLocal] Using explicit --session-id: ${sessionIdFlag.value}`);
-        }
-
-        // 2. Check for --resume <id> / -r <id> (resume specific session)
-        if (!startFrom && !sessionIdFlag.value) {
-            const resumeFlag = extractFlag(['--resume', '-r'], true);
-            if (resumeFlag.found) {
-                if (resumeFlag.value) {
-                    startFrom = resumeFlag.value;
-                    logger.debug(`[ClaudeLocal] Using provided session ID from --resume: ${startFrom}`);
-                } else {
-                    // --resume without value: find last session
-                    const lastSession = claudeFindLastSession(opts.path, claudeConfigDir);
-                    if (lastSession) {
-                        startFrom = lastSession;
-                        logger.debug(`[ClaudeLocal] --resume: Found last session: ${lastSession}`);
-                    }
-                }
-            }
-        }
-
-        // 3. Check for --continue / -c (resume last session)
-        if (!startFrom && !sessionIdFlag.value) {
-            const continueFlag = extractFlag(['--continue', '-c'], false);
-            if (continueFlag.found) {
-                const lastSession = claudeFindLastSession(opts.path, claudeConfigDir);
-                if (lastSession) {
-                    startFrom = lastSession;
-                    logger.debug(`[ClaudeLocal] --continue: Found last session: ${lastSession}`);
-                }
-            }
+        const sessionId = findClaudeSessionOption(claudeArgs, CLAUDE_SESSION_ID_FLAGS);
+        if (sessionId?.value) {
+            explicitSessionId = sessionId.value;
+            startFrom = null;
+            removeOption(sessionId);
+        } else if (!startFrom && resume?.value) {
+            startFrom = resume.value;
+            removeOption(resume);
+        } else if (!startFrom && continueFlag) {
+            startFrom = claudeFindLastSession(opts.path, claudeConfigDir) || null;
+            removeOption(continueFlag);
         }
     }
     // Session ID handling depends on whether we have a hook server
     // - With hookSettingsPath: Session ID comes from Claude via hook (normal mode)
     // - Without hookSettingsPath: We generate session ID ourselves (offline mode)
-    const explicitSessionId = sessionIdFlag.value || null;
     let newSessionId: string | null = null;
     let effectiveSessionId: string | null = startFrom;
 
@@ -237,7 +185,7 @@ export async function claudeLocal(opts: {
         if (startFrom) {
             logger.debug(`[ClaudeLocal] Will resume existing session: ${startFrom}`);
         } else if (hasUserSessionControl) {
-            logger.debug(`[ClaudeLocal] User passed ${hasContinueFlag ? '--continue' : '--resume'} flag, session ID will be determined by hook`);
+            logger.debug('[ClaudeLocal] Provider will determine the session ID through the hook');
         } else {
             logger.debug(`[ClaudeLocal] Fresh start, session ID will be provided by hook`);
         }
@@ -294,12 +242,20 @@ export async function claudeLocal(opts: {
         const nodeExecutable = shouldUseNodeLauncher
             ? await ensureClaudeJsRuntimeExecutable()
             : null;
+        const explicitLaunch = opts.initialPrompt === undefined
+            ? null
+            : extractClaudeTerminalInitialPrompt(claudeArgs, opts.initialPrompt, { keepPrintMode: true });
+        const optionValueCount = explicitLaunch ? countClaudeCliOptionValues : countClaudeTerminalOptionValues;
+        const launchArgs = explicitLaunch?.claudeArgs ?? claudeArgs;
+        const literalIndex = launchArgs.indexOf('--');
+        const literalArgs = literalIndex < 0 ? [] : launchArgs.slice(literalIndex + 1);
+        const providerArgs = literalIndex < 0 ? launchArgs : launchArgs.slice(0, literalIndex);
         materializedMcpConfig = await materializeClaudeMcpConfigArgsForSpawn([
-            ...(opts.claudeArgs ?? []),
+            ...providerArgs,
             ...(typeof opts.happierMcpConfigJson === 'string' && opts.happierMcpConfigJson.trim().length > 0
                 ? ['--mcp-config', opts.happierMcpConfigJson.trim()]
                 : []),
-        ]);
+        ], optionValueCount);
         const effectiveClaudeArgs = materializedMcpConfig.args;
         await new Promise<void>((r, reject) => {
             const args: string[] = []
@@ -310,7 +266,7 @@ export async function claudeLocal(opts: {
                 if (startFrom) {
                     // Resume existing session (Claude preserves the session ID)
                     args.push('--resume', startFrom)
-                } else if (!hasResumeFlag && newSessionId) {
+                } else if (!resume && newSessionId) {
                     // New session with our generated UUID
                     args.push('--session-id', newSessionId)
                 }
@@ -321,7 +277,7 @@ export async function claudeLocal(opts: {
                     args.push('--resume', startFrom);
                 }
             }
-            // If hasResumeFlag && !startFrom: --resume is in claudeArgs, let Claude handle it
+            // A valueless --resume stays with Claude so its picker can open.
 
             const systemPromptText = typeof opts.systemPromptText === 'string' ? opts.systemPromptText.trim() : '';
             const fallbackPrompt = (() => {
@@ -335,7 +291,7 @@ export async function claudeLocal(opts: {
             // is provided before later flags, those flags can be mis-parsed as prompt text.
             // Ensure positional args come after all flags (including our injected --settings).
             const flagArgs: string[] = [];
-            const positionalArgs: string[] = [];
+            const positionalArgs: string[] = explicitLaunch?.prompt ? [explicitLaunch.prompt] : [];
             let trailingPermissionFlagArgs: string[] = [];
 
             if (effectiveClaudeArgs.length > 0) {
@@ -361,12 +317,9 @@ export async function claudeLocal(opts: {
                         }
                     }
                     if (arg.startsWith('-')) {
-                        flagArgs.push(arg);
-                        const nextArg = i + 1 < effectiveClaudeArgs.length ? effectiveClaudeArgs[i + 1] : undefined;
-                        if (claudeCliFlagCanConsumeNextArg(arg, nextArg)) {
-                            flagArgs.push(nextArg!);
-                            i++;
-                        }
+                        const valueCount = optionValueCount(effectiveClaudeArgs, i);
+                        flagArgs.push(...effectiveClaudeArgs.slice(i, i + 1 + valueCount));
+                        i += valueCount;
                         continue;
                     }
                     positionalArgs.push(arg);
@@ -424,17 +377,15 @@ export async function claudeLocal(opts: {
             if (trailingPermissionFlagArgs.length > 0) {
                 args.push(...trailingPermissionFlagArgs);
             }
+            positionalArgs.push(...literalArgs);
             if (positionalArgs.length > 0) {
-                // Claude Code treats some flags (notably `--mcp-config`) as variadic, so they will
-                // greedily consume subsequent non-flag tokens. Without a `--` delimiter, a user
-                // prompt can be mis-parsed as an additional MCP config path, causing the session
-                // to start without the initial prompt (or erroring if the prompt is not a file).
-                //
-                // Delimit positional args whenever a variadic flag is present in the final args.
-                const hasVariadicFlag =
-                    flagArgs.includes('--mcp-config') ||
-                    flagArgs.some((arg) => typeof arg === 'string' && arg.startsWith('--mcp-config='));
-                if (hasVariadicFlag) {
+                // Preserve the legacy native argument order, including Claude's own variadic tails.
+                // MCP is the historical exception so a prompt cannot become another config path.
+                const hasMcpConfig = [...argvOptionIndices(args, countClaudeCliOptionValues)].some(index => {
+                    const option = args[index];
+                    return option === '--mcp-config' || option.startsWith('--mcp-config=');
+                });
+                if (hasMcpConfig || literalIndex >= 0 || opts.initialPrompt !== undefined) {
                     args.push('--');
                 }
                 args.push(...positionalArgs);
@@ -462,7 +413,10 @@ export async function claudeLocal(opts: {
             logger.debug(
                 `[ClaudeLocal] Spawning ${shouldUseNodeLauncher ? 'node launcher' : 'Claude'}: ${shouldUseNodeLauncher ? claudeCliPath : resolvedClaudeCliPath}`,
             );
-            logger.debug(`[ClaudeLocal] Args: ${JSON.stringify(redactClaudeArgsForLog(args))}`);
+            const logArgs = explicitLaunch && positionalArgs.length > 0
+                ? [...args.slice(0, -positionalArgs.length), '[redacted-prompt]']
+                : args;
+            logger.debug(`[ClaudeLocal] Args: ${JSON.stringify(redactClaudeArgsForLog(logArgs))}`);
 
             // Fail closed if node launcher is required but no JavaScript runtime is available
             if (shouldUseNodeLauncher && !nodeExecutable) {
@@ -490,8 +444,13 @@ export async function claudeLocal(opts: {
             if (shouldUseNodeLauncher) {
                 child.on('message', (message: unknown) => {
                     if (isNativeProcessExited(message)) nativeExited = true;
-                    if (isProviderInLauncher(message)) providerInLauncher = true;
+                    if (isProviderInLauncher(message) && !providerInLauncher) {
+                        providerInLauncher = true;
+                        opts.onProviderStarted?.();
+                    }
                 });
+            } else if (invocation.command === resolvedClaudeCliPath && opts.onProviderStarted) {
+                child.on('spawn', opts.onProviderStarted);
             }
             const processChannelClosed = shouldUseNodeLauncher && child.connected
                 ? new Promise<void>(resolve => { child.once('disconnect', resolve); })
@@ -528,9 +487,11 @@ export async function claudeLocal(opts: {
             };
 
             let abortListenerAttached = false;
+            // `killed` only records signal delivery. The process can still need escalation.
+            const canSignalChild = () => child.pid && child.exitCode == null && child.signalCode == null;
             const abortListener = () => {
                 abortTeardownRequested = true;
-                if (!child.pid || child.killed) return;
+                if (!canSignalChild()) return;
                 try {
                     child.kill(abortFirstSignal);
                 } catch {
@@ -541,7 +502,7 @@ export async function claudeLocal(opts: {
 
                 if (abortEscalateAfterMs > 0) {
                     abortEscalateTimer = setTimeout(() => {
-                        if (!child.pid || child.killed) return;
+                        if (!canSignalChild()) return;
                         try {
                             child.kill(abortSecondSignal);
                         } catch {
@@ -553,7 +514,7 @@ export async function claudeLocal(opts: {
 
                 if (effectiveAbortKillAfterMs > 0) {
                     abortKillTimer = setTimeout(() => {
-                        if (!child.pid || child.killed) return;
+                        if (!canSignalChild()) return;
                         try {
                             child.kill(abortThirdSignal);
                         } catch {

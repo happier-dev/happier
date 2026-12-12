@@ -1,8 +1,9 @@
+import { inSessionWriteTx } from "@/app/session/inSessionWriteTx";
 import { normalizeSessionMessageContentForStorage } from "@/app/session/normalizeSessionMessageContentForStorage";
 import { markSessionParticipantsChanged, type SessionParticipantCursor } from "@/app/session/changeTracking/markSessionParticipantsChanged";
 import { db } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
-import { isPrismaErrorCode } from "@/storage/prisma";
+import { getActiveDbProvider, isPrismaErrorCode } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
 import { readEncryptionFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import type { Prisma } from "@prisma/client";
@@ -941,7 +942,7 @@ type CreateSessionMessageParamsBase = Readonly<{
     messageRole?: unknown;
     trustedSessionEventType?: "ready";
     trustedAttentionImpact?: SessionMessageAttentionImpact;
-    /** Exact publisher-presence fence, revalidated in the same serializable transaction as the write. */
+    /** Exact publisher-presence fence, revalidated in the same transaction as the write. */
     trustedPublisherFence?: Readonly<{
         accountId: string;
         machineId: string;
@@ -1132,7 +1133,11 @@ export async function createSessionMessage(
     };
 
     try {
-        return await inTx(async (tx) => {
+        if (getActiveDbProvider() === "postgres") {
+            const access = await ensureSessionEditAccessNoTx({ actorUserId, sessionId });
+            if (!access.ok) return { ok: false, error: access.error };
+        }
+        return await inSessionWriteTx(sessionId, async (tx) => {
             if (params.trustedPublisherFence) {
                 const fence = params.trustedPublisherFence;
                 if (
@@ -1313,7 +1318,7 @@ export async function createSessionMessage(
                 participantCursors,
                 ...(readyProjection ? { readyProjection } : {}),
             };
-        });
+        }, { postgresIsolationLevel: "ReadCommitted", sharedWriterAccountId: actorUserId, publisherMachine: params.trustedPublisherFence });
     } catch (e) {
         if (localId && isPrismaErrorCode(e, "P2002")) {
             const target = (e as any)?.meta?.target;
@@ -1328,7 +1333,7 @@ export async function createSessionMessage(
                 return { ok: false, error: "internal" };
             }
             try {
-                return await inTx(async (tx) => {
+                return await inSessionWriteTx(sessionId, async (tx) => {
                     if (params.trustedPublisherFence) {
                         const fence = params.trustedPublisherFence;
                         if (
@@ -1378,7 +1383,7 @@ export async function createSessionMessage(
                         resolvedRole,
                         attentionImpact,
                     });
-                });
+                }, { postgresIsolationLevel: "ReadCommitted", sharedWriterAccountId: actorUserId, publisherMachine: params.trustedPublisherFence });
             } catch {
                 return { ok: false, error: "internal" };
             }

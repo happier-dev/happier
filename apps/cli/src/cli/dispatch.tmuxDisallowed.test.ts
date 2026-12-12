@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { DEFAULT_CATALOG_AGENT_ID } from '@/backends/types';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 const startHappyHeadlessInTmux = vi.fn(async () => {});
@@ -22,7 +23,7 @@ describe('dispatchCli --tmux disallowed controller commands', () => {
     });
 
     exitSpy.mockClear();
-    startHappyHeadlessInTmux.mockClear();
+    startHappyHeadlessInTmux.mockReset();
     consoleErrorSpy.mockClear();
   });
 
@@ -31,16 +32,26 @@ describe('dispatchCli --tmux disallowed controller commands', () => {
     exitSpy.mockRestore();
   });
 
-  it('leaves implicit profile terminal policy to the tmux child invocation', async () => {
+  it.each([
+    { state: 'unset', autostart: undefined },
+    { state: 'enabled', autostart: '1' },
+  ])('leaves implicit profile terminal policy to the tmux child with autostart $state', async ({ autostart }) => {
     const original = process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
+    const autostartAtLaunch: Array<string | undefined> = [];
+    startHappyHeadlessInTmux.mockImplementationOnce(async () => {
+      autostartAtLaunch.push(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON);
+    });
     try {
-      delete process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
+      if (autostart === undefined) delete process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
+      else process.env.HAPPIER_SESSION_AUTOSTART_DAEMON = autostart;
+
       await dispatchCli({ args: ['--profile', 'codex', '--tmux'], rawArgv: [], terminalRuntime: null });
-      expect(startHappyHeadlessInTmux).toHaveBeenCalledWith(['--profile', 'codex', '--tmux']);
-      expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBeUndefined();
-      process.env.HAPPIER_SESSION_AUTOSTART_DAEMON = '1';
-      await dispatchCli({ args: ['--profile', 'codex', '--tmux'], rawArgv: [], terminalRuntime: null });
-      expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe('1');
+
+      expect(startHappyHeadlessInTmux.mock.calls).toEqual([
+        [['--profile', 'codex'], expect.objectContaining({ id: DEFAULT_CATALOG_AGENT_ID })],
+      ]);
+      expect(autostartAtLaunch).toEqual([autostart]);
+      expect(process.env.HAPPIER_SESSION_AUTOSTART_DAEMON).toBe(autostart);
     } finally {
       if (original === undefined) delete process.env.HAPPIER_SESSION_AUTOSTART_DAEMON;
       else process.env.HAPPIER_SESSION_AUTOSTART_DAEMON = original;

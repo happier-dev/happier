@@ -52,6 +52,43 @@ describe('extractClaudeTerminalInitialPrompt', () => {
     });
   });
 
+  it('keeps native optional and variadic values out of the explicit first prompt', () => {
+    const args = ['--debug', 'hooks,mcp', '--add-dir', 'src', '-', 'tests'];
+
+    expect(extractClaudeTerminalInitialPrompt(args, 'Explain the layout')).toEqual({
+      prompt: 'Explain the layout',
+      claudeArgs: ['--debug=hooks,mcp', '--add-dir', 'src', '--add-dir', '-', '--add-dir', 'tests'],
+    });
+  });
+
+  it('treats an inline variadic operand as complete', () => {
+    expect(extractClaudeTerminalInitialPrompt(['--add-dir=src', 'fix tests'])).toEqual({
+      prompt: 'fix tests',
+      claudeArgs: ['--add-dir=src'],
+    });
+  });
+
+  it.each(['--debug', '--worktree'])('keeps the legacy first message after %s', option => {
+    expect(extractClaudeTerminalInitialPrompt([option, 'first message'])).toEqual({
+      prompt: 'first message',
+      claudeArgs: [option],
+    });
+  });
+
+  it('preserves legacy terminal prompts after a single MCP configuration', () => {
+    expect(extractClaudeTerminalInitialPrompt(['--mcp-config', '/tmp/user-mcp.json', 'fix tests'])).toEqual({
+      prompt: 'fix tests',
+      claudeArgs: ['--mcp-config', '/tmp/user-mcp.json'],
+    });
+  });
+
+  it('preserves legacy positional text after a single tool allowlist value', () => {
+    expect(extractClaudeTerminalInitialPrompt(['--allowedTools', 'Read', 'Bash'])).toEqual({
+      prompt: 'Bash',
+      claudeArgs: ['--allowedTools', 'Read'],
+    });
+  });
+
   it('preserves Claude option values before extracting the positional prompt', () => {
     expect(extractClaudeTerminalInitialPrompt([
       '--name',

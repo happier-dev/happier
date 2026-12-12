@@ -32,8 +32,8 @@ test('concurrent desktop channels keep candidate, finalized, publish, and setup 
   const published = step('prepare_assets', 'Upload publish assets artifact').with.name;
   const setup = step('desktop_setup', 'Download the finalized Linux desktop bundle').with.name;
   const summary = step('desktop_setup', 'Upload desktop-setup summary').with.name;
-  for (const environment of ['preview', 'production', 'dev']) {
-    const other = environment === 'production' ? 'preview' : 'production';
+  for (const environment of ['production', 'dev']) {
+    const other = environment === 'production' ? 'dev' : 'production';
     assert.notEqual(render(candidate, environment), render(candidate, other), 'candidate uploads must not collide');
     assert.equal(render(candidateDownload, environment), render(candidate, environment));
     assert.notEqual(render(finalized, environment), render(finalized, other), 'finalized uploads must not collide');
@@ -44,7 +44,7 @@ test('concurrent desktop channels keep candidate, finalized, publish, and setup 
     assert.notEqual(render(published, environment), render(published, other), 'publication uploads must not collide');
     assert.notEqual(render(summary, environment), render(summary, other), 'setup diagnostics must not collide');
   }
-  for (const job of ['publish_preview', 'publish_dev', 'publish_stable_release']) {
+  for (const job of ['publish_dev', 'publish_stable_release']) {
     assert.equal(jobs[job].with.assets_artifact, published, 'publisher must consume its channel upload');
   }
 });
