@@ -1,5 +1,6 @@
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Schema, type PileApplyResultV1 } from '@happier-dev/protocol/storage/storageV1';
 import { MachineProcessesStartAgainResultV1Schema, type MachineProcessesActionResultV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machineProcesses';
@@ -8,8 +9,11 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { writeApprovalRequestArtifact } from '@/sync/ops/actions/approvalArtifactWriter';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { describeStorageFailure } from '@/components/machines/storage/storageViewModel';
 import { executeMachineProcessesActionV1, executeMachineProcessesStartAgainV1 } from '@/sync/domains/machines/processes/machineProcessesActions';
 import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { alertActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 import { machineStorageStore } from '@/sync/domains/machines/storage/machineStorageStore';
 import { deleteMachineStorageNowViaAction } from '@/sync/domains/machines/storage/machineRpc';
 
@@ -37,7 +41,18 @@ export async function runResourceProposalFromUi(
             serverId: account.serverId, expectedAccountId: account.accountId })
           : await machineStorageStore.moveToTrash({ ...MachineStorageTrashMoveInputV1Schema.parse(input),
             serverId: account.serverId, expectedAccountId: account.accountId });
-        if (!result.ok) return null;
+        if (!result.ok) {
+          if (result.reason !== 'declined' && result.reason !== 'approval_requested') {
+            const failure = describeStorageFailure(result, { closedCopyOnly: true });
+            alertActionFailure({
+              reason: failure.reason ?? resolveActionExecutionErrorMessage(result, t('approvals.decisionError'), { closedCodesOnly: true }),
+              code: result.errorCode ?? null,
+              failureCause: result.failureCause,
+              context: readSafeFailureDetails(result.details),
+            });
+          }
+          return null;
+        }
         if (retryReceipt && result.value.mode === 'trash') {
           try {
             const full = await account.fetchArtifact(retryReceipt.artifactId, { fresh: true });
@@ -71,7 +86,13 @@ export async function runResourceProposalFromUi(
       const parsedInput = MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS[actionId].safeParse({ ...input, serverId });
       if (!parsedInput.success) return null;
       const outcome = await executeMachineProcessesActionV1(actionId, parsedInput.data, { serverId, expectedAccountId: account.accountId });
-      const result = outcome.ok ? readResourceProposalProcessResult(model, outcome.result) : null;
+      if (!outcome.ok) {
+        if (outcome.errorCode !== 'cancelled' && !isActionApprovalDeclinedErrorCode(outcome.errorCode)) {
+          alertActionExecutionFailure(outcome, { fallbackMessage: t('approvals.decisionError'), closedCodesOnly: true });
+        }
+        return null;
+      }
+      const result = readResourceProposalProcessResult(model, outcome.result);
       return result ? { kind: 'stopped', result } : null;
     } finally {
       account.dispose();

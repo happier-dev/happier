@@ -30,6 +30,7 @@ import {
   ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema} from '@happier-dev/protocol/actions/externalActionApi';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpc/errors';
 import type {
   MachineStorageTrashMoveInputV1,
   PileApplyResultV1,
@@ -1011,6 +1012,44 @@ describe('resource proposal card', () => {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineStorage.pile.inTrash'));
     expect(readApproval().status).toBe('rejected');
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
+  });
+
+  it.each(['storage', 'processes'] as const)('shows the typed %s refusal when a reopened proposal cannot act', async kind => {
+    const ref = 'cHJvYzox';
+    const boundary = daemonRpc.getMockImplementation()!;
+    daemonRpc.mockImplementation(async call => {
+      if (call.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE) throw createRpcCallError({
+        error: 'Storage policy is unavailable', errorCode: 'policy_unavailable',
+      });
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) return {
+        checks: [{ ref, present: true, identityEqual: true, level: 'proven', memoryBytes: GB }],
+      };
+      if (call.method === RPC_METHODS.MACHINES_PROCESSES_STOP) throw createRpcCallError({
+        error: 'machine_manage_required', errorCode: 'machine_manage_required',
+      });
+      return boundary(call);
+    });
+    vi.mocked(Modal.alert).mockClear();
+    const base = proposal({
+      status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 },
+    });
+    const request = kind === 'storage' ? base : ApprovalRequestV2Schema.parse({ ...base,
+      actionId: 'machines.processes.stop',
+      actionArgs: { machineId: MACHINE, targets: [{ ref, expect: { level: 'proven' } }] },
+      executionOriginV1: { ...base.executionOriginV1, actionId: 'machines.processes.stop' },
+    });
+    const hook = await renderHook(() => useResourceProposalCheck(request, homeId));
+    await act(async () => { hook.getCurrent()!.reopen!(); });
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(hook.getCurrent()?.runFromUi).toBeTypeOf('function');
+    });
+    await act(async () => { await expect(hook.getCurrent()!.runFromUi!()).resolves.toBe(false); });
+    expect(calls(kind === 'storage' ? RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE : RPC_METHODS.MACHINES_PROCESSES_STOP)).toHaveLength(1);
+    expect(Modal.alert).toHaveBeenCalledWith(t('common.error'), kind === 'storage'
+      ? t('machineStorage.states.policyUnavailableReason')
+      : t('errors.permissionDenied'), expect.arrayContaining([expect.objectContaining({ text: t('approvals.technicalDetails') })]));
+    expect(hook.getCurrent()?.runFromUi).toBeTypeOf('function');
   });
 
   it.each(['storage', 'processes'] as const)('settles a reopened %s run when device credential acquisition fails after sign-out and allows another attempt', async kind => {
