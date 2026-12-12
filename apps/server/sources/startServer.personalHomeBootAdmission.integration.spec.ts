@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolvePersonalHomeRuntimeLayout } from '@happier-dev/cli-common/firstPartyRuntime';
 import {
     createStartServerDbMocks,
-    installStartServerCommonWiringMocks,
     installStartServerDbModuleMock,
 } from '@/testkit/startServerMocks';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
@@ -15,7 +14,6 @@ const startServerDbMocks = createStartServerDbMocks({
     getDbProviderFromEnv: () => 'sqlite',
 });
 installStartServerDbModuleMock(startServerDbMocks);
-installStartServerCommonWiringMocks();
 
 const applySqliteMigrationsIfNeeded = vi.fn(async () => {});
 vi.mock('@/flavors/light/sqliteMigrations', async () => {

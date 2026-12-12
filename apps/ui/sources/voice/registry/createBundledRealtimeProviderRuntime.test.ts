@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { createOpenAiVoiceRuntimeEnvironment } from '@/dev/testkit/harness/openAiVoiceRuntime';
 import { installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
@@ -1322,7 +1322,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
     let emitMicLevel = (_level: number): void => {};
     let emitMicFailure = (_failure: Readonly<{ kind: VoiceMachineErrorKind; reason: string }>): void => {};
     const inputLevelWriter = { write: vi.fn(), reset: vi.fn(), close: vi.fn() };
-    const outputLevelWriters: Array<{ write: ReturnType<typeof vi.fn>; reset: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
+    const outputLevelWriters: Array<{ write: Mock; reset: Mock; close: Mock }> = [];
     const openLevelWriter = vi.fn(({ channel }: Readonly<{ channel: 'input' | 'output' }>) => {
       if (channel === 'input') return inputLevelWriter;
       const writer = { write: vi.fn(), reset: vi.fn(), close: vi.fn() };

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import parse from 'css-tree/lib/parser';
+import parse from 'css-tree/parser';
 import { isThemeSurfaceAddress } from '@happier-dev/plugin-sdk/ui';
 import { build } from 'esbuild';
 import { readFile } from 'node:fs/promises';
@@ -10,8 +10,8 @@ import { prepareThemeCss, prepareThemeProfileCss, getThemeCssWebOnlyRules } from
 import { acquireThemeCssParser } from './cssTreeBoundary';
 
 // The third-party parser boundary delegates to the real parser while counting work.
-vi.mock('css-tree/lib/parser', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('css-tree/lib/parser')>();
+vi.mock('css-tree/parser', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('css-tree/parser')>();
     return { default: vi.fn(actual.default) };
 });
 afterEach(() => vi.clearAllMocks());
@@ -19,7 +19,12 @@ beforeAll(acquireThemeCssParser);
 
 describe('theme CSS native projection and coverage', () => {
     it('acquires the parser only on demand in the compiled startup graph', async () => {
+        const sourceGraph = {
+            conditions: ['happier-source'],
+            loader: { '.ttf': 'dataurl' as const },
+        };
         const compiled = await build({
+            ...sourceGraph,
             entryPoints: [fileURLToPath(new URL('./cssTreeBoundary.ts', import.meta.url))],
             bundle: true, write: false, format: 'iife', globalName: 'cssBoundary', platform: 'browser', metafile: true,
             plugins: [{ name: 'observe-parser-acquisition', setup(builder) {
@@ -40,13 +45,23 @@ describe('theme CSS native projection and coverage', () => {
         expect(realm.parserLoads).toBe(1);
         expect(Object.keys(compiled.metafile.inputs).some(path => /css-tree[\\/]lib[\\/](lexer|data)[\\/]/.test(path))).toBe(false);
         const split = await build({
+            ...sourceGraph,
             entryPoints: [fileURLToPath(new URL('./cssTreeBoundary.ts', import.meta.url))],
             bundle: true, write: false, splitting: true, format: 'esm', platform: 'browser',
             outdir: '/theme-css-acquisition', metafile: true,
         });
-        const startup = Object.values(split.metafile.outputs).find(output => output.entryPoint?.endsWith('cssTreeBoundary.ts'))!;
-        expect(Object.keys(startup.inputs).some(path => /css-tree[\\/]lib[\\/]parser[\\/]/.test(path))).toBe(false);
-        expect(startup.imports.some(edge => edge.kind === 'dynamic-import')).toBe(true);
+        const outputs = split.metafile.outputs;
+        const startup = Object.keys(outputs).find(path => outputs[path].entryPoint?.endsWith('cssTreeBoundary.ts'))!;
+        const eagerChunks = new Set([startup]);
+        for (const path of eagerChunks) {
+            for (const edge of outputs[path].imports) {
+                if (edge.kind !== 'dynamic-import' && outputs[edge.path]) eagerChunks.add(edge.path);
+            }
+        }
+        const containsParser = (output: (typeof outputs)[string]) =>
+            Object.keys(output.inputs).some(path => /css-tree[\\/]lib[\\/]parser[\\/]/.test(path));
+        expect(Object.values(outputs).some(containsParser)).toBe(true);
+        expect([...eagerChunks].some(path => containsParser(outputs[path]))).toBe(false);
     });
     it('keeps assistant Markdown children web-only while retaining native root styling', () => {
         const children = ['paragraph', 'heading', 'link', 'quote', 'list'];

@@ -5,7 +5,14 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "files": ["src", "assets", "dist", ".happier-plugin", ".happier-plugin-build", "package.json"],
+  "files": [
+    "src",
+    "assets",
+    "dist",
+    ".happier-plugin",
+    ".happier-plugin-build",
+    "package.json"
+  ],
   "scripts": {
     "tsc": "node ../../../scripts/workspaces/runTypeScriptCli.mjs",
     "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json --happier-staged-output-script build:ui",
@@ -18,10 +25,27 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "exports": {
-    ".": { "happier-source": "./src/index.ts", "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-    "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" },
+    ".": {
+      "happier-source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./manifest": {
+      "happier-source": "./src/manifest.ts",
+      "types": "./dist/manifest.d.ts",
+      "default": "./dist/manifest.js"
+    },
     "./happier-plugin-ui/transcript-annotation-native": "./src/ui/transcriptAnnotation.ts"
   },
-  "dependencies": { "@happier-dev/plugin-sdk": "0.0.0", "@happier-dev/plugin-ui": "0.0.0" },
-  "devDependencies": { "@happier-dev/protocol": "0.0.0", "@types/react": "~19.3.0", "react": "19.2.0", "typescript": "^5.9.2", "vitest": "^3.2.4" }
+  "dependencies": {
+    "@happier-dev/plugin-sdk": "0.0.0",
+    "@happier-dev/plugin-ui": "0.0.0"
+  },
+  "devDependencies": {
+    "@happier-dev/protocol": "0.0.0",
+    "@types/react": "~19.3.0",
+    "react": "19.2.0",
+    "typescript": "^5.9.2",
+    "vitest": "^5.1.2"
+  }
 }

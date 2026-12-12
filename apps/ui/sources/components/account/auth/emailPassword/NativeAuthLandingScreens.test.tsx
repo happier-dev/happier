@@ -1,5 +1,5 @@
 import * as React from 'react';
-import ReactDOM from 'react-dom';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema } from '@happier-dev/protocol/auth/entry';
@@ -150,9 +150,7 @@ function expectSecurity(verificationToken?: string) {
     expect(router.replace).toHaveBeenCalledWith({ pathname: '/settings/account/security', params: { serverId: savedHomeProfileId, ...(verificationToken ? { verificationToken } : {}) } });
 }
 beforeEach(async () => {
-    // The host renderer cannot mount a DOM portal; retain its actual children.
-    const portal = vi.spyOn(ReactDOM, 'createPortal').mockImplementation(children => children as React.ReactPortal);
-    restorePortal = () => portal.mockRestore();
+    restorePortal = installReactDomPortalBoundaryForTests().restore;
     browser.activate();
     local = installLocalStorageMock();
     blockFocus = false;

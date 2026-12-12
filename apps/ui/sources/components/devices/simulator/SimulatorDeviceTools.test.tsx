@@ -6,6 +6,10 @@ import { renderScreen } from '@/dev/testkit';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 import type { SimulatorDeviceOperationKindV1 } from '@happier-dev/protocol/devices/simulator/operationsV1';
 
+import type { useSimulatorDeviceOperation } from './useSimulatorDeviceOperation';
+
+type RunDeviceOperation = ReturnType<typeof useSimulatorDeviceOperation>['run'];
+
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
   return createTextModuleMock({ translate: (key) => key });
@@ -36,7 +40,7 @@ function viewModel(
 
 async function renderTools(
   model: SimulatorPreviewViewModel,
-  run = vi.fn(async (): Promise<unknown> => ({ ok: true })),
+  run: RunDeviceOperation = vi.fn<RunDeviceOperation>(async () => ({ ok: true })),
 ) {
   const { SimulatorDeviceTools } = await import('./SimulatorDeviceTools');
   const screen = await renderScreen(
@@ -44,7 +48,7 @@ async function renderTools(
     <ListPresentationProvider value="page">
       <SimulatorDeviceTools
         viewModel={model}
-        operations={{ pending: null, run: run as never }}
+        operations={{ pending: null, run }}
         testID="tools"
       />
     </ListPresentationProvider>,
@@ -93,7 +97,9 @@ describe('SimulatorDeviceTools', () => {
 
   it('shows the setting it last applied, and only once the device accepted it', async () => {
     let accept = false;
-    const run = vi.fn(async (): Promise<unknown> => ({ ok: accept }));
+    const run = vi.fn<RunDeviceOperation>(async () => accept
+      ? { ok: true }
+      : { ok: false, errorCode: 'operation_failed', step: 'appearance_set' });
     const { screen } = await renderTools(viewModel('ios', ['appearance_set']), run);
 
     await screen.pressByTestIdAsync('tools-appearance:dark');
@@ -116,12 +122,8 @@ describe('SimulatorDeviceTools', () => {
       ],
       truncated: false,
     };
-    const run = vi.fn(
-      async (
-        _key: string,
-        _id: string,
-        request: { operation: string },
-      ): Promise<unknown> =>
+    const run = vi.fn<RunDeviceOperation>(
+      async (_key, _id, request) =>
         request.operation === 'accessibility_snapshot'
           ? { ok: true, snapshot }
           : { ok: true, pressedIdentifier: 'increment' },

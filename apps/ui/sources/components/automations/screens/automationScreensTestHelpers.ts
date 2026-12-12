@@ -35,6 +35,63 @@ const automationScreensModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = automationScreensModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = automationScreensModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock().module;
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = automationScreensModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = automationScreensModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({});
+});
+
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    const defaultTextOptions: TextModuleMockOptions = { translate: (key: string) => key };
+    const textRuntime = () => createTextModuleMock(
+        automationScreensModuleState.options.text ?? defaultTextOptions,
+    );
+
+    return {
+        ...textRuntime(),
+        t: (...args: Parameters<ReturnType<typeof createTextModuleMock>['t']>) => textRuntime().t(...args),
+        tLoose: (...args: Parameters<ReturnType<typeof createTextModuleMock>['tLoose']>) => textRuntime().tLoose(...args),
+        getPreferredLanguage: () => textRuntime().getPreferredLanguage(),
+        hasTranslation: (key: string) => textRuntime().hasTranslation(key),
+        getTranslationValue: (key: string) => textRuntime().getTranslationValue(key),
+    };
+});
+
 export function installAutomationScreensCommonModuleMocks(
     options: InstallAutomationScreensCommonModuleMocksOptions = {},
 ) {
@@ -45,61 +102,4 @@ export function installAutomationScreensCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = automationScreensModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = automationScreensModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock().module;
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = automationScreensModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = automationScreensModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({});
-    });
-
-    vi.mock('@/text', async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        const defaultTextOptions: TextModuleMockOptions = { translate: (key: string) => key };
-        const textRuntime = () => createTextModuleMock(
-            automationScreensModuleState.options.text ?? defaultTextOptions,
-        );
-
-        return {
-            ...textRuntime(),
-            t: (...args: Parameters<ReturnType<typeof createTextModuleMock>['t']>) => textRuntime().t(...args),
-            tLoose: (...args: Parameters<ReturnType<typeof createTextModuleMock>['tLoose']>) => textRuntime().tLoose(...args),
-            getPreferredLanguage: () => textRuntime().getPreferredLanguage(),
-            hasTranslation: (key: string) => textRuntime().hasTranslation(key),
-            getTranslationValue: (key: string) => textRuntime().getTranslationValue(key),
-        };
-    });
 }

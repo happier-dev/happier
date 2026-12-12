@@ -1,3 +1,5 @@
+/// <reference path="../types/bun-sqlite.d.ts" />
+
 import {
     ColumnTypeEnum,
     DriverAdapterError,

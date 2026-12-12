@@ -18,6 +18,46 @@ const codeBlockModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = codeBlockModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = codeBlockModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = codeBlockModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key) => key });
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = codeBlockModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
 export function installCodeBlockCommonModuleMocks(
     options: InstallCodeBlockCommonModuleMocksOptions = {},
 ) {
@@ -27,44 +67,4 @@ export function installCodeBlockCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = codeBlockModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = codeBlockModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = codeBlockModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = codeBlockModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
 }

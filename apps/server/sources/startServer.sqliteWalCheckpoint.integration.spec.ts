@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import {
     createStartServerDbMocks,
     installStartServerDbModuleMock,
-    installStartServerCommonWiringMocks,
 } from "@/testkit/startServerMocks";
 import { createStartServerHarness } from "@/testkit/startServerHarness";
 
@@ -63,7 +62,6 @@ startServerDbMocks.dbDisconnect.mockImplementation(dbDisconnect);
 
 installStartServerDbModuleMock(startServerDbMocks);
 
-installStartServerCommonWiringMocks();
 
 const initializeServerIdentityCache = vi.fn(async () => "srv_startupCache123");
 vi.mock("@/app/serverIdentity/serverIdentity", () => ({

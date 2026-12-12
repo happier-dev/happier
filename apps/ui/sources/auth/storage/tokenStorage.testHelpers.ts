@@ -17,6 +17,44 @@ const tokenStorageModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = tokenStorageModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
+        Platform: {
+            OS: 'web',
+        },
+    });
+});
+
+vi.mock('expo-secure-store', async () => {
+    const activeOptions = tokenStorageModuleState.options;
+    if (activeOptions.secureStore) {
+        return await activeOptions.secureStore();
+    }
+
+    return {};
+});
+
+vi.mock('@react-native-async-storage/async-storage', async () => {
+    const activeOptions = tokenStorageModuleState.options;
+    if (activeOptions.asyncStorage) {
+        return await activeOptions.asyncStorage();
+    }
+
+    return {
+        default: {
+            getItem: vi.fn(async () => null),
+            setItem: vi.fn(async () => {}),
+            removeItem: vi.fn(async () => {}),
+        },
+    };
+});
+
 export function installTokenStorageWebPlatformMocks(
     options: InstallTokenStorageWebPlatformMocksOptions = {},
 ) {
@@ -25,44 +63,6 @@ export function installTokenStorageWebPlatformMocks(
         secureStore: options.secureStore,
         asyncStorage: options.asyncStorage,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = tokenStorageModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            Platform: {
-                OS: 'web',
-            },
-        });
-    });
-
-    vi.mock('expo-secure-store', async () => {
-        const activeOptions = tokenStorageModuleState.options;
-        if (activeOptions.secureStore) {
-            return await activeOptions.secureStore();
-        }
-
-        return {};
-    });
-
-    vi.mock('@react-native-async-storage/async-storage', async () => {
-        const activeOptions = tokenStorageModuleState.options;
-        if (activeOptions.asyncStorage) {
-            return await activeOptions.asyncStorage();
-        }
-
-        return {
-            default: {
-                getItem: vi.fn(async () => null),
-                setItem: vi.fn(async () => {}),
-                removeItem: vi.fn(async () => {}),
-            },
-        };
-    });
 }
 
 /**

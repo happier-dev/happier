@@ -93,6 +93,120 @@ const newSessionScreenModelModuleState = vi.hoisted(() => ({
     routerParamsOverrides: {} as ExpoRouterParams,
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = newSessionScreenModelModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = newSessionScreenModelModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = newSessionScreenModelModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = newSessionScreenModelModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('expo-router', async () => {
+    const pushSpy = vi.fn<(value: unknown) => unknown>();
+    const replaceSpy = vi.fn<(value: unknown) => unknown>();
+    const backSpy = vi.fn<() => unknown>();
+    const setParamsSpy = vi.fn<(value: ExpoRouterParams) => unknown>();
+
+    const resolveConfig = () => newSessionScreenModelModuleState.options.routerConfig ?? {};
+    const syncParams = () => {
+        const cfg = resolveConfig();
+        return {
+            ...resolveParamsInput(cfg.params),
+            ...newSessionScreenModelModuleState.routerParamsOverrides,
+        };
+    };
+
+    const router = {
+        push(value: unknown) {
+            pushSpy(value);
+            return resolveConfig().router?.push?.(value);
+        },
+        replace(value: unknown) {
+            replaceSpy(value);
+            return resolveConfig().router?.replace?.(value);
+        },
+        back() {
+            backSpy();
+            return resolveConfig().router?.back?.();
+        },
+        setParams(value: ExpoRouterParams) {
+            setParamsSpy(value);
+            newSessionScreenModelModuleState.routerParamsOverrides = {
+                ...newSessionScreenModelModuleState.routerParamsOverrides,
+                ...(value ?? {}),
+            };
+            return resolveConfig().router?.setParams?.(value);
+        },
+        canGoBack() {
+            return resolveConfig().router?.canGoBack?.() ?? false;
+        },
+        navigate(value: unknown, opts?: unknown) {
+            return resolveConfig().router?.navigate?.(value, opts);
+        },
+    };
+
+    return {
+        Redirect: (props: Record<string, unknown>) => null,
+        Link: 'Link' as any,
+        Stack: Object.assign(
+            function Stack(props: { children?: unknown }) {
+                return props.children as any;
+            },
+            {
+                Screen: (_props: { options?: unknown }) => null,
+            },
+        ),
+        useRouter: () => router,
+        useNavigation: () => resolveConfig().navigation ?? null,
+        useSegments: () => resolveSegmentsInput(resolveConfig().segments),
+        usePathname: () => resolvePathnameInput(resolveConfig().pathname),
+        useLocalSearchParams: () => syncParams(),
+        useGlobalSearchParams: () => syncParams(),
+        router,
+    };
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = newSessionScreenModelModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    return await importOriginal();
+});
+
 export function installNewSessionScreenModelCommonModuleMocks(
     options: InstallNewSessionScreenModelCommonModuleMocksOptions = {},
 ) {
@@ -108,120 +222,6 @@ export function installNewSessionScreenModelCommonModuleMocks(
     newSessionScreenModelModuleState.routerParamsOverrides = {};
     beforeEach(() => {
         newSessionScreenModelModuleState.routerParamsOverrides = {};
-    });
-
-    vi.mock('react-native', async () => {
-        const activeOptions = newSessionScreenModelModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = newSessionScreenModelModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = newSessionScreenModelModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock();
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = newSessionScreenModelModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('expo-router', async () => {
-        const pushSpy = vi.fn<(value: unknown) => unknown>();
-        const replaceSpy = vi.fn<(value: unknown) => unknown>();
-        const backSpy = vi.fn<() => unknown>();
-        const setParamsSpy = vi.fn<(value: ExpoRouterParams) => unknown>();
-
-        const resolveConfig = () => newSessionScreenModelModuleState.options.routerConfig ?? {};
-        const syncParams = () => {
-            const cfg = resolveConfig();
-            return {
-                ...resolveParamsInput(cfg.params),
-                ...newSessionScreenModelModuleState.routerParamsOverrides,
-            };
-        };
-
-        const router = {
-            push(value: unknown) {
-                pushSpy(value);
-                return resolveConfig().router?.push?.(value);
-            },
-            replace(value: unknown) {
-                replaceSpy(value);
-                return resolveConfig().router?.replace?.(value);
-            },
-            back() {
-                backSpy();
-                return resolveConfig().router?.back?.();
-            },
-            setParams(value: ExpoRouterParams) {
-                setParamsSpy(value);
-                newSessionScreenModelModuleState.routerParamsOverrides = {
-                    ...newSessionScreenModelModuleState.routerParamsOverrides,
-                    ...(value ?? {}),
-                };
-                return resolveConfig().router?.setParams?.(value);
-            },
-            canGoBack() {
-                return resolveConfig().router?.canGoBack?.() ?? false;
-            },
-            navigate(value: unknown, opts?: unknown) {
-                return resolveConfig().router?.navigate?.(value, opts);
-            },
-        };
-
-        return {
-            Redirect: (props: Record<string, unknown>) => null,
-            Link: 'Link' as any,
-            Stack: Object.assign(
-                function Stack(props: { children?: unknown }) {
-                    return props.children as any;
-                },
-                {
-                    Screen: (_props: { options?: unknown }) => null,
-                },
-            ),
-            useRouter: () => router,
-            useNavigation: () => resolveConfig().navigation ?? null,
-            useSegments: () => resolveSegmentsInput(resolveConfig().segments),
-            usePathname: () => resolvePathnameInput(resolveConfig().pathname),
-            useLocalSearchParams: () => syncParams(),
-            useGlobalSearchParams: () => syncParams(),
-            router,
-        };
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = newSessionScreenModelModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        return await importOriginal();
     });
 }
 

@@ -1,5 +1,5 @@
 import base from './vitest.config';
-import type { UserConfig } from 'vitest/config';
+import type { UserConfig } from 'vite';
 
 // Sensitivity mutation only: restore the prior admission closure in memory.
 // Shared source stays fixed while the real screen, Actions and push path run.

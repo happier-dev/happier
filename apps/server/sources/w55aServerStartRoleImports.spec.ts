@@ -6,7 +6,6 @@ import { resolve } from "node:path";
 import { createStartServerHarness } from "@/testkit/startServerHarness";
 import {
   createStartServerDbMocks,
-  installStartServerCommonWiringMocks,
   installStartServerDbModuleMock,
 } from "@/testkit/startServerMocks";
 
@@ -20,8 +19,6 @@ const moduleEvalCounts = vi.hoisted(() => ({
   retentionWorker: 0,
   homeDiscordGateway: 0,
 }));
-
-installStartServerCommonWiringMocks();
 
 function installRoleEvalMocks(): void {
   vi.doMock("@/app/api/api", () => {

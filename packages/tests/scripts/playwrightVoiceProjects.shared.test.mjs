@@ -107,9 +107,9 @@ test('the canonical Voice E2E scripts select the dedicated Playwright config', a
   );
   assert.equal(
     rootPackage.scripts['test:e2e:ui:voice'],
-    'yarn --cwd packages/tests -s test:ui:e2e:voice',
+    'pnpm --dir packages/tests --silent run test:ui:e2e:voice',
   );
-  assert.match(testsWorkflow, /yarn -s test:e2e:ui:voice/);
+  assert.match(testsWorkflow, /pnpm run test:e2e:ui:voice/);
 });
 
 test('voice browser projects require an absolute fixture path', () => {

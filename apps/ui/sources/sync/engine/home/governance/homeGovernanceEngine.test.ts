@@ -1,5 +1,5 @@
 import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import {
     NO_HOME_CAPABILITIES_V1,
     type HomeGovernanceProjectionV1,
@@ -467,7 +467,7 @@ describe('homeGovernanceEngine', () => {
 });
 
 describe('homeGovernanceEngine for an Account the Home does not administer', () => {
-    const governanceErrors = (spy: ReturnType<typeof vi.spyOn>) => spy.mock.calls
+    const governanceErrors = (spy: MockInstance<typeof console.error>) => spy.mock.calls
         .filter(args => args.map(String).join(' ').toLowerCase().includes('governance'));
 
     it('sends no governance read on a fresh sign-in or on warm navigation, and logs no error', async () => {

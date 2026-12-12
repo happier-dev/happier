@@ -1,0 +1,14 @@
+diff --git a/dist/node/index.d.ts b/dist/node/index.d.ts
+--- a/dist/node/index.d.ts
++++ b/dist/node/index.d.ts
+@@ -43,7 +43,9 @@
+   customResolver?: ResolverFunction | ResolverObject | null;
+ }
+ type MapToFunction<T> = T extends Function ? T : never;
+-type ResolverFunction = MapToFunction<FunctionPluginHooks['resolveId']>;
++type ResolveIdHook = MapToFunction<FunctionPluginHooks['resolveId']>;
++type ResolverResult = ReturnType<ResolveIdHook>;
++type ResolverFunction = (this: ThisParameterType<ResolveIdHook>, ...args: Parameters<ResolveIdHook>) => ResolverResult | Promise<ResolverResult>;
+ interface ResolverObject {
+   buildStart?: FunctionPluginHooks['buildStart'];
+   resolveId: ResolverFunction;

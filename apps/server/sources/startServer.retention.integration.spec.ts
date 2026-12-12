@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     createStartServerDbMocks,
     installStartServerDbModuleMock,
-    installStartServerCommonWiringMocks,
     startEnterpriseIdentitySyncWorkerMock,
 } from '@/testkit/startServerMocks';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
@@ -18,7 +17,6 @@ vi.mock('@/storage/redis/redis', () => ({
 const startServerDbMocks = createStartServerDbMocks();
 installStartServerDbModuleMock(startServerDbMocks);
 
-installStartServerCommonWiringMocks();
 
 const onShutdown = vi.fn();
 vi.mock('@/utils/process/shutdown', () => ({

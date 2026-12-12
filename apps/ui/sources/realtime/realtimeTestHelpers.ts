@@ -16,6 +16,40 @@ const realtimeModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('@/modal', async () => {
+    const activeOptions = realtimeModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/sync/domains/state/storage', async () => {
+    const activeOptions = realtimeModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage();
+    }
+
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+        storage: {
+            getState: () => ({}),
+        } as typeof import('@/sync/domains/state/storage').storage,
+    });
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = realtimeModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
 export function installRealtimeCommonModuleMocks(
     options: InstallRealtimeCommonModuleMocksOptions = {},
 ): void {
@@ -24,38 +58,4 @@ export function installRealtimeCommonModuleMocks(
         storage: options.storage,
         text: options.text,
     };
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = realtimeModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async () => {
-        const activeOptions = realtimeModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage();
-        }
-
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            storage: {
-                getState: () => ({}),
-            } as typeof import('@/sync/domains/state/storage').storage,
-        });
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = realtimeModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
 }

@@ -91,7 +91,7 @@ describe('Vitest lane separation', () => {
             expect(config.test?.maxWorkers).toBe(resolveVitestWorkers().maxWorkers);
         }
         // Integration deliberately serializes its process/environment mutations.
-        expect(integrationConfig.test?.poolOptions?.forks?.singleFork).toBe(true);
+        expect(integrationConfig.test?.maxWorkers).toBe(1);
     });
 
     it('does not force full dist builds in the fast CLI test scripts', () => {

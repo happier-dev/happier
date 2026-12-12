@@ -12,7 +12,7 @@ import {
 } from '@/voice/local/localVoiceEngine.testHarness';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 
@@ -60,12 +60,12 @@ function createAdapter(params: Readonly<{
 }>): Readonly<{
     controller: VoiceAdapterController;
     setSnapshot: (snapshot: VoiceSessionSnapshot) => void;
-    stop: ReturnType<typeof vi.fn>;
-    start: ReturnType<typeof vi.fn>;
-    retry: ReturnType<typeof vi.fn>;
-    toggle: ReturnType<typeof vi.fn>;
-    bargeIn: ReturnType<typeof vi.fn>;
-    setMuted: ReturnType<typeof vi.fn>;
+    stop: Mock;
+    start: Mock;
+    retry: Mock;
+    toggle: Mock;
+    bargeIn: Mock;
+    setMuted: Mock;
     listenerCount: () => number;
 }> {
     let snapshot = params.snapshot;
@@ -1167,11 +1167,11 @@ describe('createVoiceSessionLifecycleController', () => {
 
     it('routes Retry for an owned reconnect through the same adapter without toggling its lifecycle', async () => {
         const fixture = await createActualLifecycle();
-        const { TestVoiceWebRtcPeer } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
+        const { TestVoiceWebRtcPeer, stubVoiceWebRtcPeerConstructor } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
         const reconnectPeer = new TestVoiceWebRtcPeer();
         try {
             await fixture.start();
-            vi.stubGlobal('RTCPeerConnection', vi.fn(() => reconnectPeer));
+            stubVoiceWebRtcPeerConstructor(() => reconnectPeer);
             fixture.browser.peer.connectionState = 'failed';
             fixture.browser.peer.dispatchEvent(new Event('connectionstatechange'));
             await reconnectPeer.dataChannelCreated;

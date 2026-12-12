@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { CurrentSessionPresentationActionInputV1Schema } from '@happier-dev/protocol/sessions';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { createStorageModuleStub } from '@/dev/testkit/mocks/storage';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -142,8 +142,8 @@ function Harness(props: Readonly<{
     binding: SessionBoardBinding;
     bridgeAddress?: SessionAddress;
     applierRef: React.MutableRefObject<SessionPresentationIntentApplier | null>;
-    openBoard: ReturnType<typeof vi.fn>;
-    revealBoardItem?: ReturnType<typeof vi.fn>;
+    openBoard: Mock;
+    revealBoardItem?: Mock;
     continuityProbe?: ContinuityProbe;
     inlineProbe?: { current: MountedSessionBoardController | null };
 }>): React.ReactElement {

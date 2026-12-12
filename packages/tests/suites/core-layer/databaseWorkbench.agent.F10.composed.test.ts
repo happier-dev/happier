@@ -135,7 +135,7 @@ async function listSessionApprovals(
   return ApprovalQueueListResultV1Schema.parse(listed.result).items.filter(item => item.sessionId === sessionId);
 }
 
-describe.sequential('F10 real agent database access', () => {
+describe('F10 real agent database access', { concurrent: false }, () => {
   let prepared: Awaited<ReturnType<typeof prepare>>;
   beforeAll(async () => { prepared = await prepare(); }, 0);
   afterAll(async () => {

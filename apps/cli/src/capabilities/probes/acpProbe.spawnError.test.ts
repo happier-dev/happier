@@ -16,6 +16,8 @@ class FakeChildProcess extends EventEmitter {
   }
 }
 
+vi.unmock('node:child_process');
+
 describe('probeAcpAgentCapabilities spawn error handling', () => {
   it('does not leak uncaughtException when ACP command is missing', async () => {
     const uncaught: unknown[] = [];
@@ -88,7 +90,6 @@ describe('probeAcpAgentCapabilities spawn error handling', () => {
       expect(unhandled).toEqual([]);
     } finally {
       process.off('unhandledRejection', onUnhandled);
-      vi.unmock('node:child_process');
     }
   });
 

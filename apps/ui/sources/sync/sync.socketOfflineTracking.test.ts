@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
 import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -217,7 +217,7 @@ function routeApiSocketRequestsThroughFetch(
   apiSocketRequestMock.mockImplementation((path, init) => fetchMock(path, init));
 }
 
-function stubSnapshotRefreshFetch(): ReturnType<typeof vi.fn> {
+function stubSnapshotRefreshFetch(): Mock {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url: string =
       typeof input === 'string'

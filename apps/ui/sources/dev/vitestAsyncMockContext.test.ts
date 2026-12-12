@@ -36,7 +36,7 @@ it('waits for a shared asynchronous dependency when no cycle exists', async () =
     expect([a.readyA, b.readyB]).toEqual([true, true]);
 });
 
-// Guards the pinned Vitest patch with a real three-module import cycle.
+// Exercises Vitest’s mock ancestry through a real three-module import cycle.
 vi.mock('./testkit/fixtures/vitestAsyncMockContext/nested', () => ({ value: 'nested mock' }));
 vi.mock('./testkit/fixtures/vitestAsyncMockContext/entry', async (importOriginal) => {
     await import('./testkit/fixtures/vitestAsyncMockContext/nested');

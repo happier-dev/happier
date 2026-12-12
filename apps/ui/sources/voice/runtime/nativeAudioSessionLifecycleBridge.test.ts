@@ -652,7 +652,7 @@ describe('createNativeAudioSessionLifecycleBridge', () => {
       const ending = createDeferred<void>();
       const endEntered = createDeferred<void>();
       const restoreEntered = createDeferred<void>();
-      const restore = vi.mocked(nativeAudio.nativeModule.restoreAudioSession);
+      const restore = nativeAudio.nativeModule.restoreAudioSession;
       const restoreAudio = restore.getMockImplementation();
       if (!restoreAudio) throw new Error('Missing native restore boundary');
       restore.mockImplementationOnce(async () => { restoreEntered.resolve(); await restoreAudio(); });

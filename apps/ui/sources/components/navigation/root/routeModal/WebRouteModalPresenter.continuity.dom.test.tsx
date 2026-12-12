@@ -24,6 +24,7 @@ vi.mock('expo-router/build/react-navigation/native-stack/index', () => ({
     },
 }));
 
+import type { Href } from 'expo-router';
 import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
 const { useNavigation } = await import('expo-router/build/react-navigation/native/index');
 const { ExpoRoot, Stack, router } = await import('expo-router');
@@ -175,7 +176,7 @@ describe('web route-modal continuity', () => {
         const homePage = document.querySelector('[data-testid="home-page"]');
 
         // Push a modal, update only its options, then pop it through the real router.
-        await act(async () => { router.push('/picker'); });
+        await act(async () => { router.push('/picker' as Href); });
         await vi.waitFor(() => { expect(modalNavigation).toBeDefined(); });
         expect(document.querySelector('[data-testid="modal-page"]')).not.toBeNull();
         for (const title of ['Select machine (2)', 'Select machine (3)']) {

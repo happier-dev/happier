@@ -26,6 +26,73 @@ const approvalModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
+    const factory = approvalModuleState.options.reactNavigation;
+    if (factory) return await factory();
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return createReactNavigationNativeMock();
+});
+
+vi.mock('react-native', async () => {
+    const activeOptions = approvalModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = approvalModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = approvalModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock().module;
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = approvalModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = approvalModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = approvalModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    // Keep the complete store real unless an incumbent test supplies its legacy fixture.
+    return await importOriginal();
+});
+
 export function installApprovalCommonModuleMocks(
     options: InstallApprovalCommonModuleMocksOptions = {},
 ) {
@@ -38,71 +105,4 @@ export function installApprovalCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('expo-router/build/react-navigation/native/index', async () => {
-        const factory = approvalModuleState.options.reactNavigation;
-        if (factory) return await factory();
-        const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        return createReactNavigationNativeMock();
-    });
-
-    vi.mock('react-native', async () => {
-        const activeOptions = approvalModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = approvalModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = approvalModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock().module;
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = approvalModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = approvalModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = approvalModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        // Keep the complete store real unless an incumbent test supplies its legacy fixture.
-        return await importOriginal();
-    });
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
@@ -150,8 +150,8 @@ function callsOf(actionId: string): unknown[][] {
 async function renderGoalControl(params: Readonly<{
     nativeGoalOwner: boolean;
     snapshot?: SessionWorkStateSnapshot;
-    onSetGoal?: ReturnType<typeof vi.fn>;
-    onClearGoal?: ReturnType<typeof vi.fn>;
+    onSetGoal?: Mock;
+    onClearGoal?: Mock;
 }>): Promise<renderer.ReactTestRenderer> {
     let tree: renderer.ReactTestRenderer | undefined;
     await act(async () => {

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import parse from 'css-tree/lib/parser';
+import parse from 'css-tree/parser';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { THEME_ACTION_IDS, ThemeActionInputSchemas, ThemeActionOutputSchemas,
     type ThemeActionId, type ThemeActionInput, type ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
@@ -20,8 +20,8 @@ import { parseThemeProfileDocument } from '@happier-dev/protocol/account/setting
 import { t } from '@/text';
 
 // Count the real third-party parser to catch card-owned CSS work.
-vi.mock('css-tree/lib/parser', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('css-tree/lib/parser')>();
+vi.mock('css-tree/parser', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('css-tree/parser')>();
     return { default: vi.fn(actual.default) };
 });
 

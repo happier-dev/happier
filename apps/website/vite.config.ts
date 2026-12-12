@@ -1,10 +1,20 @@
-import { defineConfig, normalizePath } from 'vite';
+import { defineConfig, normalizePath, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
-import tailwindcss from 'tailwindcss';
-import autoprefixer from 'autoprefixer';
+import { isSvgAndroidTouchSoundImport } from '../../packages/plugin-sdk/src/ui/build/isSvgAndroidTouchSoundImport';
 import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
+
+function webNativeOnlyModules(): Plugin {
+    const stub = path.resolve(import.meta.dirname, '../server/scripts/publicRendererNativeOnlyStub.mjs');
+    return {
+        name: 'happier:native-only-modules',
+        enforce: 'pre',
+        resolveId(request, importer) {
+            return isSvgAndroidTouchSoundImport(request, importer) ? stub : undefined;
+        },
+    };
+}
 
 /**
  * One config, two builds.
@@ -65,8 +75,8 @@ function assertAnalyticsKey(mode: string) {
  * than pages, so they are skipped as inputs; Rollup still emits them, once, as
  * chunks the entries that need them share.
  */
-const ENTRY_DIR = path.resolve(__dirname, 'src/entries');
-const SOURCE_DIR = normalizePath(path.resolve(__dirname, 'src')) + '/';
+const ENTRY_DIR = path.resolve(import.meta.dirname, 'src/entries');
+const SOURCE_DIR = normalizePath(path.resolve(import.meta.dirname, 'src')) + '/';
 
 function deploymentLinks({ siteOrigin, docsOrigin }: ReturnType<typeof websiteDeployment>) {
     return {
@@ -105,7 +115,7 @@ const deployment = websiteDeployment();
 function buildPlansSnapshot(mode: string): string {
     if (mode !== 'production') return 'null';
     try {
-        return JSON.stringify(JSON.parse(readFileSync(path.resolve(__dirname, '.generated/cloud-plans.json'), 'utf8')));
+        return JSON.stringify(JSON.parse(readFileSync(path.resolve(import.meta.dirname, '.generated/cloud-plans.json'), 'utf8')));
     } catch {
         return 'null';
     }
@@ -117,16 +127,18 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
     // has a built page" assertion could only ever check the empty shell Vite
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
-    plugins: [react(), assertAnalyticsKey(mode), deploymentLinks(deployment)],
+    plugins: [react(), assertAnalyticsKey(mode), deploymentLinks(deployment), webNativeOnlyModules()],
     define: {
         'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
         __HAPPIER_PUBLIC_PLANS__: buildPlansSnapshot(mode),
         // The same Home /plans reads today's availability from, live and uncached (pages/plans.js).
         __HAPPIER_PUBLIC_PLANS_URL__: JSON.stringify(mode === 'production' ? process.env.HAPPIER_WEBSITE_PLANS_URL || null : null),
+        __DEV__: JSON.stringify(mode !== 'production'),
     },
     resolve: {
+        dedupe: ['preact'],
         alias: {
-            '@': path.resolve(__dirname, './src'),
+            '@': path.resolve(import.meta.dirname, './src'),
             /*
              * PREACT, NOT REACT, IN THE SHIPPED BUNDLE.
              *
@@ -163,6 +175,9 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
              * (which the first version used) does not exist — that package
              * publishes only `.`, `./jsx`, `./stream` and `./stream-node`.
              */
+            // The Store's Workflow Map mounts shared native presentation on the browser host.
+            'react-native': 'react-native-web',
+            'react-native-svg': 'react-native-svg/lib/module/elements.web.js',
             'react-dom/server': 'preact/compat/server',
             'react-dom/client': 'preact/compat/client',
             'react-dom/test-utils': 'preact/test-utils',
@@ -172,11 +187,9 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
             react: 'preact/compat',
         },
     },
-    css: {
-        postcss: {
-            plugins: [tailwindcss, autoprefixer],
-        },
-    },
+    // The hoisted workspace also has Preact 10. Resolve the Website's Preact
+    // and its SSR renderer together so both share the same hook state.
+    ssr: { noExternal: ['preact', 'preact-render-to-string'] },
     build: isSsrBuild
         ? {
               // A subdirectory keeps the client and renderer under one artifact
@@ -187,7 +200,7 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
               copyPublicDir: false,
               ssr: true,
               // Node ESM output; prerender.mjs imports it with a dynamic import().
-              rollupOptions: {
+              rolldownOptions: {
                   output: { format: 'es', entryFileNames: 'entry-server.js' },
               },
           }
@@ -213,12 +226,12 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
                * a stylesheet link, so this assumption cannot fail quietly.
                */
               cssCodeSplit: false,
-              rollupOptions: {
+              rolldownOptions: {
                   input: {
                       // The shell. Still the only HTML input: it is what Vite
                       // injects the stylesheet and the icons into, and what
                       // prerender.mjs uses as the template for every page.
-                      index: path.resolve(__dirname, 'index.html'),
+                      index: path.resolve(import.meta.dirname, 'index.html'),
                       ...routeEntryInputs(),
                   },
                   output: {
@@ -243,21 +256,11 @@ export default defineConfig(({ isSsrBuild, mode }) => ({
                        * drag 40 KB of analytics into the first paint of every
                        * page.
                        */
-                      manualChunks(id: string) {
-                          // `preact` is matched alongside react because
-                          // resolve.alias points react at preact/compat; the
-                          // chunk keeps its name so assert-perf-budget.mjs's
-                          // "exactly one vendor-react chunk, statically imported
-                          // by every route entry" assertion still means what it
-                          // says.
-                          if (
-                              /node_modules[/\\](react|react-dom|scheduler|preact|preact-render-to-string)[/\\]/.test(
-                                  id,
-                              )
-                          ) {
-                              return 'vendor-react';
-                          }
-                          return undefined;
+                      codeSplitting: {
+                          groups: [{
+                              name: 'vendor-react',
+                              test: /node_modules[/\\](react|react-dom|scheduler|preact|preact-render-to-string)[/\\]/,
+                          }],
                       },
                   },
               },

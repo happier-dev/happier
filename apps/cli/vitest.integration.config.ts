@@ -54,11 +54,8 @@ export default defineConfig({
         // These integration tests mutate `process.env` (PATH overrides, server URLs, etc).
         // Running in a single fork avoids cross-file environment races.
         pool: 'forks',
-        poolOptions: {
-            forks: {
-                singleFork: true,
-            },
-        },
+        maxWorkers: 1,
+        fileParallelism: false,
         setupFiles: [fileURLToPath(new URL('../../scripts/testing/vitestAgentSetup.mjs', import.meta.url)), './src/configureZodLocale.ts', './src/vitestHomeGuard.ts'],
         sequence: { setupFiles: 'list' },
         include: [

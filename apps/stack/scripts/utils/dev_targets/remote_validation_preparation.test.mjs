@@ -1,3 +1,4 @@
+import { resolveVitestNodeCommand } from '../../../../../scripts/testing/vitestNodeCommand.mjs';
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -1150,7 +1151,7 @@ test('source-test collection follows Protocol source edits and rejects malformed
   const { root } = await createTempFixture(t, { prefix: 'hstack-source-collection-' });
   const repoRoot = fileURLToPath(new URL('../../../../../', import.meta.url));
   const vitestEntry = fileURLToPath(import.meta.resolve('vitest'));
-  const vitestCli = fileURLToPath(import.meta.resolve('vitest/vitest.mjs'));
+  const [vitestCli] = resolveVitestNodeCommand(repoRoot).argsPrefix;
   const source = join(root, 'protocol/src');
   mkdirSync(source, { recursive: true });
   writeFileSync(join(root, 'protocol/package.json'), JSON.stringify({

@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { resolveVitestNodeCommand } from '../../../../scripts/testing/vitestNodeCommand.mjs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,11 +67,11 @@ async function bootRevision(repoDir, revision) {
       HAPPIER_FIRST_PARTY_INSTALL_HOME: join(home, 'native'), HAPPIER_HEAD_DAEMON_ENTRY: daemon.entrypoint,
       HAPPIER_STACK_REPO_DIR: repoDir,
       HAPPIER_HEAD_DAEMON_RUNTIME_ENV: JSON.stringify(daemon.env) });
-    const require = createRequire(join(repoDir, 'apps/cli/package.json'));
+    const { argsPrefix } = resolveVitestNodeCommand(join(repoDir, 'apps/cli'));
     const result = await runWorkspaceBuildAdmission({ command: process.execPath,
       // Retention observes native command references, including queued work.
       // Keep this consumed capture visible there throughout fixture startup.
-      args: [`--title=head-daemon-boot:${daemon.entrypoint}`, require.resolve('vitest/vitest.mjs'), 'run', '--config', 'vitest.source.integration.config.ts',
+      args: [`--title=head-daemon-boot:${daemon.entrypoint}`, ...argsPrefix, 'run', '--config', 'vitest.source.integration.config.ts',
         'src/daemon/testkit/headDaemonBoot.integration.test.ts'],
       repoDir, cwd: join(repoDir, 'apps/cli'), env, signal: cancellation.signal,
       admissionClass: 'focused-validation', devStartup: true, stdio: ['ignore', 'pipe', 'pipe'] });

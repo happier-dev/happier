@@ -121,7 +121,7 @@ export function teamsDirectoryHomeReason(home: Pick<TeamsDirectoryUnavailableHom
  */
 export function teamsUnavailableHomeSettingsAction(
     home: Pick<TeamsDirectoryUnavailableHome, 'reason' | 'serverId'>,
-    open: (href: string) => void,
+    open: (href: '/settings/account' | '/settings/actions') => void,
 ): Readonly<{ label: string; onPress: () => void }> | undefined {
     if (home.reason === 'sign_in_outdated') return presentTeamSignInOutdated({ code: 'team_forbidden', navigate: open }).action;
     return home.reason === 'turned_off'
@@ -132,7 +132,7 @@ export function teamsUnavailableHomeSettingsAction(
 export function teamsDirectoryHomeAction(
     home: TeamsDirectoryUnavailableHome,
     refresh: () => void,
-    navigate: (href: string) => void,
+    navigate: Parameters<typeof teamsUnavailableHomeSettingsAction>[1],
     testIDs: Readonly<{ retry: string; reload: string }>,
 ) {
     if (home.reason === 'cursor_expired') {

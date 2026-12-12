@@ -1,4 +1,4 @@
-type Parser = typeof import('css-tree/lib/parser')['default'];
+type Parser = typeof import('css-tree/parser')['default'];
 type ReadNativeThemeCssLayers = typeof import('./prepareThemeCss')['readNativeThemeCssLayers'];
 let parser: Parser | undefined;
 let nativeThemeCssLayersReader: ReadNativeThemeCssLayers | undefined;
@@ -7,7 +7,7 @@ let acquisition: Promise<void> | undefined;
 /** The parser-only chunk is acquired by a nonempty CSS preparation, never startup imports. */
 export function acquireThemeCssParser(): Promise<void> {
     return acquisition ??= Promise.all([
-        import('css-tree/lib/parser'),
+        import('css-tree/parser'),
         import('./prepareThemeCss'),
     ]).then(([parserModule, prepareModule]) => {
         parser = parserModule.default;

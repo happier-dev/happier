@@ -20,6 +20,52 @@ const sessionFilesModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+return createReactNativeWebMock();
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const activeOptions = sessionFilesModuleState.options;
+    if (activeOptions.icons) {
+        return await activeOptions.icons();
+    }
+
+    const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
+    return createExpoVectorIconsMock();
+});
+
+vi.mock('@/components/ui/text/Text', async () => {
+    const activeOptions = sessionFilesModuleState.options;
+    if (activeOptions.uiText) {
+        return await activeOptions.uiText();
+    }
+
+    return {
+        Text: 'Text',
+        TextInput: 'TextInput',
+    };
+});
+
+vi.mock('@/constants/Typography', async () => {
+    const activeOptions = sessionFilesModuleState.options;
+    if (activeOptions.typography) {
+        return await activeOptions.typography();
+    }
+
+    return await vi.importActual('@/constants/Typography');
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = sessionFilesModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
 export function installSessionFilesCommonModuleMocks(
     options: InstallSessionFilesCommonModuleMocksOptions = {},
 ) {
@@ -30,50 +76,4 @@ export function installSessionFilesCommonModuleMocks(
         uiText: options.uiText,
         typography: options.typography,
     };
-
-    vi.mock('react-native', async () => {
-    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock();
-});
-
-    vi.mock('@expo/vector-icons', async () => {
-        const activeOptions = sessionFilesModuleState.options;
-        if (activeOptions.icons) {
-            return await activeOptions.icons();
-        }
-
-        const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
-        return createExpoVectorIconsMock();
-    });
-
-    vi.mock('@/components/ui/text/Text', async () => {
-        const activeOptions = sessionFilesModuleState.options;
-        if (activeOptions.uiText) {
-            return await activeOptions.uiText();
-        }
-
-        return {
-            Text: 'Text',
-            TextInput: 'TextInput',
-        };
-    });
-
-    vi.mock('@/constants/Typography', async () => {
-        const activeOptions = sessionFilesModuleState.options;
-        if (activeOptions.typography) {
-            return await activeOptions.typography();
-        }
-
-        return await vi.importActual('@/constants/Typography');
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = sessionFilesModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
 }

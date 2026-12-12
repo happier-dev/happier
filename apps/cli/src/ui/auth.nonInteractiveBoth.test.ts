@@ -179,7 +179,7 @@ vi.mock('axios', async importOriginal => {
 // Per-case resetModules still isolates environment and module state.
 await import('./auth');
 
-describe.sequential('doAuth (non-interactive)', () => {
+describe('doAuth (non-interactive)', { concurrent: false }, () => {
   const envKeys = [
     'HAPPIER_HOME_DIR',
     'HAPPIER_SERVER_URL',

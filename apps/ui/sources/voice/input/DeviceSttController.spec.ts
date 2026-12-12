@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import React from 'react';
 import { act } from 'react-test-renderer';
 import type { AlertButton } from 'react-native';
@@ -146,11 +146,11 @@ function createMicSession(acquireStream?: () => Promise<MediaStream>): MicSessio
 }
 
 function createSink(): SttSink & {
-  onAudioStarted: ReturnType<typeof vi.fn>;
-  onPartial: ReturnType<typeof vi.fn>;
-  onFinal: ReturnType<typeof vi.fn>;
-  onEndpoint: ReturnType<typeof vi.fn>;
-  onError: ReturnType<typeof vi.fn>;
+  onAudioStarted: Mock;
+  onPartial: Mock;
+  onFinal: Mock;
+  onEndpoint: Mock;
+  onError: Mock;
 } {
   return {
     onAudioStarted: vi.fn(),

@@ -1101,7 +1101,7 @@ test('Linux local and remote worker allowances use admitted CPU demand and prese
     assert.equal(explicit.status, 0, explicit.stderr);
     assert.match(explicit.stdout, /workers:6 go:6/);
     assert.match(explicit.stdout, /args:run fixture.test.ts --maxWorkers=6/);
-    const explicitEnv = invoke(focused(['vitest', 'run', 'fixture.test.ts']), { VITEST_MAX_THREADS: '3' });
+    const explicitEnv = invoke(focused(['vitest', 'run', 'fixture.test.ts']), { VITEST_MAX_WORKERS: '3' });
     assert.equal(explicitEnv.status, 0, explicitEnv.stderr);
     assert.match(explicitEnv.stdout, /workers:3 go:3/);
     // Source searches run on the authoritative checkout only; a pinned
@@ -4859,7 +4859,7 @@ test('Yarn workspace validation receives the remote workload governor', async (t
   for (const argument of ['yarn', 'workspace', '@happier-dev/app', 'test:local', 'fixture.test.ts']) {
     assert.match(result.stdout, new RegExp(argument.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
-  assert.doesNotMatch(result.stdout, /--maxWorkers=1|--minWorkers=1/);
+  assert.doesNotMatch(result.stdout, /--maxWorkers=1=1/);
 });
 
 test('native launcher keeps Git commands on the authoritative checkout without probing a replica', async () => {
@@ -7943,14 +7943,9 @@ test(`native launcher keeps ${platform} control commands preferred and adapts wo
     env,
     encoding: 'utf8',
   });
-  const explicitVitestPoolWorkers = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run', '--poolOptions.forks.maxForks=6'], {
-    cwd: repoRoot,
-    env,
-    encoding: 'utf8',
-  });
   const explicitVitestEnvironment = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run'], {
     cwd: repoRoot,
-    env: { ...env, VITEST_MAX_THREADS: '7' },
+    env: { ...env, VITEST_MAX_WORKERS: '7' },
     encoding: 'utf8',
   });
   const explicitPackageWorkers = spawnSync('/bin/sh', [launcher, '--', 'vitest', 'run'], {
@@ -7991,7 +7986,6 @@ test(`native launcher keeps ${platform} control commands preferred and adapts wo
     scriptedTypecheck,
     quietVitest,
     explicitVitestWorkers,
-    explicitVitestPoolWorkers,
     explicitVitestEnvironment,
     explicitPackageWorkers,
     explicitRemoteVitestEnvironment,
@@ -8014,11 +8008,11 @@ test(`native launcher keeps ${platform} control commands preferred and adapts wo
     }
     assert.doesNotMatch(sourceExport.stdout, /GOMAXPROCS=1/);
   }
-  assert.doesNotMatch(vitest.stdout, /export VITEST_MAX_THREADS=|export VITEST_MAX_FORKS=|--maxWorkers|--minWorkers/);
+  assert.doesNotMatch(vitest.stdout, /export VITEST_MAX_THREADS=|export VITEST_MAX_FORKS=|--maxWorkers/);
   assert.doesNotMatch(vitest.stdout, /fi;;/);
   assert.doesNotMatch(typecheck.stdout, /--singleThreaded/);
-  assert.doesNotMatch(scriptedVitest.stdout, /--maxWorkers|--minWorkers/);
-  assert.doesNotMatch(scriptedNonVitestTest.stdout, /--maxWorkers|--minWorkers/);
+  assert.doesNotMatch(scriptedVitest.stdout, /--maxWorkers/);
+  assert.doesNotMatch(scriptedNonVitestTest.stdout, /--maxWorkers/);
   if (platform === 'darwin') {
     assert.match(directNonVitestTest.stdout, /nice -n 10.*yarn.*-s.*test:migration:bundled-plugin-projections/s);
     assert.match(quietVitest.stdout, /nice -n 10.*vitest/s);
@@ -8029,13 +8023,11 @@ test(`native launcher keeps ${platform} control commands preferred and adapts wo
       assert.doesNotMatch(result.stdout, /nice -n 10/);
     }
   }
-  assert.doesNotMatch(directNonVitestTest.stdout, /--maxWorkers|--minWorkers/);
+  assert.doesNotMatch(directNonVitestTest.stdout, /--maxWorkers/);
   assert.doesNotMatch(quietVitest.stdout, /HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=|VITEST_MAX_THREADS=|--maxWorkers/);
   assert.match(explicitVitestWorkers.stdout, /vitest.*--maxWorkers=6/s);
   assert.doesNotMatch(explicitVitestWorkers.stdout, /VITEST_MAX_THREADS=1|VITEST_MAX_FORKS=1/);
-  assert.match(explicitVitestPoolWorkers.stdout, /vitest.*--poolOptions\.forks\.maxForks=6/s);
-  assert.doesNotMatch(explicitVitestPoolWorkers.stdout, /VITEST_MAX_THREADS=1|VITEST_MAX_FORKS=1/);
-  assert.match(explicitVitestEnvironment.stdout, /VITEST_MAX_THREADS=.*7/s);
+  assert.match(explicitVitestEnvironment.stdout, /VITEST_MAX_WORKERS=.*7/s);
   assert.doesNotMatch(explicitVitestEnvironment.stdout, /VITEST_MAX_THREADS=1|VITEST_MAX_FORKS=1/);
   assert.match(explicitPackageWorkers.stdout, /export HAPPIER_VITEST_MAX_WORKERS=.*2/s);
   assert.match(explicitPackageWorkers.stdout, /export VITEST_UI_MAX_FORKS=.*3/s);
@@ -8290,7 +8282,7 @@ test('native launcher bootstraps dependency-consuming commands and leaves source
   assert.match(composedVitest.stdout, /vitest-after-preparation/);
   assert.match(composedVitest.stdout, /remote_validation_preparation\.mjs/);
   assert.match(composedVitest.stdout, /--component-relative-dir=packages\/tests/);
-  assert.doesNotMatch(composedVitest.stdout, /--maxWorkers|--minWorkers/);
+  assert.doesNotMatch(composedVitest.stdout, /--maxWorkers/);
 
   const cwdVitest = spawnSync('/bin/sh', [
     launcher,

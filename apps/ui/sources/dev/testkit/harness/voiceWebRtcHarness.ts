@@ -191,6 +191,12 @@ class TestVoiceMicTrack extends EventTarget {
 
 type VoiceBrowserCapture = Readonly<{ stream: MediaStream; track: MediaStreamTrack; stopped: Promise<void> }>;
 
+export function stubVoiceWebRtcPeerConstructor(createPeer: () => TestVoiceWebRtcPeer) {
+    const constructPeer = vi.fn(function () { return createPeer(); });
+    vi.stubGlobal('RTCPeerConnection', constructPeer);
+    return constructPeer;
+}
+
 export function installVoiceWebRtcBrowserBoundary(input: Readonly<{
     createAudioContext?: () => AudioContext | null;
     /** Observe/configure the actual just-constructed physical SDK peer. */
@@ -254,13 +260,13 @@ export function installVoiceWebRtcBrowserBoundary(input: Readonly<{
         ? [...currentNavigator.languages]
         : [language];
 
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => {
+    stubVoiceWebRtcPeerConstructor(() => {
         const peer = new TestVoiceWebRtcPeer();
         peers.push(peer);
         input.onCreatePeer?.(peer);
         pendingPeers.get(peers.length - 1)?.resolve(peer);
         return peer;
-    }));
+    });
     if (currentNavigator) {
         // Keep the genuine Navigator's IDL brand and unrelated SDK capabilities
         // (including locks); this fixture replaces only the media device port.

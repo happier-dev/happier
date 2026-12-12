@@ -1,4 +1,5 @@
-type CachedModule = Readonly<{ exports?: unknown; importers?: ReadonlySet<string> }>;
+import type { EvaluatedModules } from 'vitest';
+
 // Vitest retains external SDK namespaces across resetModules, so their recorded
 // provenance must survive the reload of this testkit module too. Exact-object
 // membership still rejects a newly loaded namespace that bypassed the boundary.
@@ -11,17 +12,20 @@ export function recordBoundaryImportOriginal(module: object): void {
     boundaryOriginals.add(module);
 }
 
+/** Inspect the worker's evaluated modules without loading a live transport. */
+export function getVitestEvaluatedModules(installer: string): EvaluatedModules {
+    const modules = (globalThis as {
+        __vitest_worker__?: { evaluatedModules?: EvaluatedModules };
+    }).__vitest_worker__?.evaluatedModules;
+    if (!modules) {
+        throw new Error(`[testkit] ${installer} cannot verify import order: Vitest's evaluated module graph is unavailable`);
+    }
+    return modules;
+}
+
 /** Refuse a late doMock: it cannot repair references held by earlier consumers. */
 export function assertBoundaryImportOrder(installer: string, modules: readonly string[]): void {
-    // Vitest 3.2's worker cache holds the exports returned by importActual.
-    // Keep this runner detail here; never import a live transport to check it.
-    const cache = (globalThis as {
-        __vitest_worker__?: { moduleCache?: ReadonlyMap<string, CachedModule> };
-    }).__vitest_worker__?.moduleCache;
-    if (!cache) {
-        throw new Error(`[testkit] ${installer} cannot verify import order: Vitest's module cache is unavailable`);
-    }
-    for (const [id, entry] of cache) {
+    for (const [id, entry] of getVitestEvaluatedModules(installer).idToModuleMap) {
         if (id.startsWith('mock:') || !entry.exports) continue;
         const normalizedId = id.replaceAll('\\', '/');
         const module = modules.find(target => target.startsWith('@/')
@@ -37,7 +41,7 @@ export function assertBoundaryImportOrder(installer: string, modules: readonly s
             `[testkit] ${installer}: ${module} was imported before boundary installation. `
             + 'Install the boundary before loading screens or runtime consumers; use a dynamic import after installation. '
             + 'A late vi.doMock leaves earlier consumers bound to the real, disconnected transport.',
-            { cause: { importers: [...(entry.importers ?? [])] } },
+            { cause: { importers: [...entry.importers] } },
         );
     }
 }

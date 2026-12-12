@@ -1,5 +1,5 @@
 import * as React from 'react';
-import ReactDOM from 'react-dom';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { AccountSecurityGetResponseV1Schema, PasswordMutationPreparationRequestV1Schema, PasswordMutationPreparationResponseV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordMutationResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
@@ -101,9 +101,7 @@ async function replacePassword(wait = true) {
 }
 async function recoverOnHomeB() { await mount('b'); await proveKey(); await replacePassword(); }
 beforeEach(async () => {
-    // The host renderer cannot mount a DOM portal; retain its actual children.
-    const portal = vi.spyOn(ReactDOM, 'createPortal').mockImplementation(children => children as React.ReactPortal);
-    restorePortal = () => portal.mockRestore();
+    restorePortal = installReactDomPortalBoundaryForTests().restore;
     browser.activate();
     local = installLocalStorageMock();
     blockFocus = false;

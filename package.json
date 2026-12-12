@@ -231,7 +231,8 @@
     "sharp": "^0.35.5",
     "shiki": "4.5.0",
     "typescript": "5.9.3",
-    "vite": "7.3.1",
+    "vite": "8.4.2",
+    "vitest": "5.1.2",
     "yaml": "^2.9.0"
   },
   "packageManager": "pnpm@12.28.0+sha512.1dbe73bc3b975a92803cb58b5e65e761ac22e60990e6bc5b5d89b73df616eec74aaee5f83290ddd628fec2988fe869fbfb88117f68a2c86c5d125bdab7321369",

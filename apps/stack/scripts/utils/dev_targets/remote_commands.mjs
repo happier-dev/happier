@@ -48,7 +48,7 @@ const COMMAND_ENVIRONMENT = Object.freeze({
     'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', 'HAPPY_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT',
     'HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD', 'HAPPY_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD'],
   vitest: ['HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS', 'HAPPIER_VITEST_GOVERNOR_MAX_WORKERS',
-    'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS', 'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS'],
+    'VITEST_MAX_WORKERS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS', 'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS'],
   controller: ['HOME', 'PATH', 'NODE_OPTIONS', 'CI',
     'HAPPIER_EXEC_CONFIG_PATH', 'HAPPIER_STACK_HOME_DIR', 'HAPPIER_STACK_STORAGE_DIR',
     'HAPPIER_STACK_SANDBOX_DIR', 'HAPPIER_STACK_PM_CACHE_BASE_DIR', 'HAPPIER_WORKSPACE_BUILD_MODE',
@@ -883,7 +883,7 @@ async function shellBatchRunsTests(commandArgs, options) {
 // glob. Runner options that take a value must not be mistaken for a file.
 const LOCAL_TEST_FILE_LIMIT = 2;
 const LOCAL_TEST_VALUE_OPTIONS = new Set(['-t', '--testNamePattern', '-c', '--config', '--project', '--root', '-r',
-  '--dir', '--reporter', '--pool', '--maxWorkers', '--minWorkers', '--environment', '--outputFile', '--shard',
+  '--dir', '--reporter', '--pool', '--maxWorkers', '--environment', '--outputFile', '--shard',
   '--exclude', '--test-name-pattern', '--test-reporter', '--test-reporter-destination', '--import', '--require',
   '--grep', '-g', '--workers', '-j', '--timeout', '--retries', '--testTimeout', '--hookTimeout', '--mode',
   '--conditions', '-C']);

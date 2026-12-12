@@ -1,3 +1,4 @@
+import type { TeamSignInRecoveryHref } from '@/components/teams/entry/teamSignInRequirement';
 import type { TeamMembershipV1 } from '@happier-dev/protocol/teams';
 
 import type { AccountDisplayPresentation } from '@/sync/domains/account/formatAccountDisplayName';
@@ -23,7 +24,7 @@ export function teamMemberRefusalLabel(failure: HomeDomainFailure): string | nul
 export function teamMemberRefusalAction(
     failure: HomeDomainFailure,
     address: TeamAddress,
-    navigate: (href: string) => void,
+    navigate: (href: TeamSignInRecoveryHref | ReturnType<typeof teamsDirectoryPath> | ReturnType<typeof teamSettingsPath> | ReturnType<typeof teamMembersPath>) => void,
 ) {
     if (failure.code === 'team_not_found') {
         return { label: t('teams.title'), onPress: () => navigate(teamsDirectoryPath()) };

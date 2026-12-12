@@ -51,7 +51,7 @@ export default defineConfig({
     environment: 'node',
     fileParallelism: false,
     maxWorkers: 1,
-    minWorkers: 1,
+
     include: [
       'src/agent/auth/services/requestAuth/source.realOwners.test-support.ts',
     ],

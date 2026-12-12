@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createDeferred, type Deferred } from '@/dev/testkit';
 import { createHash } from 'node:crypto';
 import { parseModelPackManifest } from '@happier-dev/protocol/modelPacks/manifest';
@@ -72,7 +72,7 @@ function createMicSession(): MicSession {
   return session;
 }
 
-function createSink(): SttSink & Record<'onAudioStarted' | 'onPartial' | 'onFinal' | 'onEndpoint' | 'onError', ReturnType<typeof vi.fn>> & { errorReported: Deferred<void> } {
+function createSink(): SttSink & Record<'onAudioStarted' | 'onPartial' | 'onFinal' | 'onEndpoint' | 'onError', Mock> & { errorReported: Deferred<void> } {
   const errorReported = createDeferred<void>();
   return {
     onAudioStarted: vi.fn(),
@@ -253,7 +253,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
   it('cancels native decode immediately when graceful finishing is aborted', async () => {
     const harness = useCapture(false);
     const captureStopped = createDeferred<void>();
-    const stop = vi.mocked(harness.nativeModule.stop);
+    const stop = harness.nativeModule.stop;
     const stopNative = stop.getMockImplementation();
     if (!stopNative) throw new Error('Native capture stop boundary missing');
     stop.mockImplementationOnce(async (...args) => { await stopNative(...args); captureStopped.resolve(); });

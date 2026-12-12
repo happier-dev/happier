@@ -27,6 +27,93 @@ const agentInputCommonModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.icons) {
+        return await activeOptions.icons();
+    }
+
+    const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
+    return createExpoVectorIconsMock();
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('react-native-keyboard-controller', async () => {
+    const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+    return createKeyboardControllerModuleMock();
+});
+
+vi.mock('react-native-reanimated', async () => {
+    // Use the canonical testkit reanimated mock (same one the global vitest setup
+    // installs) so it covers the full surface the instrument strip needs
+    // (withDelay/withTiming/useSharedValue/useAnimatedStyle/Animated.View).
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const mock = createReanimatedModuleMock();
+    return {
+        ...mock,
+        runOnJS: <Args extends readonly unknown[], Return>(
+            fn: (...args: Args) => Return,
+        ) => fn,
+    };
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    return importOriginal();
+});
+
+vi.mock('@/sync/domains/state/storageStore', async (importOriginal) => {
+    const activeOptions = agentInputCommonModuleState.options;
+    if (activeOptions.storageStore) {
+        return await activeOptions.storageStore();
+    }
+
+    return importOriginal();
+});
+
 export function installAgentInputCommonModuleMocks(
     options: InstallAgentInputCommonModuleMocksOptions = {},
 ) {
@@ -39,91 +126,4 @@ export function installAgentInputCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@expo/vector-icons', async () => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.icons) {
-            return await activeOptions.icons();
-        }
-
-        const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
-        return createExpoVectorIconsMock();
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock();
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('react-native-keyboard-controller', async () => {
-        const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
-        return createKeyboardControllerModuleMock();
-    });
-
-    vi.mock('react-native-reanimated', async () => {
-        // Use the canonical testkit reanimated mock (same one the global vitest setup
-        // installs) so it covers the full surface the instrument strip needs
-        // (withDelay/withTiming/useSharedValue/useAnimatedStyle/Animated.View).
-        const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-        const mock = createReanimatedModuleMock();
-        return {
-            ...mock,
-            runOnJS: <Args extends readonly unknown[], Return>(
-                fn: (...args: Args) => Return,
-            ) => fn,
-        };
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        return importOriginal();
-    });
-
-    vi.mock('@/sync/domains/state/storageStore', async (importOriginal) => {
-        const activeOptions = agentInputCommonModuleState.options;
-        if (activeOptions.storageStore) {
-            return await activeOptions.storageStore();
-        }
-
-        return importOriginal();
-    });
 }

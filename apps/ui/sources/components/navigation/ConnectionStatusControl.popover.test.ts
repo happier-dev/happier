@@ -1,5 +1,5 @@
 import React from 'react';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import renderer, { act } from 'react-test-renderer';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
@@ -56,7 +56,7 @@ type DropdownMenuCaptureProps = {
 };
 
 type AccountServiceEntryOptionsFixture = Omit<AccountServiceEntryOptions, 'retry'> & {
-    retry: ReturnType<typeof vi.fn>;
+    retry: Mock;
 };
 
 let restoreWebLocksMock: (() => void) | null = null;
@@ -158,7 +158,7 @@ const accountDirectoryHttpBoundary = vi.hoisted(() => ({
 
 const accountEntryState: {
     targetContexts: unknown[];
-    useOptions: ReturnType<typeof vi.fn>;
+    useOptions: Mock;
     options: AccountServiceEntryOptionsFixture;
 } = vi.hoisted(() => {
     const options = {

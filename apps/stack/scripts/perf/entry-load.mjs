@@ -1,4 +1,4 @@
-import { createRequire } from 'node:module';
+import { resolveVitestNodeCommand } from '../../../../scripts/testing/vitestNodeCommand.mjs';
 import { realpathSync, writeSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -55,7 +55,7 @@ export async function loadEntryGraph(graph, {
       }
       if (traceImports) nodeArgs.push('--import', fileURLToPath(new URL('./import-trace.mjs', import.meta.url)));
       const entrypoint = graph.args ? join(repoDir, graph.entry) : ui
-        ? createRequire(join(repoDir, 'apps/ui/package.json')).resolve('vitest/vitest.mjs')
+        ? resolveVitestNodeCommand(join(repoDir, 'apps/ui')).argsPrefix[0]
         : dependencyInstallDir === repoDir ? self : join(repoDir, relative(repo, self));
       const result = await probeRuntimeImport({ entrypoint,
         args: graph.args ?? (ui ? ['run', '--config', join(repoDir, 'apps/ui/vitest.config.ts'),

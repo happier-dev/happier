@@ -73,7 +73,7 @@ describe('daemon native PCM through the shared capture owner', () => {
     await chunkEntered;
     expect(chunks).toHaveLength(1);
     const nativeStopEntered = createDeferred<void>();
-    const stop = vi.mocked(harness.nativeModule.stop);
+    const stop = harness.nativeModule.stop;
     const stopNative = stop.getMockImplementation();
     if (!stopNative) throw new Error('Native stop boundary missing');
     stop.mockImplementationOnce(async (...args) => { nativeStopEntered.resolve(); await stopNative(...args); });

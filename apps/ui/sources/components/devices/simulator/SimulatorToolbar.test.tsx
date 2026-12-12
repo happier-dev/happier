@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import type { SimulatorPreviewControls, SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
@@ -27,7 +27,7 @@ function viewModel(controls: Partial<SimulatorPreviewControls>): SimulatorPrevie
 
 async function renderRail(
     controls: Partial<SimulatorPreviewControls>,
-    options: Readonly<{ actions?: Record<string, unknown>; sessionId?: string; run?: ReturnType<typeof vi.fn> }> = {},
+    options: Readonly<{ actions?: Record<string, unknown>; sessionId?: string; run?: Mock }> = {},
 ) {
     const { SimulatorToolbar } = await import('./SimulatorToolbar');
     const run = options.run ?? vi.fn(async () => ({ ok: true }));

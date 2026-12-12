@@ -1,5 +1,5 @@
 import { readFile, writeFile } from 'node:fs/promises';
-import plist from 'plist';
+import * as plist from 'plist';
 
 // The release policy owns Bun runtime permissions. Desktop adds only its
 // application permissions, and Tauri uses the result for the app and sidecars.

@@ -312,7 +312,7 @@ function extractCascadeRules(stylesheet: postcss.Root): readonly ParsedCascadeRu
         catch { return; }
         const decls: ParsedCascadeDecl[] = [];
         rule.walkDecls(declaration => {
-            decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important });
+            decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important === true });
         });
         if (decls.length === 0) return;
         const single = parsedSelectors.length === 1;

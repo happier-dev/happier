@@ -130,7 +130,7 @@
   },
   "devDependencies": {
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4",
+    "vitest": "^5.1.2",
     "esbuild": "^0.25.0"
   },
   "dependencies": {

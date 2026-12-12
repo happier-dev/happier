@@ -33,6 +33,58 @@ export function resetTranscriptCommonModuleMockState() {
     transcriptModuleState.modalMockRef.current = null;
 }
 
+vi.mock('react-native', async () => {
+    const activeOptions = transcriptModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = transcriptModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = transcriptModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = transcriptModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    const modalMock = createModalModuleMock();
+    transcriptModuleState.modalMockRef.current = modalMock;
+    return modalMock.module;
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = transcriptModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {});
+});
+
 export function installTranscriptCommonModuleMocks(
     options: InstallTranscriptCommonModuleMocksOptions = {},
 ) {
@@ -43,56 +95,4 @@ export function installTranscriptCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = transcriptModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = transcriptModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = transcriptModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = transcriptModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        const modalMock = createModalModuleMock();
-        transcriptModuleState.modalMockRef.current = modalMock;
-        return modalMock.module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = transcriptModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-        return createPartialStorageModuleMock(importOriginal, {});
-    });
 }

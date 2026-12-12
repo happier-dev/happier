@@ -45,110 +45,110 @@ const sessionRouteModuleState = vi.hoisted(() => ({
     options: {} as InstallSessionRouteCommonModuleMocksOptions,
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = sessionRouteModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
+    const activeOptions = sessionRouteModuleState.options;
+    if (activeOptions.nativeNavigation) return await activeOptions.nativeNavigation();
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return createReactNavigationNativeMock();
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
+    return createExpoVectorIconsMock();
+});
+
+vi.mock('react-native-typography', async () => {
+    const { createReactNativeTypographyMock } = await import('@/dev/testkit/mocks/reactNativeTypography');
+    return createReactNativeTypographyMock();
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = sessionRouteModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        router: {
+            back: vi.fn(),
+            push: vi.fn(),
+            replace: vi.fn(),
+            setParams: vi.fn(),
+        },
+        params: {
+            id: 'session-1',
+        },
+    }).module;
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = sessionRouteModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = sessionRouteModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key) => key });
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = sessionRouteModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            alert: vi.fn(),
+            confirm: vi.fn(),
+            prompt: vi.fn(),
+            show: vi.fn(),
+        },
+    }).module;
+});
+
+vi.mock('react-native-safe-area-context', () => {
+    const activeOptions = sessionRouteModuleState.options;
+    const safeAreaInsets = activeOptions.safeAreaInsets ?? {};
+    return {
+        initialWindowMetrics: null,
+        useSafeAreaInsets: () => ({
+            top: safeAreaInsets.top ?? 0,
+            bottom: safeAreaInsets.bottom ?? 0,
+            left: safeAreaInsets.left ?? 0,
+            right: safeAreaInsets.right ?? 0,
+        }),
+        // No provider here: the optional-insets owner falls back to its own zero context.
+        SafeAreaInsetsContext: undefined,
+    };
+});
+
 export function installSessionRouteCommonModuleMocks(
     options: InstallSessionRouteCommonModuleMocksOptions = {},
 ) {
     sessionRouteModuleState.options = options;
-
-    vi.mock('react-native', async () => {
-        const activeOptions = sessionRouteModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('expo-router/build/react-navigation/native/index', async () => {
-        const activeOptions = sessionRouteModuleState.options;
-        if (activeOptions.nativeNavigation) return await activeOptions.nativeNavigation();
-        const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        return createReactNavigationNativeMock();
-    });
-
-    vi.mock('@expo/vector-icons', async () => {
-        const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
-        return createExpoVectorIconsMock();
-    });
-
-    vi.mock('react-native-typography', async () => {
-        const { createReactNativeTypographyMock } = await import('@/dev/testkit/mocks/reactNativeTypography');
-        return createReactNativeTypographyMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = sessionRouteModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({
-            router: {
-                back: vi.fn(),
-                push: vi.fn(),
-                replace: vi.fn(),
-                setParams: vi.fn(),
-            },
-            params: {
-                id: 'session-1',
-            },
-        }).module;
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = sessionRouteModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = sessionRouteModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = sessionRouteModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({
-            spies: {
-                alert: vi.fn(),
-                confirm: vi.fn(),
-                prompt: vi.fn(),
-                show: vi.fn(),
-            },
-        }).module;
-    });
-
-    vi.mock('react-native-safe-area-context', () => {
-        const activeOptions = sessionRouteModuleState.options;
-        const safeAreaInsets = activeOptions.safeAreaInsets ?? {};
-        return {
-            initialWindowMetrics: null,
-            useSafeAreaInsets: () => ({
-                top: safeAreaInsets.top ?? 0,
-                bottom: safeAreaInsets.bottom ?? 0,
-                left: safeAreaInsets.left ?? 0,
-                right: safeAreaInsets.right ?? 0,
-            }),
-            // No provider here: the optional-insets owner falls back to its own zero context.
-            SafeAreaInsetsContext: undefined,
-        };
-    });
 
     if (options.storageModule) {
         const storageModule = options.storageModule;

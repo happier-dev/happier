@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium, type Browser, type Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { publicRendererNativeOnlyPlugin } from '../../../../../../../server/scripts/publicRendererNativeOnlyPlugin.mjs';
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../../../../../../../packages/tests/src/testkit/uiE2e/browserDiagnostics';
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -280,9 +281,9 @@ async function withEditor(run: (page: Page) => Promise<void>, options: { nativeO
 
 describe('Monaco inline suggestions with real EditContext keyboard input', () => {
     beforeAll(async () => {
-        const chunk = 'vs/toggleHighContrast-DuqAmExZ.js';
+        const chunk = 'vs/toggleHighContrast-CmI6H2gJ.js';
         const source = await readFile(resolve(assets, chunk), 'utf8');
-        const awaitCall = 'await a.timeout(50,a.cancelOnDispose(b))';
+        const awaitCall = 'await t.timeout(50,t.cancelOnDispose(b))';
         const offset = source.indexOf(awaitCall);
         expect(offset).toBeGreaterThan(-1);
         expect(source.indexOf(awaitCall, offset + 1)).toBe(-1);
@@ -290,8 +291,15 @@ describe('Monaco inline suggestions with real EditContext keyboard input', () =>
         accessibilityAwait = { path: `/monaco/${chunk}`, line: source.slice(0, offset).split('\n').length,
             startColumn, endColumn: startColumn + awaitCall.length };
         const bundle = await build({ stdin: { contents: entry, resolveDir: directory, loader: 'ts' },
-            alias: { '@': resolve(directory, '../../../../../'), 'react-native': 'react-native-web' }, conditions: ['happier-source', 'browser'],
+            alias: {
+                '@': resolve(directory, '../../../../../'),
+                'react-native': 'react-native-web',
+                '@react-native/assets-registry/registry': 'react-native-web/asset-registry',
+            },
+            conditions: ['happier-source', 'expo-source', 'browser'],
+            plugins: [publicRendererNativeOnlyPlugin],
             resolveExtensions: ['.web.tsx', '.web.ts', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.json'],
+            loader: { '.bundle': 'dataurl' },
             define: { 'process.env.NODE_ENV': '"test"', __DEV__: 'true' },
             bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'InlineFixture' });
         const script = bundle.outputFiles[0]!.text;

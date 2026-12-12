@@ -4,11 +4,8 @@ export default defineConfig({
     test: {
         include: ['src/declarationClosureIdentity.test.ts'],
         pool: 'forks',
-        poolOptions: {
-            forks: {
-                isolate: false,
-                singleFork: true,
-            },
-        },
+        maxWorkers: 1,
+        fileParallelism: false,
+        isolate: false,
     },
 });

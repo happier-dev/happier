@@ -19,7 +19,7 @@ import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-describe.sequential('F2 composed Console cases', () => {
+describe('F2 composed Console cases', { concurrent: false }, () => {
   let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
   let target: DatabaseReadStatementInputV1['target'];
   function currentFixture() {

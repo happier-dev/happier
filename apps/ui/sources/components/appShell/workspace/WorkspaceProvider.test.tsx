@@ -186,7 +186,7 @@ function RailActivationProbe() {
     return React.createElement('RailActivation', { activate });
 }
 
-function CapabilityArrivalProbe({ passwordHref }: Readonly<{ passwordHref?: string }>) {
+function CapabilityArrivalProbe({ passwordHref }: Readonly<{ passwordHref?: Parameters<ReturnType<typeof useDestinationRouter>['replaceAdmitted']>[0] }>) {
     const router = useDestinationRouter();
     return React.createElement('CapabilityArrival', {
         open: () => passwordHref ? router.replaceAdmitted(passwordHref) : router.replace('/settings/teams/home-a/team-1'),

@@ -6,7 +6,7 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
-import type { Plugin, UserConfig } from 'vitest/config';
+import type { Plugin, UserConfig } from 'vite';
 
 import {
   createWorkspacePackageSourcesPlugin,
@@ -176,7 +176,7 @@ const expoNodeModuleStubsPlugin: Plugin = {
 export function createUiProductionHooksVitestConfig(): UserConfig {
   const zustandRequire = createRequire(requireUiDependency.resolve('zustand/package.json'));
   return {
-    esbuild: { jsx: 'automatic' },
+    oxc: { jsx: { runtime: 'automatic' } },
     define: {
       __DEV__: true,
     },

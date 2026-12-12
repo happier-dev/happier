@@ -116,7 +116,7 @@ const expoNodeModuleStubsPlugin = {
 
 export default defineConfig({
     // Published TSX icon leaves omit React imports and use the same automatic runtime as Expo.
-    esbuild: { jsx: 'automatic' },
+    oxc: { jsx: { runtime: 'automatic' } },
     define: {
         __DEV__: process.env.HAPPIER_UI_TEST_DEV_BUILD !== '0',
     },

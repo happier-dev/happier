@@ -164,6 +164,26 @@ function writeValidInstalledWindowsDaemonServiceFile(
   );
 }
 
+vi.unmock('node:child_process');
+
+vi.unmock('./commandExistsInPath');
+
+vi.unmock('@/daemon/controlClient');
+
+vi.unmock('@/daemon/restartDaemonAndWait');
+
+vi.unmock('@/daemon/waitForDaemonRunningWithinBudget');
+
+vi.unmock('node:os');
+
+vi.unmock('./resolveDaemonServiceDiscoveryTargets');
+
+vi.unmock('./resolveLinuxSystemUserPaths');
+
+vi.unmock('./discoverInstalledDaemonServiceEntries');
+
+vi.unmock('@/utils/localRelay');
+
 describe('runDaemonServiceCliCommand', () => {
   let envScope = createEnvKeyScope(SCOPED_ENV_KEYS);
   let fixtureDaemonOwner: ReturnType<typeof spawnDaemonLifecycleOwner> | null = null;
@@ -190,20 +210,10 @@ describe('runDaemonServiceCliCommand', () => {
     vi.doUnmock('@/daemon/controlClient');
     vi.doUnmock('@/daemon/restartDaemonAndWait');
     vi.doUnmock('@/daemon/waitForDaemonRunningWithinBudget');
-    vi.unmock('node:child_process');
-    vi.unmock('./commandExistsInPath');
-    vi.unmock('@/daemon/controlClient');
-    vi.unmock('@/daemon/restartDaemonAndWait');
-    vi.unmock('@/daemon/waitForDaemonRunningWithinBudget');
-    vi.unmock('node:os');
     vi.doUnmock('./resolveDaemonServiceDiscoveryTargets');
     vi.doUnmock('./resolveLinuxSystemUserPaths');
     vi.doUnmock('./discoverInstalledDaemonServiceEntries');
-    vi.unmock('./resolveDaemonServiceDiscoveryTargets');
-    vi.unmock('./resolveLinuxSystemUserPaths');
-    vi.unmock('./discoverInstalledDaemonServiceEntries');
     vi.doUnmock('@/utils/localRelay');
-    vi.unmock('@/utils/localRelay');
     vi.resetModules();
   });
 

@@ -19,8 +19,12 @@ it('archives hosted transcripts and records failed or skipped sessions', async (
     try {
         const entries = await reader.getEntries();
         expect(entries.map(entry => entry.filename)).toEqual(['..%2Fhosted.md', 'README.txt']);
-        expect(await entries[0]?.getData?.(new TextWriter())).toBe('# transcript\n');
-        expect(await entries[1]?.getData?.(new TextWriter())).toContain('unavailable');
+        const [transcript, readme] = entries;
+        if (!transcript || transcript.directory || !readme || readme.directory) {
+            throw new Error('Expected transcript and README file entries');
+        }
+        expect(await transcript.getData(new TextWriter())).toBe('# transcript\n');
+        expect(await readme.getData(new TextWriter())).toContain('unavailable');
     } finally {
         await reader.close();
     }

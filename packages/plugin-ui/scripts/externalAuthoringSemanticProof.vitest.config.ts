@@ -47,9 +47,7 @@ const packedExternalAuthoringPluginEntry = requireFromPackedHost.resolve(
 export default defineConfig({
   // The external fixture compiles author TSX with `jsx: "react-jsx"`.
   // Keep the framework-owned semantic proof on that same public contract.
-  esbuild: {
-    jsx: 'automatic',
-  },
+  oxc: { jsx: { runtime: 'automatic' } },
   resolve: {
     alias: [
       { find: /^react$/u, replacement: consumerReactEntry },
@@ -100,7 +98,7 @@ export default defineConfig({
     environment: 'jsdom',
     pool: 'threads',
     maxWorkers: 1,
-    minWorkers: 1,
+
     fileParallelism: false,
     setupFiles: [resolve(packageRoot, 'src/rnwTestSetup.ts')],
     server: {

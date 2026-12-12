@@ -14,7 +14,7 @@ import {
 } from './ownership/daemonOwnershipPaths';
 import { stopAllDaemonsBestEffort } from './multiDaemon';
 
-describe.sequential('stopAllDaemonsBestEffort completion', () => {
+describe('stopAllDaemonsBestEffort completion', { concurrent: false }, () => {
   it('reports a typed incomplete stop when an acknowledged daemon remains alive', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-multi-daemon-stop-incomplete-' }, async ({ homeDir }) => {
       await writeDaemonSettingsFixture(homeDir);

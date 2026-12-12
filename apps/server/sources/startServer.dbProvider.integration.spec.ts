@@ -5,7 +5,6 @@ import { homedir } from "node:os";
 import {
     createStartServerDbMocks,
     installStartServerDbModuleMock,
-    installStartServerCommonWiringMocks,
     startVoiceProviderIdentityBackfillWorkerMock,
 } from "@/testkit/startServerMocks";
 import { createStartServerHarness } from "@/testkit/startServerHarness";
@@ -36,7 +35,6 @@ vi.mock("@/app/events/eventRouter", () => ({
 
 installStartServerDbModuleMock(startServerDbMocks);
 
-installStartServerCommonWiringMocks();
 
 vi.mock("@/app/serverIdentity/serverIdentity", () => ({
     initializeServerIdentityCache,

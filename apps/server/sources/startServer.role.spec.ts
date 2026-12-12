@@ -2,9 +2,8 @@ import { afterEach, describe, it, expect, vi } from 'vitest';
 import { getServerRoleFromEnv } from './startServer';
 import * as backends from './config/backends';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
-import { createStartServerDbMocks, installStartServerCommonWiringMocks, installStartServerDbModuleMock } from '@/testkit/startServerMocks';
+import { createStartServerDbMocks, installStartServerDbModuleMock } from '@/testkit/startServerMocks';
 
-installStartServerCommonWiringMocks();
 const dbMocks = createStartServerDbMocks({ getDbProviderFromEnv: () => 'pglite' });
 installStartServerDbModuleMock(dbMocks);
 vi.mock('@/storage/redis/redis', () => {

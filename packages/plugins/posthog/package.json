@@ -53,6 +53,6 @@
     "react": "19.2.0",
     "react-native": "0.83.5",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }

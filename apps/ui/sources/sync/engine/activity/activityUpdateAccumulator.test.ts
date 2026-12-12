@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { ApiEphemeralActivityUpdate } from '@/sync/api/types/apiTypes';
 import { ActivityUpdateAccumulator } from "./activityUpdateAccumulator.js";
 import { createSessionRuntimeObservationSource } from '@/sync/domains/session/sessionRuntimeObservation';
@@ -63,7 +63,7 @@ describe('ActivityUpdateAccumulator Smart Debounce', () => {
         expect(observations.read(address)).toBeUndefined();
         expect(flush).toHaveBeenCalledTimes(1);
     });
-    let mockFlushHandler: ReturnType<typeof vi.fn>;
+    let mockFlushHandler: Mock;
     let accumulator: ActivityUpdateAccumulator;
     let timeoutCallbacks: CapturedTimeout[];
 

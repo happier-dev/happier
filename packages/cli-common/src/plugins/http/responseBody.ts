@@ -68,7 +68,10 @@ export async function readBoundedPluginHttpResponseBody(
 /** Fetch decodes standard content codings but retains their wire metadata. */
 export function readDecodedFetchResponseHeaders(response: {
   body: unknown;
-  headers: Pick<Headers, 'get' | 'forEach'>;
+  headers: {
+    get(name: string): string | null;
+    forEach(callback: (value: string, name: string) => void): void;
+  };
 }): Readonly<Record<string, string>> {
   const encoding = response.headers.get('content-encoding');
   const decoded = response.body !== null && encoding !== null

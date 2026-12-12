@@ -1,5 +1,5 @@
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 let activeServerSnapshot = {
     serverId: 'server-a',
@@ -7,9 +7,9 @@ let activeServerSnapshot = {
     generation: 1,
 };
 
-let featuresFetchMock: ReturnType<typeof vi.fn>;
-let setServerProfileIdentityForUrlMock: ReturnType<typeof vi.fn>;
-let reconcileServerProfileHomeConnectionDescriptorMock: ReturnType<typeof vi.fn>;
+let featuresFetchMock: Mock;
+let setServerProfileIdentityForUrlMock: Mock;
+let reconcileServerProfileHomeConnectionDescriptorMock: Mock;
 let learnedServerIdentityId: string | null;
 let serverBProfileOverrides: Record<string, unknown>;
 
@@ -1106,7 +1106,7 @@ describe('serverFeaturesClient', () => {
         const result = await getServerFeaturesSnapshot({ force: true, timeoutMs: 50, serverId: 'server-b' });
         expect(result.status).toBe('ready');
 
-        const rawCalls = (globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
+        const rawCalls = (globalThis.fetch as unknown as Mock).mock.calls;
         expect(rawCalls.some(([input]) => String(input).includes('https://other.example.test/health'))).toBe(true);
         expect(rawCalls.some(([input]) => String(input).includes('https://other.example.test/v1/features'))).toBe(true);
 

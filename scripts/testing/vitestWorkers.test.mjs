@@ -57,7 +57,7 @@ const configs = [
 test('ordinary source test pools share the bounded default and honor an explicit override', async () => {
   const previous = process.env.HAPPIER_VITEST_MAX_WORKERS;
   const previousUi = process.env.VITEST_UI_MAX_FORKS;
-  const externalKeys = ['HAPPIER_ADMISSION_WORKERS', 'HAPPIER_VITEST_GOVERNOR_MAX_WORKERS', 'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS'];
+  const externalKeys = ['HAPPIER_ADMISSION_WORKERS', 'HAPPIER_VITEST_GOVERNOR_MAX_WORKERS', 'VITEST_MAX_WORKERS'];
   const externalValues = externalKeys.map(key => [key, process.env[key]]);
   for (const key of externalKeys) delete process.env[key];
   delete process.env.VITEST_UI_MAX_FORKS;
@@ -76,14 +76,7 @@ test('ordinary source test pools share the bounded default and honor an explicit
           const expected = override === undefined
             ? Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2)))
             : 2;
-          // Vitest 3.2.4 gives a pool-specific setting precedence over maxWorkers.
-          // Inspect the actual loaded configuration so an inherited six-fork
-          // bypass cannot pass a helper-only test.
-          const actual = ctx.config.poolOptions?.forks?.maxForks
-            ?? ctx.config.maxWorkers
-            ?? Math.max(availableParallelism() - 1, 1);
-          assert.equal(actual, expected, `${config}: effective worker maximum`);
-          assert.equal(ctx.config.minWorkers, 1, `${config}: lazy worker minimum`);
+          assert.equal(ctx.config.maxWorkers, expected, `${config}: effective worker maximum`);
         } finally {
           await ctx.close();
         }
@@ -118,7 +111,7 @@ test('worker overrides are explicit and the legacy UI allocation is not clamped'
 
 test('the governor can reduce package workers without widening policy or explicit overrides', async () => {
   const keys = ['HAPPIER_ADMISSION_WORKERS', 'HAPPIER_VITEST_GOVERNOR_MAX_WORKERS', 'HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS',
-    'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS'];
+    'VITEST_MAX_WORKERS'];
   const previous = keys.map(key => [key, process.env[key]]);
   try {
     for (const key of keys) delete process.env[key];
@@ -136,7 +129,7 @@ test('the governor can reduce package workers without widening policy or explici
         root: resolve(repoRoot, 'apps/ui'), watch: false, include: [],
       });
       try {
-        assert.equal(ctx.config.poolOptions?.forks?.maxForks ?? ctx.config.maxWorkers, expected,
+        assert.equal(ctx.config.maxWorkers, expected,
           `effective UI workers for governor=${budget}, override=${override}`);
       } finally {
         await ctx.close();
@@ -164,10 +157,7 @@ test('explicitly serial lanes remain serial even with a larger worker override',
     ]) {
       const ctx = await createVitest('test', { config: resolve(repoRoot, config), root: dirname(resolve(repoRoot, config)), watch: false, include: [] });
       try {
-        const serial = ctx.config.fileParallelism === false
-          || (ctx.config.pool === 'forks' && ctx.config.poolOptions?.forks?.singleFork === true)
-          || (ctx.config.pool === 'threads' && ctx.config.poolOptions?.threads?.singleThread === true);
-        assert.equal(serial, true, `${config}: serial execution contract`);
+        assert.equal(ctx.config.fileParallelism, false, `${config}: serial execution contract`);
       } finally {
         await ctx.close();
       }

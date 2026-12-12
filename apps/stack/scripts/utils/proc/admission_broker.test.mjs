@@ -46,13 +46,13 @@ test('all admission classes deliver the same worker limit they reserve and size 
       : [[entry, resolveColdAdmissionCpuCost(className)]]) {
       const result = await runAdmittedTask({ root, className, entry: cmd,
         component: '.', floorKiB: HEAVYWEIGHT_COMMAND_RESOURCES[className].memoryKiB,
-        env: { GOMAXPROCS: '100', HAPPIER_VITEST_MAX_WORKERS: '100', VITEST_MIN_FORKS: '100' },
+        env: { GOMAXPROCS: '100', HAPPIER_VITEST_MAX_WORKERS: '100', VITEST_MAX_WORKERS: '100' },
         readJobPeakKiB: () => null, repoDir: root, cacheBaseDir: root }, env => {
         assert.equal(broker.status().reservedCpuCores, expected, className + ': ' + cmd);
         assert.equal(env.GOMAXPROCS, String(expected));
         assert.equal(env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS, String(expected));
         assert.equal(env.HAPPIER_VITEST_MAX_WORKERS, String(expected));
-        assert.equal(env.VITEST_MIN_FORKS, String(expected));
+        assert.equal(env.VITEST_MAX_WORKERS, String(expected));
         assert.equal(env.npm_config_child_concurrency, String(expected));
         return 0;
       });

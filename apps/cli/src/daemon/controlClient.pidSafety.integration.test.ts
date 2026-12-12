@@ -10,7 +10,7 @@ import { readProcessIdentityByPid } from './processIdentity';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { reserveEphemeralPort } from '@/testkit/http/portUtils';
 
-describe.sequential('daemon control client PID safety', () => {
+describe('daemon control client PID safety', { concurrent: false }, () => {
   let envScope = createEnvKeyScope([
     'HAPPIER_HOME_DIR',
     'HAPPIER_DAEMON_HTTP_TIMEOUT',

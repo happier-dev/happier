@@ -95,9 +95,9 @@ export function buildDeploymentProjectHref(input: Readonly<{ serverId: string; p
 }
 
 /** The same address as a link path, for consumers that hold a path rather than a typed route. */
-export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddress): string {
+export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddress): `/deployments/${string}?${string}` {
     const { params } = deploymentEnvironmentRoute(input);
-    return `/deployments/${encodeURIComponent(params.projectSourceId)}?serverId=${encodeURIComponent(params.serverId)}`
+    const search = `serverId=${encodeURIComponent(params.serverId)}`
         + `&deploymentEnvironment=${encodeURIComponent(params.deploymentEnvironment)}`
         + ('deployment' in params ? `&deployment=${encodeURIComponent(params.deployment!)}` : '')
         + ('deploymentTab' in params ? `&deploymentTab=${encodeURIComponent(params.deploymentTab!)}` : '')
@@ -108,4 +108,5 @@ export function buildDeploymentEnvironmentHref(input: DeploymentEnvironmentAddre
         + ('deploymentPlugin' in params ? `&deploymentPlugin=${encodeURIComponent(params.deploymentPlugin!)}&deploymentPluginPage=${encodeURIComponent(params.deploymentPluginPage!)}` : '')
         + ('deploymentPluginPath' in params ? `&deploymentPluginPath=${encodeURIComponent(params.deploymentPluginPath!)}` : '')
         + ('deploymentPluginView' in params ? `&deploymentPluginView=${encodeURIComponent(params.deploymentPluginView!)}` : '');
+    return `/deployments/${encodeURIComponent(params.projectSourceId)}?${search}`;
 }

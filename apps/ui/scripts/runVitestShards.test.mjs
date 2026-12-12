@@ -34,7 +34,7 @@ test('eight real unit invocations cover each file once and respect the canonical
   t.after(() => rm(root, { recursive: true, force: true }));
   await symlink(join(realRepo, 'node_modules'), join(root, 'node_modules'), 'dir');
   const config = join(root, 'vitest.config.mjs');
-  await writeFile(config, 'export default { test: { include: ["**/*.test.mjs"], maxWorkers: 2, minWorkers: 1 } };');
+  await writeFile(config, 'export default { test: { include: ["**/*.test.mjs"], maxWorkers: 2 } };');
   for (let index = 0; index < 16; index++) {
     await writeFile(join(root, `case-${index}.test.mjs`), `import {test, expect} from "vitest"; test("case ${index}", () => expect(true).toBe(true));`);
   }
@@ -42,7 +42,7 @@ test('eight real unit invocations cover each file once and respect the canonical
     const output = join(root, `part-${part}.json`);
     const result = spawnSync(process.execPath, [runnerPath, '--config', config, '--reporter=json', `--outputFile=${output}`], {
       cwd: root, encoding: 'utf8', env: { ...process.env, HAPPIER_UI_VITEST_PART: String(part), HAPPIER_UI_VITEST_PARTS: '8',
-        HAPPIER_VITEST_MAX_WORKERS: '2', VITEST_MAX_FORKS: '2', VITEST_MIN_FORKS: '1', ...extraEnv },
+        HAPPIER_VITEST_MAX_WORKERS: '2', VITEST_MAX_WORKERS: '2', ...extraEnv },
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -56,9 +56,9 @@ test('eight real unit invocations cover each file once and respect the canonical
   assert.equal(files.length, 16, 'the matrix must not replay the whole suite in every partition');
   assert.equal(new Set(files).size, 16, 'no file may be duplicated or omitted');
   for (let index = 0; index < 16; index++) {
-    await writeFile(join(root, `case-${index}.test.mjs`), 'import {test, expect} from "vitest"; test("worker binding", () => expect(process.env.VITEST_MAX_FORKS).toBe("2"));');
+    await writeFile(join(root, `case-${index}.test.mjs`), 'import {test, expect} from "vitest"; test("worker binding", () => expect(process.env.VITEST_MAX_WORKERS).toBe("2"));');
   }
-  run(1, { VITEST_MAX_FORKS: '9' });
+  run(1, { VITEST_MAX_WORKERS: '9' });
 });
 
 test('shards balance by measured file seconds, and unmeasured files weigh the median measured file', () => {
@@ -76,7 +76,7 @@ test('parts record each file\'s measured seconds, and recorded seconds rebalance
   t.after(() => rm(root, { recursive: true, force: true }));
   await symlink(join(realRepo, 'node_modules'), join(root, 'node_modules'), 'dir');
   const config = join(root, 'vitest.config.mjs');
-  await writeFile(config, 'export default { test: { include: ["**/*.test.mjs"], maxWorkers: 1, minWorkers: 1 } };');
+  await writeFile(config, 'export default { test: { include: ["**/*.test.mjs"], maxWorkers: 1 } };');
   const sleeps = { 'a.test.mjs': 1500, 'b.test.mjs': 0, 'c.test.mjs': 0, 'd.test.mjs': 500 };
   for (const [name, ms] of Object.entries(sleeps)) {
     await writeFile(join(root, name), `import {test} from "vitest"; test("t", async () => { await new Promise(r => setTimeout(r, ${ms})); });`);
@@ -85,7 +85,7 @@ test('parts record each file\'s measured seconds, and recorded seconds rebalance
     const output = join(root, `report-${part}-${Object.keys(env).join('-')}.json`);
     const result = spawnSync(process.execPath, [runnerPath, '--config', config, '--reporter=json', `--outputFile=${output}`], {
       cwd: root, encoding: 'utf8', env: { ...process.env, HAPPIER_UI_VITEST_PART: String(part), HAPPIER_UI_VITEST_PARTS: '2',
-        HAPPIER_UI_VITEST_SHARDS: '2', HAPPIER_VITEST_MAX_WORKERS: '1', VITEST_MAX_FORKS: '1', VITEST_MIN_FORKS: '1', ...env },
+        HAPPIER_UI_VITEST_SHARDS: '2', HAPPIER_VITEST_MAX_WORKERS: '1', VITEST_MAX_WORKERS: '1', ...env },
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -123,7 +123,7 @@ test('loaded resource owners finish cleanup within the containing hook and the r
   const fixture = join(root, 'cleanup.test.ts');
   const config = join(root, 'vitest.config.mjs');
   await writeFile(config, `import base from ${JSON.stringify(join(packageRoot, 'vitest.config.ts'))};
-export default { ...base, root: ${JSON.stringify(root)}, test: { ...base.test, include: ['cleanup.test.ts'], maxWorkers: 1, minWorkers: 1 } };\n`);
+export default { ...base, root: ${JSON.stringify(root)}, test: { ...base.test, include: ['cleanup.test.ts'], maxWorkers: 1 } };\n`);
   await writeFile(fixture, `import { it, expect } from 'vitest';
 import { writeFileSync } from 'node:fs';
 it('registers a live resource with its owning cleanup', () => {
@@ -218,17 +218,14 @@ test('config and runner concurrency are consumed without losing Vitest arguments
 
 for (const scenario of [
   { name: 'legacy UI budget', env: { VITEST_UI_MAX_FORKS: '1' }, args: [], workers: 1 },
-  { name: 'caller worker arguments', env: { HAPPIER_VITEST_MAX_WORKERS: '2' }, args: ['--maxWorkers=1', '--minWorkers=1'], workers: 1 },
-  { name: 'native percentage worker arguments', env: {}, args: ['--maxWorkers=50%', '--minWorkers=1'], workers: Math.max(1, Math.floor(availableParallelism() / 2)) },
-  { name: 'caller minimum worker arguments', env: {}, args: ['--maxWorkers=2', '--minWorkers=2'], workers: 2, minWorkers: 2 },
+  { name: 'caller worker arguments', env: { HAPPIER_VITEST_MAX_WORKERS: '2' }, args: ['--maxWorkers=1'], workers: 1 },
+  { name: 'native percentage worker arguments', env: {}, args: ['--maxWorkers=50%'], workers: Math.max(1, Math.floor(availableParallelism() / 2)) },
   { name: 'shared override precedence', env: { HAPPIER_VITEST_MAX_WORKERS: '2', VITEST_UI_MAX_FORKS: '1' }, args: [], workers: 2 },
   { name: 'explicit legacy allocation above six', env: { VITEST_UI_MAX_FORKS: '9' }, args: [], workers: 9 },
   { name: 'invalid supplied budget through canonical config', env: { HAPPIER_VITEST_MAX_WORKERS: 'invalid' }, args: [], workers: Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2))) },
   { name: 'selected-file worker budget', partition: false, env: { HAPPIER_VITEST_MAX_WORKERS: '2', VITEST_UI_MAX_FORKS: '1' }, args: [], workers: 2 },
   { name: 'parallel partitions include transform-server CPU', env: {}, args: ['--concurrency=8'], shards: 8, fileCount: 16,
     workers: Math.max(1, Math.min(4, Math.floor(availableParallelism() / 2))) },
-  { name: 'parallel native minimum worker arguments', env: { HAPPIER_VITEST_MAX_WORKERS: '2' },
-    args: ['--concurrency=8', '--minWorkers=2'], shards: 8, fileCount: 16, workers: 2, minWorkers: 2 },
 ]) {
   test(`${scenario.partition === false ? 'ordinary UI' : 'Gate'} honors ${scenario.name}`, async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), 'happier-ui-vitest-budget-'));
@@ -236,13 +233,13 @@ for (const scenario of [
       const configPath = join(tempRoot, 'vitest.config.mjs');
       const reporterPath = join(tempRoot, 'reporter.mjs');
       const recordPath = join(tempRoot, 'pool.json');
-      await writeFile(reporterPath, `import { writeFileSync } from 'node:fs'; export default class { onInit(ctx) { writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ maxWorkers: ctx.config.poolOptions?.forks?.maxForks ?? ctx.config.maxWorkers, minWorkers: ctx.config.poolOptions?.forks?.minForks ?? ctx.config.minWorkers })); } }\n`);
+      await writeFile(reporterPath, `import { writeFileSync } from 'node:fs'; export default class { onInit(ctx) { writeFileSync(${JSON.stringify(recordPath)}, JSON.stringify({ maxWorkers: ctx.config.maxWorkers })); } }\n`);
       await writeFile(configPath, `import { resolveVitestWorkers } from ${JSON.stringify(join(packageRoot, '../../scripts/testing/vitestWorkers.ts'))}; export default { root: ${JSON.stringify(tempRoot)}, test: { include: ['*.test.js'], pool: 'forks', ...resolveVitestWorkers({ legacyUiOverride: true }), reporters: [${JSON.stringify(reporterPath)}] } };\n`);
       await writeFile(join(tempRoot, 'pool.test.js'), "import { test, expect } from 'vitest'; test('real pool admission', () => expect(true).toBe(true));\n");
       for (let index = 1; index < (scenario.fileCount ?? 1); index += 1) {
         await writeFile(join(tempRoot, `pool-${index}.test.js`), "import { test, expect } from 'vitest'; test('real pool admission', () => expect(true).toBe(true));\n");
       }
-      const env = { ...process.env, CI: 'true', HAPPIER_UI_VITEST_PART: scenario.partition === false ? '' : '1', HAPPIER_UI_VITEST_PARTS: scenario.partition === false ? '' : '1', HAPPIER_UI_VITEST_SHARDS: String(scenario.shards ?? 1), VITEST_MAX_FORKS: '13', VITEST_MAX_THREADS: '13', VITEST_MIN_FORKS: '1', VITEST_MIN_THREADS: '1' };
+      const env = { ...process.env, CI: 'true', HAPPIER_UI_VITEST_PART: scenario.partition === false ? '' : '1', HAPPIER_UI_VITEST_PARTS: scenario.partition === false ? '' : '1', HAPPIER_UI_VITEST_SHARDS: String(scenario.shards ?? 1), VITEST_MAX_WORKERS: '13' };
       delete env.HAPPIER_VITEST_MAX_WORKERS;
       delete env.VITEST_UI_MAX_FORKS;
       Object.assign(env, scenario.env);
@@ -252,7 +249,10 @@ for (const scenario of [
       child.stderr.on('data', chunk => { output += chunk; });
       const code = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
       assert.equal(code, 0, output);
-      assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')), { maxWorkers: scenario.workers, minWorkers: scenario.minWorkers ?? 1 });
+      const hasNativeOverride = scenario.args.some((arg) => arg.startsWith('--maxWorkers'));
+      const admission = Number(env.HAPPIER_ADMISSION_WORKERS) || Infinity;
+      const maxWorkers = hasNativeOverride ? scenario.workers : Math.min(scenario.workers, admission);
+      assert.deepEqual(JSON.parse(await readFile(recordPath, 'utf8')), { maxWorkers });
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }

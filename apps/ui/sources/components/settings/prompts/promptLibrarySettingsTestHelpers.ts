@@ -47,6 +47,91 @@ export function resetPromptLibrarySettingsCommonModuleMockState() {
     };
 }
 
+vi.mock('react-native', async () => {
+const activeOptions = promptLibrarySettingsModuleState.options;
+if (activeOptions.reactNative) return await activeOptions.reactNative();
+const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+return createReactNativeWebMock(
+    {
+                View: 'View',
+                ScrollView: 'ScrollView',
+                TextInput: 'TextInput',
+                Platform: {
+                    OS: 'web',
+                    select: ({
+                        web,
+                        default: defaultValue,
+                    }: {
+                        web?: unknown;
+                        default?: unknown;
+                    }) => web ?? defaultValue,
+                },
+            }
+);
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = promptLibrarySettingsModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = promptLibrarySettingsModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        router: {
+            back: promptLibrarySettingsModuleState.routerBackSpy,
+            push: promptLibrarySettingsModuleState.routerPushSpy,
+            replace: promptLibrarySettingsModuleState.routerReplaceSpy,
+        },
+    }).module;
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = promptLibrarySettingsModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key) => key });
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = promptLibrarySettingsModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = promptLibrarySettingsModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {
+        useArtifacts: () => [],
+        useAllMachines: () => [],
+        useMachineListByServerId: () => ({}),
+        useMachineListStatusByServerId: () => ({}),
+        useSettingMutable: () => [null, vi.fn()],
+    });
+});
+
 export function installPromptLibrarySettingsCommonModuleMocks(
     options: InstallPromptLibrarySettingsCommonModuleMocksOptions = {},
 ) {
@@ -58,89 +143,4 @@ export function installPromptLibrarySettingsCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native', async () => {
-    const activeOptions = promptLibrarySettingsModuleState.options;
-    if (activeOptions.reactNative) return await activeOptions.reactNative();
-    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-    return createReactNativeWebMock(
-        {
-                    View: 'View',
-                    ScrollView: 'ScrollView',
-                    TextInput: 'TextInput',
-                    Platform: {
-                        OS: 'web',
-                        select: ({
-                            web,
-                            default: defaultValue,
-                        }: {
-                            web?: unknown;
-                            default?: unknown;
-                        }) => web ?? defaultValue,
-                    },
-                }
-    );
-});
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = promptLibrarySettingsModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = promptLibrarySettingsModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({
-            router: {
-                back: promptLibrarySettingsModuleState.routerBackSpy,
-                push: promptLibrarySettingsModuleState.routerPushSpy,
-                replace: promptLibrarySettingsModuleState.routerReplaceSpy,
-            },
-        }).module;
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = promptLibrarySettingsModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = promptLibrarySettingsModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = promptLibrarySettingsModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-        return createPartialStorageModuleMock(importOriginal, {
-            useArtifacts: () => [],
-            useAllMachines: () => [],
-            useMachineListByServerId: () => ({}),
-            useMachineListStatusByServerId: () => ({}),
-            useSettingMutable: () => [null, vi.fn()],
-        });
-    });
 }

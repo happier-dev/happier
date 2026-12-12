@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
     createStartServerDbMocks,
     installStartServerDbModuleMock,
-    installStartServerCommonWiringMocks,
 } from "@/testkit/startServerMocks";
 import { createStartServerHarness } from "@/testkit/startServerHarness";
 
@@ -34,7 +33,6 @@ vi.doMock("@/storage/prisma", async () => {
     };
 });
 
-installStartServerCommonWiringMocks();
 
 vi.mock("@/storage/redis/redis", () => ({
     getRedisClient: () => ({

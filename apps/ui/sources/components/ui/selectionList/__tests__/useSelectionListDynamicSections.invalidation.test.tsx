@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import { act, create as createRenderer, type ReactTestRenderer } from 'react-test-renderer';
 
 import { useSelectionListDynamicSections } from '../useSelectionListDynamicSections';
@@ -32,7 +32,7 @@ function HostHarness(props: {
 }
 
 let renderer: ReactTestRenderer | null = null;
-let onState: ReturnType<typeof vi.fn>;
+let onState: Mock;
 
 beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: false });

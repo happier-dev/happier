@@ -1,5 +1,6 @@
 import { resolveVitestWorkers } from '../../scripts/testing/vitestWorkers';
 import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { defineConfig } from 'vitest/config';
 
@@ -9,14 +10,16 @@ import {
     type WorkspacePackageSpec,
 } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
+const packageRoot = fileURLToPath(new URL('.', import.meta.url));
+
 const workspacePackages: readonly WorkspacePackageSpec[] = [
     {
         packageName: '@happier-dev/protocol',
-        packageSourceRoot: resolve('../../packages/protocol/src'),
+        packageSourceRoot: resolve(packageRoot, '../protocol/src'),
     },
     {
         packageName: '@happier-dev/agents',
-        packageSourceRoot: resolve('../../packages/agents/src'),
+        packageSourceRoot: resolve(packageRoot, 'src'),
     },
 ] as const;
 

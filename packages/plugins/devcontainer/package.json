@@ -20,5 +20,5 @@
     "test:local": "vitest run"
   },
   "dependencies": { "@happier-dev/plugin-sdk": "0.0.0", "json5": "^2.2.3" },
-  "devDependencies": { "@types/node": "^22.0.0", "vitest": "^3.2.4" }
+  "devDependencies": { "@types/node": "^22.0.0", "vitest": "^5.1.2" }
 }

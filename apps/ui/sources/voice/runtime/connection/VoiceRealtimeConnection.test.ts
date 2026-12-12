@@ -4,7 +4,7 @@ import { zodSchemaToJsonSchemaObject} from '@happier-dev/protocol/actions/action
 import { type VoiceRealtimeJsonValue } from '@happier-dev/protocol/voice/realtime/events';
 import { describeActionForVoiceTool } from '@happier-dev/protocol/actions/actionVoiceToolSummary';
 import { createOpenAiToolSessionUpdate } from '../../../../../../packages/plugins/openai/src/ui/voice/protocol';
-import { TestVoiceWebRtcPeer as FakeWebRtcPeer, installVoiceWebRtcBrowserBoundary, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
+import { TestVoiceWebRtcPeer as FakeWebRtcPeer, installVoiceWebRtcBrowserBoundary, stubVoiceWebRtcPeerConstructor, TestVoiceAudioContext } from '@/dev/testkit/harness/voiceWebRtcHarness';
 import { createWebSocketPcmMedia, encodePcm16LeBase64 } from './WebSocketPcmMedia';
 import { createDeferred } from '@/dev/testkit';
 
@@ -535,7 +535,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('exposes WebRTC track replacement and ICE lifecycle as transport events without PCM methods', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -688,7 +688,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       );
     });
     const onClosed = vi.fn(async () => {});
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -738,7 +738,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       );
     });
     const onClosed = vi.fn(async () => {});
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -780,7 +780,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     const peer = new FakeWebRtcPeer();
     const audioBoundary = installRemoteAudioElement(async () => {});
     const onClosed = vi.fn(async () => {});
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -817,7 +817,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('ignores stale remote playback rejection after stream replacement or connection close', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     let rejectReplacedPlayback!: (error: Error) => void;
     const replacedPlayback = new Promise<void>((_resolve, reject) => {
       rejectReplacedPlayback = reject;
@@ -925,7 +925,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('opens after ordered initial controls even when remote audio playback has not settled', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const exchangeOffer = vi.fn(async () => ({ answerSdp: 'answer-sdp' }));
     const neverSettlingPlayback = new Promise<void>(() => {});
     const attachRemoteStream = vi.fn(() => ({
@@ -991,7 +991,7 @@ describe('VoiceRealtimeConnection implementations', () => {
   it('awaits a fire-and-forget initial control that is pending on data-channel backpressure', async () => {
     const peer = new FakeWebRtcPeer();
     peer.channel.bufferedAmount = VOICE_WEBRTC_LIMITS.outboundBufferedBytes;
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const firstInitialControl = jsonObjectWithExactUtf8Bytes(150 * 1024);
     const secondInitialControl = jsonObjectWithExactUtf8Bytes(150 * 1024);
     const initialSends: Promise<void>[] = [];
@@ -1045,7 +1045,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('fails connection while onOpen is still pending when a fire-and-forget initial control rejects', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const onOpen = vi.fn(({ sendJson }: Readonly<{
       sendJson(value: import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue): Promise<void>;
     }>) => {
@@ -1082,7 +1082,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('rejects the attempt-scoped initial sender after its barrier closes without an unhandled rejection', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const initialSender: {
       current: ((value: import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue) => Promise<void>)
         | null;
@@ -1132,8 +1132,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     ['invalid\u0000label', 'control-character'],
     ['invalid\uD800label', 'invalid-unicode'],
   ])('rejects an %s WebRTC control label before creating a peer', async (label) => {
-    const createPeer = vi.fn(() => new FakeWebRtcPeer());
-    vi.stubGlobal('RTCPeerConnection', createPeer);
+    const createPeer = stubVoiceWebRtcPeerConstructor(() => new FakeWebRtcPeer());
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1149,7 +1148,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('accepts a WebRTC control label exactly at the UTF-8 byte limit', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const label = 'x'.repeat(VOICE_WEBRTC_LIMITS.controlLabelBytes);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
@@ -1183,7 +1182,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       type: 'offer',
       sdp: exactOfferSdp,
     });
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => exactPeer));
+    stubVoiceWebRtcPeerConstructor(() => exactPeer);
     const exchangeOffer = vi.fn(async () => ({
       answerSdp: exactAnswerSdp,
     }));
@@ -1206,7 +1205,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       type: 'offer',
       sdp: oversizedOfferSdp,
     });
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => oversizedOfferPeer));
+    stubVoiceWebRtcPeerConstructor(() => oversizedOfferPeer);
     const oversizedOfferExchange = vi.fn();
     await expect(createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
@@ -1220,7 +1219,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     expect(oversizedOfferPeer.close).toHaveBeenCalledTimes(1);
 
     const oversizedAnswerPeer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => oversizedAnswerPeer));
+    stubVoiceWebRtcPeerConstructor(() => oversizedAnswerPeer);
     await expect(createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1244,7 +1243,7 @@ describe('VoiceRealtimeConnection implementations', () => {
       type: 'offer',
       sdp: 'v=0\r\n\ud800',
     });
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => invalidOfferPeer));
+    stubVoiceWebRtcPeerConstructor(() => invalidOfferPeer);
     const exchangeOffer = vi.fn();
     await expect(createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
@@ -1258,7 +1257,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     expect(invalidOfferPeer.close).toHaveBeenCalledTimes(1);
 
     const invalidAnswerPeer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => invalidAnswerPeer));
+    stubVoiceWebRtcPeerConstructor(() => invalidAnswerPeer);
     await expect(createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1278,7 +1277,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('enforces the outbound byte limit and bounded ordered queue', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1309,7 +1308,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     })).rejects.toThrow('voice_connection_outbound_control_oversized');
 
     const queuePeer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => queuePeer));
+    stubVoiceWebRtcPeerConstructor(() => queuePeer);
     const queueConnection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1338,7 +1337,7 @@ describe('VoiceRealtimeConnection implementations', () => {
   it('fails closed when the native data-channel send throws and fences later sends', async () => {
     const peer = new FakeWebRtcPeer();
     const onClosed = vi.fn();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1373,7 +1372,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('awaits native data-channel capacity and aborts a pending capacity wait on close', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1419,7 +1418,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('bounds inbound UTF-8 bytes before JSON parsing and rejects binary control data', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1456,7 +1455,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     expect(peer.close).toHaveBeenCalledTimes(1);
 
     const binaryPeer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => binaryPeer));
+    stubVoiceWebRtcPeerConstructor(() => binaryPeer);
     const binaryConnection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1475,7 +1474,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('admits the largest valid Codex final with worst-case JSON escaping', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1509,7 +1508,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('closes the peer when the initial-control barrier rejects without publishing open', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const connection = createWebRtcConnection({
       micStream: { getAudioTracks: () => [] } as unknown as MediaStream,
       duckGain: 0.18,
@@ -1560,7 +1559,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     trigger,
   }) => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const exchangeOfferEntered = createDeferred<void>();
     const exchangeOffer = vi.fn(async () => { exchangeOfferEntered.resolve(); return await new Promise<never>(() => undefined); });
     const connection = createWebRtcConnection({
@@ -1594,7 +1593,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('settles connect and ignores a late offer exchange when the attempt aborts during signaling', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     let releaseOffer!: (answer: Readonly<{ answerSdp: string }>) => void;
     const offerExchange = new Promise<Readonly<{ answerSdp: string }>>((resolve) => {
       releaseOffer = resolve;
@@ -1650,7 +1649,7 @@ describe('VoiceRealtimeConnection implementations', () => {
     interruption,
   ) => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     const neverSettles = new Promise<never>(() => {});
     const operationEntered = createDeferred<void>();
     if (nativeOperation === 'createOffer') {
@@ -1710,7 +1709,7 @@ describe('VoiceRealtimeConnection implementations', () => {
 
   it('settles connect and closes the peer when the attempt aborts during the initial-control barrier', async () => {
     const peer = new FakeWebRtcPeer();
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => peer));
+    stubVoiceWebRtcPeerConstructor(() => peer);
     let releaseInitialControls!: () => void;
     const initialControls = new Promise<void>((resolve) => {
       releaseInitialControls = resolve;

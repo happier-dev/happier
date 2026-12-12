@@ -57,7 +57,7 @@ describe('buildMachineServiceLogIndex', () => {
             expect(next.index.lines.at(-1)?.plainText).toBe('api-1 | ready');
             expect(next.index.lines).toHaveLength(201);
             // Incremental strip must not pass the full accumulated buffer to String.prototype.replace.
-            const maxReplacedLength = replaceSpy.mock.instances.reduce(
+            const maxReplacedLength = replaceSpy.mock.instances.reduce<number>(
                 (max, instance) => Math.max(max, String(instance).length),
                 0,
             );
@@ -100,7 +100,7 @@ describe('buildMachineServiceLogIndex', () => {
             if (final.kind !== 'index') throw new Error(`expected an index, got ${final.kind}`);
             expect(final.index.lines).toHaveLength(52);
             expect(final.index.lines.at(-1)?.plainText).toBe('web-1 | final');
-            const maxReplacedLength = replaceSpy.mock.instances.reduce(
+            const maxReplacedLength = replaceSpy.mock.instances.reduce<number>(
                 (max, instance) => Math.max(max, String(instance).length),
                 0,
             );

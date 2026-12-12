@@ -685,7 +685,7 @@ function applyWorkerLimit(env, workers, className, { explicitVitestArg = false }
   env.npm_config_child_concurrency = limit;
   env.HAPPIER_VITEST_GOVERNOR_MAX_WORKERS = limit;
   for (const name of ['HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS',
-    'VITEST_MIN_FORKS', 'VITEST_MIN_THREADS']) {
+    'VITEST_MAX_WORKERS', 'VITEST_MIN_FORKS', 'VITEST_MIN_THREADS']) {
     if (env[name] !== undefined) env[name] = String(boundedWorkerOption(env[name], workers));
   }
   const vitestCeiling = env.HAPPIER_VITEST_MAX_WORKERS !== undefined

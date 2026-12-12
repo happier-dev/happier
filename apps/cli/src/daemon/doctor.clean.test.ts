@@ -16,7 +16,7 @@ vi.mock('cross-spawn', () => ({
   },
 }));
 
-describe.sequential('doctor clean process custody', () => {
+describe('doctor clean process custody', { concurrent: false }, () => {
   let envScope = createEnvKeyScope([
     'HAPPIER_HOME_DIR',
     'HAPPIER_ACTIVE_SERVER_ID',

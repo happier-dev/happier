@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -32,7 +32,7 @@ const waitingRun = {
     open: { kind: 'workflow_run', runId: 'run/7' },
 } satisfies WorkItem;
 
-function hostWith(push: ReturnType<typeof vi.fn>) {
+function hostWith(push: Mock) {
     return function Wrapper({ children }: React.PropsWithChildren) {
         return <AppPaneProvider>
             <DestinationInstanceHost tabId="lead" ref={{ kind: 'session', params: { id: 'lead' } }} pathname="/session/lead" focused visible

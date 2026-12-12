@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance, type Mock } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { act } from 'react-test-renderer';
 import { AccountEncryptionMigrateRequestSchema, createAccountEncryptionMigrateRequestBindingDigestV1 } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -13,7 +13,7 @@ import type { PendingExternalAuth } from '@/auth/storage/tokenStorage';
 installTokenStorageWebPlatformMocks();
 installDisconnectedServerSocketBoundary();
 const boundary = vi.hoisted<{
-    replace: ReturnType<typeof vi.fn>;
+    replace: Mock;
     params: { code: string; admissionReference: string | undefined };
 }>(() => ({
     replace: vi.fn(),

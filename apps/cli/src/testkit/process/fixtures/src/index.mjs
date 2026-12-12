@@ -11,7 +11,7 @@ if (process.argv.includes('--template-agent-composed')) {
   const runner = await startVitest('test', [
     'src/daemon/externalActions/managedCatalogAccountRoundTrip.composed.test.ts',
   ], { root, config: fileURLToPath(new URL('../../../../../vitest.config.ts', import.meta.url)),
-    watch: false, pool: 'threads', maxWorkers: 1, minWorkers: 1, testNamePattern: 'realRunner' });
+    watch: false, pool: 'threads', maxWorkers: 1, testNamePattern: 'realRunner' });
   if (!runner) process.exitCode = 1;
   else {
     if (runner.state.getFiles().some(file => file.result?.state === 'fail')

@@ -74,6 +74,58 @@ afterEach(() => {
     browser = undefined;
 });
 
+vi.mock('react-native', async () => {
+    const activeOptions = sessionSettingsEntryState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('@expo/vector-icons', async () =>
+    (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+
+vi.mock('react-native-unistyles', async () => {
+    if (sessionSettingsEntryState.options.unistyles) {
+        return await sessionSettingsEntryState.options.unistyles();
+    }
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('expo-router', async () => {
+    if (sessionSettingsEntryState.options.routerModule) {
+        return await sessionSettingsEntryState.options.routerModule();
+    }
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        router: {
+            push: sessionSettingsEntryState.routerPushSpy,
+            back: vi.fn(),
+            replace: vi.fn(),
+            setParams: vi.fn(),
+        },
+    }).module;
+});
+
+vi.mock('@/text', async () => {
+    if (sessionSettingsEntryState.options.textModule) {
+        return await sessionSettingsEntryState.options.textModule();
+    }
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
+
+vi.mock('@/modal', async () => {
+    if (sessionSettingsEntryState.options.modalModule) {
+        return await sessionSettingsEntryState.options.modalModule();
+    }
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
 export function installSessionSettingsEntryModuleMocks(
     options: InstallSessionSettingsEntryModuleMocksOptions = {},
 ) {
@@ -84,58 +136,6 @@ export function installSessionSettingsEntryModuleMocks(
         textModule: options.textModule,
         modalModule: options.modalModule,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = sessionSettingsEntryState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('@expo/vector-icons', async () =>
-        (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-
-    vi.mock('react-native-unistyles', async () => {
-        if (sessionSettingsEntryState.options.unistyles) {
-            return await sessionSettingsEntryState.options.unistyles();
-        }
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        if (sessionSettingsEntryState.options.routerModule) {
-            return await sessionSettingsEntryState.options.routerModule();
-        }
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({
-            router: {
-                push: sessionSettingsEntryState.routerPushSpy,
-                back: vi.fn(),
-                replace: vi.fn(),
-                setParams: vi.fn(),
-            },
-        }).module;
-    });
-
-    vi.mock('@/text', async () => {
-        if (sessionSettingsEntryState.options.textModule) {
-            return await sessionSettingsEntryState.options.textModule();
-        }
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock();
-    });
-
-    vi.mock('@/modal', async () => {
-        if (sessionSettingsEntryState.options.modalModule) {
-            return await sessionSettingsEntryState.options.modalModule();
-        }
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
 
 }
 

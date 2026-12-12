@@ -8,6 +8,7 @@ import { TeamAuthEntrySurface } from '@/components/teams/entry/TeamAuthEntrySurf
 import type { TeamAuthEntrySelection } from '@/components/teams/entry/TeamAuthEntrySurface';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 import { teamSessionsPath } from '@/components/settings/teams/teamsRoutes';
+import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { TeamAuthenticationStep } from '@/components/teams/entry/TeamAuthenticationStep';
 import { projectTeamAuthSelection } from '@/components/teams/entry/teamAuthAction';
@@ -367,10 +368,10 @@ function TeamSignInRouteBody({ teamId, serverId, carrier, expectsPostAuthInvitat
                 methodInPlaceRef.current = true;
                 return renderMethodFlow(chosen, goBackHome);
             }}
-            onContinue={() => router.replace(destination ?? teamSessionsPath({
+            onContinue={() => router.replace(admitInternalRouteHref(destination ?? teamSessionsPath({
                 serverId: heldScope.serverId,
                 teamId,
-            }))}
+            })))}
             onRecoverIdentity={() => recoverIdentity(true)}
             onSelectAction={selectMethod}
         />

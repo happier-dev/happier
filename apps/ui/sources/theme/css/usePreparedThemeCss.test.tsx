@@ -9,10 +9,10 @@ const parserBoundary = vi.hoisted(() => {
     return { pending, reject, loads: 0 };
 });
 // Loading a third-party parser chunk is the actual asynchronous system boundary.
-vi.mock('css-tree/lib/parser', async importOriginal => {
+vi.mock('css-tree/parser', async importOriginal => {
     parserBoundary.loads++;
     await parserBoundary.pending;
-    return importOriginal<typeof import('css-tree/lib/parser')>();
+    return importOriginal<typeof import('css-tree/parser')>();
 });
 afterEach(standardCleanup);
 

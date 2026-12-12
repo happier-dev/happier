@@ -42,6 +42,9 @@ function text(source: string, node: CssNode | null): string {
 function isDarkClass(node: CssNode | undefined): boolean {
     return node?.type === 'ClassSelector' && typeof node.name === 'string' && decodeThemeCssEscapes(node.name) === 'dark';
 }
+function isDescendantCombinator(node: CssNode | undefined): boolean {
+    return node?.type === 'Combinator' && node.name === ' ';
+}
 function isRoot(node: CssNode | undefined): boolean {
     return node?.type === 'PseudoClassSelector' && typeof node.name === 'string'
         && decodeThemeCssEscapes(node.name).toLowerCase() === 'root' && node.children.length === 0;
@@ -70,11 +73,11 @@ function target(selector: CssNode): Target | null {
     let offset = 0;
     let mode: Target['mode'] = 'both';
     let specificity = 0;
-    if (isDarkClass(nodes[0]) && nodes[1]?.type === 'WhiteSpace') {
+    if (isDarkClass(nodes[0]) && isDescendantCombinator(nodes[1])) {
         mode = 'dark';
         specificity = 1;
         offset = 2;
-    } else if (isRoot(nodes[0]) && isNotDark(nodes[1]) && nodes[2]?.type === 'WhiteSpace') {
+    } else if (isRoot(nodes[0]) && isNotDark(nodes[1]) && isDescendantCombinator(nodes[2])) {
         mode = 'light';
         specificity = 2;
         offset = 3;
@@ -88,7 +91,7 @@ function target(selector: CssNode): Target | null {
         if (typeof name !== 'string' || attributes.has(name)
             || (name !== 'data-surface' && name !== 'data-part' && name !== 'data-state')) return null;
         if (value.type === 'Identifier' && typeof value.name === 'string') attributes.set(name, decodeThemeCssEscapes(value.name));
-        else if (value.type === 'String' && typeof value.value === 'string') attributes.set(name, decodeThemeCssEscapes(value.value.slice(1, -1)));
+        else if (value.type === 'String' && typeof value.value === 'string') attributes.set(name, value.value);
         else return null;
         specificity++;
     }
@@ -217,7 +220,7 @@ function compile(layers: readonly Readonly<{ source: string; kind: ThemeCssKind 
         }
         if (!variableRoot) rules.push({ ruleIndex: -1, range: authoredRange, selector, native: reasons.length === 0, reasons });
         for (const child of node.block?.children ?? []) {
-            if (unresolvedDeclaration(child)) rules.push(unresolvedRule(child, source));
+            if (child.type === 'Rule' || unresolvedDeclaration(child)) rules.push(unresolvedRule(child, source));
             else if (child.type !== 'Declaration') visit(child, true, source, kind);
         }
     };

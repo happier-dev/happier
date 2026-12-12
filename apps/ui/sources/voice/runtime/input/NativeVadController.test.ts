@@ -122,7 +122,7 @@ describe('native VAD controller through real bridge and capture', () => {
         const native = installNativeBoundary();
         const controller = createNativeVadController({ onEndpointSignal: vi.fn() });
         expect(await controller.startSession({ minSpeechMs: 0, redemptionMs: 0, sessionId: 'vad-readout' })).toBe(true);
-        const stop = vi.mocked(native.nativeModule.stop);
+        const stop = native.nativeModule.stop;
         const originalStop = stop.getMockImplementation();
         if (!originalStop) throw new Error('Native PCM stop boundary missing');
         let refused = true;

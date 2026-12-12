@@ -51,10 +51,10 @@ export function buildXtermWebViewHtml(params: Readonly<{
         hasEmbeddedBundle || !params.allowCdnFallback
             ? ''
             : `[
-                import('https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/+esm'),
-                import('https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/+esm'),
-                import('https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.11.0/+esm'),
-                import('https://cdn.jsdelivr.net/npm/@xterm/addon-search@0.15.0/+esm'),
+                import('https://cdn.jsdelivr.net/npm/@xterm/xterm@6.0.0/+esm'),
+                import('https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.11.0/+esm'),
+                import('https://cdn.jsdelivr.net/npm/@xterm/addon-web-links@0.12.0/+esm'),
+                import('https://cdn.jsdelivr.net/npm/@xterm/addon-search@0.16.0/+esm'),
               ]`;
 
     return `<!DOCTYPE html>

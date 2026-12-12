@@ -68,6 +68,26 @@ const activityBadgeRuntimeModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = activityBadgeRuntimeModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = activityBadgeRuntimeModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({});
+});
+
 export function installActivityBadgeRuntimeCommonModuleMocks(
     options: InstallActivityBadgeRuntimeCommonModuleMocksOptions,
 ): void {
@@ -75,24 +95,4 @@ export function installActivityBadgeRuntimeCommonModuleMocks(
         reactNative: options.reactNative,
         storage: options.storage,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = activityBadgeRuntimeModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = activityBadgeRuntimeModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({});
-    });
 }

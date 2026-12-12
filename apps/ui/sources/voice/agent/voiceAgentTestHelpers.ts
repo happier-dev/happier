@@ -18,6 +18,26 @@ const voiceAgentModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('@/modal', async () => {
+    const activeOptions = voiceAgentModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = voiceAgentModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {});
+});
+
 export function installVoiceAgentCommonModuleMocks(
     options: InstallVoiceAgentCommonModuleMocksOptions = {},
 ): void {
@@ -25,24 +45,4 @@ export function installVoiceAgentCommonModuleMocks(
         modal: options.modal,
         storage: options.storage,
     };
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = voiceAgentModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = voiceAgentModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-        return createPartialStorageModuleMock(importOriginal, {});
-    });
 }

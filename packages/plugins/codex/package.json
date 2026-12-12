@@ -472,6 +472,6 @@
     "@types/ws": "^8.18.1",
     "esbuild": "^0.27.2",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }

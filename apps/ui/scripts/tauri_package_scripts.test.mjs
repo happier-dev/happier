@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import plist from 'plist';
+import * as plist from 'plist';
 import { tmpdir } from 'node:os';
 import { prepareTauriEntitlements } from './prepareTauriEntitlements.mjs';
 import { buildStackTauriDevConfig } from '../../stack/scripts/utils/tauri/dev_runtime.mjs';

@@ -16,6 +16,36 @@ const voiceToolActionImplModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = voiceToolActionImplModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage();
+    }
+
+    const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
+    return createPartialStorageModuleMock(importOriginal, {});
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = voiceToolActionImplModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = voiceToolActionImplModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock().module;
+});
+
 export function installVoiceToolActionImplCommonModuleMocks(
     options: InstallVoiceToolActionImplCommonModuleMocksOptions = {},
 ): void {
@@ -24,34 +54,4 @@ export function installVoiceToolActionImplCommonModuleMocks(
         router: options.router,
         storage: options.storage,
     };
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = voiceToolActionImplModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage();
-        }
-
-        const { createPartialStorageModuleMock } = await import('@/dev/testkit/mocks/storage');
-        return createPartialStorageModuleMock(importOriginal, {});
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = voiceToolActionImplModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = voiceToolActionImplModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock().module;
-    });
 }

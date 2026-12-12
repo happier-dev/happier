@@ -7,6 +7,8 @@ import { readCurrentRouteAddress } from '@/components/appShell/workspace/current
 
 import { teamSignInOrigin, teamSignInReturnPath, type TeamSignInOriginAddress } from './teamSignInHome';
 
+export type TeamSignInRecoveryHref = ReturnType<typeof teamSignInReturnPath> | typeof HOME_SIGN_OUT_PATH;
+
 /**
  * The sign-ins a Team accepts, each named as it reads inside a sentence ("your Recovery key", "your email and
  * password"), never by its settings title, and joined as one natural list.
@@ -46,7 +48,7 @@ export function presentTeamSignInRequired(
     /** The Team's accepted sign-ins as this member reads them; empty when not known here. */
     accepted: readonly TeamAcceptedAuthenticationV1[];
     origin?: TeamSignInOriginAddress | (() => TeamSignInOriginAddress);
-    navigate: (href: string) => void;
+    navigate: (href: ReturnType<typeof teamSignInReturnPath>) => void;
   }>,
 ): Readonly<{
   code: string;
@@ -84,7 +86,7 @@ const HOME_SIGN_OUT_PATH = '/settings/account';
  * Home's own sign-out in Account settings, where its consequence is said, and never signs out on this press.
  */
 export function presentTeamSignInOutdated(
-  input: Readonly<{ code: string; navigate: (href: string) => void }>,
+  input: Readonly<{ code: string; navigate: (href: typeof HOME_SIGN_OUT_PATH) => void }>,
 ): Readonly<{
   code: string;
   message: string;

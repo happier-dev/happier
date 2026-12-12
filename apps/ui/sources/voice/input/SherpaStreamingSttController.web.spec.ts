@@ -1,9 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import { createSherpaStreamingSttController } from './SherpaStreamingSttController.web';
 import type { SttSink } from './sttController';
 
-function createSink(): SttSink & { onError: ReturnType<typeof vi.fn> } {
+function createSink(): SttSink & { onError: Mock } {
   return {
     onAudioStarted: vi.fn(),
     onPartial: vi.fn(),

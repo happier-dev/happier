@@ -5,7 +5,6 @@ import { join } from "node:path";
 import {
     createStartServerDbMocks,
     installStartServerDbModuleMock,
-    installStartServerCommonWiringMocks,
 } from "@/testkit/startServerMocks";
 import { createStartServerHarness } from "@/testkit/startServerHarness";
 import type { EnsureHomeIrohEndpointParams, HomeIrohEndpointState } from "@/app/iroh/homeIrohEndpoint";
@@ -55,7 +54,6 @@ const startServerDbMocks = createStartServerDbMocks({
 
 installStartServerDbModuleMock(startServerDbMocks);
 
-installStartServerCommonWiringMocks();
 
 describe("startServer managed Home Iroh composition", () => {
     let descriptorDataDir: string | null = null;

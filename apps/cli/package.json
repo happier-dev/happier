@@ -495,7 +495,7 @@
     "@huggingface/transformers": "4.3.2",
     "@anthropic-ai/sdk": "1.18.0",
     "@types/archiver": "^8.0.0",
-    "@types/node": ">=20",
+    "@types/node": "^22.15.3",
     "@types/semver": "^7.7.0",
     "@types/ws": "^8.18.1",
     "cross-env": "^10.1.0",
@@ -509,7 +509,7 @@
     "tmp": "^0.2.6",
     "ts-node": "^10",
     "tsx": "^4.20.6",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org"

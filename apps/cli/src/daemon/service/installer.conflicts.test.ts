@@ -60,14 +60,16 @@ vi.mock('./discoverInstalledDaemonServiceEntries', async () => {
   };
 });
 
+vi.unmock('./resolveDaemonServiceDiscoveryTargets');
+
+vi.unmock('./resolveLinuxSystemUserPaths');
+
 describe('installDaemonService conflict handling', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.doUnmock('./resolveDaemonServiceDiscoveryTargets');
     vi.doUnmock('./resolveLinuxSystemUserPaths');
-    vi.unmock('./resolveDaemonServiceDiscoveryTargets');
-    vi.unmock('./resolveLinuxSystemUserPaths');
     vi.resetModules();
   });
 

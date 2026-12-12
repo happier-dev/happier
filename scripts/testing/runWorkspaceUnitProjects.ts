@@ -110,7 +110,7 @@ export async function runWorkspaceUnitProjects(options: {
         const name = workspace.packageName ?? workspace.workspaceDirectory;
         const partFile = jsonOutput ? `${jsonOutput}.part-${jsonParts.length}` : undefined;
         process.exitCode = undefined;
-        const vitest = await startVitest('test', [...(options.filters ?? [])], {
+        const vitest = await startVitest([...(options.filters ?? [])], {
           root: options.rootDir,
           config: false,
           run: true,

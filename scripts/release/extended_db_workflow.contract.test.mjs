@@ -32,7 +32,7 @@ test('extended DB E2E owns provider generation once and runs only database-relev
     assert.equal(run.env.HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE, '1');
     assert.equal(
       run.run,
-      'pnpm run test:e2e:core:fast -- --no-file-parallelism --maxWorkers=1 --minWorkers=1',
+      'pnpm run test:e2e:core:fast -- --no-file-parallelism --maxWorkers=1',
     );
 
     const upload = job.steps.find((step) => step.name === 'Upload e2e diagnostics (on failure)');

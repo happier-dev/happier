@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { act } from 'react-test-renderer';
 import { SessionDraftAddressV2Schema } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -18,8 +18,8 @@ installTokenStorageWebPlatformMocks();
 installDisconnectedServerSocketBoundary();
 const routeState = vi.hoisted<{
     params: ExpoRouterParams;
-    setParams: ReturnType<typeof vi.fn>;
-    replace: ReturnType<typeof vi.fn>;
+    setParams: Mock;
+    replace: Mock;
     listeners: Set<() => void>;
 }>(() => ({
     params: {}, setParams: vi.fn(), replace: vi.fn(), listeners: new Set(),

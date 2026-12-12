@@ -139,14 +139,18 @@ async function loadProviderWithModules(
   };
 }
 
+vi.unmock('node:module');
+
+vi.unmock('node:fs');
+
+vi.unmock('node:child_process');
+
+vi.unmock('./nodeRelay');
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.resetModules();
-  vi.unmock('node:module');
-  vi.unmock('node:fs');
-  vi.unmock('node:child_process');
-  vi.unmock('./nodeRelay');
 });
 
 describe('createNodePtyProvider', () => {

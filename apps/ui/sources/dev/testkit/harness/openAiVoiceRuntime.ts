@@ -48,7 +48,7 @@ export type OpenAiVoiceRuntimeEnvironment = {
   accountConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
   sessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary>;
   purposes: ReturnType<typeof createConnectedPurposeCatalogHttpBoundary>;
-  transcriptRequest: ReturnType<typeof vi.fn>;
+  transcriptRequest: ReturnType<typeof vi.fn<typeof fetch>>;
   homeRequest(input: URL | RequestInfo, init?: RequestInit): Promise<Response | null>;
   allowedTranscriptMessageUrls: Set<string>;
   accountProfile: AccountProfile;
@@ -133,7 +133,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
   const OPENAI_SOURCE_CREDENTIAL = 'sk_source_composed';
   let daemonAccountOperationTransport: OpenAiMintTransport;
 
-  let transcriptRequest: ReturnType<typeof vi.fn>;
+  let transcriptRequest: ReturnType<typeof vi.fn<typeof fetch>>;
   let sessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary>;
   let historySessionPost: (init: RequestInit) => Promise<Response>;
   let homeRequest: (input: URL | RequestInfo, init?: RequestInit) => Promise<Response | null>;
@@ -294,8 +294,8 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
     return settings;
   }
 
-  function installOpenAiFetchBoundary(): ReturnType<typeof vi.fn> {
-    const fetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+  function installOpenAiFetchBoundary(): ReturnType<typeof vi.fn<typeof globalThis.fetch>> {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
       const url = String(input);
       if (url.endsWith('/v1/realtime/client_secrets')) {
         expect(new Headers(init?.headers).get('authorization'))
@@ -571,7 +571,7 @@ export async function createOpenAiVoiceRuntimeEnvironment(options: Readonly<{
       if (preparation) return preparation;
       return createEmptyAccountBootstrapHttpResponse(new URL(String(input)).pathname, init);
     }, { preferExactSnapshot: true });
-    transcriptRequest = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
+    transcriptRequest = vi.fn<typeof fetch>(async (input, init) => {
       const homeResponse = await homeRequest(input, init);
       if (homeResponse) return homeResponse;
       const url = String(input);

@@ -37,6 +37,65 @@ export function resetTerminalRouteTestState() {
     };
 }
 
+vi.mock('react-native', async () => {
+    const activeOptions = terminalRouteModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
+        View: 'View',
+        Platform: {
+            OS: 'web',
+            select: (options: Record<string, unknown>) =>
+                options.web ?? options.default ?? options.ios ?? options.android,
+        },
+    });
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = terminalRouteModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        router: {
+            back: vi.fn(),
+            push: vi.fn(),
+            replace: vi.fn(),
+            setParams: vi.fn(),
+        },
+        params: {},
+        pathname: '/terminal',
+    }).module;
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = terminalRouteModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = terminalRouteModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
+vi.mock('@expo/vector-icons', async () =>
+    (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+
 export function installTerminalRouteCommonModuleMocks(
     options: InstallTerminalRouteCommonModuleMocksOptions = {},
 ) {
@@ -46,64 +105,5 @@ export function installTerminalRouteCommonModuleMocks(
         unistyles: options.unistyles,
         text: options.text,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = terminalRouteModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock({
-            View: 'View',
-            Platform: {
-                OS: 'web',
-                select: (options: Record<string, unknown>) =>
-                    options.web ?? options.default ?? options.ios ?? options.android,
-            },
-        });
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = terminalRouteModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({
-            router: {
-                back: vi.fn(),
-                push: vi.fn(),
-                replace: vi.fn(),
-                setParams: vi.fn(),
-            },
-            params: {},
-            pathname: '/terminal',
-        }).module;
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = terminalRouteModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = terminalRouteModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
-
-    vi.mock('@expo/vector-icons', async () =>
-        (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
 }

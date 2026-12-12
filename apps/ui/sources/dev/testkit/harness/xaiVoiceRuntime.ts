@@ -1,4 +1,4 @@
-import { expect, vi } from 'vitest';
+import { expect, vi, type Mock } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -275,7 +275,7 @@ export async function createXaiVoiceRuntimeEnvironment(options: Readonly<{
         xaiPurposes = createConnectedPurposeCatalogHttpBoundary({ initialValue: selected.connectedPurposes });
         await xaiPurposes.hydrate(scope);
     }
-    function installXaiFetchBoundary(): ReturnType<typeof vi.fn> {
+    function installXaiFetchBoundary(): Mock {
         const fetch = vi.fn(async (input: URL | RequestInfo, init?: RequestInit) => {
             const url = String(input);
             if (url.endsWith('/v1/tts/voices'))

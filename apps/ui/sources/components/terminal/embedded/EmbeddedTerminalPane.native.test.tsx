@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { TerminalNativeQaRendererCrashInjectionResult } from '@happier-dev/terminal-native';
 import { countStoreNotifications, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -176,7 +176,7 @@ import { EmbeddedTerminalPane } from './EmbeddedTerminalPane.native';
 import type { EmbeddedTerminalPaneController } from './types';
 
 function makeController(): EmbeddedTerminalPaneController & Readonly<{
-    copySelection: ReturnType<typeof vi.fn>;
+    copySelection: Mock;
 }> {
     return {
         status: 'connected',

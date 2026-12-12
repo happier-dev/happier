@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { WEB_HMR_OPT_OUT_SESSION_STORAGE_KEY } from '@/dev/webHmrOptOut/webHmrOptOut';
@@ -56,7 +56,7 @@ async function loadWebHmrSectionModule(): Promise<WebHmrSectionModule | null> {
 describe('WebHmrDevSettingsSection', () => {
     let originalWindowDescriptor: PropertyDescriptor | undefined;
     let store: Map<string, string>;
-    let reloadSpy: ReturnType<typeof vi.fn>;
+    let reloadSpy: Mock;
 
     beforeEach(() => {
         vi.stubGlobal('__DEV__', true);

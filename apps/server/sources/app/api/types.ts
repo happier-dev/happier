@@ -1,7 +1,12 @@
-import { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type {
+    FastifyBaseLogger,
+    FastifyInstance,
+    RawReplyDefaultExpression,
+    RawRequestDefaultExpression,
+    RawServerDefault,
+} from "fastify";
 import type { ForwardManagedPluginWebhookOperation } from "./socket/managedPluginWebhookDispatcher";
 import { ZodTypeProvider } from "fastify-type-provider-zod";
-import { IncomingMessage, Server, ServerResponse } from "http";
 import type { PeerTcpTunnelRelayTransportFactory } from "@/app/machines/peer/mediation/tunnel/peerRelayStreamTransport";
 import type { PeerMediationObservabilityEmitter } from "@/app/api/socket/peer/mediation/observability/events";
 import type { PeerMediationViewerSocketOwnershipVerifier } from "@/app/api/socket/viewerSocketOwnership";
@@ -87,9 +92,9 @@ export type RestrictedCredentialRouteBinding =
     }>;
 
 export type Fastify = FastifyInstance<
-    Server<typeof IncomingMessage, typeof ServerResponse>,
-    IncomingMessage,
-    ServerResponse<IncomingMessage>,
+    RawServerDefault,
+    RawRequestDefaultExpression<RawServerDefault>,
+    RawReplyDefaultExpression<RawServerDefault>,
     FastifyBaseLogger,
     ZodTypeProvider
 >;

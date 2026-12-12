@@ -25,5 +25,5 @@
     "zod": "4.6.7"
   },
   "peerDependencies": { "@happier-dev/plugin-sdk": ">=0.0.0 <1.0.0" },
-  "devDependencies": { "@happier-dev/plugin-sdk": ">=0.0.0 <1.0.0", "typescript": "^5.9.2", "vitest": "^3.2.4" }
+  "devDependencies": { "@happier-dev/plugin-sdk": ">=0.0.0 <1.0.0", "typescript": "^5.9.2", "vitest": "^5.1.2" }
 }

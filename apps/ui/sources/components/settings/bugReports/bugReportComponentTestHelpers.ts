@@ -20,6 +20,57 @@ const bugReportComponentModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+    const activeOptions = bugReportComponentModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const activeOptions = bugReportComponentModuleState.options;
+    if (activeOptions.icons) {
+        return await activeOptions.icons();
+    }
+
+    return {
+        Ionicons: 'Ionicons',
+    };
+});
+
+vi.mock('@/sync/domains/state/storage', async () => {
+    const activeOptions = bugReportComponentModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage();
+    }
+
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({});
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = bugReportComponentModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key) => key });
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = bugReportComponentModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
 export function installBugReportComponentCommonModuleMocks(
     options: InstallBugReportComponentCommonModuleMocksOptions = {},
 ) {
@@ -30,55 +81,4 @@ export function installBugReportComponentCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = bugReportComponentModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('@expo/vector-icons', async () => {
-        const activeOptions = bugReportComponentModuleState.options;
-        if (activeOptions.icons) {
-            return await activeOptions.icons();
-        }
-
-        return {
-            Ionicons: 'Ionicons',
-        };
-    });
-
-    vi.mock('@/sync/domains/state/storage', async () => {
-        const activeOptions = bugReportComponentModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage();
-        }
-
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({});
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = bugReportComponentModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = bugReportComponentModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
 }

@@ -155,13 +155,13 @@
   },
   "devDependencies": {
     "@homebridge/node-pty-prebuilt-multiarch": "^0.15.0",
-    "@playwright/test": "^1.56.0",
+    "@playwright/test": "^1.65.2",
     "@types/node": ">=20",
     "socket.io-parser": "4.2.7",
     "tar": "8.1.5",
     "tsx": "^4.20.6",
     "typescript": "5.9.3",
-    "vitest": "^3.2.4",
+    "vitest": "^5.1.2",
     "zod": "4.6.7"
   }
 }

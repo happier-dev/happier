@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, type Mock, vi } from 'vitest';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createCompactSessionListFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -207,8 +207,8 @@ type EncryptionHarnessEncryption = Omit<
     SessionListEncryption,
     'decryptEncryptionKeys' | 'getCurrentEncryptionGenerationScope' | 'isCurrentEncryptionGenerationScope'
 > & {
-    decryptEncryptionKey: ReturnType<typeof vi.fn>;
-    decryptEncryptionKeys: ReturnType<typeof vi.fn>;
+    decryptEncryptionKey: Mock;
+    decryptEncryptionKeys: Mock;
     getCurrentEncryptionGenerationScope?: (scope?: { accountId?: string; serverId?: string | null }) => {
         accountId: string;
         serverId: string | null;
@@ -219,14 +219,14 @@ type EncryptionHarnessEncryption = Omit<
 
 function createEncryptionHarness(): {
     encryption: EncryptionHarnessEncryption;
-    decryptEncryptionKey: ReturnType<typeof vi.fn>;
-    decryptEncryptionKeys: ReturnType<typeof vi.fn>;
-    initializeSessions: ReturnType<typeof vi.fn>;
-    removeSessionEncryption: ReturnType<typeof vi.fn>;
-    getSessionEncryption: ReturnType<typeof vi.fn>;
-    decryptMetadata: ReturnType<typeof vi.fn>;
-    decryptMetadataPayload: ReturnType<typeof vi.fn>;
-    decryptAgentState: ReturnType<typeof vi.fn>;
+    decryptEncryptionKey: Mock;
+    decryptEncryptionKeys: Mock;
+    initializeSessions: Mock;
+    removeSessionEncryption: Mock;
+    getSessionEncryption: Mock;
+    decryptMetadata: Mock;
+    decryptMetadataPayload: Mock;
+    decryptAgentState: Mock;
 } {
     const decryptEncryptionKeys = vi.fn(async (values: readonly string[], _scope?: { signal?: AbortSignal }) =>
         values.map((value) => createSessionDataKeyFixture(value.length)),
@@ -304,13 +304,13 @@ function cacheOpenedSession(session: Session): SessionListCacheEntryV1 {
 }
 
 type SingleDecryptOnlyEncryptionHarness = Omit<SessionListEncryption, 'decryptEncryptionKeys'> & {
-    decryptEncryptionKey: ReturnType<typeof vi.fn>;
+    decryptEncryptionKey: Mock;
 };
 
 function createSingleDecryptOnlyEncryptionHarness(): {
     encryption: SessionListEncryption;
-    decryptEncryptionKey: ReturnType<typeof vi.fn>;
-    initializeSessions: ReturnType<typeof vi.fn>;
+    decryptEncryptionKey: Mock;
+    initializeSessions: Mock;
 } {
     const { decryptEncryptionKey, initializeSessions, removeSessionEncryption, getSessionEncryption } = createEncryptionHarness();
     const singleDecryptOnlyEncryption = {
@@ -366,7 +366,7 @@ function attachEncryptionGenerationScopeHarness(
 }
 
 function expectDecryptEncryptionKeysCall(
-    decryptEncryptionKeys: ReturnType<typeof vi.fn>,
+    decryptEncryptionKeys: Mock,
     expectedEnvelopes: readonly string[],
     expectedScope: Readonly<{ serverId?: string | null }> = {},
 ): void {
@@ -382,7 +382,7 @@ function expectDecryptEncryptionKeysCall(
 }
 
 function expectInitializeSessionsCall(
-    initializeSessions: ReturnType<typeof vi.fn>,
+    initializeSessions: Mock,
     expectedSessions: ReadonlyArray<readonly [string, Uint8Array | null]>,
     expectedScope: Readonly<{ serverId?: string | null }> = {},
 ): void {
@@ -3597,6 +3597,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         });
         syncPerformanceTelemetry.reset();
 
+        const applyFlushDelayMs = 1_000;
         await fetchAndApplySessions({
             serverId: 'server-a',
             credentials: { token: 't', secret: 's' },
@@ -3610,7 +3611,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             sessionListBackgroundHydrationMaxRows: 2,
             sessionListBackgroundHydrationConcurrencyLimit: 1,
             sessionListBackgroundHydrationApplyBatchSize: 2,
-            sessionListBackgroundHydrationApplyFlushDelayMs: 1_000,
+            sessionListBackgroundHydrationApplyFlushDelayMs: applyFlushDelayMs,
             sessionListBackgroundHydrationYield,
             log: { log: () => {} },
         });
@@ -3629,7 +3630,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
 
         yieldResolvers.shift()?.();
         await expect.poll(() => fullDocumentOpens.mock.calls.map((call) => call[1])).toEqual(['meta-first', 'meta-second']);
-        await expect.poll(() => applySessions.mock.calls.length).toBe(1);
+        await expect.poll(() => applySessions.mock.calls.length, { timeout: 2 * applyFlushDelayMs }).toBe(1);
         expect(applySessions).toHaveBeenCalledWith([
             expect.objectContaining({ id: 's_first' }),
             expect.objectContaining({ id: 's_second' }),
@@ -3991,6 +3992,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             }),
         );
 
+        const applyFlushDelayMs = 1_000;
         await fetchAndApplySessions({
             credentials: { token: 't', secret: 's' },
             encryption,
@@ -4004,7 +4006,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             sessionListBackgroundHydrationMaxRows: 1,
             sessionListBackgroundHydrationConcurrencyLimit: 1,
             sessionListBackgroundHydrationApplyBatchSize: 2,
-            sessionListBackgroundHydrationApplyFlushDelayMs: 1_000,
+            sessionListBackgroundHydrationApplyFlushDelayMs: applyFlushDelayMs,
             sessionListBackgroundHydrationYield,
             log: { log: () => {} },
         });
@@ -4027,7 +4029,7 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
         yieldResolvers.shift()?.();
 
         await expect.poll(() => fullDocumentOpens.mock.calls.map((call) => call[1])).toEqual(['meta-streaming-placeholder']);
-        await expect.poll(() => applySessionListRenderablePatches.mock.calls.length).toBe(1);
+        await expect.poll(() => applySessionListRenderablePatches.mock.calls.length, { timeout: 2 * applyFlushDelayMs }).toBe(1);
         expect(applySessions).not.toHaveBeenCalled();
         expect(applySessionListRenderablePatches).toHaveBeenCalledWith([
             {

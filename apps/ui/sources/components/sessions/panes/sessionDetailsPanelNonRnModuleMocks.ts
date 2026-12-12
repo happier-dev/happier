@@ -31,6 +31,59 @@ export function readSessionDetailsPanelModuleMockOptions() {
 }
 
 /** Shared SDK registrations without a hoisted React Native registration. */
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = sessionDetailsPanelModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const activeOptions = sessionDetailsPanelModuleState.options;
+    if (activeOptions.icons) {
+        return await activeOptions.icons();
+    }
+
+    const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
+    return createExpoVectorIconsMock();
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = sessionDetailsPanelModuleState.options;
+    if (activeOptions.router === false) {
+        const original = await vi.importActual('expo-router');
+        return original;
+    }
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock().module;
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = sessionDetailsPanelModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock();
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = sessionDetailsPanelModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    return importOriginal<typeof import('@/sync/domains/state/storage')>();
+});
+
 export function installSessionDetailsPanelNonRnModuleMocks(
     options: InstallSessionDetailsPanelCommonModuleMocksOptions = {},
 ) {
@@ -42,57 +95,4 @@ export function installSessionDetailsPanelNonRnModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = sessionDetailsPanelModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@expo/vector-icons', async () => {
-        const activeOptions = sessionDetailsPanelModuleState.options;
-        if (activeOptions.icons) {
-            return await activeOptions.icons();
-        }
-
-        const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
-        return createExpoVectorIconsMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = sessionDetailsPanelModuleState.options;
-        if (activeOptions.router === false) {
-            const original = await vi.importActual('expo-router');
-            return original;
-        }
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock().module;
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = sessionDetailsPanelModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock();
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = sessionDetailsPanelModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        return importOriginal<typeof import('@/sync/domains/state/storage')>();
-    });
 }

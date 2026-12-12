@@ -13,7 +13,7 @@ describe('resolveNativeSileroVadBridge frame-fed VAD', () => {
         const pushVadAudioFrame = vi.fn(() => new Promise<{ speechStarted: boolean; speechEnded: boolean }>((resolve) => { settlePush = resolve; pushEntered.resolve(); }));
         const cancelVadDetector = vi.fn(async () => {});
         const captureStopped = createDeferred<void>();
-        const nativeStop = vi.mocked(harness.nativeModule.stop);
+        const nativeStop = harness.nativeModule.stop;
         const stopCapture = nativeStop.getMockImplementation();
         if (!stopCapture) throw new Error('Native capture stop boundary missing');
         nativeStop.mockImplementationOnce(async (...args) => { captureStopped.resolve(); await stopCapture(...args); });

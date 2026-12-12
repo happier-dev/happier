@@ -15,17 +15,26 @@ const resolve = (...paths: string[]) => resolvePath(packageRoot, ...paths);
 
 const base = baseConfig as any;
 const integrationAliases = Array.isArray(base.resolve?.alias)
-    ? [{
-        // tsconfigPaths otherwise routes this runtime import to the compiler-only
-        // declaration mapping in tsconfig.json. Exercise the installed web entry.
-        find: /^react-native-unistyles$/,
-        replacement: resolvePath(dirname(requirePackageDependency.resolve('react-native-unistyles/package.json')), 'lib/module/index.js'),
-    }, ...base.resolve.alias.filter((entry: unknown) => (
-        !entry
-        || typeof entry !== 'object'
-        || !('find' in entry)
-        || (entry as { find?: unknown }).find !== '@'
-    ))]
+    ? [
+        // The Expo TypeScript project maps React's public entries to declarations.
+        // Resolve those entries to the installed runtime before applying project paths.
+        ...['react', 'react/jsx-runtime', 'react/jsx-dev-runtime'].map((specifier) => ({
+            find: specifier === 'react' ? /^react$/ : specifier,
+            replacement: requirePackageDependency.resolve(specifier),
+        })),
+        {
+            // tsconfigPaths otherwise routes this runtime import to the compiler-only
+            // declaration mapping in tsconfig.json. Exercise the installed web entry.
+            find: /^react-native-unistyles$/,
+            replacement: resolvePath(dirname(requirePackageDependency.resolve('react-native-unistyles/package.json')), 'lib/module/index.js'),
+        },
+        ...base.resolve.alias.filter((entry: unknown) => (
+            !entry
+            || typeof entry !== 'object'
+            || !('find' in entry)
+            || (entry as { find?: unknown }).find !== '@'
+        )),
+    ]
     : base.resolve?.alias;
 
 /**
@@ -88,13 +97,9 @@ export default defineConfig({
         // Integration tests are relatively few but heavy. Running them in a single thread is
         // more stable than the default multi-process fork pool under long-running SCM tests.
         pool: 'threads',
-        poolOptions: {
-            ...(base.test?.poolOptions ?? {}),
-            threads: {
-                ...(base.test?.poolOptions?.threads ?? {}),
-                singleThread: true,
-            },
-        },
+        maxWorkers: 1,
+        fileParallelism: false,
+        isolate: false,
         include: [
             'sources/**/*.integration.test.{ts,tsx}',
             'sources/**/*.real.integration.test.{ts,tsx}',

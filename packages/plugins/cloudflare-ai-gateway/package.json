@@ -21,5 +21,5 @@
     "./manifest": { "happier-source": "./src/manifest.ts", "types": "./dist/manifest.d.ts", "default": "./dist/manifest.js" }
   },
   "dependencies": { "@happier-dev/plugin-sdk": "0.0.0" },
-  "devDependencies": { "@happier-dev/protocol": "0.0.0", "typescript": "^5.9.2", "vitest": "^3.2.4" }
+  "devDependencies": { "@happier-dev/protocol": "0.0.0", "typescript": "^5.9.2", "vitest": "^5.1.2" }
 }

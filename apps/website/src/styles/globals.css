@@ -1,5 +1,5 @@
 /*
- * Self-hosted @font-face rules, first, before @tailwind base.
+ * Self-hosted @font-face rules, first, before the Tailwind rules.
  *
  * `@import` must precede every other rule in a stylesheet, and this one has to
  * be here rather than in index.html for the reason fonts.css itself documents:
@@ -11,9 +11,9 @@
 @import './fonts.css';
 @import '../r11/styles/r11.css';
 
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss" source(none);
+
+@config "../../tailwind.config.js";
 
 /*
  * Register each theme color token as a typed CSS property so the value

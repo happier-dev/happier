@@ -9,7 +9,7 @@ export default defineConfig({
         globalSetup: ['./vitest.globalSetup.mjs'],
         pool: 'forks',
         maxWorkers: 1,
-        minWorkers: 1,
+
         fileParallelism: false,
     },
 });

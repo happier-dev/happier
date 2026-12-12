@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
 import type { IrohHomeTunnelAcquireInput, IrohHomeTunnelLease, IrohHomeTunnelRequest } from './types';
@@ -88,12 +88,12 @@ function identityFeaturesPayload(serverIdentityId: string): unknown {
 
 function createSupervisorFake(): {
     supervisor: IrohHomeTunnelSupervisor;
-    ensureTunnel: ReturnType<typeof vi.fn>;
-    listTunnels: ReturnType<typeof vi.fn>;
-    releaseTunnel: ReturnType<typeof vi.fn>;
-    markSuspended: ReturnType<typeof vi.fn>;
-    markForeground: ReturnType<typeof vi.fn>;
-    unsubscribe: ReturnType<typeof vi.fn>;
+    ensureTunnel: Mock;
+    listTunnels: Mock;
+    releaseTunnel: Mock;
+    markSuspended: Mock;
+    markForeground: Mock;
+    unsubscribe: Mock;
     /** Every native stop the supervisor actually performed, in order. */
     nativeStops: string[];
     /** Lease ids whose native handle the supervisor still owns. */
@@ -178,7 +178,7 @@ function createSupervisorFake(): {
 
 /** Records the real native lifecycle boundary so stop custody is observable. */
 function createRecordingNativeLifecycle(): {
-    module: { ensureHomeTunnel: ReturnType<typeof vi.fn>; releaseHomeTunnel: ReturnType<typeof vi.fn> };
+    module: { ensureHomeTunnel: Mock; releaseHomeTunnel: Mock };
     stops: string[];
     startCount: () => number;
     failNextStop: (nativeTunnelId: string) => void;

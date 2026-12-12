@@ -1,17 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getPermissionModeOptionsForAgentType } from './permissionModeOptions';
 
-describe('permissionModeOptions i18n descriptions', () => {
-    it('builds descriptions from translation keys instead of hardcoded English', async () => {
-        vi.resetModules();
-        vi.mock('@/text', async () => {
+vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock({
         translate: (key: string) => `tx:${key}`,
     });
 });
 
-        const { getPermissionModeOptionsForAgentType } = await import('./permissionModeOptions');
-
+describe('permissionModeOptions i18n descriptions', () => {
+    it('builds descriptions from translation keys instead of hardcoded English', () => {
         const codex = getPermissionModeOptionsForAgentType('codex');
         const claude = getPermissionModeOptionsForAgentType('claude');
 

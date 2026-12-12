@@ -194,7 +194,7 @@
     "tweetnacl": "^1.0.3",
     "undici": "^8.5.0",
     "vite-tsconfig-paths": "^5.1.4",
-    "vitest": "^3.2.0",
+    "vitest": "^5.1.2",
     "zod": "4.6.7",
     "zod-to-json-schema": "^3.24.3"
   }

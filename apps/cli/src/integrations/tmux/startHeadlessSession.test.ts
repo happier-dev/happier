@@ -51,7 +51,7 @@ vi.mock('./resolveHeadlessTmuxAgentLaunchConfig', () => ({
   resolveHeadlessTmuxAgentLaunchConfig: mockResolveHeadlessTmuxAgentLaunchConfig,
 }));
 
-describe.sequential('startHappyHeadlessInTmux', () => {
+describe('startHappyHeadlessInTmux', { concurrent: false }, () => {
   const trackedEnvKeys = ['TMUX', 'TMUX_PANE', 'HAPPY_TEST_FOO', 'HAPPIER_TOKEN', CLI_API_TOKEN_HANDOFF_ENV] as const;
   const baselineEnv: Record<string, string | undefined> = Object.fromEntries(
     trackedEnvKeys.map((key) => [key, process.env[key]]),

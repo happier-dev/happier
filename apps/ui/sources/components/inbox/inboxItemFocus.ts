@@ -52,7 +52,8 @@ type InboxNoticePageSource = Pick<AccountNoticeArtifactHeaderV1, 'kind' | 'sourc
 /** Source kinds choose one detail adapter and their real page here; plugins use the existing page host. */
 export const INBOX_ITEM_DETAIL_REGISTRY = {
     managed_machine: { prefix: 'managed-machine:', detail: 'page', openLabel: 'common.open',
-        route: (focus: InboxItemFocus) => `/settings/machines/managed/${encodeURIComponent(focus.id)}?serverId=${encodeURIComponent(focus.serverId)}` },
+        route: (focus: InboxItemFocus): `/settings/machines/managed/${string}?serverId=${string}` =>
+            `/settings/machines/managed/${encodeURIComponent(focus.id)}?serverId=${encodeURIComponent(focus.serverId)}` },
     execution_run: { prefix: 'execution:', detail: 'page', openLabel: 'inbox.work.groups.openRun',
         route: (focus: InboxItemFocus) => focus.kind === 'execution_run' ? (focus.machineId !== undefined
             ? createMachineExecutionRunRoute(focus.serverId, focus.machineId, focus.id)

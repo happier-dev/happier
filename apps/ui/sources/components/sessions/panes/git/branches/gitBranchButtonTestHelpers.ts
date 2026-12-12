@@ -107,6 +107,174 @@ export function resetSourceControlBranchMenuCommonModuleMockState() {
     };
 }
 
+vi.mock('react-native', async () => {
+    const activeOptions = sourceControlBranchMenuModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('@expo/vector-icons', () => ({
+    Octicons: 'Octicons',
+}));
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = sourceControlBranchMenuModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
+    DropdownMenu: (props: Record<string, unknown>) => React.createElement('DropdownMenu', props),
+}));
+
+vi.mock('@/components/ui/popover', () => ({
+    Popover: (props: Record<string, any>) => React.createElement(
+        'Popover',
+        props,
+        props.open && typeof props.children === 'function' ? props.children({}) : null,
+    ),
+}));
+
+vi.mock('@/components/ui/navigation/SegmentedTabBar', () => ({
+    SegmentedTabBar: (props: Record<string, unknown>) => React.createElement('SegmentedTabBar', props),
+}));
+
+vi.mock('@/components/ui/forms/dropdown/SelectableMenuResults', () => ({
+    SelectableMenuResults: (props: Record<string, unknown>) => React.createElement('SelectableMenuResults', props),
+}));
+
+vi.mock('@/components/ui/text/Text', () => ({
+    Text: 'Text',
+    TextInput: (props: Record<string, unknown>) => React.createElement('TextInput', props),
+}));
+
+vi.mock('@/text', async () => {
+    const activeOptions = sourceControlBranchMenuModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key) => key });
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = sourceControlBranchMenuModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            alert: sourceControlBranchMenuModuleState.modalAlertSpy,
+            confirm: sourceControlBranchMenuModuleState.modalConfirmSpy,
+            show: sourceControlBranchMenuModuleState.modalShowSpy,
+        },
+    }).module;
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = sourceControlBranchMenuModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        router: {
+            push: sourceControlBranchMenuModuleState.routerPushSpy,
+        },
+    }).module;
+});
+
+vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
+    const activeOptions = sourceControlBranchMenuModuleState.options;
+    if (activeOptions.storage) {
+        return await activeOptions.storage(importOriginal);
+    }
+
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    // The project SCM operation owner is the state boundary the lock and the log write through.
+    const operationState = {
+        beginSessionProjectScmOperation: (sessionId: string, operation: string) => ({
+            started: true as const,
+            operation: { id: 'op', startedAt: 0, sessionId, operation, phase: 'queued' as const },
+        }),
+        finishSessionProjectScmOperation: () => true,
+        updateSessionProjectScmOperationProgress: () => true,
+        appendSessionProjectScmOperation: (_sessionId: string, entry: { operation: string; status: string; detail?: string; errorCode?: string }) => {
+            sourceControlBranchMenuModuleState.operationLog.unshift(entry);
+        },
+    };
+    return createStorageModuleStub({
+        useSetting: (key: string) => sourceControlBranchMenuModuleState.useSettingMock(key),
+        storage: { getState: () => operationState },
+    });
+});
+
+vi.mock('@/sync/ops', () => ({
+    sessionScmBranchCheckout: sourceControlBranchMenuModuleState.sessionScmBranchCheckoutMock,
+    sessionScmRemotePublish: sourceControlBranchMenuModuleState.sessionScmRemotePublishMock,
+    sessionScmBranchCreate: sourceControlBranchMenuModuleState.sessionScmBranchCreateMock,
+    sessionScmStashCreate: sourceControlBranchMenuModuleState.sessionScmStashCreateMock,
+    sessionScmStashPop: sourceControlBranchMenuModuleState.sessionScmStashPopMock,
+    sessionScmStashList: sourceControlBranchMenuModuleState.sessionScmStashListMock,
+    sessionScmRepositoryRemoveIndexLock: sourceControlBranchMenuModuleState.sessionScmRepositoryRemoveIndexLockMock,
+}));
+
+vi.mock('@/scm/repository/repoScmBranchService', () => ({
+    repoScmBranchService: {
+        fetchBranchesForSession: (input: unknown) =>
+            sourceControlBranchMenuModuleState.fetchBranchesForSessionMock(input),
+        readCachedBranchesForSession: (input: unknown) =>
+            sourceControlBranchMenuModuleState.readCachedBranchesForSessionMock(input),
+        invalidateBranchesForSession: (input: unknown) =>
+            sourceControlBranchMenuModuleState.invalidateBranchesForSessionMock(input),
+    },
+}));
+
+// The session's machine target (the machine and folder worktree operations run on). The hook reads it
+// from the session/machine store; the fixture supplies the resolved target instead of a whole store.
+vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
+    useSessionMachineTarget: (sessionId: string) =>
+        sourceControlBranchMenuModuleState.readMachineTargetForSessionMock(sessionId),
+}));
+
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
+    usePreferredServerIdForSession: () => sourceControlBranchMenuModuleState.preferredServerIdForSession,
+}));
+
+vi.mock('@/scm/scmStatusSync', () => ({
+    scmStatusSync: {
+        invalidateFromMutationAndAwait: vi.fn(async () => {}),
+    },
+}));
+
+vi.mock('@/hooks/session/sourceControl/usePublishBranchAction', () => ({
+    usePublishBranchAction: (...args: any[]) =>
+        sourceControlBranchMenuModuleState.usePublishBranchActionMock(...args),
+}));
+
+vi.mock('@/scm/repository/repoScmWorktreeService', () => ({
+    repoScmWorktreeService: {
+        createWorktreeForMachinePath: (input: unknown) =>
+            sourceControlBranchMenuModuleState.createWorktreeForMachinePathMock(input),
+        removeWorktreeForMachinePath: (input: unknown) =>
+            sourceControlBranchMenuModuleState.removeWorktreeForMachinePathMock(input),
+        pruneWorktreesForMachinePath: (input: unknown) =>
+            sourceControlBranchMenuModuleState.pruneWorktreesForMachinePathMock(input),
+    },
+}));
+
 export function installSourceControlBranchMenuCommonModuleMocks(
     options: InstallSourceControlBranchMenuCommonModuleMocksOptions = {},
 ) {
@@ -118,174 +286,6 @@ export function installSourceControlBranchMenuCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-    vi.mock('react-native', async () => {
-        const activeOptions = sourceControlBranchMenuModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('@expo/vector-icons', () => ({
-        Octicons: 'Octicons',
-    }));
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = sourceControlBranchMenuModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
-        DropdownMenu: (props: Record<string, unknown>) => React.createElement('DropdownMenu', props),
-    }));
-
-    vi.mock('@/components/ui/popover', () => ({
-        Popover: (props: Record<string, any>) => React.createElement(
-            'Popover',
-            props,
-            props.open && typeof props.children === 'function' ? props.children({}) : null,
-        ),
-    }));
-
-    vi.mock('@/components/ui/navigation/SegmentedTabBar', () => ({
-        SegmentedTabBar: (props: Record<string, unknown>) => React.createElement('SegmentedTabBar', props),
-    }));
-
-    vi.mock('@/components/ui/forms/dropdown/SelectableMenuResults', () => ({
-        SelectableMenuResults: (props: Record<string, unknown>) => React.createElement('SelectableMenuResults', props),
-    }));
-
-    vi.mock('@/components/ui/text/Text', () => ({
-        Text: 'Text',
-        TextInput: (props: Record<string, unknown>) => React.createElement('TextInput', props),
-    }));
-
-    vi.mock('@/text', async () => {
-        const activeOptions = sourceControlBranchMenuModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = sourceControlBranchMenuModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({
-            spies: {
-                alert: sourceControlBranchMenuModuleState.modalAlertSpy,
-                confirm: sourceControlBranchMenuModuleState.modalConfirmSpy,
-                show: sourceControlBranchMenuModuleState.modalShowSpy,
-            },
-        }).module;
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = sourceControlBranchMenuModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({
-            router: {
-                push: sourceControlBranchMenuModuleState.routerPushSpy,
-            },
-        }).module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async (importOriginal) => {
-        const activeOptions = sourceControlBranchMenuModuleState.options;
-        if (activeOptions.storage) {
-            return await activeOptions.storage(importOriginal);
-        }
-
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        // The project SCM operation owner is the state boundary the lock and the log write through.
-        const operationState = {
-            beginSessionProjectScmOperation: (sessionId: string, operation: string) => ({
-                started: true as const,
-                operation: { id: 'op', startedAt: 0, sessionId, operation, phase: 'queued' as const },
-            }),
-            finishSessionProjectScmOperation: () => true,
-            updateSessionProjectScmOperationProgress: () => true,
-            appendSessionProjectScmOperation: (_sessionId: string, entry: { operation: string; status: string; detail?: string; errorCode?: string }) => {
-                sourceControlBranchMenuModuleState.operationLog.unshift(entry);
-            },
-        };
-        return createStorageModuleStub({
-            useSetting: (key: string) => sourceControlBranchMenuModuleState.useSettingMock(key),
-            storage: { getState: () => operationState },
-        });
-    });
-
-    vi.mock('@/sync/ops', () => ({
-        sessionScmBranchCheckout: sourceControlBranchMenuModuleState.sessionScmBranchCheckoutMock,
-        sessionScmRemotePublish: sourceControlBranchMenuModuleState.sessionScmRemotePublishMock,
-        sessionScmBranchCreate: sourceControlBranchMenuModuleState.sessionScmBranchCreateMock,
-        sessionScmStashCreate: sourceControlBranchMenuModuleState.sessionScmStashCreateMock,
-        sessionScmStashPop: sourceControlBranchMenuModuleState.sessionScmStashPopMock,
-        sessionScmStashList: sourceControlBranchMenuModuleState.sessionScmStashListMock,
-        sessionScmRepositoryRemoveIndexLock: sourceControlBranchMenuModuleState.sessionScmRepositoryRemoveIndexLockMock,
-    }));
-
-    vi.mock('@/scm/repository/repoScmBranchService', () => ({
-        repoScmBranchService: {
-            fetchBranchesForSession: (input: unknown) =>
-                sourceControlBranchMenuModuleState.fetchBranchesForSessionMock(input),
-            readCachedBranchesForSession: (input: unknown) =>
-                sourceControlBranchMenuModuleState.readCachedBranchesForSessionMock(input),
-            invalidateBranchesForSession: (input: unknown) =>
-                sourceControlBranchMenuModuleState.invalidateBranchesForSessionMock(input),
-        },
-    }));
-
-    // The session's machine target (the machine and folder worktree operations run on). The hook reads it
-    // from the session/machine store; the fixture supplies the resolved target instead of a whole store.
-    vi.mock('@/components/sessions/model/useSessionMachineTarget', () => ({
-        useSessionMachineTarget: (sessionId: string) =>
-            sourceControlBranchMenuModuleState.readMachineTargetForSessionMock(sessionId),
-    }));
-
-    vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
-        usePreferredServerIdForSession: () => sourceControlBranchMenuModuleState.preferredServerIdForSession,
-    }));
-
-    vi.mock('@/scm/scmStatusSync', () => ({
-        scmStatusSync: {
-            invalidateFromMutationAndAwait: vi.fn(async () => {}),
-        },
-    }));
-
-    vi.mock('@/hooks/session/sourceControl/usePublishBranchAction', () => ({
-        usePublishBranchAction: (...args: any[]) =>
-            sourceControlBranchMenuModuleState.usePublishBranchActionMock(...args),
-    }));
-
-    vi.mock('@/scm/repository/repoScmWorktreeService', () => ({
-        repoScmWorktreeService: {
-            createWorktreeForMachinePath: (input: unknown) =>
-                sourceControlBranchMenuModuleState.createWorktreeForMachinePathMock(input),
-            removeWorktreeForMachinePath: (input: unknown) =>
-                sourceControlBranchMenuModuleState.removeWorktreeForMachinePathMock(input),
-            pruneWorktreesForMachinePath: (input: unknown) =>
-                sourceControlBranchMenuModuleState.pruneWorktreesForMachinePathMock(input),
-        },
-    }));
 }
 
 export async function openSourceControlBranchMenu(screen: {

@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
     createStartServerDbMocks,
-    installStartServerCommonWiringMocks,
     installStartServerDbModuleMock,
 } from '@/testkit/startServerMocks';
 import { createStartServerHarness } from '@/testkit/startServerHarness';
@@ -34,7 +33,6 @@ vi.mock('@/flavors/light/sqliteMigrations', () => ({
 
 const startServerDbMocks = createStartServerDbMocks();
 installStartServerDbModuleMock(startServerDbMocks);
-installStartServerCommonWiringMocks();
 
 vi.mock('@/utils/process/shutdown', () => ({
     shutdownSignal: new AbortController().signal,

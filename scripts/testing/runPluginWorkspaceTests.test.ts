@@ -9,17 +9,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runPluginWorkspaceTests } from './runPluginWorkspaceTests.ts';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const nativeWorkerEnvKeys = ['VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS'];
+const nativeWorkerEnvKeys = ['VITEST_MAX_WORKERS'];
 
 interface FixtureEvent {
   kind: string;
   project: string;
   pid?: number;
   maxWorkers?: number;
-  maxForks?: number;
-  maxThreads?: number;
-  minForks?: number;
-  minThreads?: number;
   poolEnv?: NodeJS.ProcessEnv;
   before?: NodeJS.ProcessEnv;
   after?: NodeJS.ProcessEnv;
@@ -56,7 +52,7 @@ export default {resolve:{alias:{'fixture-value':fileURLToPath(new URL('./value.t
 server:{fs:{allow:[${JSON.stringify(root)},${JSON.stringify(sharedCwdSetup)}]}},
 test:{name:${JSON.stringify(name)},include:['selected.test.ts'],exclude:['excluded.test.ts'],env:{FIXTURE_CONFIG:${JSON.stringify(name)}},setupFiles:['./setup.ts'],globalSetup:['./global.ts']}};`);
     await writeFile(join(packageRoot, 'global.ts'), `import {appendFileSync} from 'node:fs';
-export default function(project){const config=project.vitest.config;appendFileSync(process.env.FIXTURE_EVENTS,JSON.stringify({kind:'global',project:${JSON.stringify(name)},pid:process.pid,maxWorkers:config.maxWorkers,maxForks:config.poolOptions?.forks?.maxForks,maxThreads:config.poolOptions?.threads?.maxThreads,minForks:config.poolOptions?.forks?.minForks,minThreads:config.poolOptions?.threads?.minThreads})+'\\n');return()=>{if(process.env.FAIL_CLOSE===${JSON.stringify(name)}){appendFileSync(process.env.FIXTURE_EVENTS,JSON.stringify({kind:'close',project:${JSON.stringify(name)}})+'\\n');throw new Error('fixture global teardown failed');}};}`);
+export default function(project){const config=project.vitest.config;appendFileSync(process.env.FIXTURE_EVENTS,JSON.stringify({kind:'global',project:${JSON.stringify(name)},pid:process.pid,maxWorkers:config.maxWorkers})+'\\n');return()=>{if(process.env.FAIL_CLOSE===${JSON.stringify(name)}){appendFileSync(process.env.FIXTURE_EVENTS,JSON.stringify({kind:'close',project:${JSON.stringify(name)}})+'\\n');throw new Error('fixture global teardown failed');}};}`);
     await writeFile(join(packageRoot, 'setup.ts'), `import assert from 'node:assert/strict';
 import {dirname} from 'node:path';import {fileURLToPath} from 'node:url';
 assert.equal(process.cwd(),dirname(fileURLToPath(import.meta.url)));
@@ -106,17 +102,13 @@ try{await runRootTests('gate-unit',['plugins']);}catch(error){console.error(erro
   }
 }
 
-test('selected plugin projects share one Vitest instance and preserve package setup/config and adjuncts', async () => {
-  const result = await runFixture({ VITEST_MAX_FORKS: '13', VITEST_MAX_THREADS: '13', VITEST_MIN_FORKS: '1', VITEST_MIN_THREADS: '1' });
+test('selected plugin projects preserve package setup, configuration and adjuncts', async () => {
+  const result = await runFixture({ VITEST_MAX_WORKERS: '13' });
   assert.equal(result.code, 0, result.output);
   assert.deepEqual(result.events.filter((event) => event.kind === 'test').map((event) => event.project).sort(), ['alpha', 'beta']);
   assert.equal(new Set(result.events.filter((event) => event.kind === 'global').map((event) => event.pid)).size, 1);
   for (const global of result.events.filter((event) => event.kind === 'global')) {
     assert.equal(global.maxWorkers, 2);
-    assert.equal(global.maxForks, 2, 'the native fork pool must use the canonical budget');
-    assert.equal(global.maxThreads, 2);
-    assert.equal(global.minForks, 1);
-    assert.equal(global.minThreads, 1);
   }
   for (const project of ['alpha', 'beta']) {
     const kinds = result.events.filter((event) => event.project === project).map((event) => event.kind);
@@ -146,7 +138,7 @@ test('public Gate selection uses the same projects and does not run an unselecte
 
 test('native worker environment is restored before adjuncts and after success, startup and teardown failures', async () => {
   for (const failure of [{}, { FAIL_PROJECT: 'alpha' }, { FAIL_CONFIG: '1' }, { FAIL_CLOSE: 'alpha' }]) {
-    const result = await runFixture({ VITEST_MAX_FORKS: '13', VITEST_MIN_FORKS: '1', VITEST_MAX_THREADS: undefined, VITEST_MIN_THREADS: undefined, ...failure }, { gate: true, observeEnv: true });
+    const result = await runFixture({ VITEST_MAX_WORKERS: '13', ...failure }, { gate: true, observeEnv: true });
     if (Object.keys(failure).length === 0) assert.equal(result.code, 0, result.output);
     else assert.notEqual(result.code, 0, result.output);
     const environment = result.events.find((event) => event.kind === 'environment');

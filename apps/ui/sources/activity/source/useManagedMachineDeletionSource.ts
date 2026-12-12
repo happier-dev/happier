@@ -5,14 +5,14 @@ import type { resolveProviderDeletionReminderV1 } from '@happier-dev/protocol/ma
 import { readManagedMachineDeletionAttention } from '@/activity/attention/managedMachineDeletionAttention';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
-import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
+import { INBOX_ITEM_DETAIL_REGISTRY } from '@/components/inbox/inboxItemFocus';
 import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 
 const DELETION_SETTING_KEYS = ['managedMachineDeletionReminderLeadTimeMs'] as const;
 
 type DeletionFacts = Pick<Parameters<typeof resolveProviderDeletionReminderV1>[0], 'observation' | 'retentionCapabilities'>;
 export type ManagedMachineDeletionEntry = DeletionFacts & Readonly<{
-    key: string; serverId: string; accountId: string; managedId: string; name: string; href: string;
+    key: string; serverId: string; accountId: string; managedId: string; name: string; href: ReturnType<typeof INBOX_ITEM_DETAIL_REGISTRY.managed_machine.route>;
 }>;
 
 /** Both reminders read the pushed inventory; neither starts a clock or a second resource store. */
@@ -28,7 +28,7 @@ export function useManagedMachineDeletionSource(serverIds: readonly string[]): r
             if (!observation && !retentionCapabilities) return [];
             return [{ key: JSON.stringify([serverId, entry.accountId, machine.id]), serverId, accountId: entry.accountId,
                 managedId: machine.id, name: machine.launch.name,
-                href: resolveInboxItemPageRoute({ kind: 'managed_machine', serverId, id: machine.id }),
+                href: INBOX_ITEM_DETAIL_REGISTRY.managed_machine.route({ kind: 'managed_machine', serverId, id: machine.id }),
                 observation: { deletionNotices: machine.archivedAt === undefined ? observation : [] },
                 retentionCapabilities: { deletionNotices: retentionCapabilities } }];
         }));

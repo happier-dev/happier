@@ -9,6 +9,8 @@ import { openDeepIndexDb, openDeepIndexReader, type DeepIndexReader } from '@/da
 import { DEFAULT_MEMORY_SETTINGS } from '@/settings/memorySettings';
 import { registerMachineMemoryRpcHandlers } from './rpcHandlers.memory';
 
+vi.unmock('@huggingface/transformers');
+
 describe('rpcHandlers.memory (deep search routing)', () => {
   beforeEach(() => {
     vi.resetModules();
@@ -16,7 +18,6 @@ describe('rpcHandlers.memory (deep search routing)', () => {
 
   afterEach(() => {
     vi.resetModules();
-    vi.unmock('@huggingface/transformers');
   });
 
   it('routes deep mode queries to the deep index when available', async () => {

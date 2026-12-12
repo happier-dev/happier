@@ -61,18 +61,18 @@ async function mockWebPlatform() {
 });
 }
 
+vi.mock('@/text', async () => {
+const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+return createTextModuleMock({
+    translate: (key: string) => key,
+});
+});
+
 function mockCommonDeps() {
     vi.doMock('react-native-unistyles', async () => {
         const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
         return createUnistylesMock();
     });
-
-    vi.mock('@/text', async () => {
-    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({
-        translate: (key: string) => key,
-    });
-});
 
     vi.doMock('@/components/ui/theme/haptics', () => ({
         hapticsLight: () => { },

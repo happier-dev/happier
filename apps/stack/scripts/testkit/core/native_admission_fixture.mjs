@@ -79,7 +79,7 @@ export function buildNativeAdmissionFixtureEnv(env = process.env) {
     && !key.startsWith('HSTACK_EXEC_CONTROLLER_')
     && key !== 'control_input_pid'
     && !['HAPPIER_ADMISSION_AUTO_HOST_MEMORY_FLOOR_KIB', 'HAPPIER_ADMISSION_PINNED_HOST_MEMORY_FLOOR_KIB',
-      'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS',
+      'VITEST_MAX_WORKERS', 'VITEST_MAX_THREADS', 'VITEST_MIN_THREADS',
       'VITEST_MAX_FORKS', 'VITEST_MIN_FORKS', 'HAPPIER_VITEST_GOVERNOR_MAX_WORKERS',
       'HAPPIER_VITEST_MAX_WORKERS', 'VITEST_UI_MAX_FORKS', 'GOMAXPROCS'].includes(key)));
   // CLI --import affects only the test runner. Fixture Node children also

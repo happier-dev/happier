@@ -1,11 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+vi.unmock('react-native');
+
+vi.unmock('expo-application');
+
+vi.unmock('expo-constants');
+
+vi.unmock('expo-updates');
+
 afterEach(() => {
     vi.resetModules();
-    vi.unmock('react-native');
-    vi.unmock('expo-application');
-    vi.unmock('expo-constants');
-    vi.unmock('expo-updates');
 });
 
 async function installRuntimeMocks(

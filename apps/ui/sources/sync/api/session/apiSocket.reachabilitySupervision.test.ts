@@ -15,10 +15,11 @@ function createSocketStub() { return createSocketIoBoundaryStub().socket; }
 await import('./apiSocket');
 vi.resetModules();
 
+vi.unmock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
+
 afterEach(async () => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    vi.unmock('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
     vi.resetModules();
     vi.clearAllMocks();
     try {

@@ -1,7 +1,7 @@
 import { createDeferred, waitForTestEvent } from '@/dev/testkit';
 import { resolveVoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import type {
   BundledRealtimeProviderRuntimeHost,
@@ -236,7 +236,7 @@ describe('realtime_codex normal web composed gate', () => {
   let nextTranscriptSeq: number;
   let persistenceCleanup: (() => void) | null;
   let restoreExecutorModuleLoader: (() => void) | null;
-  let transcriptRequest: ReturnType<typeof vi.fn>;
+  let transcriptRequest: Mock;
   let globalCreationAccount: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null;
   let sessionHttp: ReturnType<typeof createSessionMetadataHttpBoundary>;
   // These records belong to the simulated Home database, not the client store.

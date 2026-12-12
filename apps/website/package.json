@@ -46,22 +46,25 @@
     "@happier-dev/plugin-ui": "0.0.0",
     "@happier-dev/protocol": "0.0.0",
     "clsx": "^2.1.1",
-    "posthog-js": "^1.414.0",
-    "preact": "^10.28.4",
-    "preact-render-to-string": "^6.6.4",
+    "posthog-js": "1.457.14",
+    "preact": "11.3.0",
+    "preact-render-to-string": "6.8.3",
     "react": "19.3.0",
-    "react-dom": "19.3.0"
+    "react-dom": "19.3.0",
+    "react-native-svg": "15.16.0",
+    "react-native-web": "0.21.4"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^24.13.3",
     "@types/react": "~19.3.0",
     "@types/react-dom": "~19.3.0",
-    "@vitejs/plugin-react": "^4.3.4",
-    "autoprefixer": "^10.4.21",
-    "postcss": "^8.5.3",
-    "sharp": "^0.35.5",
-    "tailwindcss": "^3.4.17",
+    "@vitejs/plugin-react": "^6.3.1",
+    "postcss": "^8.5.34",
+    "sharp": "^0.35.6",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.7.2",
-    "vitest": "^3.2.4",
-    "vite": "^6.4.1"
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2"
   }
 }

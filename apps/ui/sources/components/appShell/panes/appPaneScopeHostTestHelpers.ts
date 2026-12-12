@@ -30,6 +30,41 @@ const appPaneScopeHostModuleState = vi.hoisted(() => ({
     },
 }));
 
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    const { createCapturingFlatListMock, createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
+    return createReactNativeWebMock({
+        ...createCapturingFlatListMock().module,
+        ...createCapturingSectionListMock().module,
+        Platform: {
+            OS: 'web',
+            select: (value: Record<string, unknown>) => value.web ?? value.default,
+        },
+        View: 'View',
+        useWindowDimensions: () =>
+            appPaneScopeHostModuleState.options.getDimensions?.() ?? { width: 1200, height: 900 },
+        Dimensions: {
+            get: () => ({
+                ...(appPaneScopeHostModuleState.options.getDimensions?.() ?? { width: 1200, height: 900 }),
+                scale: 1,
+                fontScale: 1,
+            }),
+            addEventListener: () => ({ remove() {} }),
+        },
+    });
+});
+
+vi.mock('@/sync/domains/state/storage', async () => {
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+        useLocalSetting: (key: string) => appPaneScopeHostModuleState.options.getLocalSetting?.(key) ?? null,
+        useLocalSettingMutable: (key: string) => [
+            null,
+            (value: unknown) => appPaneScopeHostModuleState.options.onSetLocalSetting?.(key, value),
+        ],
+    });
+});
+
 export function installAppPaneScopeHostCommonModuleMocks(
     options: InstallAppPaneScopeHostCommonModuleMocksOptions = {},
 ) {
@@ -40,39 +75,4 @@ export function installAppPaneScopeHostCommonModuleMocks(
         reactNative: options.reactNative,
         storage: options.storage,
     };
-
-    vi.mock('react-native', async () => {
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        const { createCapturingFlatListMock, createCapturingSectionListMock } = await import('@/dev/testkit/mocks/virtualizedList');
-        return createReactNativeWebMock({
-            ...createCapturingFlatListMock().module,
-            ...createCapturingSectionListMock().module,
-            Platform: {
-                OS: 'web',
-                select: (value: Record<string, unknown>) => value.web ?? value.default,
-            },
-            View: 'View',
-            useWindowDimensions: () =>
-                appPaneScopeHostModuleState.options.getDimensions?.() ?? { width: 1200, height: 900 },
-            Dimensions: {
-                get: () => ({
-                    ...(appPaneScopeHostModuleState.options.getDimensions?.() ?? { width: 1200, height: 900 }),
-                    scale: 1,
-                    fontScale: 1,
-                }),
-                addEventListener: () => ({ remove() {} }),
-            },
-        });
-    });
-
-    vi.mock('@/sync/domains/state/storage', async () => {
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useLocalSetting: (key: string) => appPaneScopeHostModuleState.options.getLocalSetting?.(key) ?? null,
-            useLocalSettingMutable: (key: string) => [
-                null,
-                (value: unknown) => appPaneScopeHostModuleState.options.onSetLocalSetting?.(key, value),
-            ],
-        });
-    });
 }

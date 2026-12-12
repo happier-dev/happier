@@ -57,7 +57,7 @@ function runNode(args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) {
   });
 }
 
-describe.sequential('daemon start-sync auth gating', () => {
+describe('daemon start-sync auth gating', { concurrent: false }, () => {
   it('fails fast without creating a lock when started non-interactively with no credentials', async () => {
     const home = await createTempDir('happier-cli-home-');
     const entry = join(projectPath(), 'src', 'index.ts');

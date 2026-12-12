@@ -9,67 +9,80 @@ export const startEnterpriseIdentitySyncWorkerMock = vi.fn(
   (_params: unknown): Readonly<{ stop: () => Promise<void>; nudge: () => void }> | null => null,
 )
 
-export function installStartServerCommonWiringMocks(): void {
-  // startApi returns the listening Fastify instance; the managed Home Iroh
-  // composition derives the actual bound port from its server address.
-  vi.mock('@/app/api/api', () => ({
-    startApi: vi.fn(async () => ({
-      getDecorator: () => 3005,
-      server: { address: () => ({ address: '127.0.0.1', family: 'IPv4', port: 3005 }) },
-    })),
-  }))
-  vi.mock('@/app/monitoring/metrics', () => ({ startMetricsServer: vi.fn(async () => true) }))
-  vi.mock('@/app/monitoring/metrics/index', async () => ({
-    ...await vi.importActual<typeof import('@/app/monitoring/metrics/index')>('@/app/monitoring/metrics/index'),
-    enableDatabaseRecordCountsOnScrape: vi.fn(() => {}),
-    setSocketAdapterModeInfo: vi.fn(() => {}),
-  }))
-  vi.mock('@/app/auth/auth', () => ({ auth: { init: vi.fn(async () => {}), verifyToken: vi.fn() } }))
-  vi.mock('@/app/presence/sessionCache', () => ({
-    activityCache: { shutdown: vi.fn() },
-  }))
-  vi.mock('@/flavors/light/env', async () => {
-    const actual = await vi.importActual<typeof import('@/flavors/light/env')>('@/flavors/light/env')
-    return {
-      ...actual,
-      ensureHandyMasterSecret: vi.fn(async () => {}),
-    }
-  })
-  vi.mock('@/modules/encrypt', () => ({ initEncrypt: vi.fn(async () => {}) }))
-  vi.mock('@/storage/blob/files', () => ({
-    loadFiles: vi.fn(async () => {}),
-    initFilesLocalFromEnv: vi.fn(() => {}),
-    initFilesS3FromEnv: vi.fn(() => {}),
-  }))
-  vi.mock('@/utils/logging/log', async () => ({
-    ...await vi.importActual<typeof import('@/utils/logging/log')>('@/utils/logging/log'),
-    log: vi.fn(),
-  }))
-  vi.mock('@/app/retention/runtime/startRetentionWorker', () => ({
-    startRetentionWorker: vi.fn(() => null),
-  }))
-  vi.mock('@/app/monitoring/instanceHeartbeat', () => ({
-    startInstanceHeartbeat: vi.fn(() => null),
-  }))
-  vi.mock('@/app/voice/providerIdentityBackfill/worker', () => ({
-    startVoiceProviderIdentityBackfillWorker: (params: unknown) => startVoiceProviderIdentityBackfillWorkerMock(params),
-  }))
-  vi.mock('@/app/teams/directory/runtime/worker', () => ({
-    startEnterpriseIdentitySyncWorker: (params: unknown) => startEnterpriseIdentitySyncWorkerMock(params),
-  }))
-  vi.mock('@/app/presence/presenceMode', () => ({
-    shouldConsumePresenceFromRedis: vi.fn(() => false),
-  }))
-  vi.mock('@/app/presence/presenceRedisQueue', () => ({
-    startPresenceRedisWorker: vi.fn(() => ({ stop: vi.fn(async () => {}) })),
-  }))
-  vi.mock('@/app/integrations/publicUrl/publicServerUrlInference', () => ({
-    resolveInferredPublicServerAccess: vi.fn(async () => ({ inferred: null, relayAccess: null })),
-    resolveInferredPublicServerUrl: vi.fn(async () => null),
-    peekInferredPublicServerUrl: vi.fn(() => null),
-    readInferredPublicServerAccess: vi.fn(() => null),
-  }))
-}
+// startApi returns the listening Fastify instance; the managed Home Iroh
+// composition derives the actual bound port from its server address.
+vi.mock('@/app/api/api', () => ({
+  startApi: vi.fn(async () => ({
+    getDecorator: () => 3005,
+    server: { address: () => ({ address: '127.0.0.1', family: 'IPv4', port: 3005 }) },
+  })),
+}))
+
+vi.mock('@/app/monitoring/metrics', () => ({ startMetricsServer: vi.fn(async () => true) }))
+
+vi.mock('@/app/monitoring/metrics/index', async () => ({
+  ...await vi.importActual<typeof import('@/app/monitoring/metrics/index')>('@/app/monitoring/metrics/index'),
+  enableDatabaseRecordCountsOnScrape: vi.fn(() => {}),
+  setSocketAdapterModeInfo: vi.fn(() => {}),
+}))
+
+vi.mock('@/app/auth/auth', () => ({ auth: { init: vi.fn(async () => {}), verifyToken: vi.fn() } }))
+
+vi.mock('@/app/presence/sessionCache', () => ({
+  activityCache: { shutdown: vi.fn() },
+}))
+
+vi.mock('@/flavors/light/env', async () => {
+  const actual = await vi.importActual<typeof import('@/flavors/light/env')>('@/flavors/light/env')
+  return {
+    ...actual,
+    ensureHandyMasterSecret: vi.fn(async () => {}),
+  }
+})
+
+vi.mock('@/modules/encrypt', () => ({ initEncrypt: vi.fn(async () => {}) }))
+
+vi.mock('@/storage/blob/files', () => ({
+  loadFiles: vi.fn(async () => {}),
+  initFilesLocalFromEnv: vi.fn(() => {}),
+  initFilesS3FromEnv: vi.fn(() => {}),
+}))
+
+vi.mock('@/utils/logging/log', async () => ({
+  ...await vi.importActual<typeof import('@/utils/logging/log')>('@/utils/logging/log'),
+  log: vi.fn(),
+}))
+
+vi.mock('@/app/retention/runtime/startRetentionWorker', () => ({
+  startRetentionWorker: vi.fn(() => null),
+}))
+
+vi.mock('@/app/monitoring/instanceHeartbeat', () => ({
+  startInstanceHeartbeat: vi.fn(() => null),
+}))
+
+vi.mock('@/app/voice/providerIdentityBackfill/worker', () => ({
+  startVoiceProviderIdentityBackfillWorker: (params: unknown) => startVoiceProviderIdentityBackfillWorkerMock(params),
+}))
+
+vi.mock('@/app/teams/directory/runtime/worker', () => ({
+  startEnterpriseIdentitySyncWorker: (params: unknown) => startEnterpriseIdentitySyncWorkerMock(params),
+}))
+
+vi.mock('@/app/presence/presenceMode', () => ({
+  shouldConsumePresenceFromRedis: vi.fn(() => false),
+}))
+
+vi.mock('@/app/presence/presenceRedisQueue', () => ({
+  startPresenceRedisWorker: vi.fn(() => ({ stop: vi.fn(async () => {}) })),
+}))
+
+vi.mock('@/app/integrations/publicUrl/publicServerUrlInference', () => ({
+  resolveInferredPublicServerAccess: vi.fn(async () => ({ inferred: null, relayAccess: null })),
+  resolveInferredPublicServerUrl: vi.fn(async () => null),
+  peekInferredPublicServerUrl: vi.fn(() => null),
+  readInferredPublicServerAccess: vi.fn(() => null),
+}))
 
 type StartServerDbProviderReader = (env: unknown, fallback: unknown) => unknown
 

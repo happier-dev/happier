@@ -445,14 +445,7 @@ async function main(argv) {
     NODE_OPTIONS: nodeOptions,
   };
   // Native CLI arguments, including percentages, retain Vitest's own resolution.
-  if (options.maxWorkers !== undefined) {
-    delete vitestEnv.VITEST_MAX_FORKS;
-    delete vitestEnv.VITEST_MAX_THREADS;
-  }
-  if (options.minWorkers !== undefined) {
-    delete vitestEnv.VITEST_MIN_FORKS;
-    delete vitestEnv.VITEST_MIN_THREADS;
-  }
+  if (options.maxWorkers !== undefined) delete vitestEnv.VITEST_MAX_WORKERS;
   const vitestCommand = resolveVitestNodeCommand(packageRoot);
   // The list pass keeps the caller's filters (they are what selects the files); the shard runs
   // drop exactly those filters, because the resolved file list already carries them.

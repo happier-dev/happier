@@ -10,7 +10,7 @@ import { createRunDirs } from '../../src/testkit/runDir';
 
 const run = createRunDirs({ runLabel: 'core' });
 
-describe.sequential('F3 composed editor cases', () => {
+describe('F3 composed editor cases', { concurrent: false }, () => {
   let fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>> | undefined;
   let target: DatabaseEditsApplyInputV1['target'];
   const relation = { schema: 'public', name: 'dbw_f3' };

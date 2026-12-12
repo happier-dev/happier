@@ -36,6 +36,9 @@ vi.mock('@expo/vector-icons', () => ({
     Ionicons: () => null,
 }));
 
+const { Platform } = await import('react-native');
+const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
+
 function flattenStyle(value: unknown): Record<string, unknown> {
     if (!value) return {};
     if (Array.isArray(value)) {
@@ -71,10 +74,7 @@ describe('PluginEventAutomationComposerContent interactive targets', () => {
         ['Android', 'android', 48],
     ] as const)('draws every Event composer control at its design size and reaches the %s target by hit area', async (_label, platform, minimum) => {
         platformState.os = platform;
-        const { Platform } = await import('react-native');
         Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
-        vi.resetModules();
-        const { PluginEventAutomationComposerContent } = await import('./PluginEventAutomationComposerContent');
         const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
             event: {
                 id: 'acme.github/events/repository',

@@ -28,25 +28,25 @@ export function createWritableScmSnapshot(overrides: Partial<ScmWorkingSnapshot>
     };
 }
 
+vi.mock('@/modal', async () => {
+    const activeOptions = scmOperationsModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
 export function installScmOperationsCommonModuleMocks(
     options: InstallScmOperationsCommonModuleMocksOptions = {},
 ) {
     scmOperationsModuleState.options = {
         modal: options.modal,
     };
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = scmOperationsModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/text', async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
 }

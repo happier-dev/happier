@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { isTeamLegacyCredentialRefusalV1 } from '@happier-dev/protocol/teams';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { presentTeamSignInOutdated, presentTeamSignInRequired } from '@/components/teams/entry/teamSignInRequirement';
+import { presentTeamSignInOutdated, presentTeamSignInRequired, type TeamSignInRecoveryHref } from '@/components/teams/entry/teamSignInRequirement';
 import type { AttentionBannerAction } from '@/components/ui/lists/AttentionBanner';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
@@ -14,7 +14,7 @@ import { teamReadFailureAction, type TeamReadFailureRetry } from './teamMutation
 export function teamSignInFailureAction(
     failure: HomeDomainFailure<string> | ScopedSnapshotError,
     address: TeamAddress | undefined,
-    navigate: (href: string) => void,
+    navigate: (href: TeamSignInRecoveryHref) => void,
     testIDPrefix?: string,
 ): AttentionBannerAction | undefined {
     const testID = testIDPrefix ? `${testIDPrefix}-sign-in` : undefined;

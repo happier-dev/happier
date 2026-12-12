@@ -2,12 +2,12 @@
 import * as React from 'react';
 import type { ViewProps } from 'react-native';
 import { act } from 'react-test-renderer';
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from './sessionDetailsPanelTestHelpers';
 
 let paneElement: HTMLDivElement;
-let bubbled: ReturnType<typeof vi.fn>;
+let bubbled: Mock;
 installSessionDetailsPanelCommonModuleMocks({
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');

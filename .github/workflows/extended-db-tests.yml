@@ -107,7 +107,7 @@ jobs:
           HAPPIER_E2E_DB_PROVIDER: postgres
           HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: "1"
           DATABASE_URL: postgresql://happier:happier@127.0.0.1:${{ job.services.postgres.ports[5432] }}/happier?sslmode=disable
-        run: pnpm run test:e2e:core:fast -- --no-file-parallelism --maxWorkers=1 --minWorkers=1
+        run: pnpm run test:e2e:core:fast -- --no-file-parallelism --maxWorkers=1
 
       - name: Upload e2e diagnostics (on failure)
         if: failure()
@@ -190,7 +190,7 @@ jobs:
           HAPPIER_E2E_DB_PROVIDER: mysql
           HAPPIER_E2E_PROVIDER_SKIP_SERVER_GENERATE: "1"
           DATABASE_URL: mysql://root:happier@127.0.0.1:${{ job.services.mysql.ports[3306] }}/happier
-        run: pnpm run test:e2e:core:fast -- --no-file-parallelism --maxWorkers=1 --minWorkers=1
+        run: pnpm run test:e2e:core:fast -- --no-file-parallelism --maxWorkers=1
 
       - name: Upload e2e diagnostics (on failure)
         if: failure()

@@ -45,7 +45,7 @@ function createMembers() {
         pinThresholdPx: 72,
         readCurrentNativeDistanceFromBottom: vi.fn<() => number | null>(() => null),
         recordViewportTelemetryEvent: vi.fn(),
-        resolveWebScrollMetrics: vi.fn(() => null),
+        resolveWebScrollMetrics: vi.fn<AnchorCaptureHostDeps['resolveWebScrollMetrics']>(() => null),
         scheduledViewportAnchorCaptureRef: createRef<AnchorCaptureHostDeps['scheduledViewportAnchorCaptureRef']['current']>(null),
         shouldSuppressGenericViewportStateForProtectedJumpSeq: vi.fn(() => false),
         viewportAnchorCaptureGenerationRef: createRef(0),

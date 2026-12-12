@@ -3,6 +3,14 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { getVitestEvaluatedModules } from './harness/assertBoundaryImportOrder';
+
+function loadedModuleIds(): string[] {
+    const { idToModuleMap } = getVitestEvaluatedModules('UI testkit barrel');
+    return [...idToModuleMap].filter(([id, entry]) => !id.startsWith('mock:') && entry.exports)
+        .map(([id]) => id.replaceAll('\\', '/'));
+}
+
 describe('UI testkit barrel', () => {
     it('loads hook and transcript native boundaries without the full Protocol, UI Settings or plugin catalogs', async () => {
         const { renderHook } = await import('./index');
@@ -12,14 +20,7 @@ describe('UI testkit barrel', () => {
         // Native mock factories resolve this specialized harness before storage
         // setup. Its import must not eagerly enter Settings/native setup again.
         await import('./harness/chatListHarness');
-        // This is Vitest 3.2's loaded-module boundary, also used by the canonical
-        // transport-order guard. It observes evaluation, not source spelling.
-        const cache = (globalThis as {
-            __vitest_worker__?: { moduleCache?: ReadonlyMap<string, { exports?: unknown }> };
-        }).__vitest_worker__?.moduleCache;
-        expect(cache).toBeDefined();
-        const loaded = [...cache!].filter(([id, entry]) => !id.startsWith('mock:') && entry.exports)
-            .map(([id]) => id.replaceAll('\\', '/'));
+        const loaded = loadedModuleIds();
         expect(loaded.filter(id => id.endsWith('/packages/protocol/src/index.ts')
             || id.endsWith('/sync/domains/settings/settings.ts')
             || id.endsWith('/agents/registry/registryCore.ts')
@@ -54,12 +55,7 @@ describe('UI testkit barrel', () => {
     it('loads shared text and material readers without the aggregate store hooks or command runtime', async () => {
         await import('@/components/ui/text/Text');
         await import('@/components/ui/glass/useGlassMaterialSettings');
-        const cache = (globalThis as {
-            __vitest_worker__?: { moduleCache?: ReadonlyMap<string, { exports?: unknown }> };
-        }).__vitest_worker__?.moduleCache;
-        expect(cache).toBeDefined();
-        const loaded = [...cache!].filter(([id, entry]) => !id.startsWith('mock:') && entry.exports)
-            .map(([id]) => id.replaceAll('\\', '/'));
+        const loaded = loadedModuleIds();
         expect(loaded.filter(id => id.endsWith('/sync/store/hooks.ts')
             || id.endsWith('/sync/store/settingsWriters.ts')
             || id.endsWith('/sync/syncEngine.ts'))).toEqual([]);

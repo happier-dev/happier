@@ -1,3 +1,4 @@
+import type { TeamSignInRecoveryHref } from '@/components/teams/entry/teamSignInRequirement';
 import * as React from 'react';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -94,7 +95,7 @@ function groupChangeFailureAction(
     failure: HomeDomainFailure<string>,
     operation: 'save' | 'archive' | 'roster',
     address: TeamSectionContext['address'],
-    navigate: (href: string) => void,
+    navigate: (href: TeamSignInRecoveryHref | ReturnType<typeof teamGroupsPath> | ReturnType<typeof teamMembersPath>) => void,
 ) {
     const testID = `team-group-${operation}-refusal`;
     if (failure.code === 'group_not_found' || (operation !== 'save' && failure.code === 'invalid_team_input')) {

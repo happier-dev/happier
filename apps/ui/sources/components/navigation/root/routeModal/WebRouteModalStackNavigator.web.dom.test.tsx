@@ -43,6 +43,7 @@ const { getMockContext } = await import('expo-router/build/testing-library/mock-
 const { getStackRoutes } = await import('expo-router/build/react-navigation/routers/StackRouter');
 const { WebRouteModalStack } = await import('./WebRouteModalStack');
 import type { WebRouteModalOptions } from './WebRouteModalPresenter';
+import type { Href } from 'expo-router';
 import type { NativeStackNavigationProp } from 'expo-router/build/react-navigation/native-stack/index';
 const { createRootStackRouteOptions } = await import('../rootStackRouteOptions');
 const { useMachinePickerRouteOptions } = await import('@/components/sessions/new/navigation/machinePickerRouteOptions');
@@ -79,7 +80,7 @@ let navigation: NativeStackNavigationProp<Routes>;
 function HomeRoute() {
   const mountedNavigation = useNavigation<NativeStackNavigationProp<Routes>>();
   React.useLayoutEffect(() => { navigation = mountedNavigation; }, [mountedNavigation]);
-  return <Home open={(route) => router.push(`/${route}`)} />;
+  return <Home open={(route) => router.push(`/${route}` as Href)} />;
 }
 function currentRoute() {
   const state = navigation.getState();
@@ -196,7 +197,7 @@ describe('web route-modal stack', () => {
     installViewport(1440);
     await mount();
     const historyLength = window.history.length;
-    await act(async () => { router.prefetch('/picker'); });
+    await act(async () => { router.prefetch('/picker' as Href); });
     await vi.waitFor(() => { expect(getStackRoutes(navigation.getState()).preloadedRoutes.map((route) => route.name)).toContain('picker'); });
     const preloaded = getStackRoutes(navigation.getState()).preloadedRoutes.find((route) => route.name === 'picker')!;
     expect(preloaded.isPreloaded).toBe(true);
@@ -205,7 +206,7 @@ describe('web route-modal stack', () => {
     expect(window.history.length).toBe(historyLength);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
-    await act(async () => { router.push('/picker'); });
+    await act(async () => { router.push('/picker' as Href); });
     await vi.waitFor(() => { expect(window.location.pathname).toBe('/picker'); });
     expect(currentRoute()?.key).toBe(preloaded.key);
     expect(currentRoute()?.isPreloaded).not.toBe(true);

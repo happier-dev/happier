@@ -735,7 +735,7 @@ run_selected_local() {
     case "$nested_worker_tool" in
       vitest)
         if [ "$selected_local_explicit_vitest" -ne 1 ] \
-          && [ -z "${VITEST_MAX_THREADS+x}" ] && [ -z "${VITEST_MIN_THREADS+x}" ] \
+          && [ -z "${VITEST_MAX_WORKERS+x}" ] && [ -z "${VITEST_MAX_THREADS+x}" ] && [ -z "${VITEST_MIN_THREADS+x}" ] \
           && [ -z "${VITEST_MAX_FORKS+x}" ] && [ -z "${VITEST_MIN_FORKS+x}" ]; then
           # Package policy composes this budget with its own default. Native
           # Vitest pool env/argv would override and could widen that default.
@@ -953,7 +953,7 @@ while [ "$#" -gt 0 ]; do
           ;;
       esac
       case "$remote_env_key" in
-        VITEST_MAX_THREADS|VITEST_MIN_THREADS|VITEST_MAX_FORKS|VITEST_MIN_FORKS|HAPPIER_VITEST_GOVERNOR_MAX_WORKERS) explicit_remote_vitest_environment=1 ;;
+        VITEST_MAX_WORKERS|VITEST_MAX_THREADS|VITEST_MIN_THREADS|VITEST_MAX_FORKS|VITEST_MIN_FORKS|HAPPIER_VITEST_GOVERNOR_MAX_WORKERS) explicit_remote_vitest_environment=1 ;;
       esac
       ;;
     --cwd)
@@ -2542,7 +2542,7 @@ if [ "$resource_governor_priority" = background ] && [ -n "$resource_governor_wo
     esac
   done
   explicit_vitest_environment=$explicit_remote_vitest_environment
-  if [ "${VITEST_MAX_THREADS+x}" = x ] || [ "${VITEST_MIN_THREADS+x}" = x ] \
+  if [ "${VITEST_MAX_WORKERS+x}" = x ] || [ "${VITEST_MAX_THREADS+x}" = x ] || [ "${VITEST_MIN_THREADS+x}" = x ] \
     || [ "${VITEST_MAX_FORKS+x}" = x ] || [ "${VITEST_MIN_FORKS+x}" = x ]; then
     explicit_vitest_environment=1
   fi
@@ -2721,7 +2721,7 @@ if [ "$resource_governor_priority" = background ]; then
       project_inherited_command_environment "$command_vitest_environment_names"
       remote_command_environment="$remote_command_environment$projected_command_environment"
       if [ "$governor_inject_vitest_environment" -eq 1 ]; then
-        remote_command_environment="$remote_command_environment if [ -z \"\${HAPPIER_VITEST_GOVERNOR_MAX_WORKERS+x}\" ] && [ -z \"\${VITEST_MAX_THREADS+x}\" ] && [ -z \"\${VITEST_MIN_THREADS+x}\" ] && [ -z \"\${VITEST_MAX_FORKS+x}\" ] && [ -z \"\${VITEST_MIN_FORKS+x}\" ]; then export HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=$resource_governor_workers; fi;"
+        remote_command_environment="$remote_command_environment if [ -z \"\${HAPPIER_VITEST_GOVERNOR_MAX_WORKERS+x}\" ] && [ -z \"\${VITEST_MAX_WORKERS+x}\" ] && [ -z \"\${VITEST_MAX_THREADS+x}\" ] && [ -z \"\${VITEST_MIN_THREADS+x}\" ] && [ -z \"\${VITEST_MAX_FORKS+x}\" ] && [ -z \"\${VITEST_MIN_FORKS+x}\" ]; then export HAPPIER_VITEST_GOVERNOR_MAX_WORKERS=$resource_governor_workers; fi;"
       fi
       ;;
   esac

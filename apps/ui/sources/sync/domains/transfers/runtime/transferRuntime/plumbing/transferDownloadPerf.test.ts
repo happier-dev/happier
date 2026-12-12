@@ -34,7 +34,7 @@ describe('UI E2EE transfer chunk decryption & download pipelining cost contracts
         });
 
         // Must never copy the 64 KiB encrypted chunk via .slice() inside decryptEncryptedTransferChunkEnvelope.
-        const largeSlices = sliceSpy.mock.instances.filter((inst) => inst.byteLength >= 1024).length;
+        const largeSlices = sliceSpy.mock.instances.filter((inst) => inst instanceof Uint8Array && inst.byteLength >= 1024).length;
         expect(largeSlices).toBe(0);
         expect(decrypted).toEqual(payload);
     });

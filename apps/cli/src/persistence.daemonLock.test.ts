@@ -39,6 +39,10 @@ async function denyCurrentProcessCommandRead(): Promise<void> {
   });
 }
 
+vi.unmock('@/daemon/doctor');
+
+vi.unmock('@/daemon/processIdentity');
+
 describe('acquireDaemonLock', () => {
   const envBackup = snapshotEnvValues(['HAPPIER_HOME_DIR']);
   let homeDir: string;
@@ -53,7 +57,6 @@ describe('acquireDaemonLock', () => {
     vi.restoreAllMocks();
     restoreEnvValues(envBackup);
     vi.resetModules();
-    vi.unmock('@/daemon/doctor');
     await removeTempDir(homeDir);
   });
 
@@ -184,7 +187,6 @@ describe('acquireDaemonLock', () => {
       if (fileHandle) await releaseDaemonLock(fileHandle);
     } finally {
       platformSpy.mockRestore();
-      vi.unmock('@/daemon/processIdentity');
     }
   }, 120_000);
 

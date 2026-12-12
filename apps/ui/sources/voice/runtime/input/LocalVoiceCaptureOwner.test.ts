@@ -1915,7 +1915,7 @@ describe('createLocalVoiceCaptureOwner', () => {
     });
 
     it('refuses strict Read aloud retirement after native PCM stop fails and retries the same capture', async () => {
-        const stop = vi.mocked(nativeAudio.nativeModule.stop);
+        const stop = nativeAudio.nativeModule.stop;
         const originalStop = stop.getMockImplementation();
         if (!originalStop) throw new Error('Native PCM stop boundary missing');
         const failure = new Error('native_pcm_stop_failed');

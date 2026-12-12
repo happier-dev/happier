@@ -31,6 +31,88 @@ export function resetRestoreScanComputerQrViewCommonModuleMockState() {
     restoreScanComputerQrViewModuleState.routerReplaceSpy.mockClear();
 }
 
+vi.mock('react-native', async () => {
+    const activeOptions = restoreScanComputerQrViewModuleState.options;
+    if (activeOptions.reactNative) {
+        return await activeOptions.reactNative();
+    }
+
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('expo-router', async () => {
+    const activeOptions = restoreScanComputerQrViewModuleState.options;
+    if (activeOptions.router) {
+        return await activeOptions.router();
+    }
+
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const routerMock = createExpoRouterMock({
+        router: {
+            back: restoreScanComputerQrViewModuleState.routerBackSpy,
+            push: restoreScanComputerQrViewModuleState.routerPushSpy,
+            replace: restoreScanComputerQrViewModuleState.routerReplaceSpy,
+        },
+    });
+    return routerMock.module;
+});
+
+vi.mock('expo-router/build/react-navigation/native/index', async () => {
+    const activeOptions = restoreScanComputerQrViewModuleState.options;
+    if (activeOptions.reactNavigation) {
+        return await activeOptions.reactNavigation();
+    }
+
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return createReactNavigationNativeMock();
+});
+
+vi.mock('@/modal', async () => {
+    const activeOptions = restoreScanComputerQrViewModuleState.options;
+    if (activeOptions.modal) {
+        return await activeOptions.modal();
+    }
+
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock().module;
+});
+
+vi.mock('@/text', async () => {
+    const activeOptions = restoreScanComputerQrViewModuleState.options;
+    if (activeOptions.text) {
+        return await activeOptions.text();
+    }
+
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key) => key });
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const activeOptions = restoreScanComputerQrViewModuleState.options;
+    if (activeOptions.unistyles) {
+        return await activeOptions.unistyles();
+    }
+
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock({
+        theme: {
+            colors: {
+                surface: '#fff',
+                text: '#000',
+                textSecondary: '#666',
+                divider: '#ddd',
+                overlay: {
+                    scrim: 'rgba(0,0,0,0.3)',
+                    scrimStrong: 'rgba(0,0,0,0.55)',
+                    text: '#fff',
+                    textSecondary: 'rgba(255,255,255,0.85)',
+                },
+            },
+        },
+    });
+});
+
 export function installRestoreScanComputerQrViewCommonModuleMocks(
     options: InstallRestoreScanComputerQrViewCommonModuleMocksOptions = {},
 ) {
@@ -42,89 +124,6 @@ export function installRestoreScanComputerQrViewCommonModuleMocks(
         text: options.text,
         unistyles: options.unistyles,
     };
-
-
-    vi.mock('react-native', async () => {
-        const activeOptions = restoreScanComputerQrViewModuleState.options;
-        if (activeOptions.reactNative) {
-            return await activeOptions.reactNative();
-        }
-
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const activeOptions = restoreScanComputerQrViewModuleState.options;
-        if (activeOptions.router) {
-            return await activeOptions.router();
-        }
-
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        const routerMock = createExpoRouterMock({
-            router: {
-                back: restoreScanComputerQrViewModuleState.routerBackSpy,
-                push: restoreScanComputerQrViewModuleState.routerPushSpy,
-                replace: restoreScanComputerQrViewModuleState.routerReplaceSpy,
-            },
-        });
-        return routerMock.module;
-    });
-
-    vi.mock('expo-router/build/react-navigation/native/index', async () => {
-        const activeOptions = restoreScanComputerQrViewModuleState.options;
-        if (activeOptions.reactNavigation) {
-            return await activeOptions.reactNavigation();
-        }
-
-        const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
-        return createReactNavigationNativeMock();
-    });
-
-    vi.mock('@/modal', async () => {
-        const activeOptions = restoreScanComputerQrViewModuleState.options;
-        if (activeOptions.modal) {
-            return await activeOptions.modal();
-        }
-
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock().module;
-    });
-
-    vi.mock('@/text', async () => {
-        const activeOptions = restoreScanComputerQrViewModuleState.options;
-        if (activeOptions.text) {
-            return await activeOptions.text();
-        }
-
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const activeOptions = restoreScanComputerQrViewModuleState.options;
-        if (activeOptions.unistyles) {
-            return await activeOptions.unistyles();
-        }
-
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock({
-            theme: {
-                colors: {
-                    surface: '#fff',
-                    text: '#000',
-                    textSecondary: '#666',
-                    divider: '#ddd',
-                    overlay: {
-                        scrim: 'rgba(0,0,0,0.3)',
-                        scrimStrong: 'rgba(0,0,0,0.55)',
-                        text: '#fff',
-                        textSecondary: 'rgba(255,255,255,0.85)',
-                    },
-                },
-            },
-        });
-    });
 
 }
 

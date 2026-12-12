@@ -85,6 +85,128 @@ export function resetProfileEditFormTestState() {
     };
 }
 
+vi.mock('@/text', async () => {
+    const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
+    return createTextModuleMock({ translate: (key: string) => key });
+});
+
+vi.mock('react-native', async () => {
+    if (profileEditFormTestState.options.reactNative) {
+        return await profileEditFormTestState.options.reactNative();
+    }
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock();
+});
+
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    return createExpoRouterMock({
+        router: {
+            push: profileEditFormTestState.routerPushSpy,
+            back: profileEditFormTestState.routerBackSpy,
+            replace: profileEditFormTestState.routerReplaceSpy,
+            setParams: profileEditFormTestState.routerSetParamsSpy,
+        },
+        navigation: {
+            setOptions: profileEditFormTestState.navigationSetOptionsSpy,
+        },
+        params: () => profileEditFormTestState.options.routeParams,
+    }).module;
+});
+
+vi.mock('react-native-unistyles', async () => {
+    const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+    return createUnistylesMock();
+});
+
+vi.mock('@expo/vector-icons', async () => {
+    const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
+    return createExpoVectorIconsMock();
+});
+
+vi.mock('@/modal', async () => {
+    const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
+    return createModalModuleMock({
+        spies: {
+            show: (...args: unknown[]) => profileEditFormTestState.modalShowSpy(...args),
+            alert: (...args: unknown[]) => profileEditFormTestState.modalAlertSpy(...args),
+        },
+    }).module;
+});
+
+vi.mock('@/sync/domains/state/storage', async () => {
+    if (profileEditFormTestState.options.storageModule) {
+        return await profileEditFormTestState.options.storageModule();
+    }
+    const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
+    return createStorageModuleStub({
+        useSetting: () => ({}),
+        useSettings: () => ({}),
+        useAllMachines: () => [],
+        useMachine: () => null,
+        useSettingMutable: () => [[], vi.fn()] as const,
+    });
+});
+
+vi.mock('@/components/sessions/new/components/MachineSelector', () => ({
+    MachineSelector: () => null,
+}));
+
+vi.mock('@/components/profiles/environmentVariables/EnvironmentVariablesList', () => ({
+    EnvironmentVariablesList: () => null,
+}));
+
+vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
+    DropdownMenu: () => null,
+}));
+
+vi.mock('@/components/ui/lists/ItemList', () => ({
+    ItemList: ({ children }: { children?: React.ReactNode }) =>
+        React.createElement(React.Fragment, null, children),
+}));
+
+vi.mock('@/components/ui/lists/ItemGroup', () => ({
+    ItemGroup: ({ children }: { children?: React.ReactNode }) =>
+        React.createElement(React.Fragment, null, children),
+    ItemGroupSelectionContext: React.createContext<{ selectableItemCount: number } | null>(null),
+}));
+
+vi.mock('@/components/ui/forms/Switch', () => ({
+    Switch: () => null,
+}));
+
+vi.mock('@/utils/sessions/machineUtils', () => ({
+    isMachineOnline: () => true,
+}));
+
+vi.mock('@/sync/domains/profiles/profileUtils', () => ({
+    getBuiltInProfileDocumentation: () => null,
+}));
+
+vi.mock('@/sync/domains/permissions/permissionTypes', () => ({
+    normalizeProfileDefaultPermissionMode: <T,>(value: T) => value,
+}));
+
+vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
+    getPermissionModeLabelForAgentType: () => '',
+    getPermissionModeOptionsForAgentType: () => [],
+    normalizePermissionModeForAgentType: <T,>(value: T) => value,
+}));
+
+vi.mock('@/components/ui/layout/layout', () => ({
+    layout: { maxWidth: 900 },
+    useLayoutMaxWidth: () => 900,
+    useLayoutMaxWidthStyle: () => ({ maxWidth: 900 }),
+}));
+
+vi.mock('@/utils/profiles/envVarTemplate', () => ({
+    parseEnvVarTemplate: () => ({ variables: [] }),
+}));
+
+vi.mock('@/components/secrets/requirements', () => ({
+    SecretRequirementModal: () => null,
+}));
+
 export function installProfileEditFormModuleMocks(
     options: InstallProfileEditFormModuleMocksOptions = {},
 ) {
@@ -93,129 +215,6 @@ export function installProfileEditFormModuleMocks(
         storageModule: options.storageModule,
         routeParams: options.routeParams ?? {},
     };
-
-    vi.mock('@/text', async () => {
-        const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key: string) => key });
-    });
-
-    vi.mock('react-native', async () => {
-        if (profileEditFormTestState.options.reactNative) {
-            return await profileEditFormTestState.options.reactNative();
-        }
-        const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-        return createReactNativeWebMock();
-    });
-
-    vi.mock('expo-router', async () => {
-        const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({
-            router: {
-                push: profileEditFormTestState.routerPushSpy,
-                back: profileEditFormTestState.routerBackSpy,
-                replace: profileEditFormTestState.routerReplaceSpy,
-                setParams: profileEditFormTestState.routerSetParamsSpy,
-            },
-            navigation: {
-                setOptions: profileEditFormTestState.navigationSetOptionsSpy,
-            },
-            params: () => profileEditFormTestState.options.routeParams,
-        }).module;
-    });
-
-    vi.mock('react-native-unistyles', async () => {
-        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
-        return createUnistylesMock();
-    });
-
-    vi.mock('@expo/vector-icons', async () => {
-        const { createExpoVectorIconsMock } = await import('@/dev/testkit/mocks/icons');
-        return createExpoVectorIconsMock();
-    });
-
-    vi.mock('@/modal', async () => {
-        const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-        return createModalModuleMock({
-            spies: {
-                show: (...args: unknown[]) => profileEditFormTestState.modalShowSpy(...args),
-                alert: (...args: unknown[]) => profileEditFormTestState.modalAlertSpy(...args),
-            },
-        }).module;
-    });
-
-    vi.mock('@/sync/domains/state/storage', async () => {
-        if (profileEditFormTestState.options.storageModule) {
-            return await profileEditFormTestState.options.storageModule();
-        }
-        const { createStorageModuleStub } = await import('@/dev/testkit/mocks/storage');
-        return createStorageModuleStub({
-            useSetting: () => ({}),
-            useSettings: () => ({}),
-            useAllMachines: () => [],
-            useMachine: () => null,
-            useSettingMutable: () => [[], vi.fn()] as const,
-        });
-    });
-
-    vi.mock('@/components/sessions/new/components/MachineSelector', () => ({
-        MachineSelector: () => null,
-    }));
-
-
-    vi.mock('@/components/profiles/environmentVariables/EnvironmentVariablesList', () => ({
-        EnvironmentVariablesList: () => null,
-    }));
-
-    vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
-        DropdownMenu: () => null,
-    }));
-
-    vi.mock('@/components/ui/lists/ItemList', () => ({
-        ItemList: ({ children }: { children?: React.ReactNode }) =>
-            React.createElement(React.Fragment, null, children),
-    }));
-
-    vi.mock('@/components/ui/lists/ItemGroup', () => ({
-        ItemGroup: ({ children }: { children?: React.ReactNode }) =>
-            React.createElement(React.Fragment, null, children),
-        ItemGroupSelectionContext: React.createContext<{ selectableItemCount: number } | null>(null),
-    }));
-
-    vi.mock('@/components/ui/forms/Switch', () => ({
-        Switch: () => null,
-    }));
-
-    vi.mock('@/utils/sessions/machineUtils', () => ({
-        isMachineOnline: () => true,
-    }));
-
-    vi.mock('@/sync/domains/profiles/profileUtils', () => ({
-        getBuiltInProfileDocumentation: () => null,
-    }));
-
-    vi.mock('@/sync/domains/permissions/permissionTypes', () => ({
-        normalizeProfileDefaultPermissionMode: <T,>(value: T) => value,
-    }));
-
-    vi.mock('@/sync/domains/permissions/permissionModeOptions', () => ({
-        getPermissionModeLabelForAgentType: () => '',
-        getPermissionModeOptionsForAgentType: () => [],
-        normalizePermissionModeForAgentType: <T,>(value: T) => value,
-    }));
-
-    vi.mock('@/components/ui/layout/layout', () => ({
-        layout: { maxWidth: 900 },
-        useLayoutMaxWidth: () => 900,
-        useLayoutMaxWidthStyle: () => ({ maxWidth: 900 }),
-    }));
-
-    vi.mock('@/utils/profiles/envVarTemplate', () => ({
-        parseEnvVarTemplate: () => ({ variables: [] }),
-    }));
-
-    vi.mock('@/components/secrets/requirements', () => ({
-        SecretRequirementModal: () => null,
-    }));
 }
 
 export { profileEditFormTestState };

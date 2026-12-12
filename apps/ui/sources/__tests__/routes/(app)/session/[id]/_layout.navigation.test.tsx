@@ -3,6 +3,7 @@ import { createNavigatorFactory, StackRouter, useNavigationBuilder, useRoute } f
 import { ExpoRoot } from 'expo-router/build/ExpoRoot';
 import { getMockContext } from 'expo-router/build/testing-library/mock-config';
 import { withLayoutContext } from 'expo-router/build/layouts/withLayoutContext';
+import type { Href } from 'expo-router';
 import { router as installedRouter } from 'expo-router/build/imperative-api';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -62,7 +63,8 @@ it('does not use the focused sibling Home to admit a retained bare Session', asy
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
         <ExpoRoot context={context} location={new URL('https://happier.test/bare/session-bare')} />
     </InjectedAuthProvider>);
-    await act(async () => { installedRouter.push('/qualified/session-qualified/info?serverId=home-b'); });
+    // This route is declared by the mock context above.
+    await act(async () => { installedRouter.push('/qualified/session-qualified/info?serverId=home-b' as Href); });
     expect(screen.findAllByType('SessionChild')).toHaveLength(1);
     expect(screen.findAllByTestId('session-home-chooser')).toHaveLength(1);
 });

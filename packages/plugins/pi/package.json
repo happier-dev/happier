@@ -95,6 +95,6 @@
     "pi-coding-agent-0821": "npm:@earendil-works/pi-coding-agent@0.82.1",
     "pi-coding-agent-180": "npm:@earendil-works/pi-coding-agent@1.8.0",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }

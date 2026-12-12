@@ -604,7 +604,7 @@
     "react-native-web": "0.21.4",
     "semver": "^7.7.3",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4",
+    "vitest": "^5.1.2",
     "yaml": "^2.9.0"
   },
   "bundledDependencies": [
