@@ -77,6 +77,7 @@ function createMachineDiscoveryActionSpecs() {
     id: MACHINE_LIST_ACTION_ID_V1, executionPlacement: 'account', approval: {result: 'required'},
     title: 'List machines',
     sideEffectClass: 'read',
+    retrySafe: true,
     description: 'List accessible machines on the qualified Home, including shared role, resource mode and current readiness. Offline and pending machines remain visible.',
     safety: 'safe',
     placements: ['voice_panel'],

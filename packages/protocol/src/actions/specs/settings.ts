@@ -15,7 +15,7 @@ export const ACTION_POLICY_SPECS = Object.freeze([
     approval: { result: 'required' }, originalExecution: { terminalRoot: 'host' },
     ...(id !== 'actions.policy.get' ? { permissionChanging: true as const, approvalPolicy: { uiConfirmation: 'direct' as const } }
       // Account policy and approval-profile reads open the requester's own Account content; Session rows do not.
-      : { requesterAccountContentDemandForInput: (input: unknown) =>
+      : { retrySafe: true, requesterAccountContentDemandForInput: (input: unknown) =>
         typeof input === 'object' && input !== null && !('session' in input) }),
     safety: id === 'actions.policy.get' ? 'safe' : 'danger', sideEffectClass: id === 'actions.policy.get' ? 'read' : 'write',
     requiredAuthority: id === 'actions.policy.get' ? 'account_automation' : 'present_user',
