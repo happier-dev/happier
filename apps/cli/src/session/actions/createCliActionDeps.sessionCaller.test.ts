@@ -135,7 +135,7 @@ describe('daemon Account Action Session caller context', () => {
       })).toEqual({ approvalProfileId: 'builtin:apply-safe', approvalProfileTeamOrGroupDerived: true });
     } finally { fixture.cleanup(); }
   });
-  it.each(['plain', 'e2ee'] as const)('applies Trust to the next Action and leaves a held Session approval open (%s)', async mode => {
+  it.each(['plain', 'e2ee'] as const)('applies Trust and Undo at the next Action while leaving a held Session approval open (%s)', async mode => {
     const fixture = callerSessionFixture();
     const secret = new Uint8Array(32).fill(19);
     const credentials: StoredCredentials = { token: fixture.params.token,
@@ -184,7 +184,7 @@ describe('daemon Account Action Session caller context', () => {
       const executor = createActionExecutor({ ...deps,
         approvalsCreate: async ({ request }) => {
           approvalArtifacts.push(ApprovalRequestV2Schema.parse(request));
-          return { artifactId: 'held-outbound' };
+          return { artifactId: approvalArtifacts.length === 1 ? 'held-outbound' : 'held-after-undo' };
         },
         approvalsGet: async ({ artifactId }) => artifactId === 'held-outbound' ? approvalArtifacts[0] ?? null : null,
         approvalsUpdate: async ({ request }) => { approvalArtifacts[0] = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
@@ -232,6 +232,17 @@ describe('daemon Account Action Session caller context', () => {
       expect(await deps.readActionApprovalProfileId?.({ ...caller, actionsSettings: machineDefaults })).toEqual({
         approvalProfileId: null, approvalProfileTeamOrGroupDerived: false,
       });
+      expect(await executor.execute('session.approval_profile.set', { ...input, expectedMetadataRevision: 6 }, context))
+        .toMatchObject({ ok: true, result: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, version: 7 } });
+      expect(patches).toHaveLength(3);
+      const afterUndo = await executor.execute('session.message.send', { sessionId: fixture.sessionId, message: 'after Undo' }, agent);
+      expect(afterUndo, JSON.stringify(afterUndo))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'held-after-undo' } });
+      expect(sent).toEqual(['after Trust']);
+      expect(approvalArtifacts).toMatchObject([
+        { status: 'open', actionArgs: { message: 'held' } },
+        { status: 'open', actionArgs: { message: 'after Undo' } },
+      ]);
       expect(await deps.readActionApprovalProfileId?.(context)).toBeUndefined();
       fixture.get.mockRejectedValueOnce(new Error('Session read unavailable'));
       expect(await deps.readActionApprovalProfileId?.(caller))
