@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
 import cors from '@fastify/cors';
+import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { HostedAnalyticsQueryInputV1Schema, HostedAnalyticsQueryResultV1Schema } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { buildAccountStoredContentCompatibilitySocketAuthV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { db } from '@/storage/db';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
@@ -16,6 +18,7 @@ import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteH
 import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { startSocket } from '@/app/api/socket';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 
 import { createHostedAnalyticsService } from './hostedAnalyticsService';
@@ -1123,6 +1126,62 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         expect(result.json()).toEqual({ ok: false, code: 'hosted_analytics_not_configured' });
         expect(await usage(f)).toBeNull();
         expect(writes).toHaveLength(0);
+    });
+
+    it('wakes a demanded hosted Analytics read after first ingest without waking other tabs', async () => {
+        await start();
+        const stopSocket = startSocket(app);
+        const address = await app.listen({ port: 0, host: '127.0.0.1' });
+        const f = await fixture(false);
+        const stranger = await fixture(false);
+        const open = (token: string) => connectSocket(address, {
+            path: '/v1/updates', transports: ['websocket'], reconnection: false,
+            auth: { ...buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+                token, clientType: 'user-scoped', clientPurpose: 'sync' },
+        });
+        const [view, otherTab, outsider] = [open(f.token), open(f.token), open(stranger.token)];
+        try {
+            await Promise.all([view, otherTab, outsider].map(socket => new Promise<void>((ready, fail) => {
+                socket.once('connect', ready);
+                socket.once('connect_error', fail);
+            })));
+            const watch = { v: 1, subscriptionId: randomUUID(), serverId, environmentId: f.environmentId, active: true };
+            const watchOn = (socket: typeof view) => socket.timeout(1500).emitWithAck('hosted-analytics-watch', watch);
+            expect(await watchOn(view)).toEqual({ ok: true });
+            expect(await watchOn(outsider)).toMatchObject({ ok: false });
+            expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 0 } });
+            const unrequestedWake = vi.fn();
+            otherTab.on('hosted-analytics-changed', unrequestedWake);
+            outsider.on('hosted-analytics-changed', unrequestedWake);
+            const refreshed = vi.fn();
+            view.on('hosted-analytics-changed', refreshed);
+            const event = [{ name: 'purchase', actorId, id: randomUUID() }];
+            expect((await ingest(f, {}, event)).json()).toMatchObject({ ok: true, accepted: 1 });
+            await vi.waitFor(() => expect(refreshed).toHaveBeenCalledWith({ v: 1, subscriptionId: watch.subscriptionId }));
+            expect((await query(f)).json()).toMatchObject({ ok: true, result: { totalEvents: 1 } });
+            expect(unrequestedWake).not.toHaveBeenCalled();
+        } finally {
+            for (const socket of [view, otherTab, outsider]) socket.disconnect();
+            await stopSocket();
+        }
+    });
+
+    it('reports the hosted Events placement in the Environment header without a collector', async () => {
+        await start();
+        registerDeploymentRoutes(app);
+        const f = await fixture(false);
+        const content = await inTx(tx => createHostedDeploymentStoredContentInTx(tx, f.ownerId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, {
+            name: 'Production', retainPreviousDeployments: 1, definition: { kind: 'repository', ref: 'main' }, bindings: [],
+        }, 'Production'));
+        await db.deploymentEnvironment.update({ where: { id: f.environmentId }, data: content });
+        const response = await app.inject({
+            method: 'GET', url: `/v1/deployments/environments/${f.environmentId}?serverId=${serverId}`,
+            headers: { authorization: `Bearer ${f.token}` },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({
+            ok: true, environment: { telemetryMachineId: null, telemetryPlacement: 'hosted' },
+        });
     });
 
     it('sets the hosted ClickHouse TTL to the advertised Cloud analytics retention', async () => {

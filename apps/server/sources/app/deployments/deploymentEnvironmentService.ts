@@ -149,6 +149,9 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
     options?: Readonly<{ contentRedacted?: true }>): DeploymentEnvironmentHeaderV1 {
     const canDeploy = canDeployDeploymentEnvironment(admission, row);
     const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(row);
+    const telemetryPlacement = options?.contentRedacted
+        ? undefined
+        : row.telemetryMachineId ? 'machine' : row.telemetryEventsEnabled ? 'hosted' : undefined;
     return {
         v: 1, id: row.id, serverId, projectSourceId: row.projectSourceId, revision: row.revision,
         owner: admission.owner,
@@ -168,6 +171,7 @@ export function projectDeploymentEnvironmentHeader(row: DeploymentEnvironmentRow
         ...(databasePolicy?.principals ? { dataEditors: readDeploymentEnvironmentPrincipals(databasePolicy.principals, 'dataEdit') } : {}),
         controllerMachineId: row.controllerMachineId,
         telemetryMachineId: row.telemetryMachineId,
+        ...(telemetryPlacement ? { telemetryPlacement } : {}),
         ...(row.buildMachineId ? { buildMachineId: row.buildMachineId } : {}),
         // Full mode lives in protected content; null edge custody never implies Tunnel.
         ...(row.edgeMachineId ? { ingress: { kind: 'edgeCaddy' as const, edgeMachineId: row.edgeMachineId } } : {}),

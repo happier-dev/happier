@@ -62,6 +62,7 @@ import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionI
 import type { PluginUiTelemetryCaptureReadReferenceV1 } from '@happier-dev/protocol/daemon/machineServiceLogsResource';
 import type { MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHostedAnalyticsChanges';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import type { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -174,6 +175,7 @@ export const TelemetryCaptureTransportContext = React.createContext<Readonly<{
   readPrices?: TelemetryUsagePricesRead;
   readReceipts?: TelemetryReceiptsRead;
   queryHostedAnalytics?: HostedAnalyticsQuery;
+  observeHostedChanges?: typeof observeHostedAnalyticsChanges;
 }>>({});
 
 /** The costs read's bucket: hours for a day or less, so a day's chart has bars; days for longer windows. */
@@ -629,12 +631,6 @@ const HOSTED_ANALYTICS_OPERATIONS: Readonly<Partial<Record<TelemetryAnalyticsRea
   funnelRead: 'funnel',
 };
 
-/** The server's typed answers for "Hosted Analytics is not offered here" (`hostedAnalyticsService`). */
-const HOSTED_ANALYTICS_UNAVAILABLE_CODES: ReadonlySet<string> = new Set([
-  'hosted_analytics_not_configured',
-  'hosted_analytics_not_included',
-]);
-
 async function defaultQueryHostedAnalytics(
   request: Parameters<HostedAnalyticsQuery>[0],
 ): Promise<unknown> {
@@ -665,8 +661,6 @@ export function createHostedAnalyticsReads(
     queryHostedAnalytics?: HostedAnalyticsQuery;
     readReceipts?: TelemetryReceiptsRead;
     writeFunnel?: (patch: ReturnType<typeof resolveFunnelPatch>, signal?: AbortSignal) => Promise<void>;
-    /** The server answered that Hosted Analytics is not configured there, or not part of the owner's plan. */
-    onUnavailable?: () => void;
   }>,
 ): TelemetryCaptureReads {
   const query = options?.queryHostedAnalytics ?? defaultQueryHostedAnalytics;
@@ -677,18 +671,13 @@ export function createHostedAnalyticsReads(
     );
     return result.ok ? result.result : result;
   });
-  async function executeQuery(operation: HostedAnalyticsQueryOperationV1, input: object, signal?: AbortSignal) {
-    try {
-      return await query({
-        scope: environment.scope,
-        operation,
-        input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
-        signal,
-      });
-    } catch (error) {
-      if (HOSTED_ANALYTICS_UNAVAILABLE_CODES.has(telemetryCaptureFailureCode(error))) options?.onUnavailable?.();
-      throw error;
-    }
+  function executeQuery(operation: HostedAnalyticsQueryOperationV1, input: object, signal?: AbortSignal) {
+    return query({
+      scope: environment.scope,
+      operation,
+      input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+      signal,
+    });
   }
   type FunnelRead = TelemetryAnalyticsInput<'funnelRead'>;
   type Funnel = ReturnType<typeof resolveDeploymentTelemetryFunnelsV1>[number];

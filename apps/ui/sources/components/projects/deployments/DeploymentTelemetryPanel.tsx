@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { observeHostedAnalyticsChanges } from '@/sync/api/deployments/observeHostedAnalyticsChanges';
 import { router } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -144,21 +145,19 @@ export const DeploymentTelemetryPanel = React.memo(function DeploymentTelemetryP
     });
   }, [detail, environment, eventsEndpoint, lifetime, props.appAuthoredSampling, props.environmentName, props.onChanged, props.onApproval]);
   const openSetupOnRoute = useEventCallback(() => open());
-  // A server without Hosted Analytics, or an owner plan without it, leaves this Environment on the setup state.
-  const [hostedUnavailableFor, setHostedUnavailableFor] = React.useState<string | null>(null);
-  const markHostedUnavailable = useEventCallback(() => setHostedUnavailableFor(environment.id));
   const setupRequested = props.openTelemetrySetup === true && props.active !== false && canManage && lifetime !== null;
   React.useEffect(() => {
     if (setupRequested) openSetupOnRoute();
   }, [setupRequested, openSetupOnRoute]);
   if (!collectorId) {
-    if (detail.content?.telemetry?.events === true && lifetime && hostedUnavailableFor !== environment.id) {
+    if (environment.telemetryPlacement === 'hosted' && lifetime) {
       return (
         <HostedProductAnalyticsPanel
+          key={JSON.stringify([lifetime.scope, environment.serverIdentityId, environment.id])}
           detail={detail}
           lifetime={lifetime}
-          onUnavailable={markHostedUnavailable}
           onChanged={props.onChanged}
+          onOpenSettings={canManage ? open : null}
           active={props.active ?? true}
           environmentName={props.environmentName}
           hostedServingDeploymentId={props.hostedServingDeploymentId}
@@ -229,13 +228,22 @@ function HostedProductAnalyticsPanel(
     environmentName: string;
     hostedServingDeploymentId?: string | null;
     eventsEndpoint: ProductEventsEndpoint;
-    onUnavailable: () => void;
     onChanged: () => void;
+    onOpenSettings: (() => void) | null;
   }>,
 ) {
-  const { detail, lifetime, active, onUnavailable } = props;
+  const { detail, lifetime, active } = props;
   const environment = detail.environment;
   const transportOverride = React.useContext(TelemetryCaptureTransportContext);
+  const serverId = environment.serverIdentityId ?? lifetime.scope.serverId;
+  const environmentId = environment.id;
+  const observeChanges = transportOverride.observeHostedChanges ?? observeHostedAnalyticsChanges;
+  const [refreshRevision, setRefreshRevision] = React.useState<number>();
+  React.useEffect(() => {
+    if (!active) return;
+    return observeChanges({ lifetime, serverId, environmentId },
+      () => setRefreshRevision(value => (value ?? 0) + 1));
+  }, [active, lifetime, serverId, environmentId, observeChanges]);
   const [windowId, setWindowId] = React.useState<WindowId>('day');
   const locale = getPreferredLanguage();
   const windowTabs = React.useMemo(() => telemetryWindowTabs(true), [locale]);
@@ -251,7 +259,6 @@ function HostedProductAnalyticsPanel(
       {
         queryHostedAnalytics: transportOverride.queryHostedAnalytics,
         readReceipts: transportOverride.readReceipts,
-        onUnavailable,
         writeFunnel: async (telemetryFunnel, signal) => {
           const result = await createDeploymentActions(lifetime, environment.projectSourceId)
             .updateEnvironment(environment, { telemetryFunnel }, { signal });
@@ -262,30 +269,33 @@ function HostedProductAnalyticsPanel(
         },
       },
     ),
-    [detail.content?.telemetryFunnel, environment, lifetime, onUnavailable, props.hostedServingDeploymentId, props.onChanged,
+    [detail.content?.telemetryFunnel, environment, lifetime, props.hostedServingDeploymentId, props.onChanged,
       transportOverride.queryHostedAnalytics, transportOverride.readReceipts],
   );
   return (
     <PageContentColumn testID="project-deployments.telemetry.hosted-analytics">
       <View style={styles.panel}>
-        <SegmentedTabBar<WindowId>
-          compact
-          segmentSizing="content"
-          testIDPrefix="project-deployments.telemetry.hosted.window"
-          accessibilityLabel={t('deploymentTelemetry.window.label')}
-          activeTabId={windowId}
-          tabs={windowTabs}
-          onSelectTab={setWindowId}
-        />
+        <View style={styles.barControls}>
+          <SegmentedTabBar<WindowId>
+            compact
+            segmentSizing="content"
+            testIDPrefix="project-deployments.telemetry.hosted.window"
+            accessibilityLabel={t('deploymentTelemetry.window.label')}
+            activeTabId={windowId}
+            tabs={windowTabs}
+            onSelectTab={setWindowId}
+          />
+          {props.onOpenSettings ? <TelemetryMenu onOpenSettings={props.onOpenSettings} onClear={null} /> : null}
+        </View>
         <CoreCollectionScope>
           <ProductAnalyticsTab
-            key={JSON.stringify([lifetime.scope, environment.id, 'hosted'])}
             reads={reads}
             active={active}
             environmentName={props.environmentName}
-            collectorName="Happier Cloud"
+            collectorName="Hosted Analytics"
             window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
-            refreshKey={null}
+            refreshKey={refreshRevision === undefined ? undefined : null}
+            refreshRevision={refreshRevision}
             lifetime={lifetime}
             servingDeploymentId={props.hostedServingDeploymentId}
             collectorReadiness={null}

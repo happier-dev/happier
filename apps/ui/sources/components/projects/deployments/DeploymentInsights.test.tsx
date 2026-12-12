@@ -13,6 +13,7 @@ const collectionState = vi.hoisted(() => ({
       id: string;
       projectSourceId: string;
       telemetryMachineId: string | null;
+      telemetryPlacement?: 'machine' | 'hosted';
       deletedAtMs?: number;
       capabilities: { manageBindings: boolean };
     };
@@ -87,7 +88,10 @@ describe('DeploymentInsights empty states and auto-selection', () => {
     }
   });
 
-  it('auto-opens the first telemetry-enabled environment when the index mounts on desktop', async () => {
+  it.each([
+    { telemetryMachineId: 'machine-1', telemetryPlacement: 'machine' as const },
+    { telemetryMachineId: null, telemetryPlacement: 'hosted' as const },
+  ])('auto-opens a $telemetryPlacement environment when the index mounts on desktop', async (telemetry) => {
     collectionState.status = 'ready';
     collectionState.items = [{
       title: 'Production',
@@ -95,7 +99,7 @@ describe('DeploymentInsights empty states and auto-selection', () => {
       environment: {
         id: 'env-prod',
         projectSourceId: 'proj-acme',
-        telemetryMachineId: 'machine-1',
+        ...telemetry,
         capabilities: { manageBindings: true },
       },
     }];

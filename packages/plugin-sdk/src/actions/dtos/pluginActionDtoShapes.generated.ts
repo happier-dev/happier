@@ -11116,6 +11116,43 @@ export type ActionDtoShape_2dfeb0b4c67b45b3 = [
         shared?: boolean | undefined;
     }
 ][0];
+export type ActionDtoShape_2e09d0f13b0b9a4d = [
+    {
+        capabilities: ActionDtoShape_e217106c5b8caf9b;
+        createdByAccountId: string;
+        createdAtMs: number;
+        updatedAtMs: number;
+        contentArtifactId: string;
+        contentHeaderVersion: number;
+        contentBodyVersion: number;
+        v: 1;
+        id: string;
+        serverId: string;
+        projectSourceId: string;
+        revision: number;
+        owner: ActionDtoShape_563e03b00554c37e;
+        protection: 'nonProduction' | 'production';
+        purpose: 'preview' | 'standard';
+        deployerMode: 'chosen' | 'managers' | 'members';
+        dataEditorMode: 'chosen' | 'managers' | 'members' | 'off';
+        dataAgentAccess: 'none' | 'read' | 'readWriteAsk' | 'readWriteNoApproval';
+        controllerMachineId: null | string;
+        contentRedacted?: true | undefined;
+        deletedAtMs?: number | undefined;
+        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
+        dataEditors?: ActionDtoShape_117dda1690097b36;
+        telemetryMachineId?: null | string | undefined;
+        telemetryPlacement?: 'hosted' | 'machine' | undefined;
+        buildMachineId?: string | undefined;
+        ingress?: ActionDtoShape_d99bd5ced5a5d0ab;
+        runtimeTargetLinkId?: string | undefined;
+        previewTemplateEnvironmentId?: string | undefined;
+        previewRepositoryId?: string | undefined;
+        previewPullRequestId?: string | undefined;
+        previewTargetLinkId?: string | undefined;
+        previewCompanionOfEnvironmentId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_2e0c9e5ffbb48897 = [
     {
         file: string;
@@ -51486,42 +51523,6 @@ export type ActionDtoShape_decb9b7a96456beb = [
         usesOriginSession: boolean;
         unresolvedWorkflowRefs: string[];
         leaves: ActionDtoShape_b460f11622c8f9c9[];
-    }
-][0];
-export type ActionDtoShape_ded7596faeff18ca = [
-    {
-        capabilities: ActionDtoShape_e217106c5b8caf9b;
-        createdByAccountId: string;
-        createdAtMs: number;
-        updatedAtMs: number;
-        contentArtifactId: string;
-        contentHeaderVersion: number;
-        contentBodyVersion: number;
-        v: 1;
-        id: string;
-        serverId: string;
-        projectSourceId: string;
-        revision: number;
-        owner: ActionDtoShape_563e03b00554c37e;
-        protection: 'nonProduction' | 'production';
-        purpose: 'preview' | 'standard';
-        deployerMode: 'chosen' | 'managers' | 'members';
-        dataEditorMode: 'chosen' | 'managers' | 'members' | 'off';
-        dataAgentAccess: 'none' | 'read' | 'readWriteAsk' | 'readWriteNoApproval';
-        controllerMachineId: null | string;
-        contentRedacted?: true | undefined;
-        deletedAtMs?: number | undefined;
-        deployerPrincipals?: ActionDtoShape_117dda1690097b36;
-        dataEditors?: ActionDtoShape_117dda1690097b36;
-        telemetryMachineId?: null | string | undefined;
-        buildMachineId?: string | undefined;
-        ingress?: ActionDtoShape_d99bd5ced5a5d0ab;
-        runtimeTargetLinkId?: string | undefined;
-        previewTemplateEnvironmentId?: string | undefined;
-        previewRepositoryId?: string | undefined;
-        previewPullRequestId?: string | undefined;
-        previewTargetLinkId?: string | undefined;
-        previewCompanionOfEnvironmentId?: string | undefined;
     }
 ][0];
 export type ActionDtoShape_dedccf27116a473c = [

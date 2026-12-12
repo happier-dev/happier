@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { asProtocolZod, type ProtocolZodSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
 import {
   HostedAnalyticsFunnelReadInputV1Schema,
@@ -9,6 +10,24 @@ import {
 } from './telemetryAnalyticsV1.js';
 
 export const HOSTED_ANALYTICS_QUERY_PATH_V1 = '/v1/hosted/analytics/query';
+export const HOSTED_ANALYTICS_WATCH_EVENT_V1 = 'hosted-analytics-watch';
+export const HOSTED_ANALYTICS_CHANGED_EVENT_V1 = 'hosted-analytics-changed';
+export const HostedAnalyticsWatchV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  subscriptionId: z.uuid(),
+  serverId: DeploymentIdentifierV1Schema,
+  environmentId: DeploymentIdentifierV1Schema,
+  active: z.boolean(),
+}));
+export const HostedAnalyticsWatchResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({ ok: z.literal(true) }),
+  z.strictObject({ ok: z.literal(false), code: z.string() }),
+]));
+export type HostedAnalyticsWatchResultV1 = z.infer<typeof HostedAnalyticsWatchResultV1Schema>;
+export const HostedAnalyticsChangedV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  subscriptionId: z.uuid(),
+}));
 
 // These are the reads offered by the Environment's Product Analytics tab.
 // The legacy HTTP endpoint also accepts export and deletion requests.

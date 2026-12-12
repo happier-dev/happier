@@ -14,6 +14,7 @@ import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
 import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
 import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
+import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
 import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
     registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
@@ -434,6 +435,8 @@ export function startSocket(app: Fastify): () => Promise<void> {
     io.on(ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, (delivery: unknown) => {
         void eventRouter.receiveAccountChangeRowsDelivery(io.local, delivery);
     });
+    const hostedAnalyticsWatch = createHostedAnalyticsWatch(io, shouldEnableRedisAdapter);
+    app.publishHostedAnalyticsChange = hostedAnalyticsWatch.publish;
     const releasePresenceDeadlineNotifications = registerPresenceDeadlineNotifications(io, schedulePresenceDeadline);
     const releaseMachineAccessLoss = registerMachineAccessLossHandler(io, input => eventRouter.receiveMachineAccessLoss(input));
     const releaseSignInPolicyChange = registerSignInPolicyChangeHandler(io, () => eventRouter.receiveSignInPolicyChange());
@@ -446,6 +449,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
         ? registerClusterPushReconcile({ io, redis: { onSocketClusterAdapterResubscribed, onSocketClusterAdapterPublishLost }, reconcile: () => {
             humanPresence.reconcileArtifactRooms();
+            hostedAnalyticsWatch.reconcile();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
             void evictSignInIneligibleSockets(io.of('/').sockets.values()).catch(error => {
@@ -920,6 +924,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
         if (clientType === 'user-scoped') {
             registerUiFocusSocketEvent(socket, packetAdmission);
             registerSessionConsumptionSocketEvent(socket, packetAdmission);
+            hostedAnalyticsWatch.register(socket, packetAdmission);
         }
 
         // Socket.IO adds this socket to the namespace before this callback. Join

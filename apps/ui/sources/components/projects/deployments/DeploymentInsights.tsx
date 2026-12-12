@@ -80,8 +80,8 @@ function InsightsInventory({ lifetime, demand, location, picker, column, open }:
     const page = read.snapshot.value;
     const rows = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
         environment.deletedAtMs === undefined && (picker
-            ? !environment.telemetryMachineId && environment.capabilities.manageBindings
-            : Boolean(environment.telemetryMachineId))), [page, picker]);
+            ? !environment.telemetryPlacement && environment.capabilities.manageBindings
+            : Boolean(environment.telemetryPlacement))), [page, picker]);
     const state = projectDeploymentEnvironmentTabResult(read.snapshot, rows, read.refresh, page?.coverage);
     const complete = page && page.coverage !== 'partial' && !read.hasNextPage && !read.hasPreviousPage;
     const selected = location.kind === 'environment'
@@ -187,7 +187,7 @@ function InsightsEnvironment({ lifetime, demand, location }: InsightsScope & Rea
                 controller={project.controller} demand={demand}
                 servingReceipt={receipt.snapshot.value}
                 initialTelemetryTab={telemetryTabForInsights(location.lens, detail.content.telemetry)}
-                openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryMachineId}
+                openTelemetrySetup={location.lens === 'enable' && !detail.environment.telemetryPlacement}
                 onChanged={onChanged} onApproval={requestApproval} />
         </React.Suspense>
     </ItemList>;
@@ -199,7 +199,7 @@ function InsightsIndexEmpty({ lifetime, demand, open }: InsightsScope & Readonly
     const read = useDeploymentCollection(controller, demand, { namesOnly: true });
     const page = read.snapshot.value;
     const enabled = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
-        environment.deletedAtMs === undefined && Boolean(environment.telemetryMachineId)), [page]);
+        environment.deletedAtMs === undefined && Boolean(environment.telemetryPlacement)), [page]);
     const firstEnabled = enabled[0];
     React.useEffect(() => {
         if (firstEnabled) open(deploymentInsightsPath(firstEnabled.environment, 'product'));

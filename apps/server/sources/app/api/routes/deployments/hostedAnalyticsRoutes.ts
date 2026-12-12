@@ -19,7 +19,7 @@ function send(reply: FastifyReply, response: {
 }
 
 export function registerHostedAnalyticsRoutes(app: Fastify, env: NodeJS.ProcessEnv = process.env) {
-    const analytics = createHostedAnalyticsService(env);
+    const analytics = createHostedAnalyticsService(env, environmentId => app.publishHostedAnalyticsChange?.(environmentId));
     // The global API CORS policy is permissive. Ingest's CORS is tied to the verified Environment.
     const publicOptions = { config: { cors: false as const }, schema: { querystring: eventQuery } };
 

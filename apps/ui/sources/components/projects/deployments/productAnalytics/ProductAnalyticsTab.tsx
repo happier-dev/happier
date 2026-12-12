@@ -93,6 +93,7 @@ type Read = Awaited<ReturnType<typeof readProductAnalytics>> & Readonly<{
 
 function useProductAnalyticsRead(
   refreshKey: number | null | undefined,
+  refreshRevision: number | undefined,
   read: (lastEventAt: number | null, signal: AbortSignal) => Promise<void>,
 ) {
   const scheduler = React.useRef<CoalescedScheduler | null>(null);
@@ -113,7 +114,7 @@ function useProductAnalyticsRead(
     if (refreshKey === undefined) return;
     latest.current = refreshKey;
     scheduler.current?.trigger();
-  }, [read, refreshKey]);
+  }, [read, refreshKey, refreshRevision]);
 }
 
 /**
@@ -129,6 +130,7 @@ export function ProductAnalyticsTab(
     window: Readonly<{ label: string; ms: number }>;
     /** Undefined while the collector's first status is pending. Later changes are pushed. */
     refreshKey: number | null | undefined;
+    refreshRevision?: number;
     collectorReadiness: ProductReadiness | null;
     lifetime?: ServerAccountScopeLifetime | null;
     createResourceClient?: MachineResourceClientFactory;
@@ -192,7 +194,7 @@ export function ProductAnalyticsTab(
     );
     return () => controller.abort();
   }, [reads, active, servingDeploymentId, attempt]);
-  useProductAnalyticsRead(presentedRefreshKey, React.useCallback(async (lastEventAt, signal) => {
+  useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (lastEventAt, signal) => {
     const query = { now: Date.now(), windowMs: selection.windowMs, filters: selection.filters };
     try {
       const next = await readProductAnalytics(reads, {
@@ -209,7 +211,7 @@ export function ProductAnalyticsTab(
       }
     }
   }, [reads, selection]));
-  useProductAnalyticsRead(presentedRefreshKey, React.useCallback(async (_lastEventAt, signal) => {
+  useProductAnalyticsRead(presentedRefreshKey, props.refreshRevision, React.useCallback(async (_lastEventAt, signal) => {
     try {
       const next = await readProductFunnel(reads, { ...selection, now: Date.now() }, funnelId, signal);
       if (signal.aborted) return;

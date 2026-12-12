@@ -1,5 +1,14 @@
 # Compatibility and version skew
 
+## Hosted Product Analytics (unreleased 0.3)
+
+The Environment header projects the active telemetry placement from existing Home state.
+The Account updates socket can observe ingested batches for an admitted Environment.
+The notification carries only the subscription identifier. The client re-reads
+summary data through the existing authenticated query. Use matching 0.3 Home
+and Web builds under the unpublished direct cut. Stored Environment bindings and
+analytics rows require no migration.
+
 ## First-prompt Fork (unreleased 0.3)
 
 The mounted transcript sends the `first_prompt` strategy through the existing Fork Action. The

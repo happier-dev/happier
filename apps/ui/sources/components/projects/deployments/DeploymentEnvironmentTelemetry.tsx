@@ -24,6 +24,7 @@ const EMPTY_SERVICES: readonly string[] = Object.freeze([]);
 export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvironmentTelemetry({ servingReceipt, controller, demand, ...props }: Props) {
     const { detail } = props;
     const collectorId = detail.environment.telemetryMachineId;
+    const telemetryPlacement = detail.environment.telemetryPlacement;
     const boundEndpoint = React.useMemo(() => readProductEventsEndpoint(detail.content), [detail.content]);
     const wantsPublicDomain = !boundEndpoint.origin && Boolean(collectorId && detail.content?.telemetry?.events);
     const domains = useDeploymentEnvironmentDomains(wantsPublicDomain ? controller : null, detail.environment.id, demand);
@@ -38,7 +39,7 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
     const collectorHostname = readDeploymentDomainHostnameV1(collectorDomain?.content.hostname);
     const collectorOrigin = collectorHostname ? `https://${collectorHostname}` : undefined;
     const hostedServerOrigin = React.useMemo(() => {
-        if (collectorId || boundEndpoint.origin || !detail.content?.telemetry?.events || !props.lifetime) return undefined;
+        if (telemetryPlacement !== 'hosted' || boundEndpoint.origin || !props.lifetime) return undefined;
         const serverUrl = getServerProfileById(props.lifetime.scope.serverId)?.serverUrl;
         if (!serverUrl) return undefined;
         try {
@@ -47,7 +48,7 @@ export const DeploymentEnvironmentTelemetry = React.memo(function DeploymentEnvi
         } catch {
             return undefined;
         }
-    }, [boundEndpoint.origin, collectorId, detail.content?.telemetry?.events, props.lifetime]);
+    }, [boundEndpoint.origin, telemetryPlacement, props.lifetime]);
     const eventsEndpoint = React.useMemo(
         () => collectorOrigin
             ? { ...boundEndpoint, origin: collectorOrigin }

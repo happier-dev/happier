@@ -246,6 +246,7 @@ declare module 'fastify' {
         forwardTeamCredentialBrokerResourceTest?: TeamCredentialResourceTestBrokerDispatch;
         disconnectAccountSockets: (accountId: string) => void;
         machineDaemonPresence: MachineDaemonPresenceSocketServer;
+        publishHostedAnalyticsChange?: (environmentId: string) => void;
         createPeerTcpTunnelRelayTransport?: PeerTcpTunnelRelayTransportFactory;
         peerMediationObservability?: PeerMediationObservabilityEmitter;
         verifyPeerMediationViewerSocketOwnership?: PeerMediationViewerSocketOwnershipVerifier;

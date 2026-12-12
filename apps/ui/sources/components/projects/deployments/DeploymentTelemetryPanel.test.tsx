@@ -1,4 +1,4 @@
-import { Profiler } from 'react';
+import { Profiler, type ContextType } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DatabaseCaptureEndpointsListInputV1Schema, type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1, DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1 } from '@happier-dev/database-protocol';
@@ -64,7 +64,7 @@ afterEach(standardCleanup);
 
 const { DeploymentTelemetryPanel, TelemetryRequestDetail } = await import('./DeploymentTelemetryPanel');
 const { PluginEventAutomationEditor } = await import('@/components/automations/editor/PluginEventAutomationEditor');
-const { createTelemetryCaptureReads } = await import('./telemetryCaptureReads');
+const { createTelemetryCaptureReads, TelemetryCaptureTransportContext } = await import('./telemetryCaptureReads');
 const { LocalServiceCaptureView } = await import('@/components/sessions/localServices/LocalServiceCaptureView');
 const { TelemetryCaptureFixtureProvider, createTelemetryCaptureFixtureTransport } =
   await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
@@ -78,6 +78,12 @@ const lifetime = {
   isCurrent: () => true,
   onRetire: () => ({ dispose() {} }),
 };
+
+const observeHostedChanges: NonNullable<ContextType<typeof TelemetryCaptureTransportContext>['observeHostedChanges']> =
+  (_scope, onChanged) => {
+    onChanged();
+    return () => {};
+  };
 
 function setUpDetail(role: 'manager' | 'reader' = 'manager', collectorId = 'collector') {
   const base = createDeploymentEnvironmentDetailV1({
@@ -2190,22 +2196,29 @@ describe('Environment Telemetry capability views', () => {
     const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
     const hostedDetail = {
       ...detail,
-      environment: { ...detail.environment, serverId, telemetryMachineId: null },
+      environment: { ...detail.environment, serverId, telemetryMachineId: null, telemetryPlacement: 'hosted' as const },
       content: { ...detail.content, eventsPublicKey: 'pub_hosted_123' },
     };
     const hostedCalls: ReturnType<typeof HostedAnalyticsQueryInputV1Schema.parse>[] = [];
+    let eventName = 'signup';
+    let receiveBatch = () => { throw new Error('The active Product view did not subscribe'); };
+    const subscribe: typeof observeHostedChanges = (address, onChanged) => {
+      expect(address).toMatchObject({ serverId, environmentId: hostedDetail.environment.id });
+      receiveBatch = onChanged;
+      return observeHostedChanges(address, onChanged);
+    };
     const releaseStart = now - 120_000;
     homes.answer(serverId, `POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`, { select: rawInput => {
       const request = HostedAnalyticsQueryInputV1Schema.parse(rawInput);
       hostedCalls.push(request);
       const trend = { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] };
       const breakdown = (key: string) => ({ rows: [{ key, events: 12, uniqueActors: 5 }], hasMore: false });
-      const initial = {
-        device: breakdown('desktop'), service: breakdown('website'), path: breakdown('/pricing'),
-        referrer: breakdown('example.com'), event: breakdown('signup'), browser: breakdown('Firefox'),
-      };
       const before = request.operation === 'overview' && request.input.until === releaseStart;
       const compared = request.operation === 'overview' && (before || request.input.since === releaseStart);
+      const initial = {
+        device: breakdown('desktop'), service: breakdown('website'), path: breakdown('/pricing'),
+        referrer: breakdown('example.com'), event: breakdown(compared ? 'signup' : eventName), browser: breakdown('Firefox'),
+      };
       const comparisonBreakdowns = compared && !before ? {
         ...initial,
         path: breakdown('/checkout'),
@@ -2265,15 +2278,17 @@ describe('Environment Telemetry capability views', () => {
       <AppPresentationPlatformProvider>
         <ModalProvider>
           <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
-            <DeploymentTelemetryPanel
-              detail={hostedDetail}
-              lifetime={{ ...lifetime, scope }}
-              environmentName="Production"
-              active
-              hostedServingDeploymentId={receipt.id}
-              eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
-              onChanged={() => {}}
-            />
+            <TelemetryCaptureTransportContext.Provider value={{ observeHostedChanges: subscribe }}>
+              <DeploymentTelemetryPanel
+                detail={hostedDetail}
+                lifetime={{ ...lifetime, scope }}
+                environmentName="Production"
+                active
+                hostedServingDeploymentId={receipt.id}
+                eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
+                onChanged={() => {}}
+              />
+            </TelemetryCaptureTransportContext.Provider>
           </TelemetryCaptureFixtureProvider>
         </ModalProvider>
       </AppPresentationPlatformProvider>,
@@ -2295,6 +2310,12 @@ describe('Environment Telemetry capability views', () => {
       expect(screen.findByTestId('project-deployments.telemetry.product.trend')).not.toBeNull();
       expect(hostedCalls.map(c => c.input.environmentId)).toEqual(hostedCalls.map(() => hostedDetail.environment.id));
       const testId = 'project-deployments.telemetry.product';
+      eventName = 'first-purchase';
+      await act(async () => receiveBatch());
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`${testId}.events.row.first-purchase`)).not.toBeNull();
+      });
+      expect(hostedCalls.filter(call => call.operation === 'overview')).toHaveLength(2);
       const chart = screen.findAll(node => node.props.testID === `${testId}.trend.chart` && typeof node.props.onLayout === 'function')[0];
       await act(async () => {
         invokeTestInstanceHandler(chart, 'onLayout', { nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 280 } } }, 'trend chart');
@@ -2309,7 +2330,7 @@ describe('Environment Telemetry capability views', () => {
         expect(screen.getTextContent()).toMatch(/0\s*→\s*21/);
         expect(screen.getTextContent()).toContain('−75%');
       });
-      const comparisonCalls = hostedCalls.filter(call => call.operation !== 'retention').slice(1);
+      const comparisonCalls = hostedCalls.filter(call => call.operation !== 'retention').slice(2);
       expect(comparisonCalls.map(call => call.operation)).toEqual(['overview', 'overview']);
       const windows = comparisonCalls.flatMap(call => call.operation === 'overview' ? [call.input] : []);
       expect(windows).toHaveLength(2);
@@ -2320,7 +2341,7 @@ describe('Environment Telemetry capability views', () => {
       await screen.pressByTestIdAsync(`${testId}.clear-all`);
       await waitForHomeGovernance(() => {
         expect(router.spies.setParams).toHaveBeenLastCalledWith({ productFilters: undefined });
-        expect(hostedCalls.filter(c => c.operation === 'overview')).toHaveLength(4);
+        expect(hostedCalls.filter(c => c.operation === 'overview')).toHaveLength(5);
       });
       await screen.pressByTestIdAsync('project-deployments.telemetry.hosted.window:month');
       await waitForHomeGovernance(() => {
@@ -2334,17 +2355,17 @@ describe('Environment Telemetry capability views', () => {
   });
 
   it.each(['hosted_analytics_not_configured', 'hosted_analytics_not_included'])(
-    'falls back to the telemetry setup state instead of a broken Hosted Analytics panel when the server answers %s',
+    'shows the typed Hosted Analytics read refusal %s in the Product panel',
     async (code) => {
       const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
-      const hostedDetail = { ...detail, environment: { ...detail.environment, telemetryMachineId: null } };
-      const { TelemetryCaptureTransportContext } = await import('./telemetryCaptureReads');
+      const hostedDetail = { ...detail, environment: { ...detail.environment, telemetryMachineId: null, telemetryPlacement: 'hosted' as const } };
       const { HappyError } = await import('@/utils/errors/errors');
       const screen = await renderScreen(
         <AppPresentationPlatformProvider>
           <ModalProvider>
             <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
               <TelemetryCaptureTransportContext.Provider value={{
+                observeHostedChanges,
                 queryHostedAnalytics: async () => { throw new HappyError(code, false, { code }); },
                 readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
               }}>
@@ -2356,8 +2377,8 @@ describe('Environment Telemetry capability views', () => {
       );
       try {
         await settle();
-        expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).toBeNull();
-        expect(screen.findByTestId('project-deployments.telemetry.off')).not.toBeNull();
+        expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).not.toBeNull();
+        expect(screen.findAll(node => node.props.diagnosticCode === code).length).toBeGreaterThan(0);
       } finally {
         await screen.unmount();
       }
@@ -2402,7 +2423,7 @@ describe('Environment Telemetry capability views', () => {
     const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
     const hostedDetail = {
       ...detail,
-      environment: { ...detail.environment, serverId, telemetryMachineId: null },
+      environment: { ...detail.environment, serverId, telemetryMachineId: null, telemetryPlacement: 'hosted' as const },
       content: { ...detail.content, eventsPublicKey: 'pub_hosted_e2ee', telemetryFunnel },
     };
 
@@ -2440,12 +2461,13 @@ describe('Environment Telemetry capability views', () => {
       return { body: { ok: true, result: fallback[request.operation] } };
     } });
 
-    const { TelemetryCaptureTransportContext, createHostedAnalyticsReads } = await import('./telemetryCaptureReads');
+    const { createHostedAnalyticsReads } = await import('./telemetryCaptureReads');
     const screen = await renderScreen(
       <AppPresentationPlatformProvider>
         <ModalProvider>
           <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
             <TelemetryCaptureTransportContext.Provider value={{
+              observeHostedChanges,
               readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
             }}>
               <DeploymentTelemetryPanel

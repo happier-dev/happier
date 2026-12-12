@@ -10,6 +10,7 @@ import { ANALYTICS_PAGEVIEW_EVENT, createAnalyticsEventNormalizer, createAnalyti
     parseAnalyticsIngestBatch, resolveDeploymentTelemetryFunnelsV1, selectFunnel,
     TELEMETRY_ANALYTICS_SCHEMAS_V1 as schemas } from '@happier-dev/plugins-telemetry/analytics';
 import { requiresHappierCloudTerms } from '@/app/legal/termsAcceptance';
+import { readHostedAnalyticsIngestConfiguration } from './hostedAnalyticsConfiguration';
 import { admitHostedAnalyticsEventsInTx, formatUtcUsagePeriod, type HostedUsageBucketKey } from '@/app/plans/accountPlanEntitlement';
 import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { releaseSettledHostedUsageBucketInTx, reserveHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
@@ -135,8 +136,8 @@ type Schema<I> = { safeParse(value: unknown): { success: true; data: I } | { suc
 type LoadedEnvironment = Extract<Awaited<ReturnType<typeof admitHostedAnalyticsReadInTx>>, { ok: true }>;
 
 /** Owns hosted event admission, metering and the conversion from Environment authority to a storage partition. */
-export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
-    const url = env.HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL?.trim();
+export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChange?: (environmentId: string) => void) {
+    const { url, visitorSaltSecret, configured: ingestionConfigured } = readHostedAnalyticsIngestConfiguration(env);
     const happierCloud = requiresHappierCloudTerms(env);
     const retentionDays = happierCloud
         ? HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics.pro.retentionDays
@@ -145,8 +146,6 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
         url, retentionDays, ingestTimeoutMs: hostedInsertTimeoutMs,
     }) : undefined;
     const budget = createAnalyticsIngressBudget(env, { enforceMonthlyQuota: false });
-    const visitorSaltSecret = env.HAPPIER_ANALYTICS_VISITOR_SALT_SECRET?.trim() || undefined;
-    const ingestionConfigured = visitorSaltSecret !== undefined || !happierCloud;
     const normalizeEvents = createAnalyticsEventNormalizer({ visitorSaltSecret });
 
     async function admitPublic(input: PublicRequest) {
@@ -399,8 +398,10 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
 
             let accepted: number | undefined;
             let failure: unknown;
+            let confirmed = 0;
             try {
                 ({ accepted } = await clickhouse.ingest(partition, fresh.map(claim => claim.event), queryId, writeBefore));
+                confirmed = accepted;
             } catch (error) {
                 failure = error;
             }
@@ -413,12 +414,17 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv) {
                         return storeUnavailable;
                     }
                     const written = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
+                    confirmed = written.size;
                     cleanup.push({ key: { in: fresh.filter(claim => written.has(claim.event.id)).map(claim => claim.key) },
                         value: submission });
                     await refund(fresh.filter(claim => !written.has(claim.event.id)).map(claim => claim.key));
                 } catch {
                     log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
                 }
+            }
+            if (confirmed > 0) {
+                try { publishChange?.(environmentId); }
+                catch { log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_watch_publish_failed' }); }
             }
             return accepted === undefined ? storeUnavailable : { status: 200, body: { ok: true, accepted } };
         } finally {

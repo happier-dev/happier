@@ -42,6 +42,7 @@ export const DeploymentEnvironmentHeaderV1Schema = lazyZodSchema(() => z.strictO
   dataEditorMode: DeploymentEnvironmentDataEditorModeV1Schema, dataEditors: z.optional(DeploymentEnvironmentPrincipalsV1Schema),
   dataAgentAccess: DatabaseAgentLevelV1Schema,
   telemetryMachineId: z.optional(z.nullable(DeploymentIdentifierV1Schema)),
+  telemetryPlacement: z.optional(z.enum(['machine', 'hosted'])),
   controllerMachineId: z.nullable(DeploymentIdentifierV1Schema), buildMachineId: z.optional(DeploymentIdentifierV1Schema),
   ingress: z.optional(DeploymentIngressV1Schema),
   runtimeTargetLinkId: z.optional(DeploymentIdentifierV1Schema),
