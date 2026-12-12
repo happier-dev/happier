@@ -1,4 +1,4 @@
-import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { useFeatureDecision, useFeatureDecisions } from '@/hooks/server/useFeatureDecision';
 import { t } from '@/text';
 
 export type PlanSurfaceVisibility = Readonly<{
@@ -13,17 +13,20 @@ export type PlanSurfaceVisibility = Readonly<{
     resolved: boolean;
 }>;
 
-/**
- * The one decider for whether the Plans & Supporter surfaces exist on this server (PROGRAM, Gates).
- * Both bits fail closed: a missing or malformed bit hides everything and issues no plan read.
- */
+const PLAN_SURFACE_FEATURES = ['plans', 'supporter'] as const;
+
 export function usePlanSurfaceVisibility(): PlanSurfaceVisibility {
-    const plansDecision = useFeatureDecision('plans');
-    const supporterDecision = useFeatureDecision('supporter');
+    const availability = usePlanSurfaceAvailability();
+    const { paidPlans } = usePlanSurfacePresentation(availability.plans);
+    return { ...availability, paidPlans };
+}
+
+/** Both feature decisions fail closed, and only the plan presentation needs the paid-plan decision. */
+export function usePlanSurfaceAvailability(): Omit<PlanSurfaceVisibility, 'paidPlans'> {
+    const { plans: plansDecision, supporter: supporterDecision } = useFeatureDecisions(PLAN_SURFACE_FEATURES);
     const plans = plansDecision?.state === 'enabled';
     const supporter = supporterDecision?.state === 'enabled';
-    const { paidPlans } = usePlanSurfacePresentation(plans);
-    return { paidPlans, visible: plans || supporter, plans, supporter, resolved: plansDecision !== null && supporterDecision !== null };
+    return { visible: plans || supporter, plans, supporter, resolved: plansDecision != null && supporterDecision != null };
 }
 
 export function usePlanSurfacePresentation(plansEnabled: boolean): Readonly<{ paidPlans: boolean }> {

@@ -4,11 +4,12 @@ import { StyleSheet } from 'react-native-unistyles';
 import { AppIconListOutputSchema } from '@happier-dev/protocol/actions';
 import { APP_ICON_LIST_ACTION_ID_V1, APP_ICON_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { z } from 'zod/mini';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { canPurchaseSupporterOffer, showSupporterOfferSheet } from '@/components/plans/offer/showSupporterOfferSheet';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
-import { usePlanSurfaceVisibility } from '@/components/settings/plans/usePlanSurfaceVisibility';
+import { usePlanSurfaceAvailability } from '@/components/settings/plans/usePlanSurfaceVisibility';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -22,15 +23,16 @@ import { AppIconTile } from './AppIconTile';
 import type { AppIconHost } from './appIconHost';
 
 type AppIconList = z.infer<typeof AppIconListOutputSchema>;
-const selectOffer = (entry: AccountPlanEntry) => entry.data?.offers?.supporter ?? null;
-const selectPerks = (entry: AccountPlanEntry) => hasSupporterPerks(entry.data);
+const selectSupporter = (entry: AccountPlanEntry) => ({
+    offer: entry.data?.offers?.supporter ?? null,
+    perks: hasSupporterPerks(entry.data),
+});
 const execute = createFrontDoorActionExecute();
 
 export function AppIconScreen({ host }: Readonly<{ host: AppIconHost }>) {
     const router = useRouter();
-    const visibility = usePlanSurfaceVisibility();
-    const perks = useAccountPlanValue(selectPerks);
-    const offer = useAccountPlanValue(selectOffer);
+    const { visible: supporterIconsOffered } = usePlanSurfaceAvailability();
+    const { offer, perks } = useAccountPlanValue(useShallow(selectSupporter));
     const [list, setList] = React.useState<AppIconList | null>(null);
     const [failed, setFailed] = React.useState(false);
     const pending = React.useRef(false);
@@ -45,7 +47,7 @@ export function AppIconScreen({ host }: Readonly<{ host: AppIconHost }>) {
             if (!controller.signal.aborted) setFailed(true);
         });
         return () => controller.abort();
-    }, [visibility.resolved, visibility.visible, perks]);
+    }, [supporterIconsOffered, perks]);
 
     const choose = async (iconId: string | null) => {
         const option = list?.icons.find(icon => icon.id === iconId);
