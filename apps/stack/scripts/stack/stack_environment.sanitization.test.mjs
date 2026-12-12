@@ -674,7 +674,7 @@ test('withStackEnv preserves runtime mode and source admission for the selected 
   });
 });
 
-test('withStackEnv carries admitted tooling and scopes source reload through the child loader', async () => {
+test('withStackEnv drops inherited preparation and keeps the selected checkout rollback through the child loader', async () => {
   await withTempStackEnvFixture(async ({ stackName, storageDir }) => {
     const oldRepo = join(storageDir, 'old-repo');
     const newRepo = join(storageDir, 'new-repo');
@@ -701,6 +701,7 @@ test('withStackEnv carries admitted tooling and scopes source reload through the
         await import(${JSON.stringify(loader)});
         console.log(JSON.stringify({ repo: process.env.HAPPIER_STACK_REPO_DIR,
           prepared: process.env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD ?? null,
+          rollback: process.env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK ?? null,
           tooling: process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO ?? null }));
       `], { env }),
     }).then(result => {
@@ -708,19 +709,23 @@ test('withStackEnv carries admitted tooling and scopes source reload through the
       return JSON.parse(result.stdout);
     });
     try {
-      assert.deepEqual(await readChildEnv(), { repo: oldRepo, prepared: '1', tooling: oldTooling });
+      assert.deepEqual(await readChildEnv(), { repo: oldRepo, prepared: '1', rollback: null, tooling: oldTooling });
       const override = resolveTransientRepoOverrides({
         rootDir: oldRepo, kv: new Map([['--repo', newRepo]]),
       });
-      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: null, tooling: null });
+      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: null, rollback: null, tooling: null });
       await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${newRepo}\n`, 'utf8');
-      assert.deepEqual(await readChildEnv(), { repo: newRepo, prepared: null, tooling: null });
+      assert.deepEqual(await readChildEnv(), { repo: newRepo, prepared: null, rollback: null, tooling: null });
+      assert.deepEqual(await readChildEnv({
+        HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1',
+        HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1',
+      }), { repo: newRepo, prepared: '1', rollback: '1', tooling: null });
       // A repeated wrapper hop in the already-prepared transient checkout
       // retains its preparation even though the persisted stack points elsewhere.
       await writeFile(envPath, `HAPPIER_STACK_REPO_DIR=${oldRepo}\n`, 'utf8');
       process.env.HAPPIER_STACK_REPO_DIR = newRepo;
       process.env.HAPPIER_STACK_COMMITTED_TOOLING_REPO = newTooling;
-      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: '1', tooling: newTooling });
+      assert.deepEqual(await readChildEnv(override), { repo: newRepo, prepared: '1', rollback: null, tooling: newTooling });
     } finally {
       restore();
     }

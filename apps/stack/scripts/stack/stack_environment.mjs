@@ -132,17 +132,16 @@ export async function withStackEnv({
     HAPPIER_STACK_LOG_TEE_TIMESTAMPS: '1',
     // Stack env is authoritative by default.
     ...stackEnv,
-    // One-shot overrides (e.g. --repo=...) win over stack env file.
-    ...extraEnv,
   };
-  // Preparation belongs to the caller's checkout, including transient --repo
-  // selections. A stack name alone cannot attest a different checkout.
+  // Inherited preparation belongs to the caller's checkout. Explicit overrides
+  // come from the command owner and can carry a rollback for the selected checkout.
   if (process.env.HAPPIER_STACK_REPO_DIR?.trim()
-      && getRepoDir(null, process.env) !== getRepoDir(null, env)) {
+      && getRepoDir(null, process.env) !== getRepoDir(null, { ...env, ...extraEnv })) {
     delete env.HAPPIER_STACK_PREPARED_SOURCE_RELOAD;
     delete env.HAPPIER_STACK_COMMITTED_TOOLING_REPO;
     delete env.HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK;
   }
+  Object.assign(env, extraEnv);
   env = applyStackActiveServerScopeEnv({
     env,
     stackName,
