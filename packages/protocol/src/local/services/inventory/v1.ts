@@ -149,7 +149,7 @@ export type SessionBackgroundProgramPortV1 = z.infer<typeof SessionBackgroundPro
 export const SessionBackgroundProgramV1Schema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
   sessionId: z.string().check(z.trim(), z.minLength(1)),
-  terminalId: z.string().check(z.trim(), z.minLength(1)),
+  terminalId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   restartTerminalKey: z.optional(z.string().check(z.minLength(1))),
   workspacePath: z.string().check(z.trim(), z.minLength(1)),
   pid: z.number().check(z.int(), z.positive()),

@@ -246,6 +246,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
     /** The daemon's tracked Session map also identifies its lifecycle notifications. */
     sessionProcessSource?: object;
+    /** Active Session lifetimes seed the scan even when they have no sockets. */
+    activeSessionProcessPids?: () => readonly number[];
     internalProcessPids?: () => readonly number[];
     internalEndpointUrls?: () => readonly string[];
     runTargets?: LocalServiceRunTargetsProvider;
@@ -417,15 +419,16 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
                 });
             }
         }
-        const internalProcessPids = params.internalProcessPids?.() ?? [process.pid];
+        const sessionProcessPids = params.activeSessionProcessPids?.() ?? [];
+        const internalProcessPids = [...params.internalProcessPids?.() ?? [process.pid], ...sessionProcessPids];
         const sessionTerminals = terminalRegistry.listSessionTerminals();
-        const processSeeds = sessionTerminals.flatMap(terminal => terminal.pids);
+        const processSeeds = new Set([...sessionProcessPids, ...sessionTerminals.flatMap(terminal => terminal.pids)]);
         for (const root of params.readEndedProcessRoots?.() ?? []) {
-            if (root.owner.kind === 'terminal' && root.owner.sessionId) processSeeds.push(root.pid);
+            if ((root.owner.kind === 'terminal' || root.owner.kind === 'session') && root.owner.sessionId) processSeeds.add(root.pid);
         }
         let result = await scan({ includeProcessFacts: false });
         if (result.readProcessFacts) {
-            result = { ...result, processes: await result.readProcessFacts(processSeeds) };
+            result = { ...result, processes: await result.readProcessFacts([...processSeeds]) };
         }
         generatedAt = now();
         if (!hasAuthoritativeListenerFacts(result)) {
@@ -452,13 +455,14 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         const ownedProcesses = ownership?.rows ?? resolveLocalServiceOwnership({
             processes: result.processes, now: generatedAt, terminalRegistry, listeners: result.listeners,
         });
+        const processRoleCatalog = readProcessRoleCatalog();
         const snapshot = normalizeLocalServiceScan({
             machineId: params.machineId,
             now: generatedAt,
             previous,
             listeners: result.listeners,
             processes: result.processes,
-            processRoleCatalog: readProcessRoleCatalog(),
+            processRoleCatalog,
             socketOwnerReadFailures: result.socketOwnerReadFailures,
             workspaces: mergeLocalServiceWorkspaceFacts(daemonWorkspaces, result.workspaces),
             terminalRegistry,
@@ -469,7 +473,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         });
         const backgroundPrograms = projectSessionBackgroundPrograms({
             terminalRegistry, snapshot, processes: result.processes, ownership: ownedProcesses,
-            processBirthClock: ownership?.processBirthClock, now: generatedAt,
+            processRoots: ownership?.roots, processBirthClock: ownership?.processBirthClock,
+            processRoleCatalog, now: generatedAt,
         });
         let snapshotWithDiagnostics: NormalizedLocalServiceInventorySnapshot = {
             ...snapshot,

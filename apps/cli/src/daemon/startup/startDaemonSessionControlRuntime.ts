@@ -9441,11 +9441,9 @@ export async function startDaemonSessionControlRuntime(
         ...(account ? { account } : {}),
       }),
     processEnv: params.processEnv,
-    internalProcessPids: () => [
-      process.pid,
-      ...[...params.trackedSessionsByKey.values()].flatMap(session => [session.pid, readTrackedSessionProcessIdentity(session).pid]),
-    ],
     sessionProcessSource: params.trackedSessionsByKey,
+    activeSessionProcessPids: () => [...params.trackedSessionsByKey.values()]
+      .flatMap(session => [session.pid, readTrackedSessionProcessIdentity(session).pid]),
     // These are the selected Happier Home/UI endpoint authorities. The scanner admits
     // only literal-loopback HTTP(S) URLs and their exact matching bindings.
     internalEndpointUrls: () => [

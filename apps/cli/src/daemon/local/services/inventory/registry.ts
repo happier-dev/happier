@@ -22,7 +22,10 @@ import {
     type LocalServiceInventoryLabelSource,
 } from './labels';
 import type { LocalServiceProcessFact } from './provenance';
-import type { ResolvedProcessOwnership } from '@/daemon/processes/ownership/types';
+import type { SessionBackgroundProgramPortV1, SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { HappierProcessRoot, ResolvedProcessOwnership } from '@/daemon/processes/ownership/types';
+import { classifyProcessRole } from '@/processes/classification/classifyProcessRole';
+import type { ProcessRoleCatalog } from '@/processes/classification/processRoleCatalog';
 import { hasProcessOwnershipProof } from '@/daemon/processes/ownership/levelRules';
 import { resolveLocalServiceOwnership } from '@/daemon/processes/ownership/resolveLocalServiceOwnership';
 import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
@@ -62,36 +65,13 @@ export type LocalServiceInventoryRegistry = Readonly<{
     ): readonly SessionBackgroundProgramV1[];
 }>;
 
-export type SessionBackgroundProgramPortV1 = Readonly<{
-    port: number;
-    address: string;
-    addressLabel: string;
-    protocol: 'tcp';
-    inventoryId: string;
-    previewUrl?: string;
-}>;
-
-export type SessionBackgroundProgramV1 = Readonly<{
-    id: string;
-    sessionId: string;
-    terminalId: string;
-    workspacePath: string;
-    pid: number;
-    ppid?: number;
-    command: string;
-    label: string;
-    startedAt?: number;
-    uptimeMs?: number;
-    status: 'running';
-    ports: readonly SessionBackgroundProgramPortV1[];
-    previewUrl?: string;
-}>;
-
 export type ProjectSessionBackgroundProgramsInput = Readonly<{
     terminalRegistry: TerminalProcessRegistry;
     snapshot: NormalizedLocalServiceInventorySnapshot;
     ownership?: readonly ResolvedProcessOwnership[];
+    processRoots?: readonly HappierProcessRoot[];
     processBirthClock?: Readonly<{ platform: NodeJS.Platform; bootTimeMs?: number }>;
+    processRoleCatalog?: ProcessRoleCatalog;
     processes: ReadonlyMap<number, LocalServiceProcessFact>;
     now?: number;
 }>;
@@ -402,7 +382,7 @@ function compactProgramLabel(command: string): string {
     return second ? `${head} ${second}` : head;
 }
 
-/** Join Process Ownership's Session PTY occurrences to the same scan's listener facts. */
+/** Join Process Ownership's Session program occurrences to the same scan's listener facts. */
 export function projectSessionBackgroundPrograms(
     input: ProjectSessionBackgroundProgramsInput,
 ): readonly SessionBackgroundProgramV1[] {
@@ -422,15 +402,24 @@ export function projectSessionBackgroundPrograms(
 
     const now = typeof input.now === 'number' && Number.isFinite(input.now) ? Math.max(0, Math.trunc(input.now)) : Date.now();
     const ownership = input.ownership ?? resolveLocalServiceOwnership({ ...input, now, listeners: [] });
+    const sessionRootPids = new Set(input.processRoots?.flatMap(root =>
+        root.live && root.owner.kind === 'session' ? [root.pid] : [],
+    ));
     const programs: SessionBackgroundProgramV1[] = [];
 
     for (const row of ownership) {
         const owner = row.owner;
-        if (owner?.kind !== 'terminal' || !owner.sessionId || !row.workspacePath) continue;
+        if ((owner?.kind !== 'terminal' && owner?.kind !== 'session') || !owner.sessionId || !row.workspacePath) continue;
         if (row.level !== 'proven' && (row.level !== 'left_behind' || !hasProcessOwnershipProof(row.evidence))) continue;
         const proc = input.processes.get(row.pid);
         if (!proc || proc.pid <= 1) continue;
-        const terminal = terminals.get(owner.terminalId);
+        if (owner.kind === 'session') {
+            if (sessionRootPids.has(row.pid)) continue;
+            const { role } = classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog });
+            if (role === 'agent' || role === 'mcp_server') continue;
+        }
+        const terminalId = owner.kind === 'terminal' ? owner.terminalId : undefined;
+        const terminal = terminalId ? terminals.get(terminalId) : undefined;
         const listenerEntries = listenersByPid.get(proc.pid) ?? [];
         // The PTY root is the terminal itself unless it directly owns a listener.
         if (terminal?.pids.includes(proc.pid) && listenerEntries.length === 0) {
@@ -466,9 +455,11 @@ export function projectSessionBackgroundPrograms(
             : undefined;
 
         programs.push({
-            id: `bg:${owner.sessionId}:${owner.terminalId}:${proc.pid}:start-${startedAt ?? 'unknown'}`,
+            id: terminalId
+                ? `bg:${owner.sessionId}:${terminalId}:${proc.pid}:start-${startedAt ?? 'unknown'}`
+                : `bg:${owner.sessionId}:${proc.pid}:start-${startedAt ?? 'unknown'}`,
             sessionId: owner.sessionId,
-            terminalId: owner.terminalId,
+            ...(terminalId ? { terminalId } : {}),
             ...(terminal?.restartTerminalKey ? { restartTerminalKey: terminal.restartTerminalKey } : {}),
             workspacePath: row.workspacePath,
             pid: proc.pid,

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createProcessOwnershipRuntime } from '@/daemon/processes/ownership/processOwnershipRuntime';
 import type { HappierProcessRoot } from '@/daemon/processes/ownership/types';
 import { processFactToCensusRow } from '@/processes/classification/projectProcessLineage';
+import { LocalServiceInventorySnapshotV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag } from '@/processes/ownerTag';
@@ -149,6 +150,56 @@ describe('Services inventory admission', () => {
             unsubscribe();
             await runtime.stop();
         }
+    });
+
+    it('surfaces and stops a proven non-listening worker from an ordinary Session without a PTY', async () => {
+        const machineId = 'machine-agent-worker';
+        const sessionId = 'session-ordinary';
+        const workspacePath = '/tmp/agent-worker';
+        const terminalRegistry = createTerminalProcessRegistry();
+        const scope = '123456789abc';
+        const root: HappierProcessRoot = {
+            pid: 1001, start: { startTimeMs: 100 }, owner: { kind: 'session', sessionId },
+            live: true, ownerCreatedAtMs: 100, ownerCreatedStartTimeMs: 100, workspacePath,
+        };
+        const facts = new Map<number, LocalServiceProcessFact>();
+        for (const [pid, ppid, processStartTimeMs, command] of [
+            [process.pid, 1, 1, 'daemon'], [1001, 1, 100, 'session runner'],
+            [1002, 1001, 150, 'python worker.py'], [1003, 1, 200, 'python unrelated.py'],
+        ] as const) {
+            const fact = { pid, ppid, processStartTimeMs, command, cwd: workspacePath };
+            facts.set(pid, { ...fact, censusRow: { ...processFactToCensusRow(fact), principal: { kind: 'uid', value: 'test-user' } } });
+        }
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            activeSessionProcessPids: () => [root.pid],
+            scan: async () => ({
+                listeners: [], processes: new Map(), workspaces: [], diagnostics: [],
+                readProcessFacts: async (seeds) => {
+                    expect(seeds).toEqual([root.pid]);
+                    return facts;
+                },
+            }),
+            processOwnershipRuntime: createProcessOwnershipRuntime({ daemonScopeKey: scope, platform: 'linux', listRoots: () => [root] }),
+            stopBackgroundProgramTree: async ({ targets }) => {
+                expect(targets).toEqual([{ pid: 1002, start: { startTimeMs: 150 } }]);
+                facts.delete(1002);
+                return { status: 'complete', outcomes: [{ pid: 1002, outcome: 'ended' }] };
+            },
+        });
+        try {
+            const inventory = LocalServiceInventorySnapshotV1Schema.parse(
+                projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
+            );
+            expect(inventory.backgroundPrograms).toEqual([expect.objectContaining({ sessionId, pid: 1002, ports: [] })]);
+            const program = inventory.backgroundPrograms![0]!;
+            expect(program.terminalId).toBeUndefined();
+            await expect(runtime.actionRoutes.execute({
+                requestId: 'stop-ordinary-session-worker', action: 'terminate_detected',
+                target: { kind: 'inventory_entry', inventoryEntryId: program.id, machineId, sessionId },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            expect([...facts.keys()]).toContain(1003);
+        } finally { await runtime.stop(); }
     });
 
     it('publishes Session lifecycle changes with only passive summary demand', async () => {

@@ -5,7 +5,8 @@ import { logger } from '@/ui/logger';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 
-import type { LocalServiceInventoryRegistry, SessionBackgroundProgramV1 } from '../inventory/registry';
+import type { SessionBackgroundProgramV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import type { LocalServiceInventoryRegistry } from '../inventory/registry';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import type { TerminateDetectedService } from './terminate';
 import type { ProjectManagedServiceHandle, WorkspaceProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
