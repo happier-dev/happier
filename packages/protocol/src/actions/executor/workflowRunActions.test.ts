@@ -175,6 +175,24 @@ it.each([true, false])('reads a pre-execution invocation refusal only for the ma
   }
 });
 
+it.each([true, false])('opens the typed input refusal only for the matching Run (%s)', async (matchingRun) => {
+  const automationId = 'automation-1';
+  const failureCause = { phase: 'workflow.trigger_admission', errorClass: 'Error',
+    errorCode: 'invalid_input', httpStatus: null, workflowInputReason: 'unknown_field' } as const;
+  const envelope = sealAutomationRunFailureDetailStoredEnvelopeV1({ mode: 'plain', detail: 'Private detail',
+    correspondence: { automationId, runId: matchingRun ? runId : `${runId}-other` }, failureCause });
+  const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async () => {
+    throw Object.assign(new Error('HTTP 422'), { response: { status: 422, data: { error: 'invalid_input',
+      preExecutionFailure: { automationId, envelope: JSON.stringify(envelope) } } } });
+  } }));
+  const outcome = await createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner })({
+    actionId: 'workflow.run.get', input: { runId }, context: { surface: 'cli' },
+  });
+  expect(outcome).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+  if (matchingRun) expect(outcome).toMatchObject({ failureCause });
+  else expect(outcome).not.toMatchObject({ failureCause: { workflowInputReason: expect.anything() } });
+});
+
 const definition = validateWorkflowDefinition({
   version: 1,
   defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },

@@ -951,7 +951,14 @@ function validateLeafInputContract(
       if ((error.path.length === 0 && deferredFields.size > 0)
         || deferredFields.has(String(error.path[0]))
         || (error.code === 'custom' && deferredFields.size > 0 && !Object.hasOwn(projected, String(error.path[0])))) continue;
-      state.issues.push(issue('invalid_input', joinPath(path, 'input', ...error.path.map(String)), error.message, leaf.id));
+      const inputPath = joinPath(path, 'input', ...error.path.map(String));
+      if (error.code === 'unrecognized_keys') {
+        for (const key of error.keys) {
+          state.issues.push(issue(mapZodIssueCode(error), joinPath(inputPath, key), error.message, leaf.id));
+        }
+      } else {
+        state.issues.push(issue('invalid_input', inputPath, error.message, leaf.id));
+      }
     }
     return;
   }

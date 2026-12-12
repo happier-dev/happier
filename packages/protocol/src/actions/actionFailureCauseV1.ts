@@ -9,6 +9,7 @@ import { DeploymentTargetRoleFailureV1Schema } from '../plugins/contributions/de
 import { ManagedRefusalCodeV1Schema } from '../machines/managed/managedRefusalCodeV1.js';
 import { REASONING_EFFORT_NOT_ALLOWED, TeamReasoningEffortRefusalV1Schema, type TeamReasoningEffortRefusalV1 } from '../providers/catalog/reasoningEffort.js';
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '../workflows/workflowTargetUnavailableReasonV1.js';
+import { WorkflowValidationIssueV1Schema, type WorkflowValidationIssueCode } from '../workflows/workflowValidationIssueV1.js';
 
 const CodexLaunchPathIdentitySchema = lazyZodSchema(() => z.strictObject({
   codexHome: z.nullable(z.string().check(z.regex(/^[0-9a-f]{64}$/u))),
@@ -32,6 +33,8 @@ type KnownActionFailureCauseV1 = Readonly<{
   /** Only the requester's refused Team Session start carries these values. */
   reasoningEffort?: TeamReasoningEffortRefusalV1;
   diagnostic?: WorkflowTargetUnavailableDiagnosticV1;
+  /** Workflow-owned issue code, without authored data or schema paths. */
+  workflowInputReason?: WorkflowValidationIssueCode;
 }>;
 export const UNKNOWN_ACTION_FAILURE_CAUSE_V1 = Object.freeze({
   kind: 'unknown', phase: 'dispatch', errorClass: 'UnknownThrownValue', errorCode: 'unknown_failure_cause', httpStatus: null,
@@ -52,9 +55,12 @@ export const ActionFailureCauseV1Schema: z.ZodMiniType<ActionFailureCauseV1> = l
   codexLaunchPathIdentity: z.optional(CodexLaunchPathIdentitySchema),
   reasoningEffort: z.optional(TeamReasoningEffortRefusalV1Schema),
   diagnostic: z.optional(WorkflowTargetUnavailableDiagnosticV1Schema),
+  workflowInputReason: z.optional(WorkflowValidationIssueV1Schema.shape.code),
   httpStatus: z.nullable(z.number().check(z.int(), z.minimum(100), z.maximum(599))),
 }).check(z.refine(value => value.reasoningEffort === undefined || value.errorCode === REASONING_EFFORT_NOT_ALLOWED),
   z.refine(value => value.diagnostic === undefined || value.errorCode === 'target_unavailable'),
+  z.refine(value => value.workflowInputReason === undefined
+    || (value.errorCode === 'invalid_input' && value.phase === 'workflow.trigger_admission')),
   z.refine(value => value.codexLaunchPathIdentity === undefined || value.phase === 'codex.app_server_initialize'),
   z.refine(value => readActionErrorCodeV1({ code: value.errorCode }) === value.errorCode || readUnexpectedActionErrorDiagnosticV1({
   name: value.errorClass, code: value.errorCode,

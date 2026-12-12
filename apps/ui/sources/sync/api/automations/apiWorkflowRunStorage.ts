@@ -1,5 +1,5 @@
 import { isWorkflowRunExecutorStorageOperationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
-import { AutomationRunPreExecutionFailureV1Schema } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
+import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -22,7 +22,7 @@ const UNSHARED_OBSERVATIONS = new Set(['wait', 'delivery.pull']);
 async function readWorkflowStorageJsonOrThrow(response: Response): Promise<unknown> {
     if (response.status === 422) {
         const data: unknown = await response.clone().json().catch(() => null);
-        if (data && typeof data === 'object' && 'error' in data && data.error === 'target_unavailable'
+        if (data && typeof data === 'object' && 'error' in data && isAutomationRunPreExecutionFailureDetailCodeV1(data.error)
             && 'preExecutionFailure' in data && AutomationRunPreExecutionFailureV1Schema.safeParse(data.preExecutionFailure).success) {
             throw Object.assign(new AutomationApiError({ code: data.error, status: response.status }),
                 { response: { status: response.status, data } });

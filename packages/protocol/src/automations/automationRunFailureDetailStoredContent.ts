@@ -236,6 +236,10 @@ export const AutomationRunPreExecutionFailureV1Schema = lazyZodSchema(() => z.st
 }));
 export type AutomationRunPreExecutionFailureV1 = z.infer<typeof AutomationRunPreExecutionFailureV1Schema>;
 
+export function isAutomationRunPreExecutionFailureDetailCodeV1(code: unknown): code is 'target_unavailable' | 'invalid_input' {
+  return code === 'target_unavailable' || code === 'invalid_input';
+}
+
 /** Parses one stored string before mode/purpose validation at a reader boundary. */
 export function parseAutomationRunFailureDetailStoredEnvelopeV1(
   serialized: unknown,

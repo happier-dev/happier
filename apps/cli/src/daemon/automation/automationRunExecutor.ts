@@ -383,20 +383,21 @@ export async function executeClaimedRun(params: {
         if ('admission' in result && result.admission === 'refused') {
           const refusalMessage = result.targetUnavailableReason === 'agent_not_installed'
             ? 'Selected Agent is not installed on this Machine (agent_not_installed)'
-            : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.reason}`;
+            : `Workflow trigger admission refused: ${result.targetUnavailableReason ?? result.workflowInputReason ?? result.reason}`;
+          const failureCause: ActionFailureCauseV1 | undefined = result.targetUnavailableReason !== undefined ? {
+            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'target_unavailable', httpStatus: null,
+            diagnostic: { reason: result.targetUnavailableReason,
+              ...(result.targetUnavailablePlatformReason === undefined ? {}
+                : { platformReason: result.targetUnavailablePlatformReason }) },
+          } : result.workflowInputReason !== undefined ? {
+            phase: 'workflow.trigger_admission', errorClass: 'Error', errorCode: 'invalid_input', httpStatus: null,
+            workflowInputReason: result.workflowInputReason,
+          } : undefined;
           await failV3ClaimedRunBeforeStart({
             machineId, claimed, claimClient, signal: executionController.signal, isCurrent,
             resolveAutomationAccountEncryption: params.resolveAutomationAccountEncryption,
             errorCode: result.reason,
-            ...(result.targetUnavailableReason === undefined ? {} : {
-              failureCause: {
-                phase: 'workflow.trigger_admission', errorClass: 'Error',
-                errorCode: 'target_unavailable', httpStatus: null,
-                diagnostic: { reason: result.targetUnavailableReason,
-                  ...(result.targetUnavailablePlatformReason === undefined ? {}
-                    : { platformReason: result.targetUnavailablePlatformReason }) },
-              },
-            }),
+            ...(failureCause === undefined ? {} : { failureCause }),
             ...(result.state === 'skipped' ? { terminalState: 'skipped' as const } : {}),
             errorMessage: `${refusalMessage}${result.blockId === undefined ? '' : ` (block ${result.blockId})`}`,
           });

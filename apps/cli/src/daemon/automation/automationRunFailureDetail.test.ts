@@ -2,6 +2,8 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { createAccountScopedCryptoMaterialSnapshotV1, readAccountScopedCiphertextKindByte, sealAccountScopedBlobCiphertext,
   admitAgentStartV1, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol';
 import { AutomationV3WorkerFailRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { describe, expect, it, vi } from 'vitest';
 import { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/production';
 import { executeClaimedRun } from './automationRunExecutor';
@@ -12,9 +14,10 @@ import { openAutomationRunFailureDetailStoredEnvelopeV1 } from '@happier-dev/pro
 
 describe('Automation Run failure detail sealing', () => {
   it.each([
-    ['plain', true, false, false], ['e2ee', true, false, false], ['plain', false, false, false], ['e2ee', false, false, false],
-    ['plain', true, true, false], ['e2ee', true, true, false], ['e2ee', true, true, true],
-  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), missing recipient (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientUnavailable) => {
+    ['plain', true, false, false, false], ['e2ee', true, false, false, false], ['plain', false, false, false, false], ['e2ee', false, false, false, false],
+    ['plain', true, true, false, false], ['e2ee', true, true, false, false], ['e2ee', true, true, true, false],
+    ['plain', true, true, false, true], ['e2ee', true, true, false, true],
+  ] as const)('settles a %s Workflow admission refusal with matching content identity (%s), materialize Workflow (%s), missing recipient (%s), invalid input (%s)', async (mode, contentIdentityMatches, materializeWorkflow, recipientUnavailable, invalidInput) => {
     const witness = { mode, version: 41, contentKeyFingerprint: mode === 'plain' ? null : 'content-key-41' };
     const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
       accountEncryptionMode: 'e2ee', material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
@@ -44,6 +47,8 @@ describe('Automation Run failure detail sealing', () => {
     const resolveMaterializationHost: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveMaterializationHost']> = async ({ runId, workDepth, directory }) => ({
       ...await createWorkflowMaterializationHostV1({ credentials: { token: 'token', encryption: null },
         readRoleSelection: async () => ({}), readLaunchProfile: async () => null, readWorkflowDefinition: async () => null,
+        readHostActionContract: async (id) => id === 'projects.readiness.read'
+          ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(id))) : null,
         // Machine RPC is the boundary; inventory, materialization and settlement remain real.
         callMachineAction: async ({ method }) => method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
           ? { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { muse: {
@@ -78,7 +83,13 @@ describe('Automation Run failure detail sealing', () => {
       } : {}),
     });
     const failRun = vi.fn(async (_failure: Parameters<Parameters<typeof executeClaimedRun>[0]['claimClient']['failRun']>[0]) => {});
-    const definitionContent = materializeWorkflow ? {
+    const definitionContent = invalidInput ? {
+      inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'readiness',
+        actionId: 'projects.readiness.read', input: { serverId: { kind: 'literal', value: 'server-1' },
+          machineId: { kind: 'literal', value: 'machine-1' }, projectId: { kind: 'literal', value: 'project-1' },
+          environments: { kind: 'literal', value: [] }, unexpectedField: { kind: 'literal', value: true } } }] },
+      workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+    } : materializeWorkflow ? {
       inlineDefinition: { version: 1, inputs: [], defaults: { engine: { agentTarget: {
         kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' },
       } } }, blocks: [{ kind: 'step', id: 'ask', document: { text: 'reply', references: [], attachments: [] },
@@ -113,12 +124,20 @@ describe('Automation Run failure detail sealing', () => {
       return;
     }
     const failure = failRun.mock.calls[0]?.[0];
-    expect(failure).toMatchObject({ runId: 'run-private-failure', errorCode: materializeWorkflow ? 'target_unavailable' : 'source_unavailable',
+    expect(failure).toMatchObject({ runId: 'run-private-failure', errorCode: invalidInput ? 'invalid_input' : materializeWorkflow ? 'target_unavailable' : 'source_unavailable',
       accountCurrentness: { ...witness, version: 42 } });
     expect(failure).not.toHaveProperty('errorMessage');
     const { protocol: _protocol, runId: _runId, ...body } = failure!;
     expect(AutomationV3WorkerFailRequestSchema.safeParse(body).success).toBe(true);
     const envelope = JSON.parse(String(failure?.errorDetailEnvelope));
+    if (invalidInput) {
+      expect(openAutomationRunFailureDetailStoredEnvelopeV1({ mode, envelope,
+        ...(material ? { material: material.material } : {}) })).toMatchObject({
+        kind: 'available', failureCause: { errorCode: 'invalid_input', workflowInputReason: 'unknown_field' },
+      });
+      if (mode === 'e2ee') expect(String(failure?.errorDetailEnvelope)).not.toContain('unknown_field');
+      return;
+    }
     if (materializeWorkflow) {
       const opened = openAutomationRunFailureDetailStoredEnvelopeV1({ mode, envelope,
         ...(material ? { material: material.material } : {}) });

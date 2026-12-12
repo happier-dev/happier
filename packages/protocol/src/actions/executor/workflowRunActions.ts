@@ -27,7 +27,7 @@ import { listWorkflowAcceptedLeafSelectionsV1 } from '../../workflows/workflowSt
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
 import { walkWorkflowBlocks } from '../../workflows/workflowDefinitionEditV1.js';
 import { workflowDefinitionInvocationBlocksV1 } from '../../workflows/workflowV1.js';
-import { AutomationRunPreExecutionFailureV1Schema, openAutomationRunFailureDetailStoredEnvelopeV1,
+import { AutomationRunPreExecutionFailureV1Schema, isAutomationRunPreExecutionFailureDetailCodeV1, openAutomationRunFailureDetailStoredEnvelopeV1,
   parseAutomationRunFailureDetailStoredEnvelopeV1 } from '../../automations/automationRunFailureDetailStoredContent.js';
 import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_INVOCATION_LIFECYCLES_V1, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, type WorkflowAuthoredInputV1, type WorkflowInvocationLifecycleV1, type WorkflowProgressEnvelopeV1, type WorkflowUsageV1, type WorkflowInvocationRecoveryAvailabilityV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, classifyWorkflowHoldV1, isWorkflowDraftPublicationLifecycleV1, applyWorkflowInvocationFactV1 } from '../../workflows/workflowProgressV1.js';
 import { WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
@@ -1065,7 +1065,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     if (!response || typeof response !== 'object' || !('status' in response) || response.status !== 422
       || !('data' in response) || !response.data || typeof response.data !== 'object' || Array.isArray(response.data)) return;
     const data = record(response.data);
-    if (data.error !== 'target_unavailable') return;
+    if (!isAutomationRunPreExecutionFailureDetailCodeV1(data.error)) return;
     const failure = AutomationRunPreExecutionFailureV1Schema.safeParse(data.preExecutionFailure);
     if (!failure.success || failure.data.envelope === null) return;
     const envelope = parseAutomationRunFailureDetailStoredEnvelopeV1(failure.data.envelope);
@@ -1079,10 +1079,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ...('material' in enc ? { material: enc.material.material } : {}) });
     if (opened.kind !== 'available' || opened.correspondence.runId !== runId
       || opened.correspondence.automationId !== failure.data.automationId
-      || opened.failureCause?.errorCode !== data.error
-      || !('diagnostic' in opened.failureCause) || opened.failureCause.diagnostic === undefined) return;
+      || opened.failureCause?.errorCode !== data.error) return;
+    const failureCause = opened.failureCause;
+    if (data.error === 'invalid_input') {
+      if (!('workflowInputReason' in failureCause) || failureCause.workflowInputReason === undefined) return;
+      throw createActionExecuteFailureError({ ok: false, errorCode: data.error, error: data.error, failureCause });
+    }
+    if (!('diagnostic' in failureCause) || failureCause.diagnostic === undefined) return;
     throw createActionExecuteFailureError({ ok: false, errorCode: data.error, error: data.error,
-      details: { code: data.error, ...opened.failureCause.diagnostic }, failureCause: opened.failureCause });
+      details: { code: data.error, ...failureCause.diagnostic }, failureCause });
   };
   const getSnapshot = async (
     runId: string,

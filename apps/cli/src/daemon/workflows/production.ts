@@ -11,6 +11,7 @@ import { WorkflowStepProgress, type WorkflowStepProgressPreview } from './stepPr
 import { postWorkflowRunSummaryToAuthorizedSource, type WorkflowPostSummaryEventOccurrence } from './postSummaryToSource';
 
 import { WorkflowTargetUnavailableDiagnosticV1Schema, type WorkflowTargetUnavailableDiagnosticV1 } from '@happier-dev/protocol/workflows/workflowTargetUnavailableReasonV1';
+import type { WorkflowValidationIssueCode } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { applyWorkflowInvocationFactV1, classifyWorkflowHoldV1, isTerminalWorkflowInvocationLifecycleV1, WorkflowAuthoredInputV1Schema, WorkflowCheckpointEnvelopeV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowInvocationFactV1Schema, WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema, WorkflowRunSummaryV1Schema, WorkflowOperationErrorCodeV1Schema, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -2049,6 +2050,7 @@ export type WorkflowTriggerAdmissionRefusal = Readonly<{
   blockId?: string;
   targetUnavailableReason?: WorkflowTargetUnavailableReasonV1;
   targetUnavailablePlatformReason?: WorkflowTargetUnavailableDiagnosticV1['platformReason'];
+  workflowInputReason?: WorkflowValidationIssueCode;
   /** No accepted snapshot or coordinator effects were committed by this claim. */
   admission: 'refused';
 }>;
@@ -2582,7 +2584,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         // Nested definitions are still required source reads before acceptance.
         return refuseSourceRead('materialization', error);
       }
-      if (!created.ok) return refuse('materialization', created.error.code, created.error.blockId, created.error);
+      if (!created.ok) {
+        const workflowInputReason = created.error.code === 'invalid_input'
+          ? created.error.issues?.find(issue => issue.code !== 'invalid_input')?.code : undefined;
+        return { ...refuse('materialization', created.error.code, created.error.blockId, created.error),
+          ...(workflowInputReason === undefined ? {} : { workflowInputReason }) };
+      }
       if (deploymentOccurrence.kind === 'available') {
         try {
           const controller = await params.resolveControllerContext({ runId: claim.runId, accepted: created.snapshot,

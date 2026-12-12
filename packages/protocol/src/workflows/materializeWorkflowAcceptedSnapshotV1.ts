@@ -1202,7 +1202,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         if (contract.inputSchema === null || typeof contract.inputSchema !== 'object' || Array.isArray(contract.inputSchema)) return invalidInput(leaf.id);
         const validate = compileActionInputJsonSchema(contract.inputSchema);
         if (!hasDeferredBinding && !validate(sidecar.actionInput)) return invalidInput(leaf.id,
-          describePluginJsonSchemaValueIssues(validate).map((issue) => ({ code: 'invalid_input', blockId: leaf.id,
+          describePluginJsonSchemaValueIssues(validate).map((issue) => ({
+            code: issue.keyword === 'additionalProperties' ? 'unknown_field' : 'invalid_input', blockId: leaf.id,
             path: `/blocks/${leaf.id}/input${issue.pointer}`, message: issue.message, severity: 'error' })));
       }
       if (leaf.kind === 'action' && leaf.actionId === 'review.start' && (purpose === 'run' || input.effects.admitSessionAuthority)) {

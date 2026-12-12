@@ -28,7 +28,7 @@ export {
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
-import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
+import { isAutomationRunPreExecutionFailureDetailCodeV1, parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
     type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -1523,7 +1523,7 @@ function refuseExactPreExecutionFailure(
     if (accountId !== keyCensus.ownerAccountId || row.state !== 'failed'
         || row.workflowAcceptedSnapshotEnvelope !== null || row.automationId === null) return;
     if (row.errorCode === 'recipient_key_unavailable') throw new WorkflowRunServiceError(row.errorCode);
-    if (row.errorCode !== 'target_unavailable') return;
+    if (!isAutomationRunPreExecutionFailureDetailCodeV1(row.errorCode)) return;
     const envelope = parseAutomationRunFailureDetailStoredEnvelopeV1(row.errorMessage);
     const validEnvelope = envelope !== null && validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1({
         mode: keyCensus.encryptionMode, envelope,

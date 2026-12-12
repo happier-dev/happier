@@ -247,6 +247,13 @@ readers reload together under the unpublished direct cut; earlier development
 readers do not recognize that error member. Stored snapshots, authorization,
 encryption and the wire epoch are unchanged.
 
+A scheduled Run that fails Action input validation before it has an accepted
+snapshot can return `invalid_input` to the Run owner on an exact read. The
+existing private failure envelope carries an optional Workflow validation
+reason such as `unknown_field`. The current reader verifies Run and Automation
+correspondence before reporting it. Older envelope readers still open the
+private detail string and omit the unfamiliar reason.
+
 ## Saved Review decoder discovery (unreleased 0.3)
 
 The saved Review picker sends `requireNativeStartReadiness: false` on

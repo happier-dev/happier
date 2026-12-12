@@ -969,6 +969,27 @@ describe('materializeWorkflowAcceptedSnapshotV1', () => {
     expect(result).toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'goal' } });
   });
 
+  it.each([
+    { gate: 'authored', bindField: false, blockPath: '0' },
+    { gate: 'frozen', bindField: true, blockPath: 'readiness' },
+  ])('identifies an unknown Action input field at the $gate gate', async ({ bindField, blockPath }) => {
+    const published = actionSpecToActionDefinitionV1(getActionSpec('projects.readiness.read'));
+    await expect(materialize({
+      context: { ...context, inputs: { extra: true } },
+      definition: { version: 1, inputs: [{ name: 'extra', valueType: 'boolean', required: true }],
+        blocks: [{ kind: 'action', id: 'readiness', actionId: published.id,
+          input: { serverId: { kind: 'literal', value: 'server-1' }, machineId: { kind: 'literal', value: 'machine-1' },
+            projectId: { kind: 'literal', value: 'project-1' }, environments: { kind: 'literal', value: [] },
+            unexpectedField: bindField ? { kind: 'input', name: 'extra' } : { kind: 'literal', value: true } } }] },
+      effects: {
+        resolveTargetAvailability: available,
+        readActionContract: async () => ({ inputSchema: published.inputSchema, outputSchema: published.outputSchema ?? {} }),
+      },
+    })).resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', issues: [
+      { code: 'unknown_field', path: `/blocks/${blockPath}/input/unexpectedField` },
+    ] } });
+  });
+
   it('validates literal Action payloads even when their JSON contains unresolved-shaped data', async () => {
     const result = await materialize({ definition: { version: 1, blocks: [{ kind: 'action', id: 'goal', actionId: 'session.goal.set',
       input: { objective: { kind: 'literal', value: { kind: 'unresolved' } } } }] },
