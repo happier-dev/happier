@@ -70,6 +70,11 @@ import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createOwnServerDeploymentRuntimeForHost, type OwnServerDeploymentRuntimeHostInput } from './ownServerDeploymentHostRuntime';
 import { privateServicePublicationBindings } from './privateServicePublication';
+import { createPrivateServicePublicationSettlementForHost } from './privateServicePublicationHost';
+import { materializeMachineFirewallTransitionV1 } from '@happier-dev/cli-common/machineSetup';
+import type { MachineFirewallPrivateWorkloadBindingsV1 } from '@happier-dev/protocol/machines/setup/machineFirewallV1';
+import type { MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
+import { createEmptyMachineSetupDesiredV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
 import { archive, database, snapshot, sourceManifest, volumeTarFixture, installRestoreBoundary } from './nativeRestore.testkit';
 import { RESTIC_RUNTIME_V1, runDeploymentBackupV1, prepareDeploymentTemplateInstantiationV1 } from '@happier-dev/deployments';
@@ -343,7 +348,7 @@ describe('own-server target at the Action host boundary', () => {
         expect(effects().runtimeAcquisitions).toBe(1);
     });
     for (const { scenario, sourceKind } of [
-        ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal'] as const)
+        ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
         ...(['promote_repository_production', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
@@ -685,7 +690,7 @@ describe('own-server target at the Action host boundary', () => {
         let memberHeaderReads = 0;
         // Only installed-identity, Home HTTP/socket and the Docker executable are
         // substituted. Target review/execution, SCM, service owner and C1 are real.
-        vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+        const readInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
             installationId: 'installation-a', createdAt: 1, publicKey: Buffer.from(installationPublicKey).toString('base64url'),
             privateKey: Buffer.concat([installationSeed, installationPublicKey]).toString('base64url') });
         vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
@@ -1138,6 +1143,204 @@ describe('own-server target at the Action host boundary', () => {
         };
         const currentness = acquireRequesterAccountEncryptionCurrentness({ accountId, token, serverBaseUrl: serverHttpBaseUrl });
         try {
+            if (scenario === 'private_network_cross_host') {
+                const producerAddress = '100.81.1.12';
+                const networkIdentity = 'db-qa-tailnet';
+                const sourceSnapshot = structuredClone(environment);
+                const sourceReceipts = new Map<string, OwnServerDeploymentReceipt>();
+                const consumerReceipts = new Map<string, OwnServerDeploymentReceipt>();
+                const sourceInstallation = readInstallation();
+                if (!sourceInstallation) throw new Error('Expected the producer installation');
+                const consumerKeys = await machineSecretGrantTestKeys();
+                const consumerInstallation = { ...sourceInstallation, installationId: 'installation-b',
+                    publicKey: Buffer.from(consumerKeys.publicKey).toString('base64url'),
+                    privateKey: Buffer.concat([consumerKeys.seed, consumerKeys.publicKey]).toString('base64url') };
+                const readMachine = async (machineId: string) => {
+                    expect(['machine-a', 'machine-b']).toContain(machineId);
+                    const producer = machineId === 'machine-a';
+                    const network: MachinePrivateNetworkObservationV1 = { provider: { kind: 'builtin', id: 'tailscale' },
+                        networkIdentity, displayName: null, dnsName: null, magicDnsEnabled: false,
+                        addresses: [producer ? producerAddress : '100.81.1.13'], state: 'ready',
+                        interfaceName: 'tailscale0', sourceRanges: ['100.64.0.0/10'] };
+                    return { id: machineId, active: true, activeAt: 1, encryptionMode: 'plain' as const,
+                        metadata: null, metadataVersion: 1, daemonStateVersion: 1,
+                        installationId: producer ? sourceInstallation.installationId : consumerInstallation.installationId,
+                        daemonState: { status: 'running', reachability: { revision: 1, management: { daemon: 'ready' as const, publicSsh: 'closed' as const,
+                            providers: [] }, ingress: [], privateNetworks: [network] } } };
+                };
+                let nativeWorkloads: MachineFirewallPrivateWorkloadBindingsV1[] = [];
+                let nativeRules = '';
+                const producerFirewall = createPrivateServicePublicationSettlementForHost({ ...host, readMachine,
+                    captureNativeSetup: () => ({
+                        async readDesired() { return { status: 'ready', policy: createEmptyMachineSetupDesiredV1(), metadataVersion: 1 }; },
+                        elevation: {
+                            async readPolicy() { throw new Error('Fixture records the native setup boundary directly'); },
+                            async observe() { throw new Error('Fixture records the native setup boundary directly'); },
+                        },
+                        async settlePrivateWorkloadFirewall({ privateWorkloadBindings }) {
+                            // Return nft/OS observations at the native setup boundary and lower the
+                            // exact deployment binding through the production retained-SSH planner.
+                            const planned = materializeMachineFirewallTransitionV1({ v: 1, kind: 'preserveSsh',
+                                publicSsh: { kind: 'closed' }, caddy: {}, privateWorkloadBindings },
+                            { status: 'available', ownedTable: nativeRules ? 'present' : 'absent', externalInterfaces: ['eth0'],
+                                privateInterfaces: [{ providerId: 'tailscale', networkIdentity,
+                                    hostAddress: producerAddress, interfaceName: 'tailscale0' }],
+                                retainedSshEndpoints: [], privateWorkloadBindings: nativeWorkloads });
+                            if (planned.status !== 'ready') throw new Error(planned.reason);
+                            nativeRules = planned.steps[1].rules;
+                            nativeWorkloads = planned.steps[1].exposures.length ? [structuredClone(privateWorkloadBindings)] : [];
+                        },
+                    }),
+                });
+                const initial = structuredClone(receipt);
+                const appEnvironment = createDeploymentEnvironmentDetailV1();
+                appEnvironment.environment = { ...appEnvironment.environment, id: 'consumer-app',
+                    controllerMachineId: 'machine-b', buildMachineId: 'machine-b', runtimeTargetLinkId: 'consumer-link' };
+                const appLink = appEnvironment.targetLinks[0].targetLink;
+                Object.assign(appLink, { id: 'consumer-link', environmentId: appEnvironment.environment.id, machines: ['machine-b'],
+                    members: [{ machineId: 'machine-b', installationId: consumerInstallation.installationId, state: 'active' }] });
+                delete appLink.activeDeploymentId;
+                const reference = { kind: 'reference', environmentId: sourceSnapshot.environment.id, export: 'database',
+                    via: 'privateNetwork' } as const;
+                const binding = { purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', grantRef: randomUUID() } as const;
+                appEnvironment.content.bindings = [{ ...binding, source: reference }];
+                const grant = await sealMachineSecretGrant({ issuer: machineSecretGrantTestIssuer, subject: { v: 1,
+                    kind: 'environmentValues', environmentId: appEnvironment.environment.id, machineId: 'machine-b',
+                    installationId: consumerInstallation.installationId,
+                    binding: { purpose: binding.purpose, phase: binding.phase, grantRef: binding.grantRef },
+                }, installationXWingPublicKey: consumerKeys.xWingPublicKey, content: {
+                    kind: 'environmentValues', definition: reference, binding,
+                } });
+                const appImage = await docker.registerImage('consumer', 'A');
+                const producerImage = await docker.registerImage('database', 'A');
+                const definition = (services: Record<string, unknown>, contentRevision: number) => {
+                    const document = JSON.stringify({ services });
+                    return { kind: 'stored' as const, document, contentRevision, profiles: [], services: Object.keys(services),
+                        composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}` };
+                };
+                const appDefinition = definition({ consumer: { image: appImage.registryReference,
+                    environment: { DATABASE_URL: '${DATABASE_URL:?required}' }, healthcheck: { test: ['CMD', 'true'] } } }, 1);
+                sourceSnapshot.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: false,
+                    serviceExports: [{ key: 'database', service: 'database', scheme: 'postgres', containerPort: 5432,
+                        exposure: 'privateNetwork', privateNetwork: networkIdentity }] };
+                sourceSnapshot.content.bindings = [];
+                const makeTarget = (machineId: string, receipts: Map<string, OwnServerDeploymentReceipt>) => {
+                    const targetHost = { credentials, serverId: 'home', serverHttpBaseUrl, machineId, readMachine };
+                    return createOwnServerDeploymentTargetForHost({
+                        ...targetHost,
+                        ...(machineId === 'machine-a' ? { settlePrivateWorkloadFirewall: producerFirewall } : {}),
+                        runtime: createOwnServerDeploymentRuntimeForHost({ ...targetHost, resolveRequesterIdentity,
+                            async acquirePluginRuntimeRegistryLease() { return mounted.controller.tryAcquireRuntimeRegistry()!; },
+                            async readEnvironmentSecretLaunchAdmission({ environmentId }) {
+                                return { grants: environmentId === appEnvironment.environment.id ? [grant] : [], async assertCurrent() {} };
+                            },
+                        }),
+                        async readEnvironment({ environmentId }) {
+                            if (environmentId === sourceSnapshot.environment.id) return structuredClone(sourceSnapshot);
+                            expect(environmentId).toBe(appEnvironment.environment.id);
+                            return structuredClone(appEnvironment);
+                        },
+                        async readReceipt({ deploymentId }) {
+                            const result = receipts.get(deploymentId);
+                            if (!result) throw new Error(`Unknown fixture receipt ${deploymentId}`);
+                            return structuredClone(result);
+                        },
+                        async *readBuildHistory() { for (const result of receipts.values()) yield structuredClone(result); },
+                        async writeTransition(transition) {
+                            const result = receipts.get(transition.deploymentId);
+                            if (!result) throw new Error(`Unknown fixture receipt ${transition.deploymentId}`);
+                            expect(transition.expectedRevision).toBe(result.deployment.revision);
+                            if (transition.content.platform) throw new Error('Expected own-server receipt');
+                            result.content = structuredClone(transition.content);
+                            result.deployment = { ...result.deployment, state: transition.state, revision: result.deployment.revision + 1 };
+                            return { ok: true, environmentId: transition.environmentId, revision: (transition.environmentId === sourceSnapshot.environment.id ? sourceSnapshot : appEnvironment).environment.revision,
+                                deploymentId: transition.deploymentId, deploymentRevision: result.deployment.revision, state: transition.state };
+                        },
+                    });
+                };
+                const producer = makeTarget('machine-a', sourceReceipts);
+                const consumer = makeTarget('machine-b', consumerReceipts);
+                forward.mockImplementation(async ({ machineId, request: payload, method }) => {
+                    expect({ machineId, method, payload }).toMatchObject({ machineId: 'machine-a',
+                        method: RPC_METHODS.MACHINES_SERVICE_LIST, payload: { environmentId: sourceSnapshot.environment.id } });
+                    const services = mounted.registry.projectManagedServices;
+                    const rows = services.listProjectServices().filter(handle => handle.kind === 'environment'
+                        && handle.environmentId === sourceSnapshot.environment.id).map(handle => services.machineServiceRows.read(handle));
+                    return { kind: 'snapshot', services: rows };
+                });
+                const deploy = async (input: Readonly<{ id: string; selected: typeof environment;
+                    placed: { machineId: string; installationId: string }; candidate: typeof image;
+                    target: ReturnType<typeof makeTarget>; receipts: Map<string, OwnServerDeploymentReceipt>;
+                    expectedChange?: { name: string; phase: string; route: { kind: string; networkIdentity: string } };
+                    definition: ReturnType<typeof definition> }>) => {
+                    const { selected, placed, id } = input;
+                    selected.content.definition = input.definition;
+                    const link = selected.targetLinks[0].targetLink;
+                    const next = structuredClone(initial);
+                    next.deployment = { ...next.deployment, id, actionOperationId: `${id}-operation`,
+                        contentArtifactId: `${id}-artifact`, environmentId: selected.environment.id, targetLinkId: link.id,
+                        requestKey: id, acceptedExecution: { v: 1, controller: placed, builder: placed } };
+                    next.content = { ...next.content, sourceIntent: input.definition, buildMachineId: placed.machineId,
+                        machines: [placed.machineId], images: [input.candidate] };
+                    const childRequest: OwnServerDeploymentRequest = { ...request, input: { ...request.input,
+                        environmentId: selected.environment.id, targetLinkId: link.id, expectedRevision: selected.environment.revision,
+                        expectedTargetLinkRevision: link.revision, requestKey: id, contentArtifactId: next.deployment.contentArtifactId },
+                        receipt: { ...request.receipt, environmentId: selected.environment.id, revision: selected.environment.revision,
+                            deploymentId: id, deploymentRevision: next.deployment.revision },
+                        context: { ...request.context, machineAdmission: { ...sourceContext.machineAdmission, ...placed },
+                            operationAcceptance: { operationId: next.deployment.actionOperationId, accept() {} } } };
+                    const reviewed = await input.target.review({ actionId: childRequest.actionId, input: childRequest.input,
+                        content: next.content, context: childRequest.context });
+                    const effect = DeploymentApprovalReviewV1Schema.parse(reviewed.reviewedEffect);
+                    expect(effect).toMatchObject({ replaces: link.activeDeploymentId ? { deploymentId: link.activeDeploymentId } : null,
+                        ...(input.expectedChange ? { referenceChanges: [input.expectedChange] } : {}) });
+                    if (!input.expectedChange) expect(effect).not.toHaveProperty('referenceChanges');
+                    next.content.ownServer = { approvedInputBasis: reviewed.inputBasis };
+                    input.receipts.set(id, next);
+                    const result = await input.target.execute(childRequest);
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, state: 'succeeded' });
+                    expect(next.deployment.state).toBe('succeeded');
+                    link.activeDeploymentId = id;
+                    return structuredClone(next);
+                };
+                const route = { kind: 'privateNetwork' as const, networkIdentity };
+                const producerPlacement = { machineId: 'machine-a', installationId: 'installation-a' };
+                const consumerPlacement = { machineId: 'machine-b', installationId: 'installation-b' };
+                const publish = async (port: number, revision: number) => {
+                    readInstallation.mockReturnValue(sourceInstallation);
+                    await deploy({ id: `database-revision-${revision}`, selected: sourceSnapshot, placed: producerPlacement,
+                        candidate: producerImage, target: producer, receipts: sourceReceipts, definition: definition({
+                            database: { image: producerImage.registryReference, healthcheck: { test: ['CMD', 'true'] },
+                                ports: [{ target: 5432, published: String(port), protocol: 'tcp', host_ip: producerAddress }] },
+                        }, revision) });
+                    const scopedPermit = `iifname "tailscale0" ip saddr 100.64.0.0/10 ip daddr ${producerAddress} tcp dport ${port} accept`;
+                    expect(nativeRules).toContain(scopedPermit);
+                    expect(nativeRules.match(new RegExp(`^.*tcp dport ${port} accept$`, 'gm'))?.map(line => line.trim()))
+                        .toEqual([scopedPermit]);
+                    expect(nativeRules).toContain(`ct original ip daddr ${producerAddress} ct original proto-dst ${port} accept`);
+                    expect(nativeRules).toContain('ct state new ct direction original ct status dnat drop');
+                };
+                const deployApp = async (revision: number, port: number) => {
+                    readInstallation.mockReturnValue(consumerInstallation);
+                    const deployed = await deploy({ id: `consumer-release-${revision}`, selected: appEnvironment, placed: consumerPlacement,
+                        candidate: appImage, target: consumer, receipts: consumerReceipts, definition: appDefinition,
+                        ...(revision === 2 ? { expectedChange: { name: 'DATABASE_URL', phase: 'runtime', route } } : {}) });
+                    const address = `postgres://${producerAddress}:${port}`;
+                    expect(deployed.content.ownServer?.referenceAddresses).toEqual([
+                        { ...consumerPlacement, phase: 'runtime', name: 'DATABASE_URL', source: reference, route, address },
+                    ]);
+                    expect((await docker.readRuntimeEnvironment('consumer')).DATABASE_URL).toBe(address);
+                    return deployed;
+                };
+                await publish(15432, 1);
+                const original = await deployApp(1, 15432);
+                await publish(25432, 2);
+                expect(nativeRules).not.toContain('tcp dport 15432 accept');
+                expect((await docker.readRuntimeEnvironment('consumer')).DATABASE_URL).toBe(`postgres://${producerAddress}:15432`);
+                await deployApp(2, 25432);
+                expect(consumerReceipts.get(original.deployment.id)).toEqual(original);
+                return;
+            }
             if (exactProductionPromotion) {
                 environment.environment.protection = 'production';
                 receipt.deployment.operation = 'promote';
@@ -5413,7 +5616,8 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
     // Give each native effect the existing 60s integration harness budget;
     // this is not a native process, Action or product freshness deadline.
     // The repeated real-archive drill follows its native cleanup lifetime.
-    }, scenario === 'public_restore_drill' ? 0 : scenario === 'public_backup_restore' ? 6 * 60_000
+    }, scenario === 'public_restore_drill' ? 0 : scenario === 'private_network_cross_host' ? 4 * 60_000
+        : scenario === 'public_backup_restore' ? 6 * 60_000
         : scenario === 'runtime_stage' || scenario === 'private_publication_forward_withdrawal' || scenario === 'public_restore' || scenario.startsWith('standalone_public_restore') || scenario === 'public_copy' || scenario === 'public_preview_copy' || scenario === 'public_preview_copy_failure' || scenario === 'public_preview_configure_failure' || scenario.startsWith('public_preview_companion_') || scenario.startsWith('public_backup') || scenario.startsWith('candidate_start_first_restore') ? 3 * 60_000
         : scenario.startsWith('candidate_start_first') || scenario === 'member_health' || scenario.startsWith('candidate_backup_configured') ? 2 * 60_000 : scenario === 'runtime_reads' || scenario === 'runtime_health'
         || scenario.startsWith('telemetry_') || scenario.startsWith('retained_health') || scenario.startsWith('candidate_') || scenario.startsWith('cleanup_') || scenario.startsWith('native_preview_cleanup') ? 60_000 : undefined);
