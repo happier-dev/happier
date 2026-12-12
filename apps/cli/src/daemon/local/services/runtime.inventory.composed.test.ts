@@ -5,6 +5,7 @@ import { processFactToCensusRow } from '@/processes/classification/projectProces
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { configuration } from '@/configuration';
 import { formatProcessOwnerTag } from '@/processes/ownerTag';
+import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { applyLocalServiceInventorySnapshot, createLocalServiceInventoryState } from '../../../../../../apps/ui/sources/sync/domains/local/services/inventory/store';
 import { buildLocalServiceRows } from '../../../../../../apps/ui/sources/sync/domains/local/services/serviceRow';
 
@@ -144,6 +145,36 @@ describe('Services inventory admission', () => {
             expect(publications).toBe(firstPublicationCount + 1);
             expect(scans).toBe(3);
             expect(probes).toEqual([]);
+        } finally {
+            unsubscribe();
+            await runtime.stop();
+        }
+    });
+
+    it('publishes Session lifecycle changes with only passive summary demand', async () => {
+        const sessionProcessSource = {};
+        let listening = false;
+        const scan = vi.fn(async () => ({
+            listeners: listening ? [{ address: '127.0.0.1', port: 4000, pid: 1002, protocol: 'tcp' as const }] : [],
+            processes: listening ? new Map([[1002, { pid: 1002, command: 'python3 -m http.server' }]]) : new Map(),
+            workspaces: [], diagnostics: [],
+        }));
+        const runtime = createLocalServicesDaemonRuntime({
+            machineId: 'session-lifecycle', inventoryEnabled: () => true, startLoop: false, sessionProcessSource, scan,
+        });
+        const summaries: unknown[] = [];
+        const unsubscribe = runtime.subscribeSummary(summary => summaries.push(summary));
+        try {
+            await runtime.refreshInventoryNow();
+            expect(summaries.at(-1)).toMatchObject({ runningCount: 0 });
+            listening = true;
+            invalidateProcessLaunchDiscovery({});
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(scan).toHaveBeenCalledTimes(1);
+            invalidateProcessLaunchDiscovery(sessionProcessSource);
+            await vi.waitFor(() => expect(summaries.at(-1)).toMatchObject({ runningCount: 1 }));
+            expect(scan).toHaveBeenCalledTimes(2);
+            expect(runtime.inventoryRoutes.watcherCount()).toBe(0);
         } finally {
             unsubscribe();
             await runtime.stop();

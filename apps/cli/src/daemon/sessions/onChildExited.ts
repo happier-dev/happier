@@ -4,6 +4,7 @@ import { isPidPresent } from '@happier-dev/cli-common/process';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { logger } from '@/ui/logger';
 import { writeSessionExitReport } from '@/session/diagnostics/sessionExitReport';
+import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 
 import type { TrackedSession } from '../types';
 import type { OwnerRemainderPort } from '../processes/endOwnerRemainder';
@@ -602,9 +603,7 @@ export function createOnChildExited(params: Readonly<{
       // Durable staging and the retained marker own pending Home publication.
       // A disconnected Machine must not retain a fully cleaned, dead runner in
       // the local inventory or prevent Stop from completing.
-      if (isCurrentPidOwner()) {
-        untrackSession(trackedSessionsByKey, tracked);
-      }
+      if (untrackSession(trackedSessionsByKey, tracked)) invalidateProcessLaunchDiscovery(trackedSessionsByKey);
       return;
     }
     // A process with no tracked Session holds no per-Session resources.

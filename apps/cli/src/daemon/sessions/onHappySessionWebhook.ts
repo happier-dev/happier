@@ -152,6 +152,7 @@ function registerExternalTrackedSession(input: Readonly<{
 
 /** Uses the report's existing marker writer without admitting runtime readiness. */
 async function persistForegroundSessionMarker(input: Readonly<{
+  trackedSessionsByKey: TrackedSessionMap;
   tracked: TrackedSession;
   sessionId: string;
   metadata: Metadata;
@@ -170,6 +171,9 @@ async function persistForegroundSessionMarker(input: Readonly<{
   await (input.writeSessionMarkerFn ?? writeSessionMarker)({ trackingKey: input.tracked.trackingKey, pid: input.tracked.pid, happySessionId: input.sessionId,
     startedBy: input.metadata.startedBy ?? 'terminal', cwd: input.metadata.path, metadata: input.metadata,
     processCommand, processCommandHash, processStartTimeMs });
+  if (isCurrentTrackedSession(input.trackedSessionsByKey, input.tracked)) {
+    invalidateProcessLaunchDiscovery(input.trackedSessionsByKey);
+  }
 }
 
 /** Registers foreground process custody through the same tracker and marker owner as ordinary reports. */
@@ -205,7 +209,7 @@ export async function registerExternalSessionIdentity(input: Readonly<{
       if (!bindTrackedSessionIdentity(tracked, input.sessionId)) return null;
       if (tracked.startedBy !== 'daemon') {
         tracked.sessionMarkerPersistence = marker;
-        await persistForegroundSessionMarker({ tracked, sessionId: input.sessionId,
+        await persistForegroundSessionMarker({ trackedSessionsByKey: input.trackedSessionsByKey, tracked, sessionId: input.sessionId,
           metadata: tracked.happySessionMetadataFromLocalWebhook ?? input.metadata, processIdentity });
       }
       accepted = isCurrent();
@@ -898,7 +902,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
         return;
       }
       if (trackedForPid && trackedForPid.startedBy !== 'daemon') {
-        await persistForegroundSessionMarker({ tracked: trackedForPid, sessionId, metadata: persistedMetadata,
+        await persistForegroundSessionMarker({ trackedSessionsByKey, tracked: trackedForPid, sessionId, metadata: persistedMetadata,
           processIdentity, writeSessionMarkerFn });
         return;
       }
@@ -1173,7 +1177,7 @@ export function createOnHappySessionWebhook(params: Readonly<{
         await onTrackedSessionReady(trackedDaemonCanonicalSession);
         reportStartupPhase('tracked_ready.end');
       }
-      invalidateProcessLaunchDiscovery();
+      invalidateProcessLaunchDiscovery(trackedSessionsByKey);
       await awaitTrackedMarkerPromotion();
       const hasActiveSpawnAwaiter = spawnAwaiterByKey.has(trackedDaemonCanonicalSession.trackingKey);
       if (

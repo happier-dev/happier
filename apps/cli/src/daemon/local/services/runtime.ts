@@ -244,6 +244,8 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
     terminalRegistry?: TerminalProcessRegistry;
     processOwnershipRuntime?: ReturnType<typeof createProcessOwnershipRuntime>;
     readEndedProcessRoots?: () => readonly HappierProcessRootSource[];
+    /** The daemon's tracked Session map also identifies its lifecycle notifications. */
+    sessionProcessSource?: object;
     internalProcessPids?: () => readonly number[];
     internalEndpointUrls?: () => readonly string[];
     runTargets?: LocalServiceRunTargetsProvider;
@@ -598,16 +600,16 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
         declarationWatch.setDemand(activeInventoryWatchers > 0);
     };
 
-    let terminalRefreshPending = false;
-    const unsubscribeTerminalDiscovery = subscribeProcessLaunchDiscovery(source => {
-        if (source !== terminalRegistry || terminalRefreshPending
+    let processRefreshPending = false;
+    const unsubscribeProcessDiscovery = subscribeProcessLaunchDiscovery(source => {
+        if (!source || (source !== terminalRegistry && source !== params.sessionProcessSource) || processRefreshPending
             || (summarySubscribers.size === 0 && activeInventoryWatchers === 0)) return;
-        terminalRefreshPending = true;
+        processRefreshPending = true;
         const refresh = () => {
-            terminalRefreshPending = false;
+            processRefreshPending = false;
             if (endpointCancellation.signal.aborted) return;
             void refreshInventoryNow().catch(params.onError ?? (error => {
-                logger.debug('[DAEMON RUN] PTY inventory refresh failed', error);
+                logger.debug('[DAEMON RUN] Session program inventory refresh failed', error);
             }));
         };
         // Finish a snapshot already in flight before reading the invalidated facts.
@@ -869,7 +871,7 @@ export function createLocalServicesDaemonRuntime(params: Readonly<{
             unsubscribeStartOperations?.();
             startOperations = undefined;
             unsubscribeInventorySummary();
-            unsubscribeTerminalDiscovery();
+            unsubscribeProcessDiscovery();
             summarySubscribers.clear();
             try {
                 await hostedWebStaticAssets?.stop();
