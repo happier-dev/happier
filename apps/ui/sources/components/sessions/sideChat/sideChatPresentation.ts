@@ -43,13 +43,12 @@ export type SideChat = SideChatFrame & Readonly<{
 
 export type SideChatDeviceState = Readonly<{
     recents: readonly SessionAddress[];
-    placement: SideChatPlacement;
-    placementExplicit?: boolean;
+    placement?: SideChatPlacement;
     rects: Readonly<Record<string, FrameRect>>;
     dockWidth?: number;
 }>;
 
-export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], placement: 'floating', rects: {} };
+export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], rects: {} };
 const EMPTY_CHATS: readonly SideChat[] = [];
 
 export function createSideChatPresentation(
@@ -182,7 +181,7 @@ export function createSideChatPresentation(
     }
 
     function createFrame(): SideChatFrame {
-        return { placement: device.placement, stagger: nextStagger++, zOrder: nextZOrder++ };
+        return { placement: device.placement ?? 'floating', stagger: nextStagger++, zOrder: nextZOrder++ };
     }
 
     function raiseFrame<Frame extends SideChatFrame>(frame: Frame, above = chats.at(-1)?.zOrder ?? 0): Frame {
@@ -190,8 +189,8 @@ export function createSideChatPresentation(
     }
 
     function choosePlacement(placement: SideChatPlacement) {
-        if (device.placement === placement && device.placementExplicit) return;
-        remember({ ...device, placement, placementExplicit: true });
+        if (device.placement === placement) return;
+        remember({ ...device, placement });
     }
 
     function show(chat: SideChat) {

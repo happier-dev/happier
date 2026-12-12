@@ -174,18 +174,18 @@ describe('SideChatHost on a desktop window', () => {
     }
   });
 
-  it('opens an old automatically docked device floating, preserves a covered draft, and promotes its actual frame', async () => {
+  it('opens floating without a device preference, preserves a covered draft, and promotes its actual frame', async () => {
     let context: React.ContextType<typeof SideChatContext> = null;
     function CaptureContext() {
       context = React.useContext(SideChatContext);
       return null;
     }
     getPersistenceStorage().set(deviceKey, JSON.stringify({
-      recents: [{ serverId: 'home', sessionId: 'previous' }], placement: 'docked', rects: {}, dockWidth: 414,
+      recents: [{ serverId: 'home', sessionId: 'previous' }], rects: {}, dockWidth: 414,
     }));
     const host = await renderDesktopHost(<CaptureContext />);
     try {
-      expect(context).not.toBeNull();
+      expect(context!.presentation!.readDevice().recents).toEqual([{ serverId: 'home', sessionId: 'previous' }]);
       await act(async () => {
         expect(
           context!.openDraft(
@@ -257,7 +257,9 @@ describe('SideChatHost on a desktop window', () => {
       await act(async () => { await vi.dynamicImportSettled(); });
       expect([after.style.transform, after.style.width, after.style.height]).toEqual(geometry);
       expect(context!.presentation!.read()[0]).toMatchObject({ recordRef: { id: 'editor-1' } });
-      expect(readSideChatDeviceState(scope).rects.created).toMatchObject({ width: Number.parseFloat(geometry[1]!), height: Number.parseFloat(geometry[2]!) });
+      const savedDevice = readSideChatDeviceState(scope);
+      expect(savedDevice.placement).toBeUndefined();
+      expect(savedDevice.rects.created).toMatchObject({ width: Number.parseFloat(geometry[1]!), height: Number.parseFloat(geometry[2]!) });
     } finally {
       await host.dispose();
     }
