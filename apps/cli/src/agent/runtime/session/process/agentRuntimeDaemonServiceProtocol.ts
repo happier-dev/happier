@@ -24,6 +24,7 @@ import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugin
 import { ActionExecuteResultSchema as CanonicalActionExecuteResultSchema, ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { TeamCredentialRouteV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
@@ -220,7 +221,11 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   failure: z.optional(SessionOpenConstructionFailureV1Schema),
   request: AgentRuntimeDaemonSessionOpenRequestV1Schema,
   providerSessionId: z.nullable(OpaqueIdSchema),
-});
+  openedRuntimeDescriptor: z.optional(RuntimeDescriptorV1Schema),
+}).check(z.refine((operation) => !operation.openedRuntimeDescriptor || operation.phase === 'commit', {
+  path: ['openedRuntimeDescriptor'],
+  message: 'An opened runtime descriptor requires a committed Session open',
+}));
 
 const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   kind: z.literal('turn.admission.authorize'),

@@ -2009,8 +2009,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                 request:
                     AgentRuntimeDaemonSessionOpenRequestV1Schema
                         .parse(params.request),
-                providerSessionId:
-                    params.providerSessionId,
+                providerSessionId: params.providerSessionId,
+                ...(params.openedRuntimeDescriptor ? { openedRuntimeDescriptor: params.openedRuntimeDescriptor } : {}),
                 signal: params.signal,
             });
         },

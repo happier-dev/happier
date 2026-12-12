@@ -1,6 +1,7 @@
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { processIdentityMatches } from '@happier-dev/cli-common/processInstance';
 
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import type { AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readAgentStartupFailureCode, readSessionPreparationFailureCode, readSessionRuntimeIssueNativeAuthAgentId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -44,6 +45,12 @@ type SessionOpenAttestationPhase = Extract<
   { kind: 'session.open.attest' }
 >['phase'];
 
+export function matchesRetainedSessionAgentId(binding: AgentSessionRunnerBindingV1, agentId: string): boolean {
+  return agentId === binding.agentId || (
+    'kind' in binding && binding.kind === 'host_declarative_acp_v1' && agentId === binding.qualifiedAgentId
+  );
+}
+
 export async function recordTrackedRunnerAgentSessionOpenAttestation(
   input: Readonly<{
     tracked: TrackedSession;
@@ -53,9 +60,13 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     failure?: AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure'];
     request: AgentSessionOpenRequest;
     providerSessionId: string | null;
+    openedRuntimeDescriptor?: RuntimeDescriptorV1;
     updateMarker?:
       typeof updateSessionMarkerAgentRuntimeSessionOpenAttestation;
-    onRecorded?: (attestation: AgentRuntimeDaemonServiceSessionOpenAttestationV1) => void;
+    onRecorded?: (
+      attestation: AgentRuntimeDaemonServiceSessionOpenAttestationV1,
+      openedRuntimeDescriptor?: RuntimeDescriptorV1,
+    ) => void;
   }>,
 ): Promise<AgentRuntimeDaemonServiceSessionOpenAttestationV1 | null> {
   const request =
@@ -83,6 +94,10 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     || !runnerIdentity
     || !processIdentityMatches(runnerIdentity, input.runner)
     || !authorityFilePath
+    || (input.openedRuntimeDescriptor && (
+      (input.phase ?? 'commit') !== 'commit'
+      || !matchesRetainedSessionAgentId(input.retainedAgent, input.openedRuntimeDescriptor.agentId)
+    ))
     || (
       request.kind === 'resume'
       && providerSessionId !== request.providerSessionId
@@ -114,7 +129,8 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     .agentRuntimeDaemonServiceSessionOpenAttestation =
       attestation;
   delete input.tracked.projectSetupOperation;
-  input.onRecorded?.(attestation);
+  if (input.openedRuntimeDescriptor) input.onRecorded?.(attestation, input.openedRuntimeDescriptor);
+  else input.onRecorded?.(attestation);
   return attestation;
 }
 

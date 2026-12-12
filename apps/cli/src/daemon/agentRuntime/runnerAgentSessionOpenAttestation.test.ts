@@ -58,6 +58,33 @@ function createFixture() {
 }
 
 describe('runner-owned Agent session-open attestation', () => {
+  it('gives only the exact opened Agent descriptor to the private writer and keeps it out of the marker', async () => {
+    const { tracked, runner, binding } = createFixture();
+    const updateMarker = vi.fn(async () => true);
+    const onRecorded = vi.fn();
+    const request = { kind: 'create' as const, sessionId: 'session-child', cwd: '/child' };
+    const openedRuntimeDescriptor = { v: 1 as const, agentId: binding.agentId,
+      agent: { nativeRecoveryDirectory: '/fixture/private-recovery' } };
+    const input = { tracked, runner, retainedAgent: binding, request, providerSessionId: 'provider-child',
+      phase: 'commit' as const, updateMarker, onRecorded, openedRuntimeDescriptor };
+    await expect(recordTrackedRunnerAgentSessionOpenAttestation({
+      ...input, openedRuntimeDescriptor: { ...openedRuntimeDescriptor, agentId: 'other-agent' },
+    })).resolves.toBeNull();
+    await expect(recordTrackedRunnerAgentSessionOpenAttestation({
+      ...input, request: { ...request, sessionId: 'other-session' },
+    })).resolves.toBeNull();
+    await expect(recordTrackedRunnerAgentSessionOpenAttestation({
+      ...input, runner: { ...runner, processStartTimeMs: runner.processStartTimeMs + 1 },
+    })).resolves.toBeNull();
+    expect(updateMarker).not.toHaveBeenCalled();
+    expect(onRecorded).not.toHaveBeenCalled();
+
+    const opened = await recordTrackedRunnerAgentSessionOpenAttestation(input);
+    expect(opened).toEqual({ request, providerSessionId: 'provider-child' });
+    expect(updateMarker).toHaveBeenCalledWith(expect.objectContaining({ attestation: opened }));
+    expect(onRecorded).toHaveBeenCalledWith(opened, openedRuntimeDescriptor);
+  });
+
   it('observes a committed native open without recurring inventory reads while the provider is pending', async () => {
     vi.useFakeTimers();
     try {

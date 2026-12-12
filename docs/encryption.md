@@ -1260,10 +1260,13 @@ with the root from the installed credential. The daemon keeps that root local.
 Session-only hosts use the committed transcript's stable local ID to deduplicate
 unchanged MCP capability notices after a restart.
 
-When a protected Session cannot publish its native conversation identity, the
-daemon uses its exact runner's accepted open attestation to write that field
-through the Account-owned metadata writer. Readiness does not depend on that
-write. An immediate Stop observes the in-flight write before retiring the runner.
+When a protected Session opens its native runtime, the daemon can use the
+accepted open attestation from the exact Session runner and bound Agent to
+publish the Agent's opened runtime descriptor and native conversation identity.
+The daemon writes through the Account-owned metadata writer. The Session
+marker records the open outcome without the private descriptor. Readiness
+does not depend on the metadata write. An immediate Stop observes the in-flight
+write before retiring the runner.
 
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh

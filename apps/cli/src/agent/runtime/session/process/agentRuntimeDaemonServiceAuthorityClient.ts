@@ -624,6 +624,7 @@ export async function attestCurrentRunnerAgentSessionOpen(
     failure?: SessionOpenAttestationOperation['failure'];
     request: SessionOpenAttestationOperation['request'];
     providerSessionId: string | null;
+    openedRuntimeDescriptor?: SessionOpenAttestationOperation['openedRuntimeDescriptor'];
     timeoutMs?: number | null;
     signal?: AbortSignal;
   }>,
@@ -645,6 +646,7 @@ export async function attestCurrentRunnerAgentSessionOpen(
           ...(input.failure ? { failure: input.failure } : {}),
           request: input.request,
           providerSessionId: input.providerSessionId,
+          ...(input.openedRuntimeDescriptor ? { openedRuntimeDescriptor: input.openedRuntimeDescriptor } : {}),
         },
       }),
       ...(input.timeoutMs !== undefined

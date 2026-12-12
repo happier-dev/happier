@@ -125,6 +125,25 @@ describe('Agent runtime daemon-owned session facets protocol', () => {
     });
   });
 
+  it('admits a typed Agent recovery descriptor only on a committed native open', () => {
+    const openedRuntimeDescriptor = { v: 1, agentId: 'codex',
+      agent: { mode: 'appServer', codexHome: '/fixture/codex-home' } };
+    const operation = { kind: 'session.open.attest', phase: 'commit', requestId: 'open-descriptor',
+      request: { kind: 'create', sessionId: 'session-1', cwd: '/child' }, providerSessionId: null,
+      openedRuntimeDescriptor };
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.parse(request(operation)).operation)
+      .toEqual(operation);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({ ...operation, phase: 'prepare' })).success)
+      .toBe(false);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({ ...operation, phase: 'refused' })).success)
+      .toBe(false);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({
+      ...operation, openedRuntimeDescriptor: { ...openedRuntimeDescriptor, agent: null },
+    })).success).toBe(false);
+    expect(AgentRuntimeDaemonServiceRequestV1Schema.safeParse(request({ ...operation, ownerPatch: {} })).success)
+      .toBe(false);
+  });
+
   it('keeps only direct Session-open request and provider-Session facts', () => {
     const attestation = {
       request: {

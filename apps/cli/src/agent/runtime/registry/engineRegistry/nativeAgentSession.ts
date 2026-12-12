@@ -65,6 +65,7 @@ import {
     resolvePermissionIntentFromSessionMetadata,
     type TerminalHostHandle,
 } from '@happier-dev/agents';
+import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
 import { applyAcpConfigOptionIntentSessionMetadata, applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { resolveApplicableSessionConfigOptionOverridesFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
@@ -6088,10 +6089,16 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
             const attestOpenOutcome = async (
                 phase: 'prepare' | 'commit' | 'refused',
                 openedProviderSessionId: string | null = null,
+                openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>,
             ) => {
                 if (!openRequest) throw new Error('Native Session open request unavailable');
-                await params.attestSessionOpen?.({ phase, request: openRequest,
-                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : openedProviderSessionId, signal });
+                await params.attestSessionOpen?.({
+                    phase,
+                    request: openRequest,
+                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : openedProviderSessionId,
+                    ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
+                    signal,
+                });
             };
             const sanitizeOpenFailure = async (error: unknown) => {
                 originalConstructionFailure ??= error;
@@ -6276,13 +6283,19 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 if (admission) await cleanUpAfterOpen('mode_subscription', () => admission.dispose());
             }
             const launchCredentials = params.sessionInput.credentials;
-            const protectedCreate = openRequest.kind === 'create'
-                && launchCredentials?.requesterSessionCredentialScope?.requesterSession?.sessionId === sessionId
+            const protectedRunner = launchCredentials?.requesterSessionCredentialScope?.requesterSession?.sessionId === sessionId
                 && launchCredentials.encryption?.type === 'dataKey'
                 && !launchCredentials.encryption.contentRoot;
+            const protectedCreate = protectedRunner && openRequest.kind === 'create';
+            const admittedOpenedDescriptor = protectedRunner && params.attestSessionOpen
+                ? readRuntimeDescriptorV1ForAgent(session.runtimeDescriptorV1, identity.agentId)
+                : null;
+            const openedRuntimeDescriptor = admittedOpenedDescriptor
+                ? projectRuntimeDescriptorForAgentSurface(admittedOpenedDescriptor)
+                : undefined;
             const commitOpen = async () => {
                 assertGenerationCurrent();
-                await attestOpenOutcome('commit');
+                await attestOpenOutcome('commit', null, openedRuntimeDescriptor);
                 recordOpenPhase('open_attestation');
             };
             if (protectedCreate) {
@@ -6680,6 +6693,9 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 ...(session.skillsDelivered !== undefined ? { skillsDelivered: session.skillsDelivered } : {}),
                 ...(session.runtimeDescriptorV1
                     ? { runtimeDescriptorV1: session.runtimeDescriptorV1 }
+                    : {}),
+                ...(openedRuntimeDescriptor
+                    ? { openedRuntimeDescriptorPublication: 'daemon-open-attestation' as const }
                     : {}),
                 ...(session.runtimeCapabilities || rollbackControl || sessionCapabilities.conversationRollback === true
                     ? { runtimeCapabilities: {

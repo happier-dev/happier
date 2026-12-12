@@ -1,6 +1,9 @@
+import { applyRuntimeDescriptorSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { projectRuntimeDescriptorForAgentSurface } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
+import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/resolveAgentIdFromSessionMetadata';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -8,12 +11,15 @@ import type { AgentSessionRunnerBindingV1 } from '@/plugins/runtime/runner/agent
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 
-/** A verified native create can supply the identity, while the daemon retains the owner writer. */
+import { matchesRetainedSessionAgentId } from './runnerAgentSessionOpenAttestation';
+
+/** Publish the exact runner's native identity through the daemon's Account credentials. */
 export async function persistProtectedRunnerNativeSessionIdentity(input: Readonly<{
   runtime: RequesterSessionRuntimeContext;
   retainedAgent: AgentSessionRunnerBindingV1;
   sessionId: string;
-  providerSessionId: string;
+  providerSessionId: string | null;
+  openedRuntimeDescriptor?: RuntimeDescriptorV1;
   isTrackedCurrent(): boolean;
   signal: AbortSignal;
 }>): Promise<void> {
@@ -33,17 +39,22 @@ export async function persistProtectedRunnerNativeSessionIdentity(input: Readonl
     await updateSessionMetadataWithRetry({ credentials, token: credentials.token, sessionId: input.sessionId, rawSession,
       currentness: { signal: input.signal, verifyCurrent },
       updater: metadata => {
-        if (readProviderSessionIdSessionState(metadata).value !== null) return metadata;
-        const agentId = readRuntimeDescriptorV1FromMetadata(metadata)?.agentId;
-        const binding = input.retainedAgent;
-        if (!agentId || (agentId !== binding.agentId
-          && (binding.kind !== 'host_declarative_acp_v1' || agentId !== binding.qualifiedAgentId))) {
+        const needsProviderIdentity = input.providerSessionId !== null
+          && readProviderSessionIdSessionState(metadata).value === null;
+        if (!input.openedRuntimeDescriptor && !needsProviderIdentity) return metadata;
+        const agentId = resolveAgentIdFromSessionMetadata(metadata);
+        if (!agentId || !matchesRetainedSessionAgentId(input.retainedAgent, agentId)) {
           throw new Error('protected_native_identity_agent_mismatch');
         }
-        return writeProviderSessionIdSessionState(metadata, {
-          metadataKey: getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null,
-          value: input.providerSessionId,
-        });
+        const updated = input.openedRuntimeDescriptor
+          ? applyRuntimeDescriptorSessionMetadata(metadata, projectRuntimeDescriptorForAgentSurface(input.openedRuntimeDescriptor))
+          : metadata;
+        return needsProviderIdentity
+          ? writeProviderSessionIdSessionState(updated, {
+            metadataKey: getAgentResumeConfig(agentId)?.vendorResumeIdField ?? null,
+            value: input.providerSessionId,
+          })
+          : updated;
       },
     });
   });

@@ -154,6 +154,7 @@ export type RunnerAgentSessionRuntimeSource = Readonly<{
             .AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure'];
         request: AgentSessionOpenRequest;
         providerSessionId: string | null;
+        openedRuntimeDescriptor?: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>;
         signal: AbortSignal;
     }>): Promise<void>;
     daemonTurnContributionsBridge?:

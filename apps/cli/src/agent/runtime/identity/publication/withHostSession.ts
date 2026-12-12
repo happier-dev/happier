@@ -197,6 +197,7 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
           terminalRemoteModeLoop,
           configuration,
           runtimeDescriptorV1,
+          openedRuntimeDescriptorPublication,
           runtimeCapabilities,
           skillsDelivered,
           admittedProviderBindingHandoff,
@@ -219,7 +220,7 @@ export function withHostSessionRuntimeIdentityPublication(params: Readonly<{
               }
             : {}),
         };
-        if (openedRuntimeDescriptor) {
+        if (openedRuntimeDescriptor && openedRuntimeDescriptorPublication !== 'daemon-open-attestation') {
           await runtimeParams.session.updateMetadata((metadata) => (
             applyRuntimeDescriptorSessionMetadata(
               metadata,

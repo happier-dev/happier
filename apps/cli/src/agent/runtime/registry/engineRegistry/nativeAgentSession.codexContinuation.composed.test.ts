@@ -1,5 +1,13 @@
 import { describe, expect, it, onTestFailed, onTestFinished, vi } from 'vitest';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import tweetnacl from 'tweetnacl';
+import { withHostSessionRuntimeIdentityPublication } from '@/agent/runtime/identity/publication/withHostSession';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
+import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { readSessionMetadataTupleWriterSnapshot } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -31,6 +39,125 @@ vi.mock('node:os', async importOriginal => {
 });
 
 describe('native Codex continuation startup settlement', () => {
+    it('opens a protected encrypted Session without attempting an Account-owner tuple write', async () => {
+        const lifetime = new AbortController();
+        const sessionId = 'codex-protected-start';
+        const rawOwnerWrite = vi.fn();
+        const attestSessionOpen = vi.fn(async () => {});
+        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        await withCodexNativeAttachFixture(async fixture => {
+            osBoundary.home = fixture.directory;
+            const keyPair = tweetnacl.box.keyPair();
+            const sessionEncryption = { type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey };
+            const ownerCredentials = {
+                token: 'fixture-token',
+                encryption: { ...sessionEncryption, contentRoot: new Uint8Array(32).fill(89) },
+            };
+            const hostCredentials = bindRequesterSessionCredentialScope(
+                { token: ownerCredentials.token, encryption: sessionEncryption },
+                {
+                    serverId: 'fixture-home', serverHttpBaseUrl: 'https://fixture-home.test',
+                    requesterSession: { sessionId, attribution: {
+                        serverId: 'fixture-home', accountId: 'fixture-account', machineId: 'fixture-machine', installationId: 'fixture-installation',
+                    } },
+                },
+            );
+            // Home lends the exact Session key to the host independently of the current
+            // Account owner envelope. The BOX fixture uses the real key opener.
+            const key = await createResourceDataKey({
+                credentials: hostCredentials, mode: 'e2ee', suite: 'legacy', purpose: 'session',
+            });
+            if (key.mode !== 'e2ee') throw new Error('Expected encrypted Session key');
+            const fields = buildSessionMetadataEnvelopeFields({
+                credentials: ownerCredentials, accountEncryptionMode: 'e2ee',
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
+                storedContentMode: 'e2ee', encryptionKey: key.dataKey, encryptionVariant: 'dataKey',
+                metadata: { path: fixture.directory, host: 'fixture-host' }, agentState: null,
+            });
+            const rawSession = {
+                encryptionMode: 'e2ee', metadataLayoutVersion: 1, metadataVersion: 1, agentStateVersion: 0,
+                metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: null,
+                dataEncryptionKey: key.dataEncryptionKey,
+            };
+            const accountEncryptionCurrentness = {
+                mode: 'e2ee' as const, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
+                updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' as const },
+            };
+            await expect(openSessionDataEncryptionKeyForReseal({ credential: hostCredentials, session: rawSession }))
+                .resolves.toMatchObject({ sharedMetadata: { v: 1 } });
+            await expect(readSessionMetadataTupleWriterSnapshot({ credentials: ownerCredentials, rawSession, accountEncryptionCurrentness }))
+                .resolves.toMatchObject({ value: { metadata: { path: fixture.directory } } });
+
+            const agentId = 'codex';
+            const contributions = createExternalContributionFixtures(agentId);
+            const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
+            if (!manifest.ok) throw new Error('Invalid Codex manifest');
+            const declaredAgent = manifest.manifest.contributes.agents[0];
+            if (!declaredAgent || !('primary' in declaredAgent) || declaredAgent.primary !== 'sessions') throw new Error('Missing Codex Session Agent');
+            const runtime = await createCodexAgentRuntime({
+                plugin: { id: 'happier.agent.codex', version: '0.0.0' },
+                agent: { id: agentId }, signal: lifetime.signal,
+            });
+            const plan = await createNativeAgentRuntimeSessionPlanFixture({
+                generationSignal: lifetime.signal, runtime,
+                lease: { ...createLease(agentId), pluginId: 'happier.agent.codex' },
+                backend: { ...contributions.backend, provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.codex' },
+                attestSessionOpen,
+                agent: {
+                    ...contributions.agent, provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.codex',
+                    richDefinition: {
+                        ...contributions.agent.richDefinition, provenance: 'first_party',
+                        definition: { ...contributions.agent.richDefinition.definition, capabilities: declaredAgent.capabilities },
+                    },
+                },
+                sessionInput: buildPluginSessionBindingInput({
+                    credentials: hostCredentials, directory: fixture.directory,
+                    resolveLateEnvironment: async () => ({
+                        environmentVariables: fixture.launchEnvironment.values,
+                        unsetEnvironmentVariables: [], sensitiveEnvironmentVariableNames: [],
+                    }),
+                }),
+                createSessionHostServiceOwners,
+                createInvocationServices: async () => ({ ...createUnavailablePluginServices(), exec: fixture.exec,
+                    logger: { debug() {}, info() {}, error() {}, warn() {}, diagnostic() {} } }),
+            });
+            const session = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata({ path: fixture.directory }),
+                overrides: {
+                    canWriteOwnerMetadata: () => false,
+                    readSessionTurnsProjection: async () => null,
+                    updateMetadata: async () => {
+                        rawOwnerWrite();
+                        await readSessionMetadataTupleWriterSnapshot({ credentials: hostCredentials, rawSession, accountEncryptionCurrentness });
+                    },
+                },
+            });
+            const permission = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Codex protected Start fixture]' });
+            const wrapped = withHostSessionRuntimeIdentityPublication({
+                plan, identity: { runtimeDescriptor: null, runtimeCapabilities: null, runtimeFacets: null },
+            });
+            const opening = wrapped.config.createSessionRuntime!({
+                directory: fixture.directory, metadata: {}, machineId: 'fixture-machine', session,
+                transcriptSession: session, messageBuffer: {}, mcpServers: {}, permissionHandler: permission,
+                getPermissionMode: () => 'default', setThinking() {}, memoryRecallGuidanceEnabled: false,
+            } as never);
+            try {
+                const created = await opening;
+                expect(fixture.requests.some(request => request.method === 'thread/start')).toBe(true);
+                expect(created.runtimeDescriptorV1).toMatchObject({ agentId: 'codex', agent: { backendMode: 'appServer' } });
+                expect(attestSessionOpen).toHaveBeenCalledWith(expect.objectContaining({
+                    phase: 'commit',
+                    request: expect.objectContaining({ sessionId, kind: 'create' }),
+                    openedRuntimeDescriptor: expect.objectContaining({ agentId }),
+                }));
+                expect(rawOwnerWrite).not.toHaveBeenCalled();
+                await created.operations.resetOrDisposeRuntime('session_closed');
+            } finally {
+                lifetime.abort();
+                await permission.reset();
+            }
+        });
+    });
+
     it('revises a retained daemon thread through native developer history with prefix-free input', async () => {
         const lifetime = new AbortController();
         onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });

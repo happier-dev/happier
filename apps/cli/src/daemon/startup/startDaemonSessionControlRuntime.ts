@@ -466,6 +466,7 @@ import type { LocalServicesRuntimeActionRoutes } from '../local/services/actions
 import type { DaemonLocalServicesMachineRpcRoutes } from '@/rpc/handlers/daemonLocalServices';
 import type { LocalServicePreviewRoutes } from '../local/services/preview/routes';
 import { createLocalServicePublicPreviewServerRoutes } from '../local/services/public/routes';
+import { processIdentityMatches } from '@happier-dev/cli-common/processInstance';
 import { getTemporaryRelayAccessOffer, inspectTemporaryRelayAccess, openTemporaryRelayAccess } from '@happier-dev/cli-common/relayAccess';
 import { resolveCloudflaredExecutable } from '@/packagedRuntime/installables/sourceAdapters/cloudflared';
 import { resolveHostedWebStaticAssetLifecycleSource } from '../local/services/plugins/staticAssets/source';
@@ -13948,7 +13949,8 @@ export async function startDaemonSessionControlRuntime(
           if (request.operation.kind === 'session.open.attest') {
             const operation = request.operation;
             const tracked = trackedSession;
-            if (!tracked || tracked.happySessionId !== sessionId || isActivatedExecutionRunFactoryBinding(retainedAgent)) {
+            if (!tracked || tracked.happySessionId !== sessionId || isActivatedExecutionRunFactoryBinding(retainedAgent)
+              || (operation.openedRuntimeDescriptor && !tracked.hostedSession)) {
               return {
                 ok: false as const,
                 error: {
@@ -13967,22 +13969,33 @@ export async function startDaemonSessionControlRuntime(
                 ...(operation.failure ? { failure: operation.failure } : {}),
                 request: operation.request,
                 providerSessionId: operation.providerSessionId,
-                onRecorded: (recorded) => {
-                  const providerSessionId = recorded.providerSessionId;
-                  if (operation.phase === 'commit' && recorded.request.kind === 'create' && providerSessionId !== null
-                    && tracked.hostedSession && !nativeIdentityPublications.has(tracked)) {
+                ...(operation.openedRuntimeDescriptor ? { openedRuntimeDescriptor: operation.openedRuntimeDescriptor } : {}),
+                onRecorded: (recorded, openedRuntimeDescriptor) => {
+                  const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
+                  if (operation.phase === 'commit' && tracked.hostedSession
+                    && (openedRuntimeDescriptor || providerSessionId !== null)) {
                     const signal = shutdownCancellationDomains.daemonWorkSignal;
                     const attribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1;
-                    const publication = withSessionAccountContext(sessionId, async runtime => {
+                    const previous = nativeIdentityPublications.get(tracked) ?? Promise.resolve();
+                    const publication = previous.then(() => withSessionAccountContext(sessionId, async runtime => {
                       if (!runtime) throw new Error('protected_native_identity_account_context_unavailable');
-                      await persistProtectedRunnerNativeSessionIdentity({ runtime, sessionId, retainedAgent, providerSessionId,
-                        isTrackedCurrent: () => isCurrentTrackedSession(params.trackedSessionsByKey, tracked), signal,
+                      await persistProtectedRunnerNativeSessionIdentity({
+                        runtime, sessionId, retainedAgent, providerSessionId, signal,
+                        ...(openedRuntimeDescriptor ? { openedRuntimeDescriptor } : {}),
+                        isTrackedCurrent: () => {
+                          const currentRunner = resolveTrackedSessionRunnerIdentity(tracked);
+                          return tracked.happySessionId === sessionId
+                            && isCurrentTrackedSession(params.trackedSessionsByKey, tracked)
+                            && currentRunner !== null && processIdentityMatches(currentRunner, runner);
+                        },
                       });
-                    }, attribution, signal).catch(() => {
+                    }, attribution, signal)).catch(() => {
                       logger.warn('[DAEMON RUN] Protected native identity publication failed', { sessionId });
                     });
                     nativeIdentityPublications.set(tracked, publication);
-                    void publication.then(() => nativeIdentityPublications.delete(tracked));
+                    void publication.then(() => {
+                      if (nativeIdentityPublications.get(tracked) === publication) nativeIdentityPublications.delete(tracked);
+                    });
                   }
                   sessionLiveWorkProducer.notifySessionChanged(sessionId);
                 },
