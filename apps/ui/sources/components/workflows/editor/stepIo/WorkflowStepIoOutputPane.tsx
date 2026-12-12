@@ -241,6 +241,8 @@ export function WorkflowStepIoOutputPane(
                   scope={props.pinScope.scope}
                   workflowId={props.pinScope.workflowId}
                   occurrencePath={props.occurrencePath}
+                  runId={props.runId}
+                  invocationId={props.invocationId}
                   output={run.state === 'ready' ? run.output : undefined}
                   testIDPrefix={`${testIDPrefix}-output`}
                 />

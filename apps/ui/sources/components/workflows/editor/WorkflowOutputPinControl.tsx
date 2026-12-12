@@ -5,6 +5,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -47,45 +48,46 @@ export function WorkflowOutputPinControl(
     /** The output now shown for the occurrence (its last run's), or absent when there is nothing to pin. */
     output: JsonValue | undefined;
     testIDPrefix: string;
+    runId?: string | null;
+    invocationId?: string | undefined;
   }>,
 ): React.ReactElement | null {
   const pins = useWorkflowPinnedOutputs(props.scope, props.workflowId);
-  const pinned = findWorkflowPinnedOutput(pins, props.occurrencePath);
-  if (pinned !== null) {
-    return (
-      <View style={styles.row}>
-        <StatusPill
-          testID={`${props.testIDPrefix}-pinned`}
-          variant="info"
-          label={t('workflows.run.pinnedOutput.badge')}
-        />
-        <ToolbarButton
-          testID={`${props.testIDPrefix}-unpin`}
-          label={t('workflows.run.pinnedOutput.unpin')}
-          onPress={() =>
-            unpinWorkflowOutput(
-              props.scope,
-              props.workflowId,
-              props.occurrencePath,
-            )
-          }
-        />
-      </View>
-    );
-  }
-  if (props.output === undefined) return null;
-  const output = props.output;
-  return (
+  const pinned = findWorkflowPinnedOutput(pins, props.occurrencePath) !== null;
+  const available = pinned || props.output !== undefined;
+  const label = t(pinned ? 'workflows.run.pinnedOutput.unpin' : 'workflows.run.pinnedOutput.pin');
+  const updatePin = () => {
+    if (pinned) {
+      unpinWorkflowOutput(props.scope, props.workflowId, props.occurrencePath);
+    } else if (props.output !== undefined) {
+      pinWorkflowOutput(props.scope, props.workflowId, {
+        occurrencePath: props.occurrencePath,
+        output: props.output,
+      });
+    }
+  };
+  useCurrentUiContextLocalCommands(
+    available ? [{ key: pinned ? 'workflow-output-unpin' : 'workflow-output-pin', title: label, invoke: updatePin }] : [],
+    { contextKey: JSON.stringify([props.scope.serverId, props.scope.accountId, props.workflowId, props.occurrencePath, props.runId, props.invocationId]) },
+  );
+  if (!available) return null;
+  const button = (
     <ToolbarButton
-      testID={`${props.testIDPrefix}-pin`}
-      label={t('workflows.run.pinnedOutput.pin')}
-      onPress={() =>
-        pinWorkflowOutput(props.scope, props.workflowId, {
-          occurrencePath: props.occurrencePath,
-          output,
-        })
-      }
+      testID={`${props.testIDPrefix}-${pinned ? 'unpin' : 'pin'}`}
+      label={label}
+      onPress={updatePin}
     />
+  );
+  if (!pinned) return button;
+  return (
+    <View style={styles.row}>
+      <StatusPill
+        testID={`${props.testIDPrefix}-pinned`}
+        variant="info"
+        label={t('workflows.run.pinnedOutput.badge')}
+      />
+      {button}
+    </View>
   );
 }
 
