@@ -25,7 +25,7 @@ import { registerDaemonLocalServicesMachineRpcHandlers } from '../../../../cli/s
 import { createCliActionExecutorFromCredentials } from '../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { decrypt, encrypt } from '../../../../cli/src/api/encryption';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
-import { createAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
+import { createAccountArtifactStore, createCredentialedAccountArtifactStore } from '../../../../cli/src/api/artifacts/accountArtifactStore';
 import { requesterAccountEncryptionMode } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionContext';
 import { createOwnServerDomainContentWriter } from '../../../../cli/src/deployments/targets/ownServer/ownServerDomainActions';
 import { createDaemonDeploymentActionDeps } from '../../../../cli/src/deployments/createDaemonDeploymentActionDeps';
@@ -107,6 +107,7 @@ import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1, signExternalActionMachineRpcRequestV1,
     signExternalActionMachineRequestV1, verifyExternalActionMachineRpcRequestV1, encodeExternalActionResolvedTargetV1 } from '@happier-dev/protocol/actions';
@@ -146,7 +147,7 @@ import { DirectRouteGrantRequestV2Schema } from '@happier-dev/protocol/machines/
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1,
     DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -295,22 +296,56 @@ describe('deployment children retain their controller Action authority', () => {
         return { ...root, ...(plan ? { deploymentReviewedChildPlan: plan } : {}) } as T;
     }
 
+    async function sealFixtureRecipient(accountId: string, purpose: 'artifact' | 'saved-secret' | 'workflow-run', dataKey: Uint8Array) {
+        const recipient = (await readCurrentAccountResourceRecipientsInTx(db, [accountId])).get(accountId);
+        if (!recipient) throw new Error('Expected the fixture Account to have an enrolled recipient');
+        return { recipientAccountId: accountId, ...await sealAccountRecipientDataKey({
+            recipient: { kind: 'other', recipient: recipient.recipient }, purpose, dataKey, randomBytes: nacl.randomBytes,
+        }) };
+    }
+
+    async function createFixtureSavedSecret(accountId: string, contentMode: 'plain' | 'e2ee', content: Readonly<{
+        v: 1; name: string; kind: 'password'; value: string;
+    }>) {
+        const resourceId = crypto.randomUUID();
+        const resourceKey = nacl.randomBytes(32);
+        const key = contentMode === 'e2ee' ? await sealFixtureRecipient(accountId, 'saved-secret', resourceKey) : undefined;
+        const saved = await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId,
+            displayName: content.name, kind: content.kind, encryptionMode: contentMode,
+            storedContent: sealSavedSecretResourceStoredContentV1(contentMode === 'plain'
+                ? { resourceId, mode: contentMode, content }
+                : { resourceId, mode: contentMode, content, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
+            ...(key ? { keyEnvelopes: [{ ...key, encryptedDataKey: privacyKit.decodeBase64(key.encryptedDataKey) }] } : {}),
+        }));
+        if (!saved.ok) throw new Error(`Saved Secret fixture failed: ${saved.error}`);
+        return resourceId;
+    }
+
     async function fixture(ownerKind: 'account' | 'team' = 'account', credential: 'account' | 'api' = 'account',
         options: Readonly<{ readableEnvironment?: boolean; separateMemberCustodian?: boolean; separateControllerCustodian?: boolean; separateContentOwner?: boolean;
-            separateBuilderCustodian?: boolean;
+            separateBuilderCustodian?: boolean; enrollMemberRecipient?: boolean;
             currentArtifactAccount?: Awaited<ReturnType<typeof createRotatedE2eeAccount>>;
             workflowOrigin?: boolean; templateRoot?: boolean; contentMode?: 'plain' | 'e2ee'; platformTarget?: 'vercel' | 'workers';
             persistedR76Placement?: boolean; sourceWithoutRepository?: boolean; confirmedCompactDeploy?: boolean;
             checkFreshDeployCandidate?: boolean }> = {}) {
         const contentMode = options.contentMode ?? 'plain';
-        const accountKeys = options.currentArtifactAccount?.retiredContent ?? nacl.box.keyPair(), memberContentKeys = nacl.box.keyPair();
-        const account = options.currentArtifactAccount
-            ? await db.account.findUniqueOrThrow({ where: { id: options.currentArtifactAccount.accountId } })
-            : await db.account.create({ data: { encryptionMode: contentMode,
-                ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(accountKeys.publicKey) : {}) } });
+        const currentArtifactAccount = options.currentArtifactAccount
+            ?? (contentMode === 'e2ee' ? await createRotatedE2eeAccount() : undefined);
+        const separateMember = options.separateMemberCustodian || options.separateBuilderCustodian;
+        const currentMemberArtifactAccount = contentMode === 'e2ee' && (options.separateContentOwner || options.enrollMemberRecipient) && separateMember
+            ? await createRotatedE2eeAccount() : undefined;
+        const accountKeys = currentArtifactAccount?.retiredContent ?? nacl.box.keyPair();
+        const memberContentKeys = currentMemberArtifactAccount?.retiredContent ?? nacl.box.keyPair();
+        const accountEncryption = currentArtifactAccount ? { type: 'dataKey' as const, machineKey: accountKeys.secretKey,
+            publicKey: accountKeys.publicKey, contentRoot: currentArtifactAccount.rotatedRoot } : null;
+        const account = currentArtifactAccount
+            ? await db.account.findUniqueOrThrow({ where: { id: currentArtifactAccount.accountId } })
+            : await db.account.create({ data: { encryptionMode: contentMode } });
         const team = ownerKind === 'team' ? await db.team.create({ data: { name: 'Child authority' } }) : null;
         if (team) await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'owner' } });
-        const memberCustodian = options.separateMemberCustodian || options.separateBuilderCustodian ? await db.account.create({ data: { encryptionMode: contentMode,
+        const memberCustodian = currentMemberArtifactAccount
+            ? await db.account.findUniqueOrThrow({ where: { id: currentMemberArtifactAccount.accountId } })
+            : separateMember ? await db.account.create({ data: { encryptionMode: contentMode,
             ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(memberContentKeys.publicKey) : {}) } }) : account;
         const controllerCustodian = options.separateControllerCustodian ? await db.account.create({ data: { encryptionMode: contentMode,
             ...(contentMode === 'e2ee' ? createSignedAccountContentBinding(memberContentKeys.publicKey) : {}) } }) : account;
@@ -355,10 +390,12 @@ describe('deployment children retain their controller Action authority', () => {
         if (!source.ok) throw new Error(source.error);
         const artifactKeys = new Map<string, Uint8Array>();
         async function content(kind: string, storedBody?: unknown, artifactId = crypto.randomUUID()) {
-            const actorUserId = options.separateContentOwner ? memberCustodian.id : account.id;
-            const currentArtifactAccount = options.currentArtifactAccount;
-            const recipient = currentArtifactAccount
+            const artifactOwner = options.separateContentOwner ? memberCustodian : account;
+            const actorUserId = artifactOwner.id;
+            const artifactOwnerCustody = actorUserId === account.id ? currentArtifactAccount : currentMemberArtifactAccount;
+            const recipient = artifactOwnerCustody
                 ? (await readCurrentAccountResourceRecipientsInTx(db, [actorUserId])).get(actorUserId) : undefined;
+            if (contentMode === 'e2ee' && !recipient) throw new Error('Expected the Artifact fixture to have a current Account recipient');
             const contentKey = nacl.randomBytes(32);
             const header = { kind, title: 'Child' };
             const body = storedBody !== undefined ? { body: JSON.stringify(storedBody) }
@@ -370,11 +407,9 @@ describe('deployment children retain their controller Action authority', () => {
                 kind: `v1:other:${kind}`,
                 ...(recipient ? { expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint } : {}),
                 header: await seal(header), body: await seal(body),
-                dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : currentArtifactAccount ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self', dataKey: contentKey,
-                        contentRoot: currentArtifactAccount.rotatedRoot, randomBytes: nacl.randomBytes })
-                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey, recipientPublicKey: options.separateContentOwner
-                        ? memberContentKeys.publicKey : accountKeys.publicKey, randomBytes: nacl.randomBytes }) });
+                dataEncryptionKey: artifactOwnerCustody ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'self',
+                    dataKey: contentKey, contentRoot: artifactOwnerCustody.rotatedRoot, randomBytes: nacl.randomBytes })
+                    : privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
             if (!result.ok) throw new Error(result.error);
             artifactKeys.set(result.artifact.id, contentKey);
             if (team) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: account.id }), artifactId: result.artifact.id } });
@@ -435,10 +470,7 @@ describe('deployment children retain their controller Action authority', () => {
             if (!accountCurrentness) throw new Error('Expected current workflow Account');
             const runDataKey = nacl.randomBytes(32);
             await admitWorkflowRun({ accountId: account.id, machineId: controller.id, runId: workflowActionOrigin.runId,
-                ...(contentMode === 'e2ee' ? { recipientKeyEnvelopes: [{ recipientAccountId: account.id,
-                    recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountKeys.publicKey),
-                    encryptedDataKey: privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'workflow-run', suite: 'legacy', dataKey: runDataKey,
-                        recipientPublicKey: accountKeys.publicKey, randomBytes: nacl.randomBytes })) }] } : {}),
+                ...(contentMode === 'e2ee' ? { recipientKeyEnvelopes: [await sealFixtureRecipient(account.id, 'workflow-run', runDataKey)] } : {}),
                 accountCurrentness, origin: { kind: 'direct' }, acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
                     sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...(contentMode === 'plain' ? { mode: 'plain' as const }
                         : { mode: 'e2ee' as const, runDataKey, randomBytes: nacl.randomBytes }),
@@ -550,7 +582,7 @@ describe('deployment children retain their controller Action authority', () => {
         return { account, team, controller, member, builder, outsider, environment, link, receipt, input, job, authorization,
             environmentRevision: admittedReceipt.revision,
             originalActionEnvelope, templateInput, rpc, verify, content, admissionInput, admissionHeaders, admissionPath, reviewedChild, workflowActionOrigin,
-            accountKeys, memberContentKeys, artifactKeys };
+            accountKeys, accountEncryption, memberContentKeys, memberRecipient: currentMemberArtifactAccount?.currentRecipient, artifactKeys };
     }
 
     it('admits only the reviewed saved Worker Builds operand through the Home PATCH', async () => {
@@ -664,8 +696,8 @@ describe('deployment children retain their controller Action authority', () => {
     });
 
     it('classifies every deployment root and admits its generated declared read demands only inside its scope', async () => {
-        // Target Check is an Account-placed read with its own delegated preparation purpose.
-        expect([...DEPLOYMENT_ACTION_IDS_V1].sort())
+        // The catalogue includes broker credentials and analytics beside native deployment purposes.
+        expect([...ACTION_ID_FAMILIES_V1.deployments].sort())
             .toEqual(DEPLOYMENT_ACTION_SPECS_V1.map(spec => spec.id).sort());
         const f = await fixture('account', 'account', { templateRoot: true });
         const foreign = await fixture();
@@ -708,6 +740,8 @@ describe('deployment children retain their controller Action authority', () => {
                     destination: { kind: 'repositoryPullRequest', workspace } }
                 : actionId === 'deployments.environments.create' ? { ...sourceInput, mode: 'preview', requestKey: crypto.randomUUID(),
                     protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', definition: { from: 'compose' } }
+                : actionId === DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 ? { ...sourceInput, environmentId: f.environment.id,
+                    target: { pluginId: 'happier.deploy.railway', localId: 'railway' } }
                 : { ...sourceInput, environmentId: f.environment.id, workspace,
                     machineId: f.controller.id, installationId: f.controller.installationId });
             const directRead = actionId === 'deployments.environments.get' || actionId === 'deployments.environments.list';
@@ -1545,8 +1579,8 @@ describe('deployment children retain their controller Action authority', () => {
                     requestId, method: 'GET', path, body: undefined, deploymentChildExecution: source,
                     privateKey: f.outsider.keys.secretKey }),
             } });
-            expect(response.statusCode, response.body).toBe(401);
-            expect(response.json()).toMatchObject({ error: 'invalid_token', details, failureCause });
+            expect(response.statusCode, response.body).toBe(403);
+            expect(response.json()).toMatchObject({ error: 'credential_scope_denied', details, failureCause });
             expect(response.json()).not.toHaveProperty('machine');
         }, { authentication: 'real' });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: f.environment.id } }))
@@ -1815,9 +1849,11 @@ describe('deployment children retain their controller Action authority', () => {
         const f = await fixture('account', 'account', { readableEnvironment: true });
         const foreign = await fixture('account', 'account', { readableEnvironment: true });
         // Home chose the Deploy root's reviewed children once, at mint, from the declared table.
+        const servicesRead = { role: 'deployment.reference', action: 'deployments.environments.get', effect: 'machines.services.list', access: 'read' } as const;
         const plan = [
+            { role: 'rollout.recovery', action: 'deployments.rollback', access: 'write' },
             { role: 'deployment.reference', action: 'deployments.environments.get', access: 'read' },
-            { role: 'deployment.reference', action: 'deployments.environments.get', effect: 'machines.services.list', access: 'read' },
+            servicesRead,
         ];
         expect(f.authorization.binding.deploymentReviewedChildPlan).toEqual(plan);
         // A replay presents the stored root; Home returns the plan that root was admitted with.
@@ -1834,7 +1870,7 @@ describe('deployment children retain their controller Action authority', () => {
         const resign = async (binding: ExternalActionExecutionAuthorizationV1['binding']) => ({ v: 1 as const, binding,
             token: await signer.generator.new({ user: binding.accountId, extras: { externalActionExecutionAuthorizationV1: binding } }) });
         const { deploymentReviewedChildPlan: _plan, ...planless } = f.authorization.binding;
-        const servicesOnly = { ...f.authorization.binding, deploymentReviewedChildPlan: [plan[1]!] };
+        const servicesOnly = { ...f.authorization.binding, deploymentReviewedChildPlan: [servicesRead] };
         const action = 'deployments.environments.get';
         const input = { serverId, environmentId: reference.id };
         const read = async (app: Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0],
@@ -6019,7 +6055,9 @@ describe('deployment children retain their controller Action authority', () => {
         const expected = [environment.contentArtifactId, selected.contentArtifactId, receipt.contentArtifactId];
         const scope = await readAdmittedDeploymentReadScopeInTx(db, admission);
         expect(scope?.artifactContents.map(reference => reference.contentArtifactId)).toEqual(expected);
-        expect(await readDeploymentTargetAuthorizationInTx(db, environment, admission)).toEqual({ ok: true, artifactIds: expected });
+        expect(await readDeploymentTargetAuthorizationInTx(db, environment, admission)).toEqual({
+            ok: true, artifactIds: expected, receiptTargetLinkId: selected.id,
+        });
         const mismatch = { ...admission, targetLinkId: f.link.id };
         expect(await readAdmittedDeploymentReadScopeInTx(db, mismatch)).toBeNull();
         expect(await readDeploymentTargetAuthorizationInTx(db, environment, mismatch)).toBeNull();
@@ -6140,9 +6178,12 @@ describe('deployment children retain their controller Action authority', () => {
         const input = { serverId, environmentId: f.environment.id, domainId: crypto.randomUUID(),
             expectedRevision: f.environmentRevision, targetLinkId: f.link.id, expectedTargetLinkRevision: f.link.revision,
             requestKey: crypto.randomUUID(), ...await f.content('deployment-domain.v1') };
-        const material = { type: 'dataKey' as const, machineKey: f.controller.contentKey };
+        const material = { type: 'dataKey' as const, machineKey: f.controller.contentKey,
+            ...(f.accountEncryption ? { contentRoot: f.accountEncryption.contentRoot } : {}) };
         const envelope = contentMode === 'e2ee'
-            ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: nacl.randomBytes })
+            ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee',
+                accountScopedWriteV2At: f.account.accountScopedWriteV2At?.getTime() ?? null }),
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId: binding.requestId, target, input };
         const dispatch = createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(async () => []),
             forwardRpc: async ({ callParams }) => {
@@ -6158,17 +6199,16 @@ describe('deployment children retain their controller Action authority', () => {
                     : prepareExternalActionResponseEnvelopeV1({ v: 1, actionId, requestId: binding.requestId, execution });
                 return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
             } });
-        await expect(dispatch({ actionId, envelope, principal: { accountId: f.account.id, authentication,
-            authority: 'present_user' } })).resolves.toMatchObject({ kind: 'response' });
+        const outcome = await dispatch({ actionId, envelope, principal: { accountId: f.account.id, authentication,
+            authority: 'present_user' } });
+        expect(outcome, outcome.kind === 'invalid_request' ? outcome.errorCode : undefined).toMatchObject({ kind: 'response' });
     });
 
     it.each(['plain', 'e2ee'] as const)('previews Environment alert defaults from an admitted %s health setup Action', async contentMode => {
         const f = await fixture('account', 'account', { readableEnvironment: true, contentMode });
         const foreign = await fixture('account', 'account', { readableEnvironment: true, contentMode });
         const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const credentials = { token, encryption: contentMode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey: f.accountKeys.secretKey, publicKey: f.accountKeys.publicKey,
-        } };
+        const credentials = { token, encryption: f.accountEncryption };
         const target = { kind: 'machine' as const, machineId: f.controller.id };
         const input = { action: { pluginId: 'happier.machine.services', localId: 'health/setup' },
             input: { v: 1, mode: 'preview', subject: { kind: 'environment', environmentId: f.environment.id } } };
@@ -6443,17 +6483,8 @@ describe('deployment children retain their controller Action authority', () => {
     it.each((['plain', 'e2ee'] as const).flatMap(contentMode => [false, true].map(existing => ({ contentMode, existing }))))
     ('persists incomplete template captures through signed storage HTTP ($contentMode; existing=$existing)', async ({ contentMode, existing }) => {
         const f = await fixture('account', 'account', { templateRoot: true, readableEnvironment: true, contentMode });
-        const resourceId = crypto.randomUUID(), resourceKey = nacl.randomBytes(32);
-        const resourceContent = { v: 1 as const, name: 'Template key', kind: 'password' as const, value: 'private-test-boundary' };
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: f.account.id, resourceId,
-            displayName: resourceContent.name, kind: resourceContent.kind, encryptionMode: contentMode,
-            storedContent: sealSavedSecretResourceStoredContentV1(contentMode === 'plain'
-                ? { resourceId, mode: contentMode, content: resourceContent }
-                : { resourceId, mode: contentMode, content: resourceContent, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
-            ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
-                    randomBytes: nacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey) }] } : {}) })))
-            .toMatchObject({ ok: true });
+        const resourceId = await createFixtureSavedSecret(f.account.id, contentMode,
+            { v: 1, name: 'Template key', kind: 'password', value: 'private-test-boundary' });
         const requestKey = crypto.randomUUID();
         const input = existing ? { ...f.templateInput, environment: { ...f.templateInput.environment, expectedRevision: f.environmentRevision } } : { ...f.templateInput,
             environment: { kind: 'create' as const, requestKey, name: 'Store secret preparation', protection: 'nonProduction' as const,
@@ -6533,17 +6564,8 @@ describe('deployment children retain their controller Action authority', () => {
     ('admits a template root and its bindings child reading its own Environment ($contentMode; $shape; deploy=$deploy), never a foreign one', async ({ contentMode, shape, deploy }) => {
         const f = await fixture('account', 'account', { templateRoot: true, readableEnvironment: true, contentMode });
         const foreign = await fixture('account', 'account', { contentMode });
-        const resourceId = crypto.randomUUID(), resourceKey = nacl.randomBytes(32);
-        const resourceContent = { v: 1 as const, name: 'Template key', kind: 'password' as const, value: 'template-test-boundary' };
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: f.account.id, resourceId,
-            displayName: resourceContent.name, kind: resourceContent.kind, encryptionMode: contentMode,
-            storedContent: sealSavedSecretResourceStoredContentV1(contentMode === 'plain'
-                ? { resourceId, mode: contentMode, content: resourceContent }
-                : { resourceId, mode: contentMode, content: resourceContent, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
-            ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
-                    randomBytes: nacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey) }] } : {}) })))
-            .toMatchObject({ ok: true });
+        const resourceId = await createFixtureSavedSecret(f.account.id, contentMode,
+            { v: 1, name: 'Template key', kind: 'password', value: 'template-test-boundary' });
         const requestKey = crypto.randomUUID();
         const { projectSourceId: _source, deploy: deployIntent, ...withoutSource } = f.templateInput;
         const project = shape === 'createNewProject' ? { newProject: { requestKey: crypto.randomUUID(), name: 'Template project',
@@ -6606,27 +6628,14 @@ describe('deployment children retain their controller Action authority', () => {
     it.each(['plain', 'e2ee'] as const)('prepares a template addition to an existing %s Environment through signed Home HTTP', async contentMode => {
         const f = await fixture('account', 'account', { readableEnvironment: true, contentMode });
         const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const credentials = { token, encryption: contentMode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey: f.accountKeys.secretKey, publicKey: f.accountKeys.publicKey,
-        } };
+        const credentials = { token, encryption: f.accountEncryption };
         const publish = async (addDatabase: boolean) => {
             const document = JSON.stringify({ services: { app: { image: 'example/app:1' },
                 ...(addDatabase ? { postgres: { image: 'postgres:17' } } : {}) } });
             const content = { ...createDeploymentEnvironmentDetailV1().content, definition: { kind: 'stored', document,
                 contentRevision: addDatabase ? 2 : 1, composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`,
                 profiles: [], services: addDatabase ? ['app', 'postgres'] : ['app'] } };
-            const key = nacl.randomBytes(32);
-            const seal = async (value: unknown) => contentMode === 'plain'
-                ? privacyKit.decodeBase64(encodePlainArtifactStoredContent(value))
-                : new Uint8Array(await sealSessionDataKeyBundleV0(value, key));
-            const created = await createArtifact({ actorUserId: f.account.id, artifactId: crypto.randomUUID(),
-                kind: 'v1:other:deployment-environment.v1',
-                header: await seal({ kind: 'deployment-environment.v1', title: content.name }),
-                body: await seal({ body: JSON.stringify(content) }),
-                dataEncryptionKey: contentMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
-                    : sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: key, recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes }) });
-            if (!created.ok) throw new Error(created.error);
-            return { contentArtifactId: created.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            return f.content('deployment-environment.v1', content);
         };
         await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: await publish(false) });
         const candidate = await publish(true);
@@ -6663,6 +6672,7 @@ describe('deployment children retain their controller Action authority', () => {
                 if (!authorization?.requesterHttpProjection) throw new Error('Expected signed requester HTTP projection');
                 // Real requester custody, signer, Home policy, Artifact codecs and content admission run together.
                 const prepare = createPrepareEnvironmentContentForHost({ credentials, serverHttpBaseUrl: origin,
+                    accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }),
                     resolveRequestHeaders: (_context, effectActionId, request) =>
                         authorization.requesterHttpProjection!.createRequestHeaders({ ...request, effectActionId }) });
                 const result = await prepare({ actionId: 'deployments.environments.update',
@@ -7751,18 +7761,8 @@ describe('deployment children retain their controller Action authority', () => {
             role: 'data', state: 'deployed', sourceKind: 'plugin', targetKind: 'platform',
             pluginId: 'happier.deploy.railway', contributionLocalId: 'railway-postgres',
         } });
-        const resourceId = crypto.randomUUID();
-        const secret = { v: 1 as const, kind: 'password' as const, name: 'Writer login', value: 'fixture-write-login' };
-        const resourceKey = nacl.randomBytes(32);
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId: f.account.id, resourceId,
-            displayName: secret.name, kind: secret.kind, encryptionMode: contentMode,
-            storedContent: sealSavedSecretResourceStoredContentV1(contentMode === 'plain'
-                ? { resourceId, mode: contentMode, content: secret }
-                : { resourceId, mode: contentMode, content: secret, resourceDataKey: resourceKey, randomBytes: nacl.randomBytes }),
-            ...(contentMode === 'e2ee' ? { keyEnvelopes: [{ recipientAccountId: f.account.id,
-                encryptedDataKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'saved-secret', suite: 'legacy', dataKey: resourceKey, recipientPublicKey: f.accountKeys.publicKey,
-                    randomBytes: nacl.randomBytes }), recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(f.accountKeys.publicKey) }] } : {}) })))
-            .toMatchObject({ ok: true });
+        const secret = { v: 1, kind: 'password', name: 'Writer login', value: 'fixture-write-login' } as const;
+        const resourceId = await createFixtureSavedSecret(f.account.id, contentMode, secret);
         const selected = { purpose: 'dataRole', targetLinkId: managedLink.id, role: 'write',
             source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } } as const;
         const actionId = DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1;
@@ -8126,7 +8126,8 @@ describe('deployment children retain their controller Action authority', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('shares the telemetry bindings candidate for a %s Team Environment', async contentMode => {
-        const f = await fixture('team', 'account', { contentMode, readableEnvironment: true, separateMemberCustodian: true });
+        const f = await fixture('team', 'account', { contentMode, readableEnvironment: true, separateMemberCustodian: true,
+            enrollMemberRecipient: true });
         const foreign = await fixture('team', 'account', { contentMode });
         // Machine Use covers the external collector. The requester owns the existing workload placement.
         await db.deploymentTargetLinkMachine.updateMany({ where: { targetLinkId: f.link.id }, data: {
@@ -8175,9 +8176,7 @@ describe('deployment children retain their controller Action authority', () => {
             const root = await mint(f.account, f.controller);
             const target = { kind: 'machine' as const, machineId: f.controller.id };
             const token = await auth.createToken(f.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-            const credentials = { token, encryption: contentMode === 'plain' ? null : {
-                type: 'dataKey' as const, machineKey: f.accountKeys.secretKey, publicKey: f.accountKeys.publicKey,
-            } };
+            const credentials = { token, encryption: f.accountEncryption };
             await withAuthenticatedTestApp(app => {
                 registerAccountProfileRoute(app);
                 registerAccountEncryptionRoutes(app);
@@ -8214,6 +8213,7 @@ describe('deployment children retain their controller Action authority', () => {
                                 projection.createRequestHeaders(request);
                             const prepare = createPrepareDeploymentBindingsForHost({ credentials, serverId,
                                 serverHttpBaseUrl: origin, machineId: f.controller.id,
+                                accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }),
                                 resolveRequestHeaders: (_context, effectActionId, request) => authorize({ ...request, effectActionId }) });
                             const prepared = await prepare({ input, context });
                             expect(prepared, JSON.stringify(exchanges)).toMatchObject({ contentArtifactId: candidateId });
@@ -8261,8 +8261,9 @@ describe('deployment children retain their controller Action authority', () => {
                     });
                     expect(collectorAccess.ok).toBe(true);
                     if (contentMode === 'e2ee' && collectorAccess.ok) {
+                        if (!f.memberRecipient) throw new Error('Expected the collector Account to have an enrolled recipient');
                         expect(openEncryptedDataKeyEnvelopeV1({ envelope: collectorAccess.artifact.dataEncryptionKey!,
-                            recipientSecretKeyOrSeed: f.memberContentKeys.secretKey })).toBeInstanceOf(Uint8Array);
+                            purpose: 'artifact', recipient: f.memberRecipient, kem: await loadXWingDraft11() })).toBeInstanceOf(Uint8Array);
                     }
                 } finally { await requester.dispose(); }
             }, { authentication: 'real' });
@@ -9463,11 +9464,11 @@ describe('deployment children retain their controller Action authority', () => {
         const seal = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey)));
         const content = { ...createDeploymentEnvironmentDetailV1().content, ...patch };
+        const key = mode === 'e2ee' ? await sealFixtureRecipient(f.account.id, 'artifact', dataKey) : undefined;
         const createBody = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId, kind: 'v1:other:deployment-environment.v1',
             header: await seal({ kind: 'deployment-environment.v1', title: content.name }), body: await seal({ body: JSON.stringify(content) }),
-            dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-                    recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
+            dataEncryptionKey: key?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            ...(key ? { expectedOwnerContentPublicKeyFingerprint: key.recipientContentPublicKeyFingerprint } : {}) });
         const headers = (method: string, path: string, body?: unknown, active = authorization) => ({
             ...currentAccountStoredContentCompatibilityHeaders,
             [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: active.token,
@@ -9551,7 +9552,9 @@ describe('deployment children retain their controller Action authority', () => {
                 target: { service: 'app', containerPort: 3000 }, healthCheck: { path: '/', expectStatus: 200 } }) };
         const requestId = crypto.randomUUID();
         const authentication = { kind: 'account' as const, tokenEpoch: f.account.tokenEpoch };
-        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+        const envelope = mode === 'e2ee' ? sealExternalActionRequestV2({
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
             binding: { serverIdentityId: serverId, accountId: f.account.id, authentication, actionId, requestId, target }, input,
             material: { type: 'dataKey', machineKey: f.controller.contentKey }, randomBytes: nacl.randomBytes })
             : { v: 1 as const, requestId, target, input };
@@ -9607,11 +9610,11 @@ describe('deployment children retain their controller Action authority', () => {
         const dataKey = nacl.randomBytes(32);
         const seal = async (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : privacyKit.encodeBase64(new Uint8Array(await sealSessionDataKeyBundleV0(value, dataKey)));
+        const key = mode === 'e2ee' ? await sealFixtureRecipient(f.account.id, 'artifact', dataKey) : undefined;
         const createBody = ArtifactJsonCreateHttpInputV1Schema.parse({ id: artifactId, kind: 'v1:other:deployment-domain.v1',
             header: await seal({ kind: 'deployment-domain.v1', title: '' }), body: await seal({ body: JSON.stringify(content) }),
-            dataEncryptionKey: mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
-                    recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
+            dataEncryptionKey: key?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            ...(key ? { expectedOwnerContentPublicKeyFingerprint: key.recipientContentPublicKeyFingerprint } : {}) });
         const headers = (method: string, path: string, body?: unknown) => ({
             ...currentAccountStoredContentCompatibilityHeaders,
             [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
@@ -10996,6 +10999,7 @@ describe('deployment children retain their controller Action authority', () => {
             expect(ArtifactHttpReadV1Schema.parse(retained.json())).toMatchObject({ headerVersion: 1, bodyVersion: 1, body: opened.body });
             expect(await updateArtifact({ actorUserId: f.member.accountId, artifactId: capture.content.contentArtifactId,
                 expectedHeaderVersion: 1, memoryDecisionSource: undefined,
+                kind: 'v1:other:deployment-domain.v1',
                 header: { bytes: await encode({ kind: 'deployment-domain.v1', title: 'New header' }), expectedVersion: 1 } }))
                 .toMatchObject({ ok: true });
             const missingHeader = await app.inject(artifactRequest(capture.content.contentArtifactId));
@@ -12140,8 +12144,9 @@ describe('deployment children retain their controller Action authority', () => {
                 if (query.model !== 'Machine' || !query.args || typeof query.args !== 'object') return;
                 const where: unknown = Reflect.get(query.args, 'where');
                 const select: unknown = Reflect.get(query.args, 'select');
+                // The Source principal role graph also selects installationId. Count placement and receipt-capture reads.
                 if (where && typeof where === 'object' && select && typeof select === 'object'
-                    && Reflect.get(select, 'installationId') === true) {
+                    && Reflect.get(select, 'installationId') === true && !('grants' in select)) {
                     const id: unknown = Reflect.get(where, 'id');
                     const ids: unknown = id && typeof id === 'object' ? Reflect.get(id, 'in') : undefined;
                     if (id === f.builder.id || Array.isArray(ids) && ids.includes(f.builder.id)) builderReads.push(query.action);
@@ -13073,12 +13078,16 @@ describe('deployment children retain their controller Action authority', () => {
         if (!stored.ok) throw new Error(stored.error);
         const contentKey = f.artifactKeys.get(f.receipt.contentArtifactId);
         if (!contentKey) throw new Error('Receipt fixture requires its content key');
+        const recipient = contentMode === 'e2ee'
+            ? (await readCurrentAccountResourceRecipientsInTx(db, [f.account.id])).get(f.account.id) : undefined;
+        if (contentMode === 'e2ee' && !recipient) throw new Error('Expected the candidate writer Account to have a current recipient');
+        const keyEnvelope = recipient ? await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient: recipient.recipient },
+            purpose: 'artifact', dataKey: contentKey, randomBytes: nacl.randomBytes }) : undefined;
         const body = ArtifactJsonCreateHttpInputV1Schema.parse({ id: candidate.contentArtifactId,
             kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, header: privacyKit.encodeBase64(new Uint8Array(stored.artifact.header)),
             body: privacyKit.encodeBase64(new Uint8Array(stored.artifact.body)),
-            dataEncryptionKey: contentMode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
-                : privacyKit.encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey: contentKey,
-                    recipientPublicKey: f.accountKeys.publicKey, randomBytes: nacl.randomBytes })) });
+            dataEncryptionKey: keyEnvelope?.encryptedDataKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            ...(keyEnvelope ? { expectedOwnerContentPublicKeyFingerprint: keyEnvelope.recipientContentPublicKeyFingerprint } : {}) });
         if (change === 'withdrawal') {
             if (!f.team) throw new Error('Withdrawal requires a Source Team');
             await db.teamMembership.update({ where: { teamId_accountId: { teamId: f.team.id, accountId: f.member.accountId } },
@@ -13089,29 +13098,37 @@ describe('deployment children retain their controller Action authority', () => {
         } else {
             await db.projectSource.update({ where: { id: f.environment.projectSourceId }, data: { revision: { increment: 1 } } });
         }
-        const proof = (payload: typeof body, routeInput: unknown = payload) => ({
+        const proof = (payload: typeof body) => ({
             authorizationToken: authorization.token, effectActionId: 'deployments.deploy',
             encodedTarget: encodeExternalActionResolvedTargetV1(authorization.binding.target),
-            method: 'POST', path: '/v1/artifacts', body: payload, routeInput,
+            method: 'POST', path: '/v1/artifacts', body: payload,
             machineSignature: signExternalActionMachineRequestV1({ authorizationToken: authorization.token,
                 effectActionId: 'deployments.deploy', target: authorization.binding.target,
                 installationId: f.controller.installationId, requestId: authorization.binding.requestId,
                 method: 'POST', path: '/v1/artifacts', body: payload, privateKey: f.controller.keys.secretKey }),
         });
-        for (const denied of [
-            { ...body, id: otherCandidate.contentArtifactId }, { ...body, id: crypto.randomUUID() },
-            { ...body, kind: 'v1:other:deployment-environment.v1' },
-        ]) expect(await verifyExternalActionDomainExecutionRequest(proof(denied))).toBeNull();
-        expect(await verifyExternalActionDomainExecutionRequest(proof(body, { ...body, id: otherCandidate.contentArtifactId }))).toBeNull();
         await withAuthenticatedTestApp(artifactsRoutes, async app => {
-            const signed = proof(body);
-            const published = await app.inject({ method: 'POST', url: signed.path, payload: body, headers: {
-                ...currentAccountStoredContentCompatibilityHeaders,
-                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: signed.authorizationToken,
-                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: signed.effectActionId,
-                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: signed.encodedTarget,
-                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signed.machineSignature,
-            } });
+            const publish = (payload: typeof body) => {
+                const signed = proof(payload);
+                return app.inject({ method: 'POST', url: signed.path, payload, headers: {
+                    ...currentAccountStoredContentCompatibilityHeaders,
+                    [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: signed.authorizationToken,
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: signed.effectActionId,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: signed.encodedTarget,
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signed.machineSignature,
+                } });
+            };
+            for (const id of [otherCandidate.contentArtifactId, crypto.randomUUID()]) {
+                const refused = await publish({ ...body, id });
+                expect(refused.statusCode, refused.body).toBe(401);
+                expect(await db.artifact.findUnique({ where: { id } })).toBeNull();
+            }
+            // Since 58607f1eade, the route's transaction validates the candidate kind.
+            const wrongKind = await publish({ ...body, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 });
+            expect(wrongKind.statusCode, wrongKind.body).toBe(403);
+            expect(wrongKind.json()).toMatchObject({ error: 'artifact_access_forbidden' });
+            expect(await db.artifact.findUnique({ where: { id: candidate.contentArtifactId } })).toBeNull();
+            const published = await publish(body);
             expect(published.statusCode, published.body).toBe(200);
             expect(published.json()).toMatchObject({ id: candidate.contentArtifactId });
         }, { authentication: 'real' });
