@@ -256,7 +256,7 @@ it('reads updates on visible demand, joins refreshes, and consumes pushes withou
   expect(requests).toHaveLength(2);
 });
 
-it('Check as administrator settles through the setup Plan check and shows its Security result in place until Check again', async () => {
+it('Check as administrator shows its Security result only for the current Machine installation and Manage grant', async () => {
   const { useMachineSecurityObservation } = await import('./useMachineSecurityObservation');
   const homeId = 'srv_security_admin_check';
   const serverId = await homes.addHome({ name: 'Security admin check', serverUrl: 'https://security-admin-check.test',
@@ -277,11 +277,24 @@ it('Check as administrator settles through the setup Plan check and shows its Se
   } });
   storage.getState().applyMachines([createMachineFixture({ id: machineId, daemonState: { status: 'running' } })], true,
     { sourceServerId: serverId });
-  const hook = await renderHook(() => useMachineSecurityObservation({ machineId, serverId, enabled: true, reachable: true }));
+  const hook = await renderHook((scope: { installationId: string; canManage: boolean }) =>
+    useMachineSecurityObservation({ machineId, serverId, enabled: true, reachable: true, ...scope }), {
+    initialProps: { installationId: 'installation-a', canManage: true },
+  });
   await act(async () => { await hook.getCurrent().administratorCheck.run(); });
   expect(planInputs).toEqual([expect.objectContaining({ homeId, machineId, mode: 'check', checkAccess: 'administrator' })]);
   expect(hook.getCurrent()).toMatchObject({ projection: checked, status: 'ready', administratorCheck: { state: { kind: 'idle' } } });
   await act(async () => { await hook.getCurrent().refresh(); });
+  expect(hook.getCurrent().projection).not.toEqual(checked);
+  await act(async () => { await hook.getCurrent().administratorCheck.run(); });
+  expect(hook.getCurrent().projection).toEqual(checked);
+  await hook.rerender({ installationId: 'installation-a', canManage: false });
+  expect(hook.getCurrent().projection).not.toEqual(checked);
+  await hook.rerender({ installationId: 'installation-a', canManage: true });
+  expect(hook.getCurrent().projection).not.toEqual(checked);
+  await act(async () => { await hook.getCurrent().administratorCheck.run(); });
+  expect(hook.getCurrent().projection).toEqual(checked);
+  await hook.rerender({ installationId: 'installation-b', canManage: true });
   expect(hook.getCurrent().projection).not.toEqual(checked);
   await hook.unmount();
 });

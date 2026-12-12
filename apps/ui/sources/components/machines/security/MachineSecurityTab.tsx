@@ -75,8 +75,10 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
     [setParams],
   );
   // One Security read for the tab (plan U1c): the grade summary and the Updates details share it.
+  const canManage = machine != null && canManageMachine(machine);
   const security = useMachineSecurityObservation({ serverId: target.serverId, machineId: machine?.id ?? '',
-    enabled: machine != null && page == null, reachable: props.online });
+    enabled: machine != null && page == null, reachable: props.online, installationId: machine?.installationId ?? null,
+    canManage });
   if (!machine) return null;
   const machineName = target.machineSentenceName;
   const { administratorCheck: adminRun } = security;
@@ -92,8 +94,7 @@ export function MachineSecurityTab(props: MachinePageTabBodyProps) {
       t('machineDetailPage.security.grade.checkAsAdministratorFailed')) : null,
   };
   const gradeView = security.status === 'unsupported' ? null : machineSecurityGradeView(security);
-  const needsManage =
-    !canManageMachine(machine);
+  const needsManage = !canManage;
   if (page === 'network') {
     return (
       <MachineSecurityNetworkPage
