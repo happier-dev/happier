@@ -5,6 +5,7 @@ import {
     type AuthCredentials,
 } from '@/auth/storage/tokenStorage';
 import {
+    forgetQualifiedConnectedAccountReads,
     getQualifiedConnectedAccountQuotaV4,
     getQualifiedConnectedAccountCredentialV4,
 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
@@ -205,4 +206,6 @@ export async function refreshQualifiedConnectedAccountQuota(
     if (!CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1['connectedServices.quota.refresh'].safeParse(result.result).success) {
         throw Object.assign(new Error('connected_account_quota_refresh_unavailable'), { code: 'connected_account_quota_refresh_unavailable' });
     }
+    // The accepted request marks the snapshot; the read that follows must not share one begun before it.
+    forgetQualifiedConnectedAccountReads(context.credentials, context.serverBasis);
 }

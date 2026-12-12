@@ -122,6 +122,20 @@ async function readQualifiedSnapshot<T>(params: Readonly<{
   return runCoalescedConditionalHttpRequest(cacheKey, executeRead, params.signal);
 }
 
+/** After a write, reads of the Account's qualified resources start fresh: no stored validator and no shared in-flight read. */
+export function forgetQualifiedConnectedAccountReads(
+  credentials: AuthCredentials,
+  expectedActiveServer?: ExpectedActiveServerFetchBasis,
+): void {
+  invalidateConditionalHttpCacheForScope(resolveHttpConditionalScope({
+    namespace: QUALIFIED_CONNECTED_ACCOUNTS_CACHE_NAMESPACE,
+    token: credentials.token,
+    credentials,
+    serverId: expectedActiveServer?.serverId,
+    generation: expectedActiveServer?.generation,
+  }));
+}
+
 async function mutateQualifiedSnapshot<T>(params: Readonly<{
   credentials: AuthCredentials;
   path: string;
@@ -149,13 +163,7 @@ async function mutateQualifiedSnapshot<T>(params: Readonly<{
   if (!response.ok) {
     await throwConnectedServiceApiError(response);
   }
-  invalidateConditionalHttpCacheForScope(resolveHttpConditionalScope({
-    namespace: QUALIFIED_CONNECTED_ACCOUNTS_CACHE_NAMESPACE,
-    token: params.credentials.token,
-    credentials: params.credentials,
-    serverId: params.expectedActiveServer?.serverId,
-    generation: params.expectedActiveServer?.generation,
-  }));
+  forgetQualifiedConnectedAccountReads(params.credentials, params.expectedActiveServer);
   invalidateAccountProfileHttpCache({
     credentials: params.credentials,
     serverId: params.expectedActiveServer?.serverId,
