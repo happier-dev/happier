@@ -427,11 +427,13 @@ describe('restore and service recovery cleanup never replaces primary result', (
                     runtimeImage: 'restic:latest',
                     readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
                     readDatabaseUsername: vi.fn(),
-                    onExpectedDownServicesChanged: async services => { expectedDownHistory.push([...services]); },
-                    onWriterRestartFailed: services => { degradedWriters.push(...services); },
+                    onExpectedDownServicesChanged: async (services: readonly string[]) => { expectedDownHistory.push([...services]); },
+                    onWriterRestartFailed: (services: readonly string[]) => { degradedWriters.push(...services); },
                 } as never,
                 [{ service: 'writer-1', volume: 'data' }],
-                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, { kind: 'volume', service: 'writer-1', volume: 'data' }),
+                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, {
+                    kind: 'volume', sourceId: 'data', service: 'writer-1', volume: 'data', consistency: 'stopDuringCopy',
+                }),
             ),
         );
 
@@ -466,11 +468,13 @@ describe('restore and service recovery cleanup never replaces primary result', (
                     runtimeImage: 'restic:latest',
                     readAccess: () => ({ repository: 's3:test', readOnly: false } as never),
                     readDatabaseUsername: vi.fn(),
-                    onExpectedDownServicesChanged: async services => { expectedDownHistory.push([...services]); },
-                    onWriterRestartFailed: services => { degradedWriters.push(...services); },
+                    onExpectedDownServicesChanged: async (services: readonly string[]) => { expectedDownHistory.push([...services]); },
+                    onWriterRestartFailed: (services: readonly string[]) => { degradedWriters.push(...services); },
                 } as never,
                 [{ service: 'writer-1', volume: 'data' }],
-                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, { kind: 'volume', service: 'writer-1', volume: 'data' }),
+                ({ executeBackup }) => executeBackup({ argv: ['backup'] } as never, {
+                    kind: 'volume', sourceId: 'data', service: 'writer-1', volume: 'data', consistency: 'stopDuringCopy',
+                }),
             ),
         );
         expect(secondResult).toMatchObject({ kind: 'completed', exitCode: 0, stdout: resticOutput });
