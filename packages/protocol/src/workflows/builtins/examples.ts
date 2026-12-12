@@ -209,16 +209,17 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
       id: 'act',
       name: 'If the classifier abstains',
       when: { kind: 'compare', operator: 'eq', left: result('triage', ['decision']), right: literal('abstain') },
-      then: [
-        {
+      then: [{
+        kind: 'group', id: 'record-abstention', name: 'Record the classifier’s decision',
+        body: [{
           kind: 'action', id: 'notify-abstain', name: 'Leave decision for the person', actionId: 'notifications.notify_me',
-          input: { title: literal('Decision needs your input'), message: result('triage', ['reason'], { kind: 'outer', levels: 1 }) },
-        },
-        {
-          kind: 'finish', id: 'finish-abstain', name: 'Abstained for human decision', outcome: 'abstain', runWhen: 'always',
-          summary: result('triage', ['reason'], { kind: 'outer', levels: 1 }),
-        },
-      ],
+          input: { title: literal('Decision needs your input'), message: result('triage', ['reason'], { kind: 'outer', levels: 2 }) },
+        }],
+        always: [{
+          kind: 'finish', id: 'finish-abstain', name: 'Abstained for human decision', outcome: 'abstain',
+          summary: result('triage', ['reason'], { kind: 'outer', levels: 2 }),
+        }],
+      }],
       otherwise: [{
         kind: 'action', id: 'submit-answer', name: 'Answer within approval profile bounds', actionId: 'session.user_action.answer',
         input: {
