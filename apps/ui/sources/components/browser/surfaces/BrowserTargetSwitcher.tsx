@@ -16,6 +16,7 @@ export type BrowserTargetSwitcherProps = Readonly<{
     selectedTarget: BrowserTargetChoice;
     extensionConnected: boolean;
     bridgeStatus?: BrowserBridgeConnectionStatus;
+    browserName?: string;
     groupLabel?: string | null;
     onSelectTarget: (target: BrowserTargetChoice) => void;
     onInstallHost?: () => void;
@@ -126,10 +127,9 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                             {(['userBrowser', 'managed'] as const).map((choice) => {
                                 const copy = getTargetCopy(choice);
                                 const isSelected = props.selectedTarget === choice;
-                                const statusSuffix =
-                                    choice === 'userBrowser' && !props.extensionConnected
-                                        ? ` · ${t('browserSurface.targetSwitcher.extensionDisconnected')}`
-                                        : '';
+                                const connectionLabel = choice === 'userBrowser'
+                                    ? (props.extensionConnected ? props.browserName : t('browserSurface.targetSwitcher.extensionDisconnected'))
+                                    : undefined;
                                 const consequenceLine =
                                     choice === 'userBrowser' && props.extensionConnected && props.groupLabel
                                         ? props.groupLabel
@@ -157,7 +157,7 @@ export const BrowserTargetSwitcher = React.memo(function BrowserTargetSwitcher(
                                         <View style={styles.optionBody}>
                                             <Text style={styles.optionTitle}>
                                                 {copy.title}
-                                                {statusSuffix}
+                                                {connectionLabel ? ` · ${connectionLabel}` : null}
                                             </Text>
                                             <Text style={styles.optionConsequence}>
                                                 {consequenceLine}

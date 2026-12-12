@@ -85,6 +85,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       await pressTestInstance(trigger!);
     });
     expect(screen.getTextContent()).toContain('Happier');
+    expect(screen.getTextContent()).toContain(' · Chrome');
 
     const userOption = screen.findByTestId('browser-target-option-userBrowser');
     await act(async () => {

@@ -3,7 +3,6 @@ import type { ActionExecuteResult, ActionExecutorContext, ActionId } from '@happ
 import { BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 
 import type {
-    BrowserBridgeConnectionStatus,
     BrowserTargetChoice,
     BrowserTargetSwitcherProps,
 } from './BrowserTargetSwitcher';
@@ -57,8 +56,7 @@ export function useBrowserTargetSwitcherProps(
         targetMachineId: machineId,
     }), [machineId, serverId, sessionId]);
 
-    const [bridgeStatus, setBridgeStatus] = React.useState<BrowserBridgeConnectionStatus>('disconnected');
-    const [groupLabel, setGroupLabel] = React.useState<string | null>(null);
+    const [bridge, setBridge] = React.useState<ReturnType<typeof unwrapBridgeStatus>>(null);
     const [selectedTarget, setSelectedTarget] = React.useState<BrowserTargetChoice>(input.initialTarget ?? 'managed');
 
     const runAction = React.useCallback<BrowserTargetSwitcherActionExecutor>(
@@ -78,13 +76,10 @@ export function useBrowserTargetSwitcherProps(
             try {
                 const raw = await runAction('browser.bridge.status', { machineId }, actionContext);
                 if (isCancelled?.()) return;
-                const parsed = unwrapBridgeStatus(raw);
-                if (!parsed) return;
-                setBridgeStatus(parsed.status);
-                setGroupLabel(parsed.groups?.[0]?.title ?? null);
+                setBridge(unwrapBridgeStatus(raw));
             } catch {
                 if (isCancelled?.()) return;
-                setBridgeStatus('disconnected');
+                setBridge(null);
             }
         },
         [actionContext, active, machineId, runAction],
@@ -122,16 +117,16 @@ export function useBrowserTargetSwitcherProps(
         if (!active) return null;
         return {
             selectedTarget,
-            extensionConnected: bridgeStatus === 'connected',
-            bridgeStatus,
-            groupLabel,
+            extensionConnected: bridge?.status === 'connected',
+            bridgeStatus: bridge?.status ?? 'disconnected',
+            browserName: bridge?.browserName,
+            groupLabel: bridge?.groups?.[0]?.title ?? null,
             onSelectTarget: handleSelectTarget,
             onInstallHost: handleInstallHost,
         };
     }, [
         active,
-        bridgeStatus,
-        groupLabel,
+        bridge,
         handleInstallHost,
         handleSelectTarget,
         selectedTarget,
