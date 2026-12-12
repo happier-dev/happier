@@ -49,6 +49,22 @@ describe('StarAskCard', () => {
         expect(dismiss).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        ['star', STAR],
+        ['supporter prompt', { kind: 'supporter_prompt' }],
+    ] as const)('offers Not now beside the ask on the %s card, closing it like the ×', async (_name, presentation) => {
+        const { StarAskCard } = await import('./StarAskCard');
+        const dismiss = vi.fn();
+        const screen = await renderScreen(
+            <StarAskCard presentation={presentation} state="ready" primary={vi.fn()} dismiss={dismiss} onThanksFinished={vi.fn()} />,
+        );
+
+        await act(async () => {
+            screen.pressByTestId('session-supporter-ask-not-now');
+        });
+        expect(dismiss).toHaveBeenCalledTimes(1);
+    });
+
     it('turns the button into the thanks with the count one higher, then leaves', async () => {
         vi.useFakeTimers();
         const { StarAskCard } = await import('./StarAskCard');

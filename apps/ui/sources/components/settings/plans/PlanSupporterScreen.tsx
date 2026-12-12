@@ -32,11 +32,12 @@ import { SupporterPass, type SupporterPassCard, type SupporterPassIdentity } fro
 import { SupporterPassStylePicker } from '@/components/plans/pass/SupporterPassStylePicker';
 import { PassExportActions, type PassWalletAvailability } from '@/components/plans/pass/PassExportActions';
 import { showPasteSupporterCodeModal } from '@/components/plans/offer/PasteSupporterCodeModal';
-import { SupporterCreditsRow } from './SupporterCreditsRow';
+import { SupporterPerkRows } from './SupporterPerkRows';
 import { GithubStarRow } from './GithubStarRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -216,14 +217,30 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
         setChecking(true);
         setInlineError(null);
         try {
-            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, {}, { surface: 'ui' });
-            if (!result.ok) setInlineError(t('planSurface.checkFailed'));
+            const scope = pendingCheckout?.scope.scope;
+            const checkoutId = pendingCheckout?.checkoutId;
+            const result = await actions.execute(BILLING_REFRESH_ACTION_ID_V1, checkoutId ? { checkoutId } : {}, {
+                surface: 'ui', serverId: scope?.serverId, expectedAccountId: scope?.accountId,
+            });
+            if (pendingCheckout && (currentCheckout.current !== pendingCheckout || !pendingCheckout.scope.isCurrent())) return;
+            if (!result.ok) {
+                setInlineError(t('planSurface.checkFailed'));
+                return;
+            }
+            const receipt = result.result.checkoutReceipt;
+            if (pendingCheckout && receipt?.status === 'settled') {
+                clearPendingCheckout();
+                showSupporterThanks({ editionLabel: pendingCheckout.editionLabel, profileName: firstName ?? null });
+            } else if (receipt?.status === 'refused') {
+                clearPendingCheckout();
+                setInlineError(formatPlanCheckoutActionError(receipt.reason));
+            }
         } catch {
             setInlineError(t('planSurface.checkFailed'));
         } finally {
             setChecking(false);
         }
-    }, [actions]);
+    }, [actions, clearPendingCheckout, firstName, pendingCheckout]);
 
     const manage = React.useCallback(async () => {
         const result = await actions.execute(BILLING_MANAGE_OPEN_ACTION_ID_V1, {}, { surface: 'ui' });
@@ -660,16 +677,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
 
             {props.supporter && hasSupporterPerks(data) ? (
                 <ItemGroup>
-                    <Item
-                        testID="plan-supporter-ring"
-                        title={t(contributorOnly ? 'planSurface.contributorRingTitle' : 'planSurface.ringTitle')}
-                        subtitle={t('planSurface.ringSubtitle')}
-                        subtitleLines={0}
-                        showChevron={false}
-                        rightElement={<Switch value={data.supporterRing} onValueChange={setRing} accessibilityLabel={t(contributorOnly ? 'planSurface.contributorRingTitle' : 'planSurface.ringTitle')} />}
-                    />
-                    {/* The wall lists financial supporters; contributors are credited on /contributors. */}
-                    {identity ? <SupporterCreditsRow /> : null}
+                    <SupporterPerkRows ring={data.supporterRing} onRingChange={setRing} contributorOnly={contributorOnly} credits={identity !== null} />
                     {/* The code carries a Cloud Supporter pack to a self-hosted server, so it is a browser and desktop task. */}
                     {identity && accountBilling && Platform.OS === 'web' ? <SupporterCodeCopyRow /> : null}
                 </ItemGroup>
@@ -848,18 +856,27 @@ function AlreadySupporterGroup(props: Readonly<{
             setGithubPending(false);
         }
     }, [actions, onGitHubOpened]);
+    const { theme } = useUnistyles();
     if (!props.onPasteCode && !props.showGitHub) return null;
     return (
         <ItemGroup title={t('planSurface.alreadySupporter')}>
             {props.onPasteCode ? (
-                <Item testID="plan-already-paste-code" title={t('planSurface.pasteCode')} showChevron={false} onPress={props.onPasteCode} />
+                <Item
+                    testID="plan-already-paste-code"
+                    title={t('planSurface.pasteCode')}
+                    icon={<Icon name="key" size={22} color={theme.colors.text.secondary} />}
+                    onPress={props.onPasteCode}
+                />
             ) : null}
             {props.showGitHub ? (
                 <Item
                     testID="plan-already-github"
                     title={t('planSurface.claimGitHubSponsor')}
                     subtitle={githubFailed ? t('planSurface.checkFailed') : undefined}
+                    icon={<Icon name="github-logo" size={22} color={theme.colors.text.secondary} />}
                     showChevron={false}
+                    rightElement={<Icon name="arrow-square-out" size={16} color={theme.colors.text.secondary} />}
+                    loading={githubPending}
                     onPress={githubPending ? undefined : () => void claimGitHub()}
                 />
             ) : null}

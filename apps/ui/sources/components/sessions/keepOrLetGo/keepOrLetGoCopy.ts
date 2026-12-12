@@ -70,3 +70,15 @@ export function formatAllSetSummary(input: Readonly<{
         sameDay: sameCalendarDay(earliest, latest),
     });
 }
+
+/** The batch as the walk's question: how many leave, and when (one date for a shared day, else the last). */
+export function formatLeavingBatchTitle(count: number, leavesAt: Iterable<number>, nowMs: number): string {
+    const dates = [...leavesAt];
+    const latest = dates.length > 0 ? Math.max(...dates) : nowMs;
+    const earliest = dates.length > 0 ? Math.min(...dates) : nowMs;
+    return t('keepOrLetGo.batchTitle', {
+        count,
+        date: formatLeavingDate(latest, nowMs),
+        sameDay: sameCalendarDay(earliest, latest),
+    });
+}

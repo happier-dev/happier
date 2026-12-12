@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { GithubStarStatusResultV1 } from '@happier-dev/protocol/plans/githubStarV1';
 import { ActivityIndicator, View } from 'react-native';
-import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import Animated, {
   useAnimatedStyle,
@@ -14,6 +13,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon } from '@/components/ui/icons/Icon';
 // Reanimated timings need its own worklet easing; the plain token holds React Native's.
@@ -41,20 +41,19 @@ const STAR_POP_DOWN_MS = 220;
 /** The count rolls over once the star is confirmed, just after the star lands. */
 const COUNT_ROLL_DELAY_MS = 90;
 const COUNT_ROLL_PX = 10;
-/** Below this window width the actions drop under the text, right-aligned. */
-const STACK_BELOW_PX = 480;
 /** Every primary on the card shares one height, so the Star and Support buttons read as siblings. */
-const ACTION_HEIGHT_PX = 34;
+const ACTION_HEIGHT_PX = 30;
+/** The card's glyph, on the title's line. */
+const GLYPH_PX = 20;
 
 /**
  * The one ask card above the composer (plan 05): the GitHub star ask and the Supporter prompt share
- * it. The words take the row; one slim right column holds the × (level with the title) and the ask
- * below it. On a narrow window the ask drops under the words, right-aligned.
- *
- * The star ask uses GitHub's own button shape (star, word, hairline, count) so it reads as the thing it
- * does. When the star is confirmed the button becomes "★ 2,305 · Thank you" in place, the count
- * rolling over, and the card fades a moment later. Every close is permanent (the controller records
- * it). Under reduced motion the star is simply filled and the count simply one higher.
+ * it, as a compact stacked card (lab `sp3Star` / `sp3Prompt`): the glyph, the title and a quiet ×
+ * on one line, the words under them, then the ask as the one filled primary beside "Not now". Both
+ * closes are permanent (the controller records it). The star ask's primary carries the live count;
+ * when the star is confirmed it becomes "★ 2,305 · Thank you" in place, the count rolling over, and
+ * the card fades a moment later. Under reduced motion the star is simply filled and the count simply
+ * one higher.
  */
 export function StarAskCard(
   props: Readonly<{
@@ -75,7 +74,6 @@ export function StarAskCard(
   const count =
     props.presentation.kind === 'star' ? props.presentation.count : null;
   const done = props.state === 'done';
-  const stacked = !useWindowWidthAtLeast(STACK_BELOW_PX);
 
   // The card leaves on its own once the thanks has been read.
   const { onThanksFinished } = props;
@@ -118,60 +116,46 @@ export function StarAskCard(
     />
   );
 
+  const mark = (
+    <Icon
+      name={supporter ? 'heart' : 'star'}
+      size={GLYPH_PX}
+      color={theme.colors.text.primary}
+    />
+  );
+  const starLabel =
+    props.state === 'pending'
+      ? t('supporterAsk.starring')
+      : props.state === 'web' || !who
+        ? t('supporterAsk.openGithub')
+        : t('supporterAsk.star');
+
   return (
     <Animated.View style={fadeStyle}>
       <SurfaceCard testID="session-supporter-ask" padding="sm" style={styles.floating}>
         <View
-          style={[styles.content, stacked ? styles.contentStacked : null]}
+          style={styles.content}
           role="status"
           accessibilityLiveRegion="polite"
         >
-          <View style={[styles.top, stacked ? null : styles.topWide]}>
-            <View style={styles.words}>
-              {/* The mark sits on the title's first line only; everything under it starts flush left. */}
-              <View style={styles.titleRow}>
-                <View style={styles.titleMark}>
-                  <Icon
-                    name={supporter ? 'heart' : 'star'}
-                    weight="fill"
-                    size={16}
-                    color={theme.colors.supporter.accent}
-                  />
-                </View>
-                <Text style={styles.title}>
-                  {t(
-                    supporter
-                      ? 'supporterAsk.supportTitle'
-                      : 'supporterAsk.starTitle',
-                  )}
-                </Text>
-              </View>
-              {/* Never truncated: longer locales wrap instead. */}
-              <Text style={styles.body}>
-                {t(
-                  supporter
-                    ? 'supporterAsk.supportBody'
-                    : 'supporterAsk.starBody',
-                )}
-              </Text>
-              {who && !done ? (
-                <Text style={styles.meta} numberOfLines={1} testID="session-supporter-ask-account">
-                  {props.presentation.kind === 'star' && props.presentation.source === 'github'
-                    ? t('supporterAsk.starringAsConnected', { login: who })
-                    : t('supporterAsk.starringAs', { login: who })}
-                </Text>
-              ) : null}
-            </View>
-            {stacked ? close : null}
+          <View style={styles.head}>
+            {mark}
+            <Text style={styles.title}>
+              {t(
+                supporter
+                  ? 'supporterAsk.supportTitle'
+                  : 'supporterAsk.starTitle',
+              )}
+            </Text>
+            {close}
           </View>
-          <View
-            style={
-              stacked
-                ? styles.actionsStacked
-                : [styles.side, done ? styles.sideCentred : null]
-            }
-          >
-            {stacked ? null : close}
+          {/* Never truncated: longer locales wrap instead. */}
+          <Text style={styles.body}>
+            {t(
+              supporter ? 'supporterAsk.supportBody' : 'supporterAsk.starBody',
+            )}
+          </Text>
+          <View style={styles.actions}>
             {done ? (
               <View
                 style={styles.thanksChip}
@@ -187,80 +171,93 @@ export function StarAskCard(
                     : `· ${t('supporterAsk.thankYou')}`}
                 </Text>
               </View>
-            ) : supporter ? (
-              <RoundButton
-                size="small"
-                style={styles.button}
-                testID="session-supporter-ask-support"
-                title={t('supporterAsk.supportAction')}
-                leading={
-                  <Icon
-                    name="heart"
-                    weight="fill"
-                    size={16}
-                    color={theme.colors.supporter.accent}
-                  />
-                }
-                onPress={props.primary}
-              />
             ) : (
-              <RoundButton
-                size="small"
-                display="secondary"
-                style={styles.button}
-                testID="session-supporter-ask-star"
-                accessibilityLabel={
-                  count === null
-                    ? undefined
-                    : t('supporterAsk.starWithCount', {
-                        count: formatWithCachedNumberFormatter(count),
-                      })
-                }
-                title={
-                  props.state === 'pending'
-                    ? t('supporterAsk.starring')
-                    : props.state === 'web' || !who
-                      ? t('supporterAsk.openGithub')
-                      : t('supporterAsk.star')
-                }
-                leading={
-                  props.state === 'pending' && !animate ? (
-                    <ActivityIndicator
-                      size="small"
-                      color={theme.colors.text.secondary}
-                    />
-                  ) : (
-                    <PoppingStar
-                      popKey={popKey}
-                      animate={animate}
-                      filled={props.state === 'pending'}
-                    />
-                  )
-                }
-                trailing={
-                  count === null ? undefined : (
-                    <View style={styles.countSegment}>
-                      <View style={styles.countRule} />
-                      <Text style={styles.countText}>
-                        {formatWithCachedNumberFormatter(count)}
-                      </Text>
-                    </View>
-                  )
-                }
-                onPress={props.primary}
-                disabled={props.state === 'pending'}
-              />
+              <>
+                {supporter ? (
+                  <RoundButton
+                    size="small"
+                    style={styles.button}
+                    testID="session-supporter-ask-support"
+                    title={t('supporterAsk.supportAction')}
+                    leading={<ButtonGlyph name="heart" />}
+                    onPress={props.primary}
+                  />
+                ) : (
+                  <RoundButton
+                    size="small"
+                    style={styles.button}
+                    testID="session-supporter-ask-star"
+                    accessibilityLabel={
+                      count === null
+                        ? undefined
+                        : t('supporterAsk.starWithCount', {
+                            count: formatWithCachedNumberFormatter(count),
+                          })
+                    }
+                    title={starLabel}
+                    leading={
+                      props.state === 'pending' && !animate ? (
+                        <ActivityIndicator
+                          size="small"
+                          color={theme.colors.surface.base}
+                        />
+                      ) : (
+                        <PoppingStar
+                          popKey={popKey}
+                          animate={animate}
+                          filled={props.state === 'pending'}
+                          onFilled
+                        />
+                      )
+                    }
+                    trailing={
+                      count === null ? undefined : (
+                        <Text style={styles.countText}>
+                          {formatWithCachedNumberFormatter(count)}
+                        </Text>
+                      )
+                    }
+                    onPress={props.primary}
+                    disabled={props.state === 'pending'}
+                  />
+                )}
+                <TextLinkButton
+                  testID="session-supporter-ask-not-now"
+                  label={t('supporterAsk.notNow')}
+                  size="body"
+                  onPress={props.dismiss}
+                />
+              </>
             )}
           </View>
+          {who && !done ? (
+            <Text style={styles.meta} numberOfLines={1} testID="session-supporter-ask-account">
+              {props.presentation.kind === 'star' && props.presentation.source === 'github'
+                ? t('supporterAsk.starringAsConnected', { login: who })
+                : t('supporterAsk.starringAs', { login: who })}
+            </Text>
+          ) : null}
         </View>
       </SurfaceCard>
     </Animated.View>
   );
 }
 
+/** A glyph on the filled primary: the button's own ink (the page colour), never the card's. */
+function ButtonGlyph(props: Readonly<{ name: 'heart' }>) {
+  const { theme } = useUnistyles();
+  return <Icon name={props.name} size={14} color={theme.colors.surface.base} />;
+}
+
 /** The star mark. Each new `popKey` lifts it and settles it back; reduced motion keeps it still. */
 function PoppingStar(
-  props: Readonly<{ popKey: string; animate: boolean; filled: boolean }>,
+  props: Readonly<{
+    popKey: string;
+    animate: boolean;
+    filled: boolean;
+    /** Drawn on the filled primary: the button's own ink instead of the card's. */
+    onFilled?: boolean;
+  }>,
 ) {
   const { theme } = useUnistyles();
   const scale = useSharedValue(1);
@@ -293,9 +290,7 @@ function PoppingStar(
         weight={props.filled ? 'fill' : 'regular'}
         size={14}
         color={
-          props.filled
-            ? theme.colors.supporter.accent
-            : theme.colors.text.secondary
+          props.onFilled ? theme.colors.surface.base : theme.colors.text.primary
         }
       />
     </Animated.View>
@@ -329,18 +324,18 @@ function RollingCount(
   return (
     <View style={styles.roll}>
       {/* Sized by the new value; both layers sit over it. */}
-      <Text style={[styles.countText, styles.chipText, styles.rollSizer]}>
+      <Text style={[styles.chipText, styles.rollSizer]}>
         {next}
       </Text>
       <Animated.Text
-        style={[styles.countText, styles.chipText, styles.rollLayer, outgoing]}
+        style={[styles.chipText, styles.rollLayer, outgoing]}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
         {formatWithCachedNumberFormatter(props.from)}
       </Animated.Text>
       <Animated.Text
-        style={[styles.countText, styles.chipText, styles.rollLayer, incoming]}
+        style={[styles.chipText, styles.rollLayer, incoming]}
       >
         {next}
       </Animated.Text>
@@ -351,80 +346,43 @@ function RollingCount(
 const styles = StyleSheet.create((theme) => ({
   // It floats in a corner over the page, so it carries a soft lift: it reads as above the page, not part of it.
   floating: { ...shadowLevelStyle(theme.colors.shadowLevels[2]) },
-  // Two columns: the words take the room, the actions keep their size on the right.
-  content: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s16 },
-  contentStacked: {
-    flexDirection: 'column',
-    alignItems: 'stretch',
-    gap: theme.space.s12,
-  },
-  words: { flex: 1, minWidth: 0 },
-  // The mark aligns to the title's first line (16 px mark on the heading line), so a wrapped title
-  // keeps it on line 1.
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s6,
-  },
-  titleMark: { marginTop: theme.space.s2 },
+  content: { gap: theme.space.s12 },
+  // The glyph, the title and the × on one line; the words sit under them, flush left.
+  head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   title: {
-    ...Typography.variant('heading', 'semiBold'),
+    ...Typography.variant('body', 'semiBold'),
     color: theme.colors.text.primary,
-    flexShrink: 1,
+    flex: 1,
+    minWidth: 0,
   },
   body: {
     ...Typography.variant('body'),
-    marginTop: theme.space.s4,
+    // Closer to the title than the actions are to the words: title and words read as one block.
+    marginTop: -theme.space.s6,
     color: theme.colors.text.secondary,
   },
   meta: {
     ...Typography.variant('meta'),
-    marginTop: theme.space.s4,
+    marginTop: -theme.space.s6,
     color: theme.colors.text.tertiary,
   },
-  // The words and, on a narrow card, the × beside the title.
-  top: {
-    minWidth: 0,
+  actions: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s10,
-  },
-  topWide: { flex: 1 },
-  // Wide: one slim right column, the × at the top (level with the title) and the ask at the bottom,
-  // both flush to the card's right edge. With the × gone (Thank you), the ask centres on the row.
-  side: {
-    flexDirection: 'column',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    alignSelf: 'stretch',
-    flexShrink: 0,
+    alignItems: 'center',
     gap: theme.space.s8,
+    minHeight: ACTION_HEIGHT_PX,
   },
-  sideCentred: { justifyContent: 'center' },
-  // Narrow: the ask sits under the copy, right-aligned; the × stays beside the title.
-  actionsStacked: { alignSelf: 'flex-end' },
   button: {
     minHeight: ACTION_HEIGHT_PX,
     borderRadius: theme.borderRadius.md,
     justifyContent: 'center',
   },
-  // GitHub's count segment: a hairline, then the count in tabular figures so it never shifts.
-  countSegment: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s8,
-    marginLeft: theme.space.s2,
-  },
-  countRule: {
-    width: StyleSheet.hairlineWidth,
-    alignSelf: 'stretch',
-    minHeight: 14,
-    backgroundColor: theme.colors.border.strong,
-  },
+  // The count in tabular figures so it never shifts, a step quieter than the word it follows.
   countText: {
-    ...Typography.variant('body', 'semiBold'),
+    ...Typography.variant('body'),
     ...Typography.tabular(),
-    color: theme.colors.text.primary,
+    color: theme.colors.surface.base,
+    opacity: 0.6,
   },
   // The confirmed state in the button's own footprint, so nothing around it moves.
   thanksChip: {
@@ -434,13 +392,12 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: ACTION_HEIGHT_PX,
     paddingHorizontal: theme.space.s12,
     borderRadius: theme.borderRadius.md,
-    borderWidth: 1,
-    borderColor: theme.colors.supporter.tint,
-    backgroundColor: theme.colors.supporter.tint,
+    backgroundColor: theme.colors.surface.inset,
   },
   chipText: {
     ...Typography.variant('body', 'semiBold'),
-    color: theme.colors.supporter.onTint,
+    ...Typography.tabular(),
+    color: theme.colors.text.primary,
   },
   roll: { overflow: 'hidden' },
   rollSizer: { opacity: 0 },

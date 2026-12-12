@@ -13,6 +13,8 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { CenteredInfoTile } from '@/components/ui/lists/CenteredInfoTile';
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { StoryDeckFooterActions } from '@/components/ui/storyDeck/StoryDeckFooterActions';
+import { formatPinLimit } from '@/components/plans/planSurfaceCopy';
+import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -29,6 +31,8 @@ import {
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { readSessionListRowForServerId, readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
+import { refreshAccountPlan, useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
+import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { storage, useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
@@ -37,7 +41,7 @@ import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { KeepStack, type KeepStackItem, type KeepStackLabels, type KeepStackOutcome } from './KeepStack';
-import { formatAllSetSummary, formatLeavingCardLine, formatLeavingDate, type LeavingLocalCopy } from './keepOrLetGoCopy';
+import { formatAllSetSummary, formatLeavingBatchTitle, formatLeavingCardLine, formatLeavingDate, type LeavingLocalCopy } from './keepOrLetGoCopy';
 import { dismissLeavingNotice, keepLeavingSession } from './keepOrLetGoActions';
 import {
     projectLeavingSessionsView,
@@ -76,12 +80,18 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
+    // The agent's last words, quoted: the reading role, set off by the quote rule.
     preview: {
-        ...Typography.body(),
+        ...Typography.variant('reading'),
         color: theme.colors.text.secondary,
         borderLeftWidth: 2,
         borderLeftColor: theme.colors.border.default,
         paddingLeft: 12,
+    },
+    foot: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+        textAlign: 'center',
     },
     check: {
         width: 48,
@@ -140,7 +150,7 @@ const LeavingSessionPreview = React.memo(function LeavingSessionPreview({ sessio
 export function KeepOrLetGoPreviewLine(props: Readonly<{ text: string | null; testID?: string }>) {
     if (!props.text) return <View testID={props.testID} />;
     return (
-        <Text testID={props.testID} style={stylesheet.preview} numberOfLines={4}>
+        <Text testID={props.testID} style={stylesheet.preview} numberOfLines={3}>
             {props.text}
         </Text>
     );
@@ -183,17 +193,50 @@ export function KeepOrLetGoAllSet(props: Readonly<{ summary: string; onDone: () 
     );
 }
 
+/**
+ * The walk's head is a flow sheet's: the batch named as the question, the progress dashes above it.
+ * `progress` is how many cards are decided of how many; a sheet with no walk (All set, local
+ * history's own title) passes none.
+ */
 export function KeepOrLetGoFrame(props: Readonly<{
     testID: string;
     onClose: () => void;
     title?: string;
     subtitle?: string;
+    progress?: Readonly<{ decided: number; total: number }>;
     children: React.ReactNode;
 }>) {
+    const walking = props.title !== undefined;
     return (
-        <ModalCardFrame testID={props.testID} size="md" onClose={props.onClose} title={props.title} subtitle={props.subtitle}>
+        <ModalCardFrame
+            testID={props.testID}
+            size="md"
+            onClose={props.onClose}
+            title={props.title}
+            subtitle={props.subtitle}
+            header={walking ? 'question' : undefined}
+            headerTop={walking && props.progress && props.progress.total > 0 ? (
+                <WizardStepDots kind="flow" currentStepIndex={props.progress.decided} stepCount={props.progress.total} />
+            ) : undefined}
+        >
             <View style={stylesheet.body}>{props.children}</View>
         </ModalCardFrame>
+    );
+}
+
+/** Pins used of the plan's limit, under the walk: what a Keep costs. Absent where plans are not shown. */
+const selectPinsUsed = (entry: AccountPlanEntry) => entry.data?.usage.pinnedSessions ?? null;
+const selectPinLimit = (entry: AccountPlanEntry) => entry.data?.limits.pinnedSessions ?? null;
+
+function KeepPinsFoot() {
+    const used = useAccountPlan(selectPinsUsed);
+    const limit = useAccountPlan(selectPinLimit);
+    // A plan without a pin limit has nothing to run out of.
+    if (used === null || limit === null) return null;
+    return (
+        <Text testID="keep-or-let-go-pins" style={stylesheet.foot}>
+            {t('keepOrLetGo.pinsUsed', { used: formatPinLimit(used), limit: formatPinLimit(limit) })}
+        </Text>
     );
 }
 
@@ -287,6 +330,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
                 subtitle,
                 meta: line,
                 rowMeta: line,
+                agentId: session ? readSessionRowPresentationAgentId(session) : null,
             };
         });
     }, [sessions, sources]);
@@ -298,7 +342,7 @@ function useLeavingItems(view: LeavingSessionsView | null): readonly KeepStackIt
  */
 export type KeepOrLetGoPreview = Readonly<{
     retentionDays: number;
-    sessions: ReadonlyArray<Readonly<{ id: string; title: string; subtitle: string | null; leavesAt: number; local?: LeavingLocalCopy }>>;
+    sessions: ReadonlyArray<Readonly<{ id: string; title: string; subtitle: string | null; leavesAt: number; local?: LeavingLocalCopy; agentId?: string; quote?: string }>>;
 }>;
 
 export type KeepOrLetGoSheetProps = CustomModalInjectedProps & Readonly<{ preview?: KeepOrLetGoPreview }>;
@@ -328,6 +372,7 @@ function previewItems(preview: KeepOrLetGoPreview): readonly KeepStackItem[] {
             subtitle: session.subtitle,
             meta: line,
             rowMeta: line,
+            agentId: session.agentId ?? null,
         };
     });
 }
@@ -354,6 +399,7 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
         preview ? { kind: 'ready', view: previewView(preview) } : { kind: 'loading' }
     ));
     const [outcome, setOutcome] = React.useState<KeepStackOutcome | null>(null);
+    const [decided, setDecided] = React.useState(0);
     const cloudLabels = React.useMemo(buildCloudLabels, []);
     const { onClose } = props;
 
@@ -368,9 +414,10 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
 
     const view = state.kind === 'ready' ? state.view : null;
     const previewServerId = preview ? null : view?.serverId ?? null;
-    const renderLeavingPreview = React.useCallback((item: KeepStackItem) => (
-        previewServerId ? <LeavingSessionPreview serverId={previewServerId} sessionId={item.id} /> : null
-    ), [previewServerId]);
+    const renderLeavingPreview = React.useCallback((item: KeepStackItem) => {
+        if (preview) return <KeepOrLetGoPreviewLine text={preview.sessions.find((session) => session.id === item.id)?.quote ?? null} />;
+        return previewServerId ? <LeavingSessionPreview serverId={previewServerId} sessionId={item.id} /> : null;
+    }, [preview, previewServerId]);
     const leavingItems = useLeavingItems(preview ? null : view);
     const items = React.useMemo(() => (preview ? previewItems(preview) : leavingItems), [leavingItems, preview]);
 
@@ -382,10 +429,13 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
         },
     } : null), [onClose, plansEnabled, router]);
 
-    const handleKeep = React.useCallback((item: KeepStackItem) => {
-        if (!view) return Promise.resolve({ ok: false as const, message: t('errors.unknownError') });
-        return keepLeavingSession({ serverId: view.serverId, sessionId: item.id, plansAction });
-    }, [plansAction, view]);
+    const handleKeep = React.useCallback(async (item: KeepStackItem) => {
+        if (!view) return { ok: false as const, message: t('errors.unknownError') };
+        const result = await keepLeavingSession({ serverId: view.serverId, sessionId: item.id, plansAction });
+        // A pin spends one of the plan's; the foot reads the count back rather than guessing it.
+        if (result.ok && plansEnabled) fireAndForget(refreshAccountPlan(), { tag: 'KeepOrLetGoSheet.refreshPins' });
+        return result;
+    }, [plansAction, plansEnabled, view]);
 
     // Looking at a session closes the sheet: decisions already made are written, and the leaving
     // foot asks again about the rest.
@@ -428,14 +478,13 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
                 items={items}
                 onKeep={preview ? keepInPreview : handleKeep}
                 onComplete={setOutcome}
-                // A preview's sessions are not real, so there is no last message to hydrate.
-                renderPreview={preview ? undefined : renderLeavingPreview}
+                renderPreview={renderLeavingPreview}
                 keepHint={t('keepOrLetGo.keepHint')}
                 letGoHint={t('keepOrLetGo.letGoHint')}
                 labels={cloudLabels}
-                // A preview's sessions do not exist, so Open says what it would do instead.
+                // A preview's sessions do not exist, so it draws no Open.
                 onOpen={preview ? undefined : handleOpen}
-                openNote={preview ? t('keepOrLetGo.openPreviewNote') : undefined}
+                onProgress={setDecided}
                 testID="keep-or-let-go-stack"
             />
         );
@@ -447,10 +496,12 @@ export function KeepOrLetGoSheet(props: KeepOrLetGoSheetProps) {
         <KeepOrLetGoFrame
             testID="keep-or-let-go-sheet"
             onClose={onClose}
-            title={walking ? t('keepOrLetGo.sheetTitle') : undefined}
+            title={walking && view ? formatLeavingBatchTitle(items.length, view.leavesAtById.values(), Date.now()) : undefined}
             subtitle={walking ? t('keepOrLetGo.sheetSubtitle') : undefined}
+            progress={walking ? { decided, total: items.length } : undefined}
         >
             {body}
+            {walking && plansEnabled && !preview ? <KeepPinsFoot /> : null}
         </KeepOrLetGoFrame>
     );
 }

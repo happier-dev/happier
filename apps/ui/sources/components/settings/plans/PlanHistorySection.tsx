@@ -61,7 +61,7 @@ function useRetentionSummaryOnOpen(enabled: boolean): SummaryState {
 
 /**
  * Settings › Storage: your history on this server (plan 04 U3, moved from Plans by plans-system r2). The stats, the
- * ribbon of sessions against this plan's period, what leaves next, and the way out (export, local history). Mounted
+ * ribbon of sessions against this plan's period and what leaves next; the way out (export, local history) is the group under it. Mounted
  * only where the `plans` bit is on, so a default server issues no plan read from Storage.
  */
 export function PlanHistorySection() {
@@ -168,12 +168,6 @@ export function PlanHistoryBody() {
                 ) : null}
                 <View style={styles.grow} />
                 <ReviewLeavingLink />
-                <TextLinkButton
-                    tone="strong"
-                    testID="plan-history-export"
-                    label={t('planSurface.exportEverything')}
-                    onPress={() => exportEverything(summaryState.summary?.sessions ?? null)}
-                />
             </View>
         </ItemGroup>
         </LeavingSessionsProvider>
@@ -289,7 +283,7 @@ const styles = StyleSheet.create((theme) => ({
         gap: 6,
     },
     legendText: {
-        ...Typography.variant('body'),
+        ...Typography.variant('meta'),
         color: theme.colors.text.secondary,
     },
     keyTick: {

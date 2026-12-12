@@ -4,16 +4,11 @@ import { StyleSheet } from 'react-native-unistyles';
 
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 
-import type { StarAskPresentation } from './StarAskCard';
-
 /**
- * The card's width per ask: each is sized so its subtitle sets as a clean block beside the button,
- * with no dead zone and no orphan word. A narrower surface shrinks it to its own width less both insets.
+ * The compact card's width (lab `sp3Star`, `sp3Prompt`): one for both asks, so the Supporter prompt
+ * reads as the star ask's sibling. A narrower surface (a phone) gives it its own width less both insets.
  */
-const CORNER_CARD_MAX_PX = {
-  star: 490,
-  supporter_prompt: 580,
-} as const satisfies Record<StarAskPresentation['kind'], number>;
+const CORNER_CARD_MAX_PX = 300;
 const CORNER_INSET_PX = 24;
 
 /**
@@ -22,10 +17,7 @@ const CORNER_INSET_PX = 24;
  * toast. Only the card takes touches; the rest of the surface stays interactive.
  */
 export function StarAskCorner(
-  props: Readonly<{
-    kind: StarAskPresentation['kind'];
-    children: React.ReactNode;
-  }>,
+  props: Readonly<{ children: React.ReactNode }>,
 ): React.ReactElement {
   const insets = useChromeSafeAreaInsets();
   return (
@@ -43,7 +35,7 @@ export function StarAskCorner(
     >
       <View
         pointerEvents="box-none"
-        style={[styles.card, { maxWidth: CORNER_CARD_MAX_PX[props.kind] }]}
+        style={styles.card}
       >
         {props.children}
       </View>
@@ -60,5 +52,6 @@ const styles = StyleSheet.create(() => ({
   },
   card: {
     width: '100%',
+    maxWidth: CORNER_CARD_MAX_PX,
   },
 }));

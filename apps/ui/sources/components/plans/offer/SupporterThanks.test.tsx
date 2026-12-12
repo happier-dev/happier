@@ -4,7 +4,24 @@ import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
+import type { CustomModalChromeConfig } from '@/modal/types';
 import { t } from '@/text';
+
+import { SupporterThanks } from './SupporterThanks';
+
+const native = vi.hoisted(() => ({ appState: 'active', appStateListeners: new Set<(state: string) => void>(), cancelledAnimations: 0 }));
+
+// The host's foreground state is the native AppState, driven here so the resting float can be seen to stop.
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    AppState: {
+        get currentState() { return native.appState; },
+        addEventListener: (event: string, listener: (state: string) => void) => {
+            if (event === 'change') native.appStateListeners.add(listener);
+            return { remove: () => native.appStateListeners.delete(listener) };
+        },
+    },
+}));
 
 // The QR renderer draws through Skia on native: a platform canvas boundary.
 vi.mock('@/components/qr', () => ({
@@ -19,7 +36,11 @@ vi.mock('react-native-safe-area-context', async () =>
 // its completion, which is where the pass's turn swaps faces.
 vi.mock('react-native-reanimated', async () => {
     const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
-    return createReanimatedModuleMock({ settleTimingCallbacks: true });
+    const base = createReanimatedModuleMock({ settleTimingCallbacks: true });
+    return { ...base, cancelAnimation: (value: never) => {
+        native.cancelledAnimations += 1;
+        return (base.cancelAnimation as (target: never) => void)(value);
+    } };
 });
 
 const IDENTITY = { number: 42, name: 'Ada', sinceMs: Date.UTC(2026, 10, 3) };
@@ -30,7 +51,6 @@ const wait = (ms: number) => act(async () => {
 
 describe('SupporterThanks', () => {
     it('lets the pass assemble blank, then turns it over to the number', async () => {
-        const { SupporterThanks } = await import('./SupporterThanks');
         const screen = await renderScreen(
             <SupporterThanks identity={IDENTITY} ring onRingChange={vi.fn()} error={null} onDone={vi.fn()} />,
         );
@@ -41,15 +61,36 @@ describe('SupporterThanks', () => {
         expect(passLabel()).toContain('0042');
     });
 
-    it('keeps the ring switch and Done in reach from the first frame', async () => {
-        const { SupporterThanks } = await import('./SupporterThanks');
+    it('thanks the person by name in the sheet head, with their number, and draws no title of its own', async () => {
+        let chrome: CustomModalChromeConfig | null = null;
+        const screen = await renderScreen(
+            <ModalChromeHost onChrome={(next) => { chrome = next; }}>
+                {(setChrome) => <SupporterThanks setChrome={setChrome} identity={IDENTITY} ring onRingChange={vi.fn()} error={null} onDone={vi.fn()} />}
+            </ModalChromeHost>,
+        );
+        await wait(1_500);
+
+        const card = chrome as CustomModalChromeConfig | null;
+        expect(card?.kind).toBe('card');
+        if (card?.kind !== 'card') return;
+        expect(card.header).toBe('question');
+        expect(card.title).toBe(t('planSurface.thanksTitleNamed', { name: 'Ada' }));
+        expect(card.subtitle).toBe(t('planSurface.thanksBody', { number: '0042' }));
+        // The head is the step's only title: the body draws no headline or eyebrow of its own.
+        expect(screen.root.findAll((node) => node.props.accessibilityRole === 'header' && typeof node.type === 'string')).toHaveLength(0);
+    });
+
+    it('keeps the ring switch in the sheet and Done in its footer from the first frame', async () => {
         const onRingChange = vi.fn();
         const onDone = vi.fn();
         const screen = await renderScreen(
-            <SupporterThanks identity={IDENTITY} ring onRingChange={onRingChange} error={null} onDone={onDone} />,
+            <ModalChromeHost>
+                {(setChrome) => <SupporterThanks setChrome={setChrome} identity={IDENTITY} ring onRingChange={onRingChange} error={null} onDone={onDone} />}
+            </ModalChromeHost>,
         );
 
-        const ring = screen.root.find((node) => node.props.testID === 'supporter-thanks-ring' && typeof node.props.onValueChange === 'function');
+        const ring = screen.root.find((node) => node.props.testID === 'plan-supporter-ring-switch' && typeof node.props.onValueChange === 'function');
+        expect(ring.props.value).toBe(true);
         await act(async () => {
             ring.props.onValueChange(false);
         });
@@ -65,7 +106,6 @@ describe('SupporterThanks', () => {
         const platformOS = Platform.OS;
         Platform.OS = 'web';
         try {
-            const { SupporterThanks } = await import('./SupporterThanks');
             let commits = 0;
             const screen = await renderScreen(
                 <React.Profiler id="thanks" onRender={() => { commits += 1; }}>
@@ -88,13 +128,31 @@ describe('SupporterThanks', () => {
     });
 
     it('mentions the public profile only when the Account has published one', async () => {
-        const { SupporterThanks } = await import('./SupporterThanks');
         const props = { identity: null, ring: true, onRingChange: () => {}, error: null, onDone: () => {} };
         const unpublished = await renderScreen(<SupporterThanks {...props} />);
-        expect(unpublished.getTextContent()).toContain(t('planSurface.thanksRingHint'));
+        expect(unpublished.getTextContent()).toContain(t('planSurface.ringSubtitle'));
         expect(unpublished.getTextContent()).not.toContain(t('planSurface.thanksPublicProfileRingHint'));
 
         const published = await renderScreen(<SupporterThanks {...props} hasPublishedPublicProfile />);
         expect(published.getTextContent()).toContain(t('planSurface.thanksPublicProfileRingHint'));
+    });
+
+    it('stops the resting float while nobody is looking', async () => {
+        const screen = await renderScreen(
+            <SupporterThanks identity={IDENTITY} ring onRingChange={vi.fn()} error={null} onDone={vi.fn()} />,
+        );
+        await wait(1_500);
+        const resting = native.cancelledAnimations;
+        try {
+            await act(async () => {
+                native.appState = 'background';
+                for (const listener of native.appStateListeners) listener('background');
+            });
+            expect(native.cancelledAnimations).toBeGreaterThan(resting);
+        } finally {
+            native.appState = 'active';
+            for (const listener of native.appStateListeners) listener('active');
+            await screen.unmount();
+        }
     });
 });

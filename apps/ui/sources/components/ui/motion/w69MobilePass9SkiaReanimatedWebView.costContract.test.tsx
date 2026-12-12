@@ -260,36 +260,12 @@ vi.mock('@/modal', () => ({
     Modal: { show: () => {} },
 }));
 
-vi.mock('@/modal/components/card/ModalCloseButton', () => ({
-    ModalCloseButton: (props: Record<string, unknown>) => React.createElement('ModalCloseButton', props),
-}));
-
 vi.mock('@/components/ui/glass/GlassSurface', () => ({
     GlassSurface: (props: { children?: React.ReactNode }) => React.createElement('View', null, props.children),
 }));
 
 vi.mock('@/components/ui/buttons/RoundButton', () => ({
     RoundButton: (props: Record<string, unknown>) => React.createElement('RoundButton', props),
-}));
-
-vi.mock('@/components/ui/forms/Switch', () => ({
-    Switch: (props: Record<string, unknown>) => React.createElement('Switch', props),
-}));
-
-vi.mock('@/components/plans/pass/SupporterPass', () => ({
-    SupporterPass: (props: Record<string, unknown>) => React.createElement('SupporterPass', props),
-}));
-
-vi.mock('@/components/plans/planSurfaceCopy', () => ({
-    formatSupporterNumber: (n: number) => `#${String(n).padStart(4, '0')}`,
-}));
-
-vi.mock('@/sync/api/account/apiAccountPlan', () => ({
-    putSupporterRing: async () => ({ hasPublishedPublicProfile: false }),
-}));
-
-vi.mock('@/sync/domains/plans/accountPlanResource', () => ({
-    useAccountPlanValue: () => null,
 }));
 
 vi.mock('@/text', async () =>
@@ -555,7 +531,7 @@ describe('W69 Mobile Pass 9 — Skia, Reanimated, WebView & RN Motion Cost Contr
         expect(record.setActiveCalls).toEqual([true, false]);
     });
 
-    it('C5: StaticMarkdownRenderPlaceholder and SupporterThanks pause infinite loops when backgrounded or reduced-motion', async () => {
+    it('C5: StaticMarkdownRenderPlaceholder pauses its infinite loop when backgrounded or reduced-motion', async () => {
         const { StaticMarkdownRenderPlaceholder } = await import(
             '@/components/markdown/rendering/StaticMarkdownRenderPlaceholder'
         );
@@ -600,31 +576,6 @@ describe('W69 Mobile Pass 9 — Skia, Reanimated, WebView & RN Motion Cost Contr
         expect(loopSpy).toHaveBeenCalledTimes(0);
         act(() => {
             tree.unmount();
-        });
-
-        // SupporterThanks: pauses infinite float withRepeat on background.
-        setReducedMotionPreferenceOverride(false);
-        const { SupporterThanks } = await import('@/components/plans/offer/SupporterThanks');
-        mocks.cancelAnimationCalls = 0;
-        let thanksTree!: renderer.ReactTestRenderer;
-        act(() => {
-            thanksTree = renderer.create(
-                <SupporterThanks
-                    identity={{ number: 42, name: 'Ada', sinceMs: Date.UTC(2026, 10, 3) }}
-                    ring
-                    onRingChange={() => {}}
-                    error={null}
-                    onDone={() => {}}
-                />,
-            );
-        });
-        const cancelsBeforeBackground = mocks.cancelAnimationCalls;
-        act(() => {
-            setAppState('background');
-        });
-        expect(mocks.cancelAnimationCalls).toBeGreaterThan(cancelsBeforeBackground);
-        act(() => {
-            thanksTree.unmount();
         });
     });
 

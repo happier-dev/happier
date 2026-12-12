@@ -29,6 +29,7 @@ export function showLocalHistoryKeepSheet(props: SheetProps): void {
 
 function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
     const [done, setDone] = React.useState(false);
+    const [decided, setDecided] = React.useState(0);
     const [reads] = React.useState(() => ({ current: new Map<string, Promise<string | null>>() }));
     const lifetime = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => {
@@ -87,11 +88,12 @@ function LocalHistoryKeepSheet(props: SheetProps & CustomModalInjectedProps) {
 
     return (
         <KeepOrLetGoFrame testID="local-history-keep-sheet" onClose={props.onClose}
-            title={done ? undefined : t('keepOrLetGo.leavingSessionsCount', { count: items.length })}>
+            title={done ? undefined : t('keepOrLetGo.leavingSessionsCount', { count: items.length })}
+            progress={done ? undefined : { decided, total: items.length }}>
             {done ? <KeepOrLetGoAllSet summary={t('machineStorage.localHistory.keepFinished')} onDone={props.onClose} />
                 : <KeepStack items={items} onKeep={item => decide(item, 'keep')} onLetGo={item => decide(item, 'letGo')}
                     renderPreview={item => <LocalHistoryKeepTail id={item.id} read={readTail} />}
-                    onComplete={() => setDone(true)} keepHint={t('machineStorage.localHistory.keepHint')}
+                    onComplete={() => setDone(true)} onProgress={setDecided} keepHint={t('machineStorage.localHistory.keepHint')}
                     letGoHint={t('machineStorage.localHistory.letGoHint')} testID="local-history-keep-stack" />}
         </KeepOrLetGoFrame>
     );

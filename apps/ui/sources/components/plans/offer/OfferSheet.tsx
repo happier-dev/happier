@@ -29,16 +29,14 @@ import { formatMinorAmount, formatPlanCheckoutActionError, formatSupporterNumber
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SupporterPass } from '../pass/SupporterPass';
 import { SupporterPassStylePicker } from '../pass/SupporterPassStylePicker';
-import { showSupporterThanks } from './SupporterThanks';
+import { SUPPORTER_SHEET_PASS_WIDTH, SUPPORTER_SHEET_WIDE_MIN_WINDOW_PX, SupporterThanksForAccount } from './SupporterThanks';
 import { AmountPicker, resolveAmountMinor, type AmountChoice } from './AmountPicker';
 import { PurchaseLegalFinePrint } from './PurchaseLegalFinePrint';
 import { supporterCodeApplyError } from './supporterCodeApplyCopy';
 
 type Interval = 'monthly' | 'once';
 
-/** Side by side needs the whole 760 pt dialog and its window margins: a 210 pt pass beside the choice. */
-const WIDE_SHEET_MIN_WINDOW_PX = 840;
-type Step = 'choose' | 'pending';
+type Step = 'choose' | 'pending' | 'thanks';
 
 export type OfferSheetProps = CustomModalInjectedProps & Readonly<{
     offer: SupporterOfferV1;
@@ -91,7 +89,8 @@ export function OfferSheet(props: OfferSheetProps) {
     const [code, setCode] = React.useState(props.prefilledCode ?? '');
     const hosted = supportsHostedCheckout();
     // The pass and its story sit side by side on a dialog-wide sheet and stack on a phone.
-    const wide = useWindowWidthAtLeast(WIDE_SHEET_MIN_WINDOW_PX);
+    // Side by side needs the whole 760 pt dialog and its window margins: the pass beside the choice.
+    const wide = useWindowWidthAtLeast(SUPPORTER_SHEET_WIDE_MIN_WINDOW_PX);
     const actions = React.useMemo(() => createDefaultActionExecutor(), []);
     const [githubPending, setGithubPending] = React.useState(false);
     const claimGitHub = React.useCallback(async () => {
@@ -127,10 +126,8 @@ export function OfferSheet(props: OfferSheetProps) {
     // The purchase receipt confirms this flow. The Account fact supplies the pass number.
     const { onClose, profileName } = props;
     React.useEffect(() => {
-        if (!confirmedFirstSupport || !joined) return;
-        onClose();
-        showSupporterThanks({ editionLabel: t('planSurface.passSupporterEdition'), profileName: profileName ?? null });
-    }, [confirmedFirstSupport, joined, onClose, profileName]);
+        if (confirmedFirstSupport && joined) setStep('thanks');
+    }, [confirmedFirstSupport, joined]);
 
     const amountMinor = resolveAmountMinor(choice);
     const belowMinimum = amountMinor !== null && amountMinor < offer.minimumMinor;
@@ -237,6 +234,8 @@ export function OfferSheet(props: OfferSheetProps) {
     // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
     const phoneSheet = useIsBottomSheet();
     React.useEffect(() => {
+        // The thank-you step publishes its own head and Done.
+        if (step === 'thanks') return;
         setChrome?.({
             kind: 'card',
             header: 'question',
@@ -280,10 +279,21 @@ export function OfferSheet(props: OfferSheetProps) {
 
     const pass = (
         <View style={[styles.passColumn, wide ? styles.passColumnWide : null]}>
-            <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={wide ? 210 : 180} />
+            <SupporterPass editionLabel={t('planSurface.passSupporterEdition')} identity={null} previewNumber={nextNumber} width={wide ? SUPPORTER_SHEET_PASS_WIDTH.wide : SUPPORTER_SHEET_PASS_WIDTH.compact} />
             {step === 'choose' ? <SupporterPassStylePicker /> : null}
         </View>
     );
+
+    if (step === 'thanks') {
+        return (
+            <SupporterThanksForAccount
+                editionLabel={t('planSurface.passSupporterEdition')}
+                profileName={profileName ?? null}
+                onClose={onClose}
+                setChrome={setChrome}
+            />
+        );
+    }
 
     if (step === 'pending') {
         return <View style={styles.body} testID="supporter-pending">{pass}{error ? <Text style={styles.error} testID="supporter-offer-error">{error}</Text> : null}{phoneSheet ? purchaseNote(billingNote) : null}</View>;

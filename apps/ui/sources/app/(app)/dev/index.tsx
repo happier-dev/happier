@@ -15,6 +15,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { getLatestReleaseId, setLastViewedReleaseId } from '@/changelog';
 import { t } from '@/text';
 import { MotionPreviewDevSection } from '@/components/dev/MotionPreviewDevSection';
+import { PlansPromptsPreviewDevSection } from '@/components/dev/PlansPromptsPreviewDevSection';
 import { StoryDeckPreviewDevSection } from '@/components/dev/StoryDeckPreviewDevSection';
 import { WebHmrDevSettingsSection } from '@/components/dev/WebHmrDevSettingsSection';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -287,6 +288,7 @@ export default function DevScreen() {
 
             <StoryDeckPreviewDevSection />
             <MotionPreviewDevSection />
+            <PlansPromptsPreviewDevSection />
             <WebHmrDevSettingsSection />
 
             {/* Test Features */}

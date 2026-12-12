@@ -74,10 +74,10 @@ function renderSheet(element: React.ReactElement) {
     });
 }
 
-/** The sheet opens on the list; the card walk is one tab away. */
-async function showCards(screen: Awaited<ReturnType<typeof renderSheet>>) {
+/** The sheet opens on the deck; the list of every leaving session is one tab away. */
+async function showList(screen: Awaited<ReturnType<typeof renderSheet>>) {
     await act(async () => {
-        screen.pressByTestId('keep-stack-view:stack');
+        screen.pressByTestId('keep-stack-view:list');
     });
     await flush();
 }
@@ -87,6 +87,7 @@ describe('KeepOrLetGoSheet', () => {
     let leavingPayload: unknown;
     let plansEnabled: boolean;
     let pinResponse: (id: string) => Record<string, unknown>;
+    let planUsage: number;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
     let restoreActionLoader: (() => void) | undefined;
 
@@ -96,6 +97,7 @@ describe('KeepOrLetGoSheet', () => {
         storage.getState().applyLocalSettings({ leavingFootDismissals: {} });
         requests = [];
         plansEnabled = false;
+        planUsage = 3;
         pinResponse = (sessionId) => ({ sessionId, ok: true, result: { pin: { sessionId, sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } });
         restoreActionLoader = await installRealActionExecutorModuleLoader();
         connection = await restoreServerAccountForTest({
@@ -106,6 +108,16 @@ describe('KeepOrLetGoSheet', () => {
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+                if (path === '/v1/account/plan') {
+                    requests.push({ method: String(init?.method ?? 'GET').toUpperCase(), url });
+                    return Response.json({
+                        plan: null,
+                        limits: { sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null, pinnedSessions: 50, artifactStorageBytes: null },
+                        usage: { pinnedSessions: planUsage, artifactStorageBytes: null },
+                        supporter: { active: false, since: null, number: null, recurringSince: null },
+                        supporterRing: false,
+                    });
+                }
                 if (!['/v1/features', '/v2/sessions/leaving'].includes(path) && path !== '/v2/session-organization/batch') return null;
                 const method = String(init?.method ?? 'GET').toUpperCase();
                 const body = path === '/v2/session-organization/batch' ? JSON.parse(String(init?.body)) as NonNullable<Request['body']> : undefined;
@@ -131,8 +143,9 @@ describe('KeepOrLetGoSheet', () => {
         resetLeavingSessionsResourceForTests();
     });
 
+    const planReads = () => requests.filter((request) => request.url.includes('/v1/account/plan')).length;
     const leavingReads = () => requests.filter((request) => request.url.includes('/v2/sessions/leaving')).length;
-    const serverWrites = () => requests.filter((request) => request.method !== 'GET' && request.method !== 'HEAD');
+    const serverWrites = () => requests.filter((request) => request.method !== 'GET' && request.method !== 'HEAD' && !request.url.includes('/v1/account/plan'));
 
     it('walks a developer preview batch from its own cards, reading and writing nothing on the server', async () => {
         const onClose = vi.fn();
@@ -145,7 +158,6 @@ describe('KeepOrLetGoSheet', () => {
         };
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} preview={preview} />);
         await flush();
-        await showCards(screen);
 
         expect(screen.getTextContent()).toContain('Fix the relay reconnect');
         await act(async () => {
@@ -166,10 +178,9 @@ describe('KeepOrLetGoSheet', () => {
         leavingPayload = seedSessions(ids);
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
         await flush();
-        await showCards(screen);
 
         expect(leavingReads()).toBe(1);
-        expect(screen.getTextContent()).toContain('Moving off Happier Cloud');
+        expect(screen.getTextContent()).toContain('40 sessions leave Happier Cloud');
         expect(screen.getTextContent()).not.toContain('Your local copies stay');
         const previews = new Set(screen.findAll((node) => (
             typeof node.props.testID === 'string' && node.props.testID.startsWith('keep-or-let-go-preview-')
@@ -187,11 +198,11 @@ describe('KeepOrLetGoSheet', () => {
         const onClose = vi.fn();
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} />);
         await flush();
-        await showCards(screen);
-        // The decision sits on the card it decides.
+        // The decision stands below the deck, one pair for whichever card is on top.
         const front = screen.findByTestId(`keep-stack-card-${ids[0]}`)!;
-        expect(front.findAll((node) => node.props.testID === 'keep-stack-keep').length).toBeGreaterThan(0);
-        expect(front.findAll((node) => node.props.testID === 'keep-stack-let-go').length).toBeGreaterThan(0);
+        expect(front.findAll((node) => node.props.testID === 'keep-stack-keep')).toEqual([]);
+        expect(screen.findAll((node) => node.props.testID === 'keep-stack-keep').length).toBeGreaterThan(0);
+        expect(screen.findAll((node) => node.props.testID === 'keep-stack-let-go').length).toBeGreaterThan(0);
 
         await act(async () => {
             screen.pressByTestId('keep-stack-let-go');
@@ -237,8 +248,7 @@ describe('KeepOrLetGoSheet', () => {
             resetLeavingSessionsResourceForTests();
             const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
             await flush();
-            await showCards(screen);
-            await act(async () => {
+                await act(async () => {
                 screen.pressByTestId('keep-stack-keep');
             });
             await flush();
@@ -281,6 +291,7 @@ describe('KeepOrLetGoSheet', () => {
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
         await flush();
 
+        await showList(screen);
         const row = (id: string) => screen.findByTestId(`keep-stack-row-${id}`)!.findAll((node) => typeof node.type === 'string')
             .flatMap((node) => node.children.filter((child): child is string => typeof child === 'string')).join(' ');
         expect(row(ids[0]!)).toContain('If the Agent log is still on studio-mac');
@@ -310,7 +321,8 @@ describe('KeepOrLetGoSheet', () => {
         const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
         await flush();
 
-        // The list is the first view: every leaving session at once.
+        await showList(screen);
+        // The list view shows every leaving session at once.
         for (const id of ids) expect(screen.findByTestId(`keep-stack-row-${id}`)).not.toBeNull();
 
         await act(async () => {
@@ -329,22 +341,58 @@ describe('KeepOrLetGoSheet', () => {
         expect(serverWrites()).toHaveLength(1);
     });
 
-    it('explains the Open action in a preview instead of leaving for a session that does not exist', async () => {
-        const onClose = vi.fn();
+    it('draws no Open in a preview, whose sessions do not exist', async () => {
         const preview = {
             retentionDays: 60,
             sessions: [{ id: 'preview-a', title: 'Fix the relay reconnect', subtitle: null, leavesAt: NOW + 3 * DAY_MS }],
         };
-        const screen = await renderSheet(<KeepOrLetGoSheet onClose={onClose} preview={preview} />);
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} preview={preview} />);
         await flush();
 
-        expect(screen.findByTestId('keep-stack-open-note-preview-a')).toBeNull();
+        expect(screen.getTextContent()).toContain('Fix the relay reconnect');
+        expect(screen.findByTestId('keep-stack-open-preview-a')).toBeNull();
+    });
+
+    it('counts the batch in its head and moves the progress dashes with each decision', async () => {
+        const preview = {
+            retentionDays: 60,
+            sessions: [
+                { id: 'preview-a', title: 'Fix the relay reconnect', subtitle: null, leavesAt: NOW + 3 * DAY_MS },
+                { id: 'preview-b', title: 'Draft the release notes', subtitle: null, leavesAt: NOW + 3 * DAY_MS },
+            ],
+        };
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} preview={preview} />);
+        await flush();
+
+        expect(screen.getTextContent()).toContain('2 sessions leave Happier Cloud');
+        const progress = () => screen.findByTestId('wizard-step-dots')!.props.accessibilityLabel as string;
+        expect(progress()).toBe('Step 1 of 2');
         await act(async () => {
-            screen.pressByTestId('keep-stack-open-preview-a');
+            screen.pressByTestId('keep-stack-keep');
         });
         await flush();
+        expect(progress()).toBe('Step 2 of 2');
+    });
 
-        expect(screen.findByTestId('keep-stack-open-note-preview-a')).not.toBeNull();
-        expect(onClose).not.toHaveBeenCalled();
+    it('shows the pins used under the walk and re-reads them after a Keep', async () => {
+        plansEnabled = true;
+        resetServerFeaturesClientForTests();
+        const ids = sessionIds(2);
+        leavingPayload = seedSessions(ids);
+        const screen = await renderSheet(<KeepOrLetGoSheet onClose={vi.fn()} />);
+        await flush();
+        await flush();
+        await flush();
+
+        expect(screen.getTextContent()).toContain('3 of 50 pins used');
+        const readsBefore = planReads();
+        planUsage = 4;
+        await act(async () => {
+            screen.pressByTestId('keep-stack-keep');
+        });
+        await flush();
+        await flush();
+        expect(planReads()).toBeGreaterThan(readsBefore);
+        expect(screen.getTextContent()).toContain('4 of 50 pins used');
     });
 });

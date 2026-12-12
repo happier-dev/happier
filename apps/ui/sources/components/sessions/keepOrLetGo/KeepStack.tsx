@@ -5,12 +5,15 @@ import Animated, {
     runOnJS,
     useAnimatedStyle,
     useSharedValue,
+    withSpring,
     withTiming,
 } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { KeyboardShortcutHint } from '@/components/ui/keyboard/KeyHint';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
@@ -39,7 +42,8 @@ import { t } from '@/text';
  * The same walk has a list view: every item at once, each with its own Keep, and one press that
  * lets the undecided rest go. Both views read and write the one set of decisions, so switching
  * between them loses nothing. With `onOpen`, each card and row also opens the item itself, so a
- * person can look before deciding.
+ * person can look before deciding. The deck opens first; the two decision buttons stand below it,
+ * one pair for whichever card is on top.
  */
 
 export type KeepStackItem = Readonly<{
@@ -51,6 +55,8 @@ export type KeepStackItem = Readonly<{
     rowMeta?: string | null;
     /** This item's own Keep words (a source whose items keep for different lengths). */
     keepLabel?: string;
+    /** The Agent that ran the session, drawn as its mark beside the title. */
+    agentId?: string | null;
 }>;
 
 export type KeepStackKeepResult =
@@ -91,8 +97,8 @@ export type KeepStackProps = Readonly<{
     labels?: KeepStackLabels;
     /** Opens the item itself (the session), so it can be checked before deciding. */
     onOpen?: (item: KeepStackItem) => void;
-    /** Said beside Open when it is pressed, for items that cannot really be opened (a preview). */
-    openNote?: string;
+    /** Told how many cards are decided, so the sheet's head can draw its progress. */
+    onProgress?: (decided: number) => void;
     testID?: string;
 }>;
 
@@ -106,6 +112,10 @@ const VISIBLE_CARDS = 3;
 const PREVIEW_CARDS = 2;
 const KEEP_TILT_DEG = 6;
 const LET_GO_SINK_PX = 24;
+/** The lab's depth: each card behind sits 12 lower, 5% smaller and fainter, so only an edge shows. */
+const BEHIND_STEP_PX = 12;
+const BEHIND_SCALE_STEP = 0.05;
+const BEHIND_OPACITY = [1, 0.7, 0.4] as const;
 /** A row is three lines; the list shows about five before it scrolls inside the sheet. */
 const LIST_ROW_ESTIMATE_PX = 84;
 const LIST_MAX_HEIGHT_PX = 400;
@@ -114,21 +124,26 @@ const stylesheet = StyleSheet.create((theme) => ({
     container: {
         gap: 16,
     },
-    // Only the peek of the two cards behind (8 and 16 pt) below the front card; no reserved height.
+    // Only the peek of the two cards behind (12 and 24 pt) below the front card.
     stack: {
-        paddingBottom: 16,
+        paddingBottom: BEHIND_STEP_PX * (VISIBLE_CARDS - 1),
     },
     card: {
+        borderRadius: 16,
+        padding: 16,
+        gap: 10,
+        minHeight: 176,
+        backgroundColor: theme.colors.surface.base,
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+    },
+    // Cards behind and the one leaving take the top card's height from the stack, so the pile is one size.
+    deckCard: {
         position: 'absolute',
         left: 0,
         right: 0,
         top: 0,
-        borderRadius: 16,
-        padding: 16,
-        gap: 10,
-        backgroundColor: theme.colors.surface.base,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
+        bottom: BEHIND_STEP_PX * (VISIBLE_CARDS - 1),
     },
     topCard: {
         position: 'relative',
@@ -156,20 +171,13 @@ const stylesheet = StyleSheet.create((theme) => ({
         color: theme.colors.text.primary,
         flexShrink: 1,
     },
-    // The decision lives on the card it decides, under a hairline that closes the card's content.
+    // The decision stands below the deck at the sheet's control height: one pair for the top card.
     actions: {
         flexDirection: 'row',
         gap: 10,
-        marginTop: 4,
-        paddingTop: 12,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border.default,
     },
     action: {
         flex: 1,
-    },
-    actionButton: {
-        borderRadius: 999,
     },
     hint: {
         ...Typography.variant('meta'),
@@ -184,7 +192,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     headerRow: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        gap: 12,
+        gap: 10,
+    },
+    agentMark: {
+        // The title's first line is 20 high; the mark centres on it.
+        height: 20,
+        justifyContent: 'center',
     },
     headerText: {
         flex: 1,
@@ -204,10 +217,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     pressed: {
         opacity: 0.6,
-    },
-    openNote: {
-        ...Typography.variant('meta'),
-        color: theme.colors.text.tertiary,
     },
     list: {
         borderRadius: 16,
@@ -266,13 +275,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
 }));
 
-/** Keep and Let go for one card. Only the top card's are live and carry test ids. */
-function CardActions(props: Readonly<{
-    live: boolean;
+/** Keep and Let go for the top card, with the keys that do the same. */
+function DeckActions(props: Readonly<{
     keepLabel: string;
     letGoLabel: string;
-    onKeep?: () => void;
-    onLetGo?: () => void;
+    onKeep: () => void;
+    onLetGo: () => void;
     keepHint?: string;
     letGoHint?: string;
 }>) {
@@ -282,24 +290,24 @@ function CardActions(props: Readonly<{
         <View style={styles.actions}>
             <View style={styles.action}>
                 <RoundButton
-                    testID={props.live ? 'keep-stack-let-go' : undefined}
-                    size="small"
+                    testID="keep-stack-let-go"
+                    size="sheet"
                     display="secondary"
                     title={props.letGoLabel}
+                    trailing={<KeyboardShortcutHint label="←" />}
                     accessibilityHint={props.letGoHint}
                     onPress={props.onLetGo}
-                    style={styles.actionButton}
                 />
             </View>
             <View style={styles.action}>
                 <RoundButton
-                    testID={props.live ? 'keep-stack-keep' : undefined}
-                    size="small"
+                    testID="keep-stack-keep"
+                    size="sheet"
                     title={props.keepLabel}
-                    leading={<Icon name="push-pin" size={14} color={theme.colors.surface.base} />}
+                    leading={<Icon name="push-pin" size={16} color={theme.colors.surface.base} />}
+                    trailing={<KeyboardShortcutHint label="→" tone="onFill" />}
                     accessibilityHint={props.keepHint}
                     onPress={props.onKeep}
-                    style={styles.actionButton}
                 />
             </View>
         </View>
@@ -322,14 +330,6 @@ function OpenAction(props: Readonly<{ item: KeepStackItem; onOpen: (item: KeepSt
             <Text style={styles.openText}>{t('keepOrLetGo.open')}</Text>
             <Icon name="arrow-square-out" size={14} color={theme.colors.text.secondary} />
         </Pressable>
-    );
-}
-
-function OpenNote(props: Readonly<{ itemId: string; text: string }>) {
-    return (
-        <Text testID={`keep-stack-open-note-${props.itemId}`} style={stylesheet.openNote} role="status" accessibilityLiveRegion="polite">
-            {props.text}
-        </Text>
     );
 }
 
@@ -363,7 +363,6 @@ type KeepStackRowProps = Readonly<{
     kept: boolean;
     pending: boolean;
     refusal: Refusal | null;
-    note: string | null;
     keepLabel: string;
     keptLabel: string;
     onOpen: ((item: KeepStackItem) => void) | null;
@@ -381,7 +380,6 @@ const KeepStackRow = React.memo(function KeepStackRow(props: KeepStackRowProps) 
                 <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
                 {item.subtitle ? <Text style={styles.subtitle} numberOfLines={1}>{item.subtitle}</Text> : null}
                 {meta ? <Text style={styles.meta}>{meta}</Text> : null}
-                {props.note ? <OpenNote itemId={item.id} text={props.note} /> : null}
                 {props.refusal ? (
                     <View style={styles.refusal} testID="keep-stack-refusal">
                         <Text style={styles.refusalText}>{props.refusal.message}</Text>
@@ -409,16 +407,18 @@ function KeepStackCardBody(props: Readonly<{
     item: KeepStackItem;
     preview: React.ReactNode;
     refusal: Refusal | null;
-    /** The top card's Open action and, once pressed in a preview, its note. */
+    /** The top card's Open action, a quiet link beside the title. */
     open?: React.ReactNode;
-    note?: React.ReactNode;
-    /** Keep and Let go, drawn on every card so the stack keeps one height; live on the top card only. */
-    actions: React.ReactNode;
 }>) {
     const styles = stylesheet;
     return (
         <>
             <View style={styles.headerRow}>
+                {props.item.agentId ? (
+                    <View style={styles.agentMark}>
+                        <AgentIcon agentId={props.item.agentId} size={18} />
+                    </View>
+                ) : null}
                 <View style={styles.headerText}>
                     <Text style={styles.title} numberOfLines={1}>{props.item.title}</Text>
                     {props.item.subtitle ? (
@@ -427,7 +427,6 @@ function KeepStackCardBody(props: Readonly<{
                 </View>
                 {props.open}
             </View>
-            {props.note}
             {props.preview}
             {props.item.meta ? <Text style={styles.meta}>{props.item.meta}</Text> : null}
             {props.refusal ? (
@@ -444,7 +443,6 @@ function KeepStackCardBody(props: Readonly<{
                     ) : null}
                 </View>
             ) : null}
-            {props.actions}
         </>
     );
 }
@@ -455,8 +453,6 @@ const TopCard = React.memo(function TopCard(props: Readonly<{
     preview: React.ReactNode;
     refusal: Refusal | null;
     open: React.ReactNode;
-    note: React.ReactNode;
-    actions: React.ReactNode;
     reducedMotion: boolean;
     onSwipe: (decision: Decision, fromX: number) => void;
 }>) {
@@ -479,6 +475,7 @@ const TopCard = React.memo(function TopCard(props: Readonly<{
         width.value = Math.max(1, event.nativeEvent.layout.width);
     }, [width]);
 
+    const reducedMotion = props.reducedMotion;
     const pan = React.useMemo(() => Gesture.Pan()
         .activeOffsetX([-10, 10])
         .failOffsetY([-12, 12])
@@ -495,10 +492,12 @@ const TopCard = React.memo(function TopCard(props: Readonly<{
                 runOnJS(triggerSwipe)(towardKeep ? 'kept' : 'letGo', event.translationX);
                 return;
             }
-            translateX.value = withTiming(0, { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard });
-        }), [translateX, triggerSwipe, width]);
+            // Let go short of the threshold, the card springs home carrying the finger's speed.
+            translateX.value = reducedMotion
+                ? withTiming(0, { duration: motionTokens.durationMs.fast })
+                : withSpring(0, { ...motionTokens.spring.travel, velocity: event.velocityX });
+        }), [reducedMotion, translateX, triggerSwipe, width]);
 
-    const reducedMotion = props.reducedMotion;
     const animatedStyle = useAnimatedStyle(() => {
         const progress = translateX.value / width.value;
         return {
@@ -517,14 +516,14 @@ const TopCard = React.memo(function TopCard(props: Readonly<{
                 onLayout={handleLayout}
                 style={[styles.card, styles.topCard, animatedStyle]}
             >
-                <KeepStackCardBody item={props.item} preview={props.preview} refusal={props.refusal} open={props.open} note={props.note} actions={props.actions} />
+                <KeepStackCardBody item={props.item} preview={props.preview} refusal={props.refusal} open={props.open} />
             </Animated.View>
         </GestureDetector>
     );
 });
 
 /** The card that was just decided, moving away. Purely visual; replaced by the next step at once. */
-const DepartingCard = React.memo(function DepartingCard(props: Readonly<{ departing: Departing; preview: React.ReactNode; actions: React.ReactNode; reducedMotion: boolean }>) {
+const DepartingCard = React.memo(function DepartingCard(props: Readonly<{ departing: Departing; preview: React.ReactNode; reducedMotion: boolean }>) {
     const styles = stylesheet;
     const { decision, fromX } = props.departing;
     const translateX = useSharedValue(fromX);
@@ -555,8 +554,8 @@ const DepartingCard = React.memo(function DepartingCard(props: Readonly<{ depart
     }), [decision, opacity, reducedMotion, translateX, translateY]);
 
     return (
-        <Animated.View pointerEvents="none" style={[styles.card, animatedStyle]}>
-            <KeepStackCardBody item={props.departing.item} preview={props.preview} refusal={null} actions={props.actions} />
+        <Animated.View pointerEvents="none" style={[styles.card, styles.deckCard, animatedStyle]}>
+            <KeepStackCardBody item={props.departing.item} preview={props.preview} refusal={null} />
         </Animated.View>
     );
 });
@@ -572,18 +571,16 @@ export function KeepStack(props: KeepStackProps) {
         letGo: t('keepOrLetGo.letGo'),
         letRest: (count) => t('keepOrLetGo.letRestGo', { count }),
     }, [labelsProp]);
-    // The list first: every leaving item, its dates and its Keep at a glance. Cards are the
-    // one-at-a-time walk for people who prefer it. A single item has no list to glance at and no
-    // switch, so it opens on its card, preview included.
-    const [view, setView] = React.useState<KeepStackView>(() => (props.items.length > 1 ? 'list' : 'stack'));
+    // The deck first: one decision at a time, the walk plan 04 draws. The list is the same decisions
+    // all at once, one switch away, for a person who wants every date and Keep in view.
+    const [view, setView] = React.useState<KeepStackView>('stack');
     const [decisions, setDecisions] = React.useState<ReadonlyMap<string, Decision>>(() => new Map());
     const [pendingDecisions, setPendingDecisions] = React.useState<ReadonlySet<string>>(() => new Set());
     const [refusal, setRefusal] = React.useState<Refusal | null>(null);
     const [departing, setDeparting] = React.useState<Departing | null>(null);
-    const [notedId, setNotedId] = React.useState<string | null>(null);
     const departingSeqRef = React.useRef(0);
     const completedRef = React.useRef(false);
-    const { items, onKeep, onLetGo, onComplete, renderPreview, onOpen, openNote } = props;
+    const { items, onKeep, onLetGo, onComplete, onProgress, renderPreview, onOpen } = props;
 
     const remaining = React.useMemo(() => items.filter((item) => !decisions.has(item.id)), [decisions, items]);
     const top = remaining[0] ?? null;
@@ -642,11 +639,13 @@ export function KeepStack(props: KeepStackProps) {
         for (const item of remaining) decideItem(item, 'letGo', null);
     }, [decideItem, remaining]);
 
-    const open = React.useCallback((item: KeepStackItem) => {
-        if (openNote) setNotedId(item.id);
-        onOpen?.(item);
-    }, [onOpen, openNote]);
-    const canOpen = Boolean(onOpen || openNote);
+    const open = React.useCallback((item: KeepStackItem) => onOpen?.(item), [onOpen]);
+    const canOpen = Boolean(onOpen);
+
+    const decided = items.length - remaining.length;
+    React.useEffect(() => {
+        onProgress?.(decided);
+    }, [decided, onProgress]);
 
     React.useEffect(() => {
         if (completedRef.current || items.length === 0) return;
@@ -665,8 +664,8 @@ export function KeepStack(props: KeepStackProps) {
 
     // Row inputs that change on a press; each memoised row re-renders only when its own slice did.
     const rowState = React.useMemo(
-        () => ({ decisions, pendingDecisions, refusal, notedId }),
-        [decisions, notedId, pendingDecisions, refusal],
+        () => ({ decisions, pendingDecisions, refusal }),
+        [decisions, pendingDecisions, refusal],
     );
     const renderRow = React.useCallback(({ item, index }: { item: KeepStackItem; index: number }) => (
         <KeepStackRow
@@ -675,13 +674,12 @@ export function KeepStack(props: KeepStackProps) {
             kept={rowState.decisions.get(item.id) === 'kept'}
             pending={rowState.pendingDecisions.has(item.id)}
             refusal={rowState.refusal?.itemId === item.id ? rowState.refusal : null}
-            note={openNote && rowState.notedId === item.id ? openNote : null}
             keepLabel={item.keepLabel ?? labels.keep}
             keptLabel={labels.kept}
             onOpen={canOpen ? open : null}
             onKeep={keepRow}
         />
-    ), [canOpen, keepRow, labels.keep, labels.kept, open, openNote, rowState]);
+    ), [canOpen, keepRow, labels.keep, labels.kept, open, rowState]);
 
     const toggle = items.length > 1 ? (
         <View style={styles.viewToggle}>
@@ -722,7 +720,6 @@ export function KeepStack(props: KeepStackProps) {
     }
 
     const behind = visible.slice(1).reverse();
-    const stillActions = (item: KeepStackItem) => <CardActions live={false} keepLabel={item.keepLabel ?? labels.keep} letGoLabel={labels.letGo} />;
     return (
         <View style={styles.container} testID={props.testID}>
             <StoryDeckKeyboardShortcuts onAdvance={keep} onBack={letGo} onDismiss={props.onDismiss} />
@@ -746,9 +743,10 @@ export function KeepStack(props: KeepStackProps) {
                             accessibilityElementsHidden
                             style={[
                                 styles.card,
+                                styles.deckCard,
                                 {
-                                    opacity: depth === 1 ? 0.7 : 0.4,
-                                    transform: [{ translateY: depth * 8 }, { scale: 1 - depth * 0.04 }],
+                                    opacity: BEHIND_OPACITY[depth] ?? BEHIND_OPACITY[BEHIND_OPACITY.length - 1],
+                                    transform: [{ translateY: depth * BEHIND_STEP_PX }, { scale: 1 - depth * BEHIND_SCALE_STEP }],
                                 },
                             ]}
                         >
@@ -756,7 +754,6 @@ export function KeepStack(props: KeepStackProps) {
                                 item={item}
                                 preview={depth < PREVIEW_CARDS ? previewFor(item) : null}
                                 refusal={null}
-                                actions={stillActions(item)}
                             />
                         </View>
                     );
@@ -768,8 +765,6 @@ export function KeepStack(props: KeepStackProps) {
                         preview={previewFor(top)}
                         refusal={refusal?.itemId === top.id ? refusal : null}
                         open={canOpen ? <OpenAction item={top} onOpen={open} /> : null}
-                        note={openNote && notedId === top.id ? <OpenNote itemId={top.id} text={openNote} /> : null}
-                        actions={<CardActions live keepLabel={top.keepLabel ?? labels.keep} letGoLabel={labels.letGo} onKeep={keep} onLetGo={letGo} keepHint={props.keepHint} letGoHint={props.letGoHint} />}
                         reducedMotion={reducedMotion}
                         onSwipe={decide}
                     />
@@ -779,11 +774,20 @@ export function KeepStack(props: KeepStackProps) {
                         key={departing.seq}
                         departing={departing}
                         preview={previewCacheRef.current.get(departing.item.id) ?? null}
-                        actions={stillActions(departing.item)}
                         reducedMotion={reducedMotion}
                     />
                 ) : null}
             </View>
+            {top ? (
+                <DeckActions
+                    keepLabel={top.keepLabel ?? labels.keep}
+                    letGoLabel={labels.letGo}
+                    onKeep={keep}
+                    onLetGo={letGo}
+                    keepHint={props.keepHint}
+                    letGoHint={props.letGoHint}
+                />
+            ) : null}
             {Platform.OS !== 'web' ? <Text style={styles.hint}>{t('keepOrLetGo.swipeHint')}</Text> : null}
         </View>
     );

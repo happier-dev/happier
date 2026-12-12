@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 
 import type { GithubStarStatusResultV1 } from '@happier-dev/protocol/plans/githubStarV1';
 
@@ -7,6 +8,7 @@ import {
   readOwnedMachineGithubStarStatus,
   starHappierOnGitHub,
 } from '@/components/plans/githubStar/githubStarFlow';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import {
   captureActiveServerAccountScopeLifetime,
@@ -52,6 +54,7 @@ function accountLine(account: Account) {
  * stars as that account. GitHub opens when no Machine answers. A star also closes the ask card for good.
  */
 export function GithubStarRow() {
+  const { theme } = useUnistyles();
   const [state, setState] = React.useState<RowState>(READY);
   const mounted = React.useRef(true);
   React.useEffect(
@@ -143,6 +146,7 @@ export function GithubStarRow() {
       title={t('supporterAsk.starOnGitHub')}
       subtitle={subtitle}
       subtitleLines={0}
+      icon={<Icon name="star" size={22} color={theme.colors.text.secondary} />}
       showChevron={false}
       loading={state.kind === 'pending'}
       onPress={

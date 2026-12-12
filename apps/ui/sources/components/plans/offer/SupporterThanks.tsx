@@ -18,9 +18,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { SUPPORTER_RING_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Switch } from '@/components/ui/forms/Switch';
-import { GlassSurface } from '@/components/ui/glass/GlassSurface';
-import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 // Reanimated timings need its own worklet easing; the plain token holds React Native's.
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
 import { Text } from '@/components/ui/text/Text';
@@ -28,27 +26,29 @@ import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHostActivelyViewedEffect } from '@/utils/runtime/useHostActivelyViewed';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { ModalCloseButton } from '@/modal/components/card/ModalCloseButton';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { putSupporterRing } from '@/sync/api/account/apiAccountPlan';
 import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
+import { useWindowWidthAtLeast } from '@/utils/platform/useViewportClass';
+import { SupporterPerkRows } from '@/components/settings/plans/SupporterPerkRows';
 
 import { formatSupporterNumber } from '../planSurfaceCopy';
 import { SupporterPass, type SupporterPassIdentity } from '../pass/SupporterPass';
 
 /**
- * The Supporter thank-you (plan 04 U4): a full-screen moment, not a dialog. Over a deep frost the
- * pass assembles from gold digits and light streaming in from every edge, turns over to the person's number, then rests as an
- * object that floats and follows the pointer. The ring switch sits in its own glass pill under it,
- * with Done centred below.
+ * The Supporter thank-you (plan 04 `sp2Sup.done`): the last step of the Supporter sheet, and a
+ * one-step sheet of its own after Lite or Plus. The head thanks the person by name with their number;
+ * in the body the pass assembles from gold digits and light, turns over to that number, then rests
+ * as an object that floats and follows the pointer: the flow's signature moment. Under it, the perks
+ * the person controls (the ring, on, and the credits opt-in); Done ends the flow in the footer.
  *
- * The caller owns where the ring is stored, so the purchase sheet writes the account and the
- * Developer preview only flips a local value. Shown as a modal `stage`: no card, no scrim, the
- * window's whole area; this component draws its own frost and vignette.
+ * The caller owns where the ring is stored, so the purchase flow writes the account and the
+ * Developer preview only flips a local value.
  *
- * Under reduced motion nothing travels: the stage, words and pass fade in, the pass cross-fades to
- * its number and then rests still.
+ * Under reduced motion nothing travels: the pass fades in, cross-fades to its number and then rests
+ * still.
  */
 
 /** The flight into the pass; the turn to the number starts as the last arrivals land. */
@@ -62,15 +62,15 @@ const MOTE_COUNT = 28;
 const FLIGHT_STAGGER = 0.4;
 /** Every flight ends inside the last 10% of the timeline: the stream closes right as the pass lands. */
 const FLIGHT_TAIL = 0.1;
-/** How far past the viewport edge a flight starts, so it enters already moving. */
+/** How far past the stage edge a flight starts, so it enters already moving. */
 const EDGE_OVERSHOOT_PX = 24;
 const GOLDEN_RATIO_FRACTION = 0.618034;
 /** One full breath of the resting float, up and back. */
 const FLOAT_HALF_MS = 3_200;
 const FLOAT_RISE_PX = 5;
 const TILT_MAX_DEG = { x: 7, y: 9 };
-const PASS_MIN_PX = 168;
-const PASS_MAX_PX = 260;
+/** How far either side of the pass the flights start; a wider sheet clips them at its own edge. */
+const SHEET_FLIGHT_HALF_WIDTH_MAX_PX = 380;
 const PASS_ASPECT_RATIO = 0.72;
 
 type Flight = Readonly<{
@@ -90,9 +90,9 @@ type Flight = Readonly<{
 
 /**
  * Where each flight starts and lands. Deterministic for a number, so a re-render never reshuffles a
- * flight in progress. Starts are spread round all four edges of the window (a low-discrepancy walk
+ * flight in progress. Starts are spread round all four edges of the sheet's stage (a low-discrepancy walk
  * along each edge, so no edge clumps); landings gather tightly over the middle of the pass face.
- * Offsets are from the pass centre, which sits near the window centre.
+ * Offsets are from the pass centre.
  */
 function buildFlights(digits: string, halfWidth: number, halfHeight: number, passWidth: number): readonly Flight[] {
     const passHeight = passWidth / PASS_ASPECT_RATIO;
@@ -176,15 +176,10 @@ const AssemblingFlight = React.memo(function AssemblingFlight(props: Readonly<{ 
     );
 });
 
-/** The ring as it will read on an avatar: a small disc inside a gold circle. */
-function RingMark() {
-    const { theme } = useUnistyles();
-    return (
-        <View style={[stylesheet.ringMark, { borderColor: theme.colors.supporter.accent }]}>
-            <View style={[stylesheet.ringMarkDisc, { backgroundColor: theme.colors.text.secondary }]} />
-        </View>
-    );
-}
+/** The pass's width in the Supporter sheet, so the thank-you turns over the same pass the sheet showed. */
+export const SUPPORTER_SHEET_PASS_WIDTH = { wide: 210, compact: 156 } as const;
+/** The sheet sets the pass beside its story from this window width; the thank-you sizes its pass the same way. */
+export const SUPPORTER_SHEET_WIDE_MIN_WINDOW_PX = 840;
 
 export function SupporterThanks(props: Readonly<{
     /** The edition the pass prints: the plan bought (Lite, Plus) or the Supporter pack. */
@@ -195,23 +190,23 @@ export function SupporterThanks(props: Readonly<{
     /** The ring also shows on the Account's published public profile, so the hint says so. */
     hasPublishedPublicProfile?: boolean;
     onRingChange: (visible: boolean) => void;
+    /** The credits opt-in (name on the supporters page): the Account's own thank-you; a preview leaves it out. */
+    credits?: boolean;
     error: string | null;
     onDone: () => void;
+    /** The hosting sheet's chrome: the thank-you names its question head and its Done footer. */
+    setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
     const { width, height } = useWindowDimensions();
-    const insets = useChromeSafeAreaInsets();
-    // Travel and perpetual drift: under reduced motion the pass and its words simply fade in and the
+    // Travel and perpetual drift: under reduced motion the pass and its rows simply fade in and the
     // pass rests still. The thank-you and the number are all there, without the flight.
     const animate = !useReducedMotionPreference();
 
-    // The pass is sized by the smaller of the window's width and height, so a phone, a tablet and a
-    // short landscape window all keep the pass, words and pill on one screen.
-    const usableHeight = height - insets.top - insets.bottom;
-    const passWidth = Math.round(Math.min(PASS_MAX_PX, Math.max(PASS_MIN_PX, Math.min(width * 0.56, usableHeight * 0.34))));
+    const wide = useWindowWidthAtLeast(SUPPORTER_SHEET_WIDE_MIN_WINDOW_PX);
+    const passWidth = wide ? SUPPORTER_SHEET_PASS_WIDTH.wide : SUPPORTER_SHEET_PASS_WIDTH.compact;
     const passHeight = passWidth / PASS_ASPECT_RATIO;
-    const wide = width >= 480;
 
     // The number is held back while the pass assembles, so the turn reveals it.
     const [assembled, setAssembled] = React.useState(false);
@@ -222,20 +217,39 @@ export function SupporterThanks(props: Readonly<{
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     const shownIdentity = assembled ? props.identity : null;
-    const revealed = shownIdentity !== null;
 
     const number = props.identity ? formatSupporterNumber(props.identity.number) : '';
+    const name = props.identity?.name?.trim() || null;
+    // The flights start just outside the sheet's sides and above and below the pass; the card clips them.
     const flights = React.useMemo(
-        () => (animate ? buildFlights(number.replace(/\D/g, ''), width / 2, height / 2, passWidth) : []),
+        () => (animate ? buildFlights(number.replace(/\D/g, ''), Math.min(width, SHEET_FLIGHT_HALF_WIDTH_MAX_PX * 2) / 2, passHeight * 0.9, passWidth) : []),
         // Built once for the opening flight; resizing mid-flight keeps the paths already in the air.
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [animate],
     );
 
+    // A result step: the head says thank you by name and the number; Done ends the flow.
+    const { setChrome, onDone } = props;
+    React.useEffect(() => {
+        setChrome?.({
+            kind: 'card',
+            header: 'question',
+            screenKey: 'thanks',
+            title: name ? t('planSurface.thanksTitleNamed', { name }) : t('planSurface.thanksTitle'),
+            subtitle: number ? t('planSurface.thanksBody', { number }) : null,
+            testID: 'supporter-thanks-sheet',
+            scrollHost: 'bounded',
+            phonePresentation: 'sheet',
+            footer: (
+                <ModalCardFooterActions>
+                    <RoundButton title={t('planSurface.done')} size="small" onPress={onDone} testID="supporter-thanks-done" />
+                </ModalCardFooterActions>
+            ),
+        });
+    }, [name, number, onDone, setChrome]);
+
     const assemble = useSharedValue(animate ? 0 : 1);
     const stage = useSharedValue(0);
-    const words = useSharedValue(0);
-    const numberLine = useSharedValue(0);
     const controls = useSharedValue(0);
     // 0.5 is the float's rest: level and centred. It breathes between 0 and 1 once the pass lands.
     const float = useSharedValue(0.5);
@@ -247,12 +261,10 @@ export function SupporterThanks(props: Readonly<{
         const fade = { duration: motionTokens.durationMs.slow, easing: motionTokens.easing.standard };
         stage.value = withTiming(1, fade);
         if (!animate) {
-            words.value = withTiming(1, fade);
             controls.value = withTiming(1, fade);
             return undefined;
         }
         assemble.value = withTiming(1, { duration: ASSEMBLE_MS, easing: Easing.linear });
-        words.value = withDelay(ASSEMBLE_MS * 0.55, withTiming(1, { duration: 520, easing: motionTokens.easing.standard }));
         controls.value = withDelay(ASSEMBLE_MS + TURN_MS * 0.6, withTiming(1, { duration: 420, easing: motionTokens.easing.standard }));
         return () => {
             cancelAnimation(assemble);
@@ -279,14 +291,6 @@ export function SupporterThanks(props: Readonly<{
         };
     }, [animate, float]);
 
-    React.useEffect(() => {
-        if (!revealed) return;
-        numberLine.value = withDelay(animate ? motionTokens.durationMs.slow : 0, withTiming(1, {
-            duration: motionTokens.durationMs.slow,
-            easing: motionTokens.easing.standard,
-        }));
-    }, [animate, numberLine, revealed]);
-
     // Pointer tilt: desktop and web only, where a pointer hovers without pressing. The pass leans
     // toward the pointer a few degrees and settles flat when it leaves.
     const tiltEnabled = animate && Platform.OS === 'web';
@@ -294,6 +298,7 @@ export function SupporterThanks(props: Readonly<{
     // restarted per event (a restarted follow-timing is what reads as lag). The pass is its own
     // compositor layer (`willChange`), so the browser turns it without repainting the art.
     const onPointerMove = React.useCallback((event: PointerEvent) => {
+        // The sheet is centred in the window, so the window's centre stands for the pass's.
         if (event.nativeEvent.pointerType !== 'mouse' || width <= 0 || height <= 0) return;
         const dx = Math.max(-1, Math.min(1, (event.nativeEvent.clientX / width - 0.5) * 2));
         const dy = Math.max(-1, Math.min(1, (event.nativeEvent.clientY / height - 0.5) * 2));
@@ -330,131 +335,76 @@ export function SupporterThanks(props: Readonly<{
     const glowStyle = useAnimatedStyle(() => ({
         opacity: interpolate(assemble.value, [0.3, 1], [0, 1], Extrapolation.CLAMP) * (0.85 + float.value * 0.15),
     }), [assemble, float]);
-    // Under reduced motion the words and controls only fade; nothing rises.
+    // Under reduced motion the rows only fade; nothing rises.
     const rise = animate ? 1 : 0;
-    const wordsStyle = useAnimatedStyle(() => ({
-        opacity: words.value,
-        transform: [{ translateY: (1 - words.value) * 10 * rise }],
-    }), [rise, words]);
-    const numberLineStyle = useAnimatedStyle(() => ({ opacity: numberLine.value }), [numberLine]);
     const controlsStyle = useAnimatedStyle(() => ({
         opacity: controls.value,
         transform: [{ translateY: (1 - controls.value) * 12 * rise }],
     }), [controls, rise]);
 
     const gold = theme.colors.supporter.accent;
-    const pillEdge = { borderColor: theme.colors.glass.border, boxShadow: theme.colors.glass.innerShadow };
-    const glowSize = passWidth * 2.6;
+    const glowSize = passWidth * 2;
     const passRadius = passWidth * 0.069;
 
     return (
         <Animated.View
             testID="supporter-thanks"
-            style={[
-                styles.stage,
-                stageStyle,
-            ]}
+            style={[styles.body, stageStyle]}
             {...(tiltEnabled ? { onPointerMove, onPointerLeave } : {})}
         >
-            <GlassSurface style={StyleSheet.absoluteFill} blurIntensity={95}>{null}</GlassSurface>
-            <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
-                <Defs>
-                    <RadialGradient id="supporter-thanks-vignette" cx="50%" cy="46%" r="75%">
-                        <Stop offset="0.45" stopColor={theme.colors.overlay.scrimSoft} stopOpacity={0} />
-                        <Stop offset="1" stopColor={theme.colors.overlay.scrim} stopOpacity={0.55} />
-                    </RadialGradient>
-                </Defs>
-                <Rect width="100%" height="100%" fill="url(#supporter-thanks-vignette)" />
-            </Svg>
-
-            <View style={[styles.column, { paddingTop: insets.top + 48, paddingBottom: insets.bottom + 24 }]}>
-                <Animated.View style={[styles.words, wordsStyle]}>
-                    <Animated.Text
-                        allowFontScaling={false}
-                        style={[styles.numberLine, { color: gold }, numberLineStyle]}
-                        accessibilityElementsHidden={!revealed}
-                        importantForAccessibility={revealed ? 'auto' : 'no-hide-descendants'}
-                    >
-                        {number ? t('planSurface.thanksNumberLine', { number }) : ' '}
-                    </Animated.Text>
-                    <Text accessibilityRole="header" style={[styles.headline, { fontSize: wide ? 48 : 38, lineHeight: wide ? 52 : 42 }]}>
-                        {t('planSurface.thanksTitle')}
-                    </Text>
+            <View style={[styles.passSlot, { width: passWidth, height: passHeight }]}>
+                <Animated.View pointerEvents="none" style={[styles.glow, { width: glowSize, height: glowSize, marginLeft: -glowSize / 2, marginTop: -glowSize / 2 }, glowStyle]}>
+                    <Svg width={glowSize} height={glowSize}>
+                        <Defs>
+                            <RadialGradient id="supporter-thanks-glow" cx="50%" cy="50%" r="50%">
+                                <Stop offset="0" stopColor={gold} stopOpacity={0.3} />
+                                <Stop offset="0.45" stopColor={gold} stopOpacity={0.08} />
+                                <Stop offset="1" stopColor={gold} stopOpacity={0} />
+                            </RadialGradient>
+                        </Defs>
+                        <Rect width={glowSize} height={glowSize} fill="url(#supporter-thanks-glow)" />
+                    </Svg>
                 </Animated.View>
-
-                <View style={[styles.passSlot, { width: passWidth, height: passHeight }]}>
-                    <Animated.View pointerEvents="none" style={[styles.glow, { width: glowSize, height: glowSize, marginLeft: -glowSize / 2, marginTop: -glowSize / 2 }, glowStyle]}>
-                        <Svg width={glowSize} height={glowSize}>
-                            <Defs>
-                                <RadialGradient id="supporter-thanks-glow" cx="50%" cy="50%" r="50%">
-                                    <Stop offset="0" stopColor={gold} stopOpacity={0.34} />
-                                    <Stop offset="0.45" stopColor={gold} stopOpacity={0.1} />
-                                    <Stop offset="1" stopColor={gold} stopOpacity={0} />
-                                </RadialGradient>
-                            </Defs>
-                            <Rect width={glowSize} height={glowSize} fill="url(#supporter-thanks-glow)" />
-                        </Svg>
-                    </Animated.View>
-                    <Animated.View style={[styles.passLayer, passStyle]}>
-                        <SupporterPass editionLabel={props.editionLabel ?? t('planSurface.passSupporterEdition')} identity={shownIdentity} width={passWidth} />
-                        {tiltEnabled ? (
-                            <View pointerEvents="none" style={[styles.sheenClip, { borderRadius: passRadius }]}>
-                                <Animated.View style={[styles.sheen, styles.passLayer, { width: passWidth * 1.8, height: passHeight * 1.6, left: -passWidth * 0.4, top: -passHeight * 0.3 }, sheenStyle]}>
-                                    <Svg width="100%" height="100%">
-                                        <Defs>
-                                            <LinearGradient id="supporter-thanks-sheen" x1="0" y1="0" x2="1" y2="1">
-                                                <Stop offset="0.38" stopColor={theme.colors.overlay.foreground} stopOpacity={0} />
-                                                <Stop offset="0.5" stopColor={theme.colors.overlay.foreground} stopOpacity={0.55} />
-                                                <Stop offset="0.62" stopColor={theme.colors.overlay.foreground} stopOpacity={0} />
-                                            </LinearGradient>
-                                        </Defs>
-                                        <Rect width="100%" height="100%" fill="url(#supporter-thanks-sheen)" />
-                                    </Svg>
-                                </Animated.View>
-                            </View>
-                        ) : null}
-                    </Animated.View>
-                    {/* The flights unmount once the pass has assembled, so no animated style outlives them. */}
-                    {flights.length > 0 && !assembled ? (
-                        <View pointerEvents="none" style={styles.glyphOrigin} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
-                            {flights.map((flight, index) => (
-                                <AssemblingFlight key={index} flight={flight} progress={assemble} color={gold} />
-                            ))}
+                <Animated.View style={[styles.passLayer, passStyle]}>
+                    <SupporterPass editionLabel={props.editionLabel ?? t('planSurface.passSupporterEdition')} identity={shownIdentity} width={passWidth} />
+                    {tiltEnabled ? (
+                        <View pointerEvents="none" style={[styles.sheenClip, { borderRadius: passRadius }]}>
+                            <Animated.View style={[styles.sheen, styles.passLayer, { width: passWidth * 1.8, height: passHeight * 1.6, left: -passWidth * 0.4, top: -passHeight * 0.3 }, sheenStyle]}>
+                                <Svg width="100%" height="100%">
+                                    <Defs>
+                                        <LinearGradient id="supporter-thanks-sheen" x1="0" y1="0" x2="1" y2="1">
+                                            <Stop offset="0.38" stopColor={theme.colors.overlay.foreground} stopOpacity={0} />
+                                            <Stop offset="0.5" stopColor={theme.colors.overlay.foreground} stopOpacity={0.55} />
+                                            <Stop offset="0.62" stopColor={theme.colors.overlay.foreground} stopOpacity={0} />
+                                        </LinearGradient>
+                                    </Defs>
+                                    <Rect width="100%" height="100%" fill="url(#supporter-thanks-sheen)" />
+                                </Svg>
+                            </Animated.View>
                         </View>
                     ) : null}
-                </View>
-
-                <Animated.View style={[styles.controlsBlock, controlsStyle]}>
-                    <View style={styles.pills}>
-                        <GlassSurface blurIntensity={60} style={[styles.pill, pillEdge]}>
-                            <RingMark />
-                            <Text style={styles.pillLabel} numberOfLines={1}>{t('planSurface.ringTitle')}</Text>
-                            <Switch
-                                testID="supporter-thanks-ring"
-                                value={props.ring}
-                                accessibilityLabel={t('planSurface.ringTitle')}
-                                accessibilityHint={t('planSurface.thanksRingHint')}
-                                onValueChange={props.onRingChange}
-                            />
-                        </GlassSurface>
-                    </View>
-                    <Text style={styles.ringHint}>
-                        {t(props.hasPublishedPublicProfile ? 'planSurface.thanksPublicProfileRingHint' : 'planSurface.thanksRingHint')}
-                    </Text>
-                    {props.error ? <Text style={styles.error} testID="supporter-offer-error">{props.error}</Text> : null}
-                    <RoundButton
-                        title={t('planSurface.done')}
-                        size="normal"
-                        onPress={props.onDone}
-                        testID="supporter-thanks-done"
-                        style={styles.done}
-                    />
                 </Animated.View>
+                {/* The flights unmount once the pass has assembled, so no animated style outlives them. */}
+                {flights.length > 0 && !assembled ? (
+                    <View pointerEvents="none" style={styles.glyphOrigin} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+                        {flights.map((flight, index) => (
+                            <AssemblingFlight key={index} flight={flight} progress={assemble} color={gold} />
+                        ))}
+                    </View>
+                ) : null}
             </View>
 
-            <View style={[styles.close, { top: insets.top + 14, right: insets.right + 14 }]}>
-                <ModalCloseButton onPress={props.onDone} testID="supporter-thanks-close" />
-            </View>
+            <Animated.View style={[styles.rows, controlsStyle]}>
+                <ItemGroup header="none" testID="supporter-thanks-perks">
+                    <SupporterPerkRows
+                        ring={props.ring}
+                        onRingChange={props.onRingChange}
+                        hasPublishedPublicProfile={props.hasPublishedPublicProfile}
+                        credits={props.credits === true}
+                    />
+                </ItemGroup>
+                {props.error ? <Text style={styles.error} testID="supporter-offer-error">{props.error}</Text> : null}
+            </Animated.View>
         </Animated.View>
     );
 }
@@ -472,6 +422,7 @@ export function SupporterThanksForAccount(props: Readonly<{
     editionLabel: string;
     profileName: string | null;
     onClose: () => void;
+    setChrome?: CustomModalInjectedProps['setChrome'];
 }>) {
     const supporter = useAccountPlanValue(selectSupporter);
     const ring = useAccountPlanValue(selectRing);
@@ -505,50 +456,44 @@ export function SupporterThanksForAccount(props: Readonly<{
             ring={ring}
             hasPublishedPublicProfile={hasPublishedPublicProfile}
             onRingChange={onRingChange}
+            credits
             error={error}
             onDone={props.onClose}
+            setChrome={props.setChrome}
         />
     );
 }
 
 function SupporterThanksModal(props: CustomModalInjectedProps & Readonly<{ editionLabel: string; profileName: string | null }>) {
-    return <SupporterThanksForAccount editionLabel={props.editionLabel} profileName={props.profileName} onClose={props.onClose} />;
+    return <SupporterThanksForAccount editionLabel={props.editionLabel} profileName={props.profileName} onClose={props.onClose} setChrome={props.setChrome} />;
 }
 
-/** Opens the full-screen thank-you on its own, after a purchase made outside the Supporter sheet. */
+/**
+ * Opens the thank-you as its own one-step sheet, after a purchase made outside the Supporter sheet
+ * (Lite or Plus from the plans page). The Supporter sheet shows the same step in place instead.
+ */
 export function showSupporterThanks(params: Readonly<{ editionLabel: string; profileName: string | null }>): void {
-    Modal.show({ component: SupporterThanksModal, props: params, chrome: { kind: 'stage', title: t('planSurface.thanksTitle') } });
+    Modal.show({
+        component: SupporterThanksModal,
+        props: params,
+        webPlacement: 'top',
+        chrome: {
+            kind: 'card',
+            header: 'question',
+            title: t('planSurface.thanksTitle'),
+            phonePresentation: 'sheet',
+            scrollHost: 'bounded',
+            dimensions: { size: 'md' },
+        },
+    });
 }
 
 const stylesheet = StyleSheet.create((theme) => ({
-    stage: {
-        overflow: 'hidden',
-    },
-    column: {
-        flex: 1,
+    // The pass leads the step, centred; the perk rows run the sheet's width under it.
+    body: {
         alignItems: 'center',
-        justifyContent: 'center',
-        paddingHorizontal: 16,
-        gap: 28,
-    },
-    words: {
-        alignItems: 'center',
-        gap: 6,
-    },
-    numberLine: {
-        ...Typography.variant('meta'),
-        ...Typography.mono('semiBold'),
-        letterSpacing: 1.6,
-        textTransform: 'uppercase',
-        fontVariant: ['tabular-nums'],
-    },
-    // Editorial: one large, light line with tight tracking, the only big type on the screen. Like the
-    // Welcome hero, it sits above the type scale on purpose; its size follows the window (render).
-    headline: {
-        ...Typography.default(),
-        letterSpacing: -1.4,
-        color: theme.colors.text.primary,
-        textAlign: 'center',
+        gap: theme.space.s24,
+        paddingTop: theme.space.s8,
     },
     passSlot: {
         alignItems: 'center',
@@ -591,64 +536,13 @@ const stylesheet = StyleSheet.create((theme) => ({
     // On the web the turning pass and its sheen are compositor layers: the browser rotates the
     // rasterised art instead of repainting the dense SVG on every pointer frame.
     passLayer: Platform.OS === 'web' ? { willChange: 'transform' } : {},
-    controlsBlock: {
-        alignItems: 'center',
-        gap: 14,
-        maxWidth: 520,
-    },
-    pills: {
-        flexDirection: 'row',
-        flexWrap: 'wrap',
-        justifyContent: 'center',
-        gap: 10,
-    },
-    // One setting per pill, balanced: the label between its mark and its switch.
-    pill: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-        height: 48,
-        paddingLeft: 16,
-        paddingRight: 10,
-        borderRadius: 999,
-        borderWidth: StyleSheet.hairlineWidth,
-        overflow: 'hidden',
-    },
-    // The one decisive action, centred under the caption: a full pill, wider than its word.
-    done: {
-        borderRadius: 999,
-        minWidth: 168,
-        marginTop: 6,
-    },
-    ringMark: {
-        width: 20,
-        height: 20,
-        borderRadius: 10,
-        borderWidth: 2,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    ringMarkDisc: {
-        width: 10,
-        height: 10,
-        borderRadius: 5,
-    },
-    pillLabel: {
-        ...Typography.variant('label', 'semiBold'),
-        color: theme.colors.text.primary,
-    },
-    ringHint: {
-        ...Typography.variant('body'),
-        color: theme.colors.text.secondary,
-        textAlign: 'center',
-        maxWidth: 360,
+    rows: {
+        alignSelf: 'stretch',
+        gap: theme.space.s8,
     },
     error: {
         ...Typography.variant('body'),
         color: theme.colors.state.danger.foreground,
         textAlign: 'center',
-    },
-    close: {
-        position: 'absolute',
     },
 }));

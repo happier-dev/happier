@@ -208,7 +208,7 @@ export function SessionSupporterAsk({ sessionId, serverId, presence, textStore }
     }
 
     return (
-        <StarAskCorner kind={presentation.kind}>
+        <StarAskCorner>
             <StarAskCard presentation={presentation} state={state} primary={() => void primary()} dismiss={dismiss} onThanksFinished={clearCard} />
         </StarAskCorner>
     );
