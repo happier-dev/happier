@@ -158,11 +158,15 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
   });
 
-  it.each(['recovery', 'paired', 'rotated requester'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
+  it.each(['recovery', 'paired', 'rotated requester', 'non-rotated requester'] as const)('creates a pre-ID SELF envelope for an installed %s Machine when Home enables it', async kind => {
     const secret = new Uint8Array(32).fill(17);
     const contentRoot = deriveAccountContentRootV2(secret);
-    const publicKey = kind === 'recovery' ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
-      : libsodiumPublicKeyFromSecretKey(secret);
+    const publicKey = kind === 'non-rotated requester'
+      ? nacl.box.keyPair.fromSecretKey(secret).publicKey
+      : kind === 'recovery'
+        ? libsodiumPublicKeyFromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret))
+        : libsodiumPublicKeyFromSecretKey(secret);
+    const requester = kind === 'rotated requester' || kind === 'non-rotated requester';
     const token = 'token-test';
     testHome.directory = await mkdtemp(join(tmpdir(), 'happier-session-self-birth-'));
     try {
@@ -175,12 +179,15 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         expect(await commitMachineContentRootToCredentials(testHome.serverId, predecessor, contentRoot)).toBe(true);
       } else if (kind === 'rotated requester') {
         api = await ApiClient.create({ token, encryption: { type: 'rotatedContent', contentRoot, recoveryLocator: new Uint8Array(32) } });
+      } else if (kind === 'non-rotated requester') {
+        api = await ApiClient.create({ token, encryption: { type: 'dataKey', contentRoot, publicKey, machineKey: secret } });
       } else {
         api = await ApiClient.create({ token, encryption: { type: 'legacy', secret } });
       }
-      if (kind !== 'rotated requester') api.setLocalMachineId('installed-machine');
+      if (!requester) api.setLocalMachineId('installed-machine');
       mockGet.mockResolvedValue({ status: 200, data: {
-        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1,
+        mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing',
+        contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(publicKey), updatedAt: 1,
         recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
         accountScopedWriteV2At: 1,
         ...(kind === 'rotated requester' ? { rotatedContentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(
@@ -212,7 +219,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
       });
       await expect(api.getOrCreateSession({
         tag: 'self-without-id', metadata, state: null,
-        ...(kind === 'rotated requester' ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
+        ...(requester ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
       }))
         .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
       expect(sessionKeyOpener.openServedSessionDataEncryptionKey).toHaveBeenCalledTimes(0);

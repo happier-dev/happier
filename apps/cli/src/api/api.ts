@@ -700,10 +700,12 @@ export class ApiClient {
     } = encryptionModeResolution;
     const initialAccessCreateFields = buildSessionInitialAccessCreateFields(opts, serverFeaturesSnapshot);
     const creationMetadata = addSessionInitialAccessTeamShareStatement(opts.metadata, initialAccessCreateFields, desiredSessionEncryptionMode);
+    const requesterEncryption = this.credential.encryption;
     // The requester runtime supplies this Machine only after own-Account custody is admitted.
     const usesRequesterAccountRoot = opts.localBirthMachineId !== undefined
       && opts.localBirthMachineId === localBirthMachineId
-      && this.credential.encryption?.type === 'rotatedContent'
+      && (requesterEncryption?.type === 'rotatedContent'
+        || (requesterEncryption?.type === 'dataKey' && requesterEncryption.contentRoot !== undefined))
       && accountWritePolicy.writeRule === 'current';
     const usesLocalMachineAccountRoot = this.localMachineId != null && localBirthMachineId === this.localMachineId
       && !this.credential.requesterSessionCredentialScope && !opts.creationAuthorization;
@@ -715,9 +717,10 @@ export class ApiClient {
       throw createHttpStatusError(409, 'The launch Machine is waiting for its Account content root', SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
     }
     if (writesSessionSelf && usesRequesterAccountRoot) {
-      await resolveCliAccountContentStorageForIdentity({
+      const admitted = await resolveCliAccountContentStorageForIdentity({
         currentness: accountEncryptionCurrentness, credentials: this.credential, signal: opts.signal,
       });
+      if (!admitted.material?.contentRoot) throw new AccountEncryptionMaterialUnavailableError();
     }
     const resourceCredentials = writesSessionSelf && !usesRequesterAccountRoot
       ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
