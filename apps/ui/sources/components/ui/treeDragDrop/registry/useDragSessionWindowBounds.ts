@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 
+import { resolveCanonicalEntityDragDropRuntime } from '../entityDragDropHooks';
 import type { EntityDragDropRuntime } from '../entityDragDropTypes';
 import type { WindowBounds } from '../treeDragDropTypes';
 import { measureWindowBounds, readWindowBounds, toTreeDropMeasurableRef } from './measureWindowBounds';
@@ -20,10 +21,11 @@ function isActivePhase(phase: ReturnType<EntityDragDropRuntime['getSnapshot']>['
 }
 
 function getOrCreateClock(runtime: EntityDragDropRuntime): DragSessionBoundsClock {
-    let clock = clocks.get(runtime);
+    const canonicalRuntime = resolveCanonicalEntityDragDropRuntime(runtime);
+    let clock = clocks.get(canonicalRuntime);
     if (!clock) {
         clock = { epoch: 0, subscribers: 0, active: false, unsubscribeRuntime: null, detachWindow: null };
-        clocks.set(runtime, clock);
+        clocks.set(canonicalRuntime, clock);
     }
     return clock;
 }
@@ -45,15 +47,16 @@ function syncClockWindowListeners(clock: DragSessionBoundsClock): void {
 }
 
 function retainClock(runtime: EntityDragDropRuntime): () => void {
-    const clock = getOrCreateClock(runtime);
+    const canonicalRuntime = resolveCanonicalEntityDragDropRuntime(runtime);
+    const clock = getOrCreateClock(canonicalRuntime);
     clock.subscribers += 1;
     if (!clock.unsubscribeRuntime) {
-        clock.active = isActivePhase(runtime.getSnapshot().phase);
+        clock.active = isActivePhase(canonicalRuntime.getSnapshot().phase);
         clock.epoch += 1;
         syncClockWindowListeners(clock);
-        const subscribe = runtime.subscribePhase ?? runtime.subscribe;
+        const subscribe = canonicalRuntime.subscribePhase ?? canonicalRuntime.subscribe;
         clock.unsubscribeRuntime = subscribe(() => {
-            const nextActive = isActivePhase(runtime.getSnapshot().phase);
+            const nextActive = isActivePhase(canonicalRuntime.getSnapshot().phase);
             if (nextActive === clock.active) return;
             clock.active = nextActive;
             clock.epoch += 1;

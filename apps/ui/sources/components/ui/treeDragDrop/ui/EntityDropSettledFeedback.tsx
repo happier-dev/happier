@@ -8,6 +8,7 @@ import type { EntityDragItemV1 } from '@happier-dev/protocol/plugins/ui';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
+import { resolveCanonicalEntityDragDropRuntime } from '../entityDragDropHooks';
 import type { EntityDragDropRuntime } from '../entityDragDropTypes';
 import { describeEntityDropSettled } from './entityDropOutcome';
 import { useTreeDropFlashHighlight } from './useTreeDropFlashHighlight';
@@ -157,10 +158,11 @@ function landedAt(verdict: HappierDropVerdict): boolean {
 }
 
 function settledNotices(runtime: EntityDragDropRuntime): SettledNoticeStore {
-    let store = stores.get(runtime);
+    const canonicalRuntime = resolveCanonicalEntityDragDropRuntime(runtime);
+    let store = stores.get(canonicalRuntime);
     if (!store) {
-        store = createSettledNoticeStore(runtime);
-        stores.set(runtime, store);
+        store = createSettledNoticeStore(canonicalRuntime);
+        stores.set(canonicalRuntime, store);
     }
     return store;
 }

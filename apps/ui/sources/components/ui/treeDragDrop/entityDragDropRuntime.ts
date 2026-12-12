@@ -8,7 +8,7 @@ import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isFiniteRect } from './geometry/treeDropCoordinateSpace';
 import { ENTITY_DROP_UNCHANGED_CODES } from './entityDropNoChange';
 import type {
-    EntityDragDropRuntime, EntityDragDropSnapshot, EntityDragSource, EntityDropTarget,
+    EntityDragDropRuntime, EntityDragDropSnapshot, EntityDragSource, EntityDropOccluder, EntityDropTarget,
     EntityDragInput, EntityDragCarry, EntityDropDestination, EntityDragSourceDescription,
 } from './entityDragDropTypes';
 import type { WindowBounds, WindowPointer } from './treeDragDropTypes';
@@ -22,6 +22,7 @@ export function createEntityDragDropRuntime(options: Readonly<{
 }> = {}): EntityDragDropRuntime {
     const sources = new Map<string, EntityDragSource>();
     const targets = new Map<string, EntityDropTarget>();
+    const occluders = new Map<string, EntityDropOccluder>();
     const staticTargetsByKind = new Map<string, Set<EntityDropTarget>>();
     const dynamicTargets = new Set<EntityDropTarget>();
     const targetKindIndex = new Map<EntityDropTarget, readonly string[] | null>();
@@ -310,14 +311,45 @@ export function createEntityDragDropRuntime(options: Readonly<{
         }
         return value;
     };
+    const readTargetLayer = (target: EntityDropTarget): number => {
+        try {
+            const value = target.getLayer ? target.getLayer() : target.layer;
+            return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+        } catch { return 0; }
+    };
+    const readOccluderOrder = (occluder: EntityDropOccluder): number => {
+        try {
+            const value = occluder.getOrder ? occluder.getOrder() : occluder.order;
+            return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+        } catch { return 0; }
+    };
     const hitTarget = (active: Carry): { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null => {
         const currentPointer = pointer;
         if (!currentPointer) return null;
+        let topOccluderOrder = -Infinity;
+        if (occluders.size > 0) {
+            for (const occluder of occluders.values()) {
+                try {
+                    if (occluder.isCurrent?.() === false) continue;
+                    const occluderBounds = occluder.getBounds();
+                    if (!occluderBounds || !isFiniteRect(occluderBounds)
+                        || occluderBounds.width <= 0 || occluderBounds.height <= 0) continue;
+                    if (currentPointer.x < occluderBounds.x || currentPointer.x > occluderBounds.x + occluderBounds.width
+                        || currentPointer.y < occluderBounds.y || currentPointer.y > occluderBounds.y + occluderBounds.height) continue;
+                    const order = readOccluderOrder(occluder);
+                    if (order > topOccluderOrder) topOccluderOrder = order;
+                } catch { /* ignore unreadable occluder */ }
+            }
+        }
         let selected: { target: EntityDropTarget; bounds: WindowBounds; item: EntityDragItemV1 } | null = null;
+        let selectedLayer = -Infinity;
         let selectedDepth = -1;
         let selectedArea = Infinity;
         let selectedCapturesKind = false;
         const testCandidate = (target: EntityDropTarget, item: EntityDragItemV1, itemKind: EntityDragKindV1) => {
+            const targetLayer = readTargetLayer(target);
+            if (targetLayer < topOccluderOrder) return;
+            if (selected !== null && targetLayer < selectedLayer) return;
             try {
                 if (target.isCurrent?.() === false) return;
             } catch { return; }
@@ -335,12 +367,18 @@ export function createEntityDragDropRuntime(options: Readonly<{
             const targetDepth = target.parentId === undefined ? 0 : depth(target);
             const area = bounds.width * bounds.height;
             const capturesKind = target.captureKinds?.includes(itemKind) === true;
-            // A refused inner target still owns the event. Never fall through to a permissive parent.
-            // A declared kind owner (Workflow Session binding) also owns a refusing release over
-            // its composer. Keep pointer input/feedback intact rather than selecting a keyboard target.
-            if ((capturesKind && !selectedCapturesKind) || (capturesKind === selectedCapturesKind
-                && (targetDepth > selectedDepth || (targetDepth === selectedDepth && area < selectedArea)))) {
+            // Higher stacking layer always wins first; within the same layer, a refused inner target
+            // or declared kind owner still owns the event. Never fall through to a permissive parent.
+            const beatsSelected = selected === null
+                || targetLayer > selectedLayer
+                || (targetLayer === selectedLayer && (
+                    (capturesKind && !selectedCapturesKind)
+                    || (capturesKind === selectedCapturesKind
+                        && (targetDepth > selectedDepth || (targetDepth === selectedDepth && area < selectedArea)))
+                ));
+            if (beatsSelected) {
                 selected = { target, bounds, item };
+                selectedLayer = targetLayer;
                 selectedDepth = targetDepth;
                 selectedArea = area;
                 selectedCapturesKind = capturesKind;
@@ -612,6 +650,15 @@ export function createEntityDragDropRuntime(options: Readonly<{
                 if (snapshot === beforeRetire) notifyKeyed(targetListeners, target.id);
                 notifyDestinationListeners(retiredKinds);
                 notify();
+            };
+        },
+        registerOccluder: occluder => {
+            occluders.set(occluder.id, occluder);
+            if (carry?.input === 'pointer' && !carry.dispatched) refresh();
+            return () => {
+                if (occluders.get(occluder.id) !== occluder) return;
+                occluders.delete(occluder.id);
+                if (carry?.input === 'pointer' && !carry.dispatched) refresh();
             };
         },
         begin: (sourceId, input = 'pointer') => start(sourceId, input),

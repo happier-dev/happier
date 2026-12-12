@@ -51,6 +51,10 @@ export type EntityDropTarget = EntityDropTargetScope & Readonly<{
     /** Owns these accepted kinds throughout its measured region, including over child targets. */
     captureKinds?: readonly EntityDragKindV1[];
     parentId?: string;
+    /** Stacking layer order (default 0). Higher layers win over lower layers and sit above lower occluders. */
+    layer?: number;
+    /** Dynamic stacking layer reader for surfaces whose z-order changes without re-registering targets. */
+    getLayer?: () => number;
     /** Presentation data retained once by this mounted target for its immediate children. */
     input?: PluginUiJsonValueV1;
     getBounds: () => WindowBounds | null;
@@ -93,6 +97,15 @@ export type EntityDragCarry = Readonly<{
     release: () => Promise<EntityDropOutcomeV1 | null>;
     cancel: (reason?: string) => void;
 }>;
+export type EntityDropOccluder = Readonly<{
+    id: string;
+    /** Stacking layer order (targets with layer < order under these bounds are occluded). */
+    order?: number;
+    /** Dynamic stacking layer reader for surfaces whose z-order changes without re-registering. */
+    getOrder?: () => number;
+    getBounds: () => WindowBounds | null;
+    isCurrent?: () => boolean;
+}>;
 export type EntityDragDropRuntime = Readonly<{
     registerSource: (source: EntityDragSource) => () => void;
     describeSource: (sourceId: string) => EntityDragSourceDescription | null;
@@ -100,6 +113,8 @@ export type EntityDragDropRuntime = Readonly<{
     /** The region a registered target asked the carried card to keep clear of, when it did. */
     getTargetClearBounds: (targetId: string) => WindowBounds | null;
     registerTarget: (target: EntityDropTarget) => () => void;
+    /** Registers an opaque floating surface that occludes pointer hit-testing for lower-layer targets underneath it. */
+    registerOccluder?: (occluder: EntityDropOccluder) => () => void;
     begin: (sourceId: string, input?: 'pointer' | 'keyboard') => EntityDragCarry | null;
     move: (pointer: WindowPointer | null) => void;
     choose: (targetId: string, destination?: PluginUiJsonValueV1) => void;

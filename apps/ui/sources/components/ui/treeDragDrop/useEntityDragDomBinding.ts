@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import type { EntityDragCarry, EntityDragDropRuntime } from './entityDragDropTypes';
+import { resolveCanonicalEntityDragDropRuntime } from './entityDragDropHooks';
 import { ENTITY_DRAG_DELIVERY_MIME_V1, entityDragKindV1, type EntityDragKindV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { isSecondaryEntityRowControl } from '@happier-dev/plugin-sdk/ui/client';
@@ -24,10 +25,11 @@ export type EntityDragDomCarry = Pick<EntityDragCarry, 'move' | 'cancel'> & Part
 const pointerDeliveries = new WeakMap<DragEvent, WeakSet<EntityDragDropRuntime>>();
 function deliverDragPointer(runtime: EntityDragDropRuntime, event: DragEvent, move = runtime.move): void {
     if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+    const canonicalRuntime = resolveCanonicalEntityDragDropRuntime(runtime);
     let delivered = pointerDeliveries.get(event);
-    if (delivered?.has(runtime)) return;
+    if (delivered?.has(canonicalRuntime)) return;
     if (!delivered) { delivered = new WeakSet(); pointerDeliveries.set(event, delivered); }
-    delivered.add(runtime);
+    delivered.add(canonicalRuntime);
     move({ x: event.clientX, y: event.clientY });
 }
 

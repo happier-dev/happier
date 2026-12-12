@@ -6,9 +6,14 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import {
+  EntityDragDropLayerProvider,
+  useEntityDragDropRuntime,
+} from '@/components/ui/treeDragDrop/entityDragDropHooks';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import type { SideChatFloatingFrameProps } from './SideChatFloatingFrame';
+import { sideChatFloatingDragLayer } from './sideChatPresentation';
 
 type PaintedGeometry = Readonly<{
   x: number;
@@ -53,6 +58,14 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
 ): React.ReactNode {
   const frame = React.useRef<HTMLDivElement>(null);
   const lastPainted = React.useRef<PaintedGeometry | null>(null);
+  const runtime = useEntityDragDropRuntime();
+  const occluderId = React.useId();
+  const floatingLayer = sideChatFloatingDragLayer(props.order);
+  const floatingLayerRef = React.useRef(floatingLayer);
+  floatingLayerRef.current = floatingLayer;
+  const withdrawnRef = React.useRef(Boolean(props.withdrawn));
+  withdrawnRef.current = Boolean(props.withdrawn);
+  const occluderMountedRef = React.useRef(false);
   const geometry = {
     availableRect: props.viewport,
     minWidth: props.minWidth,
@@ -87,6 +100,63 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   // Focus can commit React work while the pointer is still moving.
   const activeRect = paintedGeometry(gesture.activeRect ?? rect);
   lastPainted.current = activeRect;
+
+  React.useLayoutEffect(() => {
+    if (!runtime.registerOccluder) return;
+    return runtime.registerOccluder({
+      id: `side-chat-floating:${occluderId}`,
+      getOrder: () => floatingLayerRef.current,
+      isCurrent: () => !withdrawnRef.current && Boolean(frame.current?.isConnected),
+      getBounds: () => {
+        if (withdrawnRef.current) return null;
+        const element = frame.current;
+        if (!element || !element.isConnected) return null;
+        const domRect = element.getBoundingClientRect();
+        if (
+          Number.isFinite(domRect.left) &&
+          Number.isFinite(domRect.top) &&
+          domRect.width > 0 &&
+          domRect.height > 0
+        ) {
+          return {
+            x: domRect.left,
+            y: domRect.top,
+            width: domRect.width,
+            height: domRect.height,
+          };
+        }
+        const painted = lastPainted.current;
+        if (!painted || painted.width <= 0 || painted.height <= 0) return null;
+        if (typeof getComputedStyle === 'function') {
+          for (
+            let cursor: HTMLElement | null = element;
+            cursor !== null;
+            cursor = cursor.parentElement
+          ) {
+            if (cursor.style.display === 'none' || getComputedStyle(cursor).display === 'none') {
+              return null;
+            }
+          }
+        }
+        return {
+          x: painted.x,
+          y: painted.y,
+          width: painted.width,
+          height: painted.height,
+        };
+      },
+    });
+  }, [occluderId, runtime]);
+
+  React.useLayoutEffect(() => {
+    if (!occluderMountedRef.current) {
+      occluderMountedRef.current = true;
+      return;
+    }
+    if (runtime.getSnapshot().phase === 'carrying') {
+      runtime.refresh();
+    }
+  }, [activeRect.height, activeRect.width, activeRect.x, activeRect.y, floatingLayer, props.withdrawn, runtime]);
 
   React.useLayoutEffect(() => {
     const element = frame.current;
@@ -161,7 +231,9 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
         pointerEvents: 'auto',
       }}
     >
-      {props.children}
+      <EntityDragDropLayerProvider layer={floatingLayer}>
+        {props.children}
+      </EntityDragDropLayerProvider>
       {!props.collapsed ? (
         <button
           type="button"

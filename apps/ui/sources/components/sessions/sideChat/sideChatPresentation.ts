@@ -35,6 +35,11 @@ export type SideChatFrame = Readonly<{
     /** Monotonic stacking rank: raising or closing one window never shifts a sibling's zIndex. */
     zOrder: number;
 }>;
+
+/** Entity DnD stacking layer for a floating Side Chat frame (always strictly above page layer 0). */
+export function sideChatFloatingDragLayer(zOrder: number): number {
+    return (Number.isFinite(zOrder) ? Math.max(0, zOrder) : 0) + 1;
+}
 export type SideChat = SideChatFrame & Readonly<{
     address: SessionAddress;
     recordRef?: CurrentUiContextRecordRef;

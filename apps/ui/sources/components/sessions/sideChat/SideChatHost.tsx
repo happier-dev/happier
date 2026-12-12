@@ -42,7 +42,7 @@ import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAcc
 import { t } from '@/text';
 
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
-import { TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTargetState,
+import { EntityDragDropLayerProvider, TreeDropOutline, useEntityDragDropRuntime, useEntityDropDomBinding, useEntityDropTargetState,
     type WindowBounds } from '@/components/ui/treeDragDrop';
 import { useOptionalWorkspaceNavigation, useWorkspaceRouterFacts, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { hrefForDestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -57,7 +57,7 @@ import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, sideChatFloatingDragLayer, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
 const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
@@ -1024,7 +1024,9 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     }
     return <ReportComposerBottomSheetHeightContext.Provider value={desktop ? null : setComposerBottomSheetHeight}>
         {window}
-        {portalDraft ? <AppShellTailSlot host={draftBodyHost}>{props.draft?.content}</AppShellTailSlot> : null}
+        {portalDraft ? <EntityDragDropLayerProvider layer={floating ? sideChatFloatingDragLayer(frame.zOrder) : 0}>
+            <AppShellTailSlot host={draftBodyHost}>{props.draft?.content}</AppShellTailSlot>
+        </EntityDragDropLayerProvider> : null}
     </ReportComposerBottomSheetHeightContext.Provider>;
 });
 
