@@ -4,6 +4,7 @@
  * then Replace (one `set_asset` through the host's image path, so bindings, alt text, focal point and locks stay).
  */
 import { useState } from 'react';
+import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation/formatBytes';
 import { designFocalCell, type DesignFocalCell as Cell } from '../../artifacts/designImageFocalPoint.js';
 import { Segmented } from './designEffectControls.js';
 import { DesignIcon } from './designIcons.js';
@@ -14,6 +15,7 @@ export type DesignImageFit = 'cover' | 'contain';
 export type DesignImageBackgroundRemoval = Readonly<{
   busy?: boolean;
   progressLabel?: string | null;
+  transfer?: Readonly<{ current: number; total: number }>;
   error?: string | null;
   onStart: () => void;
   onCancel?: () => void;
@@ -198,6 +200,14 @@ export function DesignImageSection({
         <p className="dce-fcap" role="status">
           <span>{removeBackground.progressLabel}</span>
         </p>
+      ) : null}
+      {removeBackground?.busy && removeBackground.transfer ? (
+        <div>
+          <progress aria-label="Downloading background removal model" value={removeBackground.transfer.current} max={removeBackground.transfer.total} />
+          <p className="dce-fcap">
+            {formatHappierDataBytes(removeBackground.transfer.current, { kind: 'storage' })} of {formatHappierDataBytes(removeBackground.transfer.total, { kind: 'storage' })}
+          </p>
+        </div>
       ) : null}
       {removeBackground?.error ? (
         <p className="dce-fcap" role="alert">

@@ -566,6 +566,10 @@ describe('Studio component library', () => {
     expect(host.textContent).toContain('Installing local ML runtime (50%)');
     await act(async () => emitProgress?.({ kind: 'determinate', label: 'Downloading background removal model', current: 75, total: 100 }));
     expect(host.textContent).toContain('Downloading background removal model (75%)');
+    const transfer = host.querySelector<HTMLProgressElement>('progress[aria-label="Downloading background removal model"]');
+    expect(transfer?.value).toBe(75);
+    expect(transfer?.max).toBe(100);
+    expect(host.textContent?.replace(/\u00a0/g, ' ')).toContain('75 B of 100 B');
 
     // Settle the action
     await act(async () => resolveRemove({

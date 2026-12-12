@@ -281,7 +281,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
   let writes = 0;
-  let bgRemovalState: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null = null;
+  let bgRemovalState: NonNullable<Parameters<typeof DesignCanvasEditor>[0]['removeBackground']>['state'] = null;
   let bgRemovalAbort: AbortController | null = null;
   type CheckoutRefresh = Readonly<{ checkoutRefresh: { work: DesignWorkV1; media: typeof media; previous: DesignWorkV1 } }>;
   type EditorHistoryEntry = DesignLayerHistoryEntry | CheckoutRefresh;
@@ -2321,9 +2321,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         try {
           const sub = await input.watchBackgroundRemoval(requestId, progress => {
             if (!root || input.signal.aborted || controller.signal.aborted || !bgRemovalState?.busy) return;
-            const nextLabel = formatBackgroundRemovalProgress(progress);
-            if (bgRemovalState.progressLabel !== nextLabel) {
-              bgRemovalState = { ...bgRemovalState, progressLabel: nextLabel };
+            const progressLabel = formatBackgroundRemovalProgress(progress);
+            const transfer = progress.kind === 'determinate' ? { current: progress.current, total: progress.total } : undefined;
+            if (bgRemovalState.progressLabel !== progressLabel || bgRemovalState.transfer?.current !== transfer?.current
+                || bgRemovalState.transfer?.total !== transfer?.total) {
+              bgRemovalState = { frameId, nodeId, busy: true, progressLabel, ...(transfer ? { transfer } : {}) };
               render();
             }
           }, { signal: runSignal });

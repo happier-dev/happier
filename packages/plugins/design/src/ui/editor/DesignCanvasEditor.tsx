@@ -273,7 +273,8 @@ export type DesignCanvasEditorProps = Readonly<{
     target?: DesignLayerInsertTarget,
   ) => Promise<readonly string[] | undefined>;
   removeBackground?: Readonly<{
-    state?: Readonly<{ frameId: string; nodeId: string; busy: boolean; progressLabel?: string | null; error?: string | null }> | null;
+    state?: Readonly<{ frameId: string; nodeId: string }
+      & Pick<DesignImageBackgroundRemoval, 'busy' | 'progressLabel' | 'transfer' | 'error'>> | null;
     onStart: (frameId: string, nodeId: string) => void;
     onCancel?: () => void;
     restore?: Readonly<{ frameId: string; nodeId: string; run: () => void }>;
@@ -4083,6 +4084,7 @@ function StyleSections({
       return {
         busy: Boolean(active?.busy),
         progressLabel: active?.progressLabel ?? null,
+        ...(active?.transfer ? { transfer: active.transfer } : {}),
         error: active?.error ?? null,
         onStart: () => removeBackground.onStart(frameId, layerId),
         ...(restore?.frameId === frameId && restore.nodeId === layerId ? { onRestore: restore.run } : {}),
