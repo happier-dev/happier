@@ -164,13 +164,14 @@ type PendingSettledFile = Readonly<{
     changeTimeNs: string;
     arrivedAt: number;
 }>;
+type PendingSettledChange = PendingSettledFile | Readonly<{ file: null }>;
 
 type FolderCheckpointCandidate = Readonly<{
     key: string;
     stateKey?: string;
     expectedVersion: number | 'absent';
     value: FolderCheckpointV1;
-    committedSettled?: ReadonlyArray<readonly [string, PendingSettledFile]>;
+    committedSettled?: ReadonlyArray<readonly [string, PendingSettledChange]>;
 }>;
 
 function effectiveSettleMs(source: FolderArrivalSourceConfigV1): number {
@@ -226,21 +227,6 @@ async function scanDirectorySnapshot(directoryPath: string): Promise<Record<stri
     return snapshot;
 }
 
-function sameFileSnapshotMap(
-    a: Readonly<Record<string, FileSnapshot>>,
-    b: Readonly<Record<string, FileSnapshot>>,
-): boolean {
-    const aKeys = Object.keys(a);
-    const bKeys = Object.keys(b);
-    if (aKeys.length !== bKeys.length) return false;
-    for (const key of aKeys) {
-        const av = a[key];
-        const bv = b[key];
-        if (!av || !bv || av.sizeBytes !== bv.sizeBytes || av.mtimeMs !== bv.mtimeMs || av.fileIdentity !== bv.fileIdentity) return false;
-    }
-    return true;
-}
-
 function isStoredCheckpoint(value: unknown): value is FolderCheckpointV1 {
     if (!value || typeof value !== 'object') return false;
     const candidate = value as Partial<FolderCheckpointV1>;
@@ -272,7 +258,7 @@ export function createFolderArrivalEventSourceAdapter(
         watcherError: string | null;
         observationGap: boolean;
         settleTimers: Map<string, ReturnType<typeof setTimeout>>;
-        settledQueue: Map<string, PendingSettledFile>;
+        settledQueue: Map<string, PendingSettledChange>;
         emittedSettled: WeakSet<PendingSettledFile>;
     };
 
@@ -297,31 +283,32 @@ export function createFolderArrivalEventSourceAdapter(
         const fullPath = join(state.directoryPath, filename);
         const timer = setTimeout(() => {
             void (async () => {
+                const isCurrent = () => liveWatchers.get(state.basis) === state && state.settleTimers.get(filename) === timer;
                 try {
-                    if (liveWatchers.get(state.basis) !== state) return;
-                    const firstStat = await stat(fullPath, { bigint: true });
-                    if (liveWatchers.get(state.basis) !== state || state.settleTimers.get(filename) !== timer) return;
-                    if (!firstStat.isFile()) {
+                    if (!isCurrent()) return;
+                    const settled = await stat(fullPath, { bigint: true }).then(
+                        info => ({ kind: 'entry' as const, info }),
+                        (error: unknown) => error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT'
+                            ? { kind: 'entry' as const, info: null } : { kind: 'gap' as const },
+                    );
+                    if (!isCurrent()) return;
+                    state.settleTimers.delete(filename);
+                    if (settled.kind === 'gap') {
                         state.settledQueue.delete(filename);
-                        await wakeCallback?.(sourceInstanceId);
-                        return;
+                        state.observationGap = true;
+                    } else {
+                        const info = settled.info;
+                        state.settledQueue.set(filename, info?.isFile() ? {
+                            file: snapshotFile(info),
+                            changeTimeNs: String(info.ctimeNs),
+                            arrivedAt: now(),
+                        } : { file: null });
                     }
-                    state.settledQueue.set(filename, {
-                        file: snapshotFile(firstStat),
-                        changeTimeNs: String(firstStat.ctimeNs),
-                        arrivedAt: now(),
-                    });
-                    await wakeCallback?.(sourceInstanceId);
-                } catch {
-                    if (liveWatchers.get(state.basis) !== state || state.settleTimers.get(filename) !== timer) return;
-                    // File was removed or renamed before settling; wake observer so steady-state
-                    // observation prunes deleted files from checkpoint.value.files.
-                    state.settledQueue.delete(filename);
                     await wakeCallback?.(sourceInstanceId);
                 } finally {
                     if (state.settleTimers.get(filename) === timer) state.settleTimers.delete(filename);
                 }
-            })();
+            })().catch(() => {});
         }, state.settleMs);
         // Node timers can be unref'd; the browser build types setTimeout as a number.
         const handle: unknown = timer;
@@ -501,14 +488,12 @@ export function createFolderArrivalEventSourceAdapter(
             const status = watcherDegraded
                 ? { state: 'attention' as const, code: 'watcher_error' }
                 : reconcile ? { state: 'attention' as const, code: 'observation_gap' } : undefined;
-            let baselineFiles = stored.files;
-            let presentEntries: Set<string>;
+            let nextFiles: Map<string, FileSnapshot> | null = null;
             try {
                 if (reconcile) {
-                    baselineFiles = await scanDirectorySnapshot(source.directoryPath);
-                    presentEntries = new Set(Object.keys(baselineFiles));
-                } else {
-                    presentEntries = new Set(await readdir(source.directoryPath));
+                    nextFiles = new Map(Object.entries(await scanDirectorySnapshot(source.directoryPath)));
+                } else if (!(await stat(source.directoryPath)).isDirectory()) {
+                    throw new Error('Watched path is no longer a directory');
                 }
             } catch {
                 disposeWatchState(state);
@@ -520,23 +505,28 @@ export function createFolderArrivalEventSourceAdapter(
                     status: { state: 'attention', code: 'watcher_error' },
                 };
             }
-            const nextFiles: Record<string, FileSnapshot> = {};
-            for (const [name, snap] of Object.entries(baselineFiles)) {
-                if (!presentEntries.has(name)) continue;
-                if (reconcile && !newlyAttached && (state.settleTimers.has(name) || state.settledQueue.has(name))) {
+            if (nextFiles && !newlyAttached) {
+                for (const name of nextFiles.keys()) {
+                    if (!state.settleTimers.has(name) && !state.settledQueue.has(name)) continue;
                     // A named observation still needs its previous identity to tell an edit from a replacement.
-                    if (Object.hasOwn(stored.files, name)) nextFiles[name] = stored.files[name]!;
-                    continue;
+                    if (Object.hasOwn(stored.files, name)) nextFiles.set(name, stored.files[name]!);
+                    else nextFiles.delete(name);
                 }
-                nextFiles[name] = snap;
             }
             const observations: PluginEventObservationV1[] = [];
             const committedSettled = newlyAttached ? [] : Array.from(state.settledQueue.entries());
             for (const [relativePath, settled] of committedSettled) {
                 const previous = Object.hasOwn(stored.files, relativePath) ? stored.files[relativePath] : undefined;
+                if (settled.file === null) {
+                    if (previous || nextFiles?.has(relativePath)) {
+                        (nextFiles ??= new Map(Object.entries(stored.files))).delete(relativePath);
+                    }
+                    continue;
+                }
                 const { file } = settled;
-                if (presentEntries.has(relativePath)) {
-                    nextFiles[relativePath] = file;
+                if (reconcile || previous === undefined || previous.sizeBytes !== file.sizeBytes || previous.mtimeMs !== file.mtimeMs
+                    || previous.fileIdentity !== file.fileIdentity) {
+                    (nextFiles ??= new Map(Object.entries(stored.files))).set(relativePath, file);
                 }
                 // Older checkpoints and filesystems without a file ID retain the existing name-based baseline.
                 if (previous && (!previous.fileIdentity || !file.fileIdentity || previous.fileIdentity === file.fileIdentity)) {
@@ -569,7 +559,7 @@ export function createFolderArrivalEventSourceAdapter(
                 });
             }
 
-            if (!reconcile && observations.length === 0 && sameFileSnapshotMap(stored.files, nextFiles)) {
+            if (nextFiles === null && observations.length === 0) {
                 for (const [relativePath, settled] of committedSettled) {
                     if (state.settledQueue.get(relativePath) === settled) {
                         state.settledQueue.delete(relativePath);
@@ -593,7 +583,7 @@ export function createFolderArrivalEventSourceAdapter(
                         v: 1,
                         basis,
                         directoryPath: source.directoryPath,
-                        files: nextFiles,
+                        files: nextFiles === null ? stored.files : Object.fromEntries(nextFiles),
                         lastObservedAt: observedAt,
                     },
                     committedSettled,

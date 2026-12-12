@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { watch, type FSWatcher } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rename, rm, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
@@ -10,6 +10,11 @@ import {
     createFolderArrivalEventSourceAdapter,
     validateFolderWatchPathV1,
 } from './folderArrivalEvents.js';
+
+vi.mock('node:fs/promises', async importOriginal => {
+    const fs = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...fs, readdir: vi.fn(fs.readdir) };
+});
 
 const pluginId = 'happier.machine.services';
 const tempDirs: string[] = [];
@@ -145,7 +150,8 @@ describe('settled machine-local folder file-arrival observer', () => {
         }
     });
 
-    it('emits exactly 1 event once a newly written file settles via native fs.watch', async () => {
+    it('emits one settled named arrival without enumerating the directory again', async () => {
+        vi.mocked(readdir).mockClear();
         const dir = await makeTempWatchDir();
         const { context } = createMemoryStorageContext();
         const def = makeDefinition(dir, 60);
@@ -162,7 +168,7 @@ describe('settled machine-local folder file-arrival observer', () => {
 
         const sub = adapter.subscribeWake!(wakeSpy);
         try {
-            // Establish empty baseline
+            await writeFile(join(dir, 'already-present.pdf'), 'baseline');
             const baseline = await adapter.observe({
                 context,
                 definition: def,
@@ -179,6 +185,8 @@ describe('settled machine-local folder file-arrival observer', () => {
                 isCurrent: async () => true,
                 checkpoint: baseline.checkpoint!,
             });
+
+            expect(readdir).toHaveBeenCalledTimes(1);
 
             // Drop a new file into the watched folder
             await writeFile(join(dir, 'receipt.pdf'), 'pdf-bytes-12345');
@@ -206,6 +214,7 @@ describe('settled machine-local folder file-arrival observer', () => {
                 sourceInstanceId: def.sourceInstanceId,
             });
             expect(arrival.nextEligibleAt).toBeNull();
+            expect(readdir).toHaveBeenCalledTimes(1);
         } finally {
             sub.dispose();
         }
