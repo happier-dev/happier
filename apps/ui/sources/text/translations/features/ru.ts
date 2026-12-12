@@ -20567,6 +20567,7 @@ const ru: VoiceSettingsPagesCopy = {
       thisPack: 'этот пакет',
       packExpires: ({ date, minutes }) => `${minutes} мин из пакета истекают ${date}`,
       afterYouPay: 'после оплаты',
+      perMinute: 'за минуту',
       addon: 'дополнение',
       everyMonth: 'каждый месяц',
       thisMonth: 'в этом месяце',

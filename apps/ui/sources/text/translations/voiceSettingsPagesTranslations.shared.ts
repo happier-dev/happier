@@ -40,6 +40,7 @@ export type VoiceSettingsPagesCopy = Readonly<{
       leftNow: string;
       thisPack: string;
       afterYouPay: string;
+      perMinute: string;
       addon: string;
       everyMonth: string;
       thisMonth: string;
@@ -382,6 +383,7 @@ export const en: VoiceSettingsPagesCopy = {
       thisPack: 'this pack',
       packExpires: ({ date, minutes }) => `${minutes} pack min expire ${date}`,
       afterYouPay: 'after you pay',
+      perMinute: 'per minute',
       addon: 'add-on',
       everyMonth: 'every month',
       thisMonth: 'this month',

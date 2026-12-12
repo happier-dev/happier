@@ -20556,6 +20556,7 @@ const pl: VoiceSettingsPagesCopy = {
       thisPack: 'ten pakiet',
       packExpires: ({ date, minutes }) => `${minutes} min z pakietu wygasa ${date}`,
       afterYouPay: 'po zapłacie',
+      perMinute: 'za minutę',
       addon: 'dodatek',
       everyMonth: 'co miesiąc',
       thisMonth: 'w tym miesiącu',

@@ -20528,6 +20528,7 @@ const it: VoiceSettingsPagesCopy = {
       thisPack: 'questo pacchetto',
       packExpires: ({ date, minutes }) => `${minutes} min del pacchetto scadono il ${date}`,
       afterYouPay: 'dopo il pagamento',
+      perMinute: 'al minuto',
       addon: 'componente',
       everyMonth: 'ogni mese',
       thisMonth: 'questo mese',

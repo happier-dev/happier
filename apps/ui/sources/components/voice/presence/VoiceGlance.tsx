@@ -518,7 +518,7 @@ const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
   const balance = useHappierVoiceMinutes(true);
   return (
     <View testID={`${props.testID}-quota-low`} style={props.sheet ? stylesheet.quotaLowSheet : stylesheet.quotaLow}>
-      <Text accessibilityLiveRegion="polite" style={props.sheet ? stylesheet.captionSheet : stylesheet.caption}>
+      <Text accessibilityLiveRegion="polite" style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
         {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
       </Text>
       <VoiceGlanceQuotaActions
@@ -685,6 +685,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   // The low-minutes warning keeps the body edge its remedies and the transport share, with room before the remedies.
   quotaLow: { gap: theme.space.s8 },
   quotaLowSheet: { gap: theme.space.s10 },
+  quotaLowText: { color: theme.colors.state.attention.foreground },
   quotaTitle: {
     ...Typography.variant('heading'),
     color: theme.colors.text.primary,

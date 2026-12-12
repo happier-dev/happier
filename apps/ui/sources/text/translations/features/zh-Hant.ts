@@ -20424,6 +20424,7 @@ const zhHant: VoiceSettingsPagesCopy = {
       thisPack: '本加值包',
       packExpires: ({ date, minutes }) => `${minutes} 分鐘加值時數將於 ${date} 到期`,
       afterYouPay: '付款後',
+      perMinute: '每分鐘',
       addon: '附加方案',
       everyMonth: '每月',
       thisMonth: '本月',

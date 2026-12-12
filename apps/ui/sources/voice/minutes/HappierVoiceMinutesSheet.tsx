@@ -344,7 +344,7 @@ function MinutesStage(
               props.split ? styles.stageTeleRule : null,
             ]}
           >
-            <Text style={out ? styles.attention : null}>{tele[0]}</Text>
+            <Text style={[styles.stageTeleLead, out ? styles.attention : null]}>{tele[0]}</Text>
             {tele.slice(1).map((part) => ` · ${part}`).join('')}
           </Text>
         ) : null}
@@ -398,6 +398,16 @@ function AddMinutesPane(
               onSelectTab={props.onPickPack}
               compact
               segmentSizing="content"
+            />
+            <HappierMetadata
+              presentation="leaders"
+              entries={[{
+                label: t('settingsVoice.pages.minutes.perMinute'),
+                value: formatMinorAmount(offer.amountMinor / offer.minutes, offer.currency),
+                glyph: <Icon name="currency-dollar" size={14} color={theme.colors.text.secondary} />,
+              }]}
+              theme={pluginTheme}
+              testID="voice-minutes-rate"
             />
           </View>
           <View style={[styles.recap, { borderColor: theme.colors.border.default }]}>
@@ -723,6 +733,11 @@ const styles = StyleSheet.create((theme) => ({
     ...Typography.mono(),
     color: theme.colors.text.secondary,
   },
+  // A nested figure takes the app's own face unless it names one: keep it on its line's mono.
+  stageTeleLead: {
+    ...Typography.mono(),
+    color: theme.colors.text.primary,
+  },
   stageTeleRule: {
     marginTop: theme.space.s12,
     paddingTop: theme.space.s12,
@@ -736,7 +751,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s20,
     paddingTop: theme.space.s20,
     paddingBottom: theme.space.s20,
-    gap: theme.space.s12,
+    gap: theme.space.s4,
   },
   paneSplit: {
     flex: 1,
@@ -763,7 +778,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   column: {
     gap: theme.space.s8,
-    paddingVertical: theme.space.s16,
   },
   columnTitle: {
     ...Typography.variant('label', 'semiBold'),
@@ -775,7 +789,8 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ['tabular-nums'],
   },
   recap: {
-    paddingVertical: theme.space.s12,
+    paddingVertical: theme.space.s8,
+    borderTopWidth: StyleSheet.hairlineWidth,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   steps: {
