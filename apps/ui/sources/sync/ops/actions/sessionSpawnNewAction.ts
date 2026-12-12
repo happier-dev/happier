@@ -8,7 +8,7 @@ import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, rea
 import { projectSessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { supportsMachineSessionSpawnProtocolVersionV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { projectSessionFollowSourceKeyPreparationAfterSetV1, type SessionFollowSourceKeyPreparationResultV1, SessionFollowSourceKeyPreparationResultV1Schema, SESSION_FOLLOW_SOURCE_KEY_PREPARATION_WAITING_ACTION_ERROR_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceKeyPreparationV1';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { readSessionCreationTargetPreparationResultV1, needsSessionCreationDirectoryApprovalPreflightV1,
     projectSessionCreationTargetPreparationRpcFailureV1,
@@ -593,12 +593,28 @@ export async function executeManualSessionSpawnNewAction(
             }
         } } : {}),
     } : undefined;
-    let action: SessionSpawnNewActionResult = qualifySessionSpawnNewActionResult(sourceAdmissionRetired
+    let action: SessionSpawnNewActionResult | null = sourceAdmissionRetired
         ? { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }
-        : observed ?? reconciled ?? await executeAction(dispatchInput, {
-            ...context,
-            expectedAccountId: params.scope.accountId,
-        }, observation), input.executionTarget);
+        : observed ?? reconciled;
+    if (!action) {
+        try {
+            action = await executeAction(dispatchInput, { ...context, expectedAccountId: params.scope.accountId }, observation);
+        } catch (error) {
+            const code = readRpcErrorCode(error)
+                ?? (error && typeof error === 'object' && 'code' in error ? error.code : undefined);
+            if (context.signal?.aborted || typeof code !== 'string'
+                || !(code === MACHINE_RPC_TIMEOUT_ERROR_CODE || isActionOutcomeUnknownErrorCodeV1(code))) throw error;
+            action = { ok: false, errorCode: code, error: code,
+                ...(readRpcRequestDisposition(error) === 'notSent' ? { effectAttempted: false } : {}) };
+        }
+    }
+    action = qualifySessionSpawnNewActionResult(action, input.executionTarget);
+    if (!action.ok && action.effectAttempted !== false
+        && (action.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE || isActionOutcomeUnknownErrorCodeV1(action.errorCode))) {
+        // An absent acknowledgement does not retire this creation identity.
+        // Reuse the pending presentation if the existing lookup cannot confirm it.
+        action = { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' } };
+    }
     if (!observed && ((!action.ok && action.errorCode === 'action_failed')
         || (action.ok && action.result.type === 'pending' && action.result.outcome === 'unknown'))) {
         const retained = readManualSessionSpawnOperation(params.scope, userAttemptId);
