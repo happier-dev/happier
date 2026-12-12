@@ -269,8 +269,10 @@ export function LocalServiceCaptureView(
 
   const ready = status?.kind === 'ready' ? status.status : null;
   const coverage = state.coverage ?? ready?.coverage;
+  // The status reports a live launch still holding its binding after recording stopped. That only asks for a restart
+  // while capture is on: with it off, restarting captures nothing.
   const restartRequired =
-    status?.kind === 'ready' && status.status.restartRequired === true;
+    enabled === true && status?.kind === 'ready' && status.status.restartRequired === true;
 
   const data = state.data;
   const failed = state.failure !== null && !state.reading;

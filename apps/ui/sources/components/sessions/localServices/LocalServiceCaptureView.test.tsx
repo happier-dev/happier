@@ -679,6 +679,18 @@ describe('LocalServiceCaptureView', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('does not ask for a restart to capture while recording is off', async () => {
+    const { invoke } = machine((call) => call.actionId.endsWith('/capture/status')
+      ? { ok: true, source, coverage, enabled: false, restartRequired: true }
+      : { ok: true, source, items: [] });
+    const screen = await renderScreen(view(invoke, 'endpoints'));
+    try {
+      await settle();
+      expect(screen.findByTestId('capture-restart')).toBeNull();
+      expect(screen.getTextContent()).not.toContain('Restart the dev servers to capture');
+    } finally { await screen.unmount(); }
+  });
+
   it('offers Restart from the selected service capture', async () => {
     const { invoke } = machine(call => call.actionId.endsWith('/capture/status')
       ? { ok: true, source, coverage, enabled: true, restartRequired: true }
