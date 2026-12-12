@@ -224,6 +224,12 @@ it('saves an observed Folder draft with its exact disabled trigger after cancell
         } });
     }
     const project = { machineId: 'machine-1', directory: '/repo/project' };
+    const { useMachinePresenceSummary } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(lifetime.scope, [createMachineFixture({ id: project.machineId, active: false })]);
+    const presence = await renderHook(() => useMachinePresenceSummary(lifetime.scope.serverId, project.machineId, lifetime));
+    expect(presence.getCurrent()).toMatchObject({ reachability: 'unreachable', presenceOnline: false });
+    await presence.unmount();
     const observer = { pluginId: eventRef.pluginId, machineId: project.machineId, materializationId: 'machine-services-installation' };
     const trigger = { kind: 'pluginEvent', enabled: false, eventRef, sourceInstanceId: 'selected-inbox', sourceContractVersion: 1,
         displayLabel: project.directory, sourceConfig: { v: 1, machineId: project.machineId, directoryPath: project.directory },
