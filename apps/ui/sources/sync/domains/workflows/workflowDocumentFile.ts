@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { t } from '@/text';
-import { createNativeCacheFileSink, shareNativeCacheFile } from '@/sync/runtime/files/nativeCacheFileSink';
+import { canDownloadWebFile, downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
+import { shareNativeDownload } from '@/sync/runtime/files/nativeCacheFileSink';
 
 import { nativePickFiles, type NativePickedFile } from '@/utils/files/nativePickFiles';
 
@@ -30,39 +31,17 @@ export async function pickWorkflowDocumentText(): Promise<string | null> {
 }
 
 async function downloadWorkflowDocumentWeb(artifact: WorkflowDocumentArtifact): Promise<void> {
-  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+  if (!canDownloadWebFile()) {
     throw new Error('Workflow export is unavailable on this platform');
   }
-  const url = URL.createObjectURL(new Blob([artifact.json], { type: 'application/json' }));
-  try {
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = artifact.fileName;
-    anchor.rel = 'noopener noreferrer';
-    anchor.style.display = 'none';
-    document.body?.appendChild(anchor);
-    anchor.click();
-    setTimeout(() => anchor.remove(), 0);
-  } catch (error) {
-    URL.revokeObjectURL(url);
-    throw error;
-  }
-  setTimeout(() => URL.revokeObjectURL(url), 1_000);
+  downloadWebFile(new Blob([artifact.json], { type: 'application/json' }), artifact.fileName);
 }
 
 async function shareWorkflowDocumentNative(artifact: WorkflowDocumentArtifact): Promise<void> {
-  const sink = await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName: artifact.fileName });
-  if (!sink.ok) throw new Error(sink.error);
-  let retainCacheFile = false;
-  try {
-    await sink.writeBytes(new TextEncoder().encode(artifact.json));
-    await sink.close();
-    const result = await shareNativeCacheFile({ fileUri: sink.fileUri, name: artifact.fileName, mimeType: 'application/json' });
-    if (result.status !== 'shared') throw new Error(t('files.fileSharingUnavailable'));
-    retainCacheFile = result.retainCacheFile;
-  } finally {
-    if (!retainCacheFile) await sink.cleanup();
-  }
+  const result = await shareNativeDownload({ name: artifact.fileName, mimeType: 'application/json' },
+    sink => sink.writeBytes(new TextEncoder().encode(artifact.json)));
+  if (result.status === 'cache_unavailable') throw new Error(result.error);
+  if (result.status !== 'shared') throw new Error(t('files.fileSharingUnavailable'));
 }
 
 export async function saveWorkflowDocumentWithRuntime(

@@ -1,7 +1,8 @@
 import { Platform } from 'react-native';
 
 import { t } from '@/text';
-import { createNativeCacheFileSink, shareNativeCacheFile } from '@/sync/runtime/files/nativeCacheFileSink';
+import { canDownloadWebFile, downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
+import { shareNativeDownload } from '@/sync/runtime/files/nativeCacheFileSink';
 
 import type { VoiceHistoryExportArtifact } from './voiceHistoryConsumer';
 
@@ -27,12 +28,7 @@ export async function saveVoiceHistoryExportArtifactWithRuntime(
 export async function saveVoiceHistoryExportArtifactToWeb(
   artifact: VoiceHistoryExportArtifact,
 ): Promise<void> {
-  if (
-    typeof document === 'undefined'
-    || typeof Blob === 'undefined'
-    || typeof URL === 'undefined'
-    || typeof URL.createObjectURL !== 'function'
-  ) {
+  if (!canDownloadWebFile()) {
     throw new Error('Voice History export is unavailable on this platform');
   }
   // Web's standard object-URL download boundary requires a concrete Blob-parts
@@ -40,32 +36,19 @@ export async function saveVoiceHistoryExportArtifactToWeb(
   // provide a bounded-memory guarantee. Keep that unavoidable materialization
   // here at the platform owner; do not hide a cap or concatenate a second
   // whole-document string in the History consumer.
-  const objectUrl = URL.createObjectURL(new Blob([...artifact.chunks()], {
+  downloadWebFile(new Blob([...artifact.chunks()], {
     type: artifact.mimeType,
-  }));
-  try {
-    const anchor = document.createElement('a');
-    anchor.href = objectUrl;
-    anchor.download = artifact.fileName;
-    anchor.rel = 'noopener noreferrer';
-    anchor.style.display = 'none';
-    document.body?.appendChild(anchor);
-    anchor.click();
-    setTimeout(() => anchor.remove(), 0);
-  } catch (error) {
-    URL.revokeObjectURL(objectUrl);
-    throw error;
-  }
-  setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+  }), artifact.fileName);
 }
 
 export async function shareVoiceHistoryExportArtifactNative(
   artifact: VoiceHistoryExportArtifact,
 ): Promise<void> {
-  const sink = await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName: artifact.fileName });
-  if (!sink.ok) throw new Error(sink.error);
-  let retainCacheFile = false;
-  try {
+  const result = await shareNativeDownload({
+    name: artifact.fileName,
+    mimeType: artifact.mimeType,
+    dialogTitle: t('settingsVoice.history.exportTitle'),
+  }, async (sink) => {
     // Keep the existing target as the streaming owner, but coalesce the
     // producer's small JSON fragments before crossing the native file boundary.
     // Oversized producer chunks split only between Unicode code points, so every
@@ -119,18 +102,9 @@ export async function shareVoiceHistoryExportArtifactNative(
       await appendChunk(chunk);
     }
     await flush();
-    await sink.close();
-    const result = await shareNativeCacheFile({
-      fileUri: sink.fileUri,
-      name: artifact.fileName,
-      mimeType: artifact.mimeType,
-      dialogTitle: t('settingsVoice.history.exportTitle'),
-    });
-    if (result.status !== 'shared') throw new Error(t('files.fileSharingUnavailable'));
-    retainCacheFile = result.retainCacheFile;
-  } finally {
-    if (!retainCacheFile) await sink.cleanup();
-  }
+  });
+  if (result.status === 'cache_unavailable') throw new Error(result.error);
+  if (result.status !== 'shared') throw new Error(t('files.fileSharingUnavailable'));
 }
 
 export async function saveVoiceHistoryExportArtifact(

@@ -214,6 +214,14 @@ describe('Voice History export targets', () => {
     expect(fs.files.size).toBe(0);
   });
 
+  it('keeps the completed share result when removing the cache file fails', async () => {
+    fs.deleteFile.mockImplementationOnce(() => { throw new Error('cleanup_failed'); });
+
+    await expect(shareVoiceHistoryExportArtifactNative(ARTIFACT)).resolves.toBeUndefined();
+
+    expect(nativeBoundary.iosShare).toHaveBeenCalledOnce();
+  });
+
   it('removes the native cache file when the export producer throws before sharing', async () => {
     const artifact: VoiceHistoryExportArtifact = {
       ...ARTIFACT,

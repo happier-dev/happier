@@ -1,10 +1,15 @@
+export function canDownloadWebFile(): boolean {
+    return typeof document !== 'undefined' && typeof Blob !== 'undefined'
+        && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function';
+}
+
 /** Hand a completed local file to the browser before releasing its backing storage. */
-export function downloadWebFile(file: File | Blob, name: string, cleanup: () => Promise<void>): void {
+export function downloadWebFile(file: File | Blob, name: string, cleanup?: () => Promise<void>): void {
     let url: string;
     try {
         url = URL.createObjectURL(file);
     } catch (error) {
-        void cleanup();
+        void cleanup?.();
         throw error;
     }
     try {
@@ -20,7 +25,7 @@ export function downloadWebFile(file: File | Blob, name: string, cleanup: () => 
     } finally {
         setTimeout(() => {
             try { URL.revokeObjectURL(url); } catch {}
-            void cleanup();
+            void cleanup?.();
         }, 1_000);
     }
 }

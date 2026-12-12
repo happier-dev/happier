@@ -6,6 +6,7 @@ import { useDestinationParamsSelector } from '@/components/appShell/workspace/De
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachineServiceResource, type MachineResourceClientFactory } from '@/components/machines/resources/useMachineServiceResource';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { canDownloadWebFile, downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
 import type { NativeCacheFileShareResult } from '@/sync/runtime/files/nativeCacheFileSink';
 import { formatActionFailureDetails } from '@/utils/errors/alertActionFailure';
 import { deploymentEnvironmentRoute } from '../deploymentNavigation';
@@ -43,45 +44,14 @@ import {
 
 async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<NativeCacheFileShareResult['status']> {
   if (Platform.OS === 'web') {
-    if (
-      typeof document === 'undefined'
-      || typeof Blob === 'undefined'
-      || typeof URL === 'undefined'
-      || typeof URL.createObjectURL !== 'function'
-    ) {
-      return 'unavailable';
-    }
-    const objectUrl = URL.createObjectURL(new Blob([content], { type: mimeType }));
-    try {
-      const anchor = document.createElement('a');
-      anchor.href = objectUrl;
-      anchor.download = fileName;
-      anchor.rel = 'noopener noreferrer';
-      anchor.style.display = 'none';
-      document.body?.appendChild(anchor);
-      anchor.click();
-      setTimeout(() => anchor.remove(), 0);
-    } catch (error) {
-      URL.revokeObjectURL(objectUrl);
-      throw error;
-    }
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
+    if (!canDownloadWebFile()) return 'unavailable';
+    downloadWebFile(new Blob([content], { type: mimeType }), fileName);
     return 'shared';
   }
-  const { createNativeCacheFileSink, shareNativeCacheFile } = await import('@/sync/runtime/files/nativeCacheFileSink');
-  const sink = await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName });
-  if (!sink.ok) return 'unavailable';
-  let retainCacheFile = false;
-  try {
-    await sink.writeBytes(new TextEncoder().encode(content));
-    await sink.close();
-    const shared = await shareNativeCacheFile({ fileUri: sink.fileUri, name: fileName, mimeType });
-    if (shared.status === 'shared') retainCacheFile = shared.retainCacheFile;
-    return shared.status;
-  } finally {
-    // The sink logs cleanup failures. Preserve the export outcome.
-    if (!retainCacheFile) await sink.cleanup().catch(() => {});
-  }
+  const { shareNativeDownload } = await import('@/sync/runtime/files/nativeCacheFileSink');
+  const result = await shareNativeDownload({ name: fileName, mimeType },
+    sink => sink.writeBytes(new TextEncoder().encode(content)));
+  return result.status === 'cache_unavailable' ? 'unavailable' : result.status;
 }
 
 const selectProductFilters = (params: Readonly<Record<string, string | string[] | undefined>>) =>

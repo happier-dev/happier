@@ -4,7 +4,7 @@ import { createWebDownloadFileSink } from '@/hooks/workspaces/transfers/webDownl
 import { downloadWebFile } from '@/sync/runtime/files/downloadWebFile';
 import type { UsageRecapDeliveryOutcome } from '@happier-dev/protocol/usage/usageRecap';
 import { log } from '@/log';
-import { createNativeCacheFileSink, shareNativeCacheFile } from '@/sync/runtime/files/nativeCacheFileSink';
+import { shareNativeDownload } from '@/sync/runtime/files/nativeCacheFileSink';
 
 /**
  * The one place usage exports become a file.
@@ -20,39 +20,34 @@ export async function deliverUsageExportDocument(input: UsageExportDelivery,
     isCurrent?: () => boolean): Promise<UsageRecapDeliveryOutcome> {
     if (isCurrent?.() === false) return { kind: 'cancelled' };
     try {
-        const sink = Platform.OS === 'web'
-            ? { kind: 'web' as const, file: await createWebDownloadFileSink({}) }
-            : { kind: 'native' as const, file: await createNativeCacheFileSink({
-                directoryName: 'happier-downloads', fileName: input.fileName,
-            }).then(result => {
-                if (!result.ok) throw new Error(result.error);
-                return result;
-            }) };
-        let retain = false;
-        try {
+        const fill = async (sink: Readonly<{ writeBytes: (bytes: Uint8Array) => Promise<void> }>) => {
             for (const chunk of input.bytes()) {
-                if (isCurrent?.() === false) return { kind: 'cancelled' };
-                await sink.file.writeBytes(chunk);
+                if (isCurrent?.() === false) return false;
+                await sink.writeBytes(chunk);
             }
-            if (isCurrent?.() === false) return { kind: 'cancelled' };
-            await sink.file.close();
-            if (isCurrent?.() === false) return { kind: 'cancelled' };
-            if (sink.kind === 'web') {
-                const file = await sink.file.getFile();
-                if (isCurrent?.() === false) return { kind: 'cancelled' };
-                downloadWebFile(new Blob([file], { type: input.mediaType }), input.fileName, sink.file.cleanup);
-                retain = true;
-                return { kind: 'delivered' };
-            }
-            const result = await shareNativeCacheFile({ fileUri: sink.file.fileUri, name: input.fileName,
-                mimeType: input.mediaType, isCurrent });
+            if (isCurrent?.() === false) return false;
+        };
+        if (Platform.OS !== 'web') {
+            const result = await shareNativeDownload({ name: input.fileName, mimeType: input.mediaType, isCurrent }, fill);
+            if (result.status === 'cache_unavailable') throw new Error(result.error);
             if (result.status === 'canceled') return { kind: 'cancelled' };
             if (result.status === 'unavailable') return { kind: 'unavailable', reason: 'delivery_target_unavailable' };
-            retain = result.retainCacheFile;
             return result.completion === 'confirmed' ? { kind: 'delivered' }
                 : { kind: 'failed', reason: 'outcome_unobservable', handoff: 'presented' };
+        }
+        const sink = await createWebDownloadFileSink({});
+        let retain = false;
+        try {
+            if (await fill(sink) === false) return { kind: 'cancelled' };
+            await sink.close();
+            if (isCurrent?.() === false) return { kind: 'cancelled' };
+            const file = await sink.getFile();
+            if (isCurrent?.() === false) return { kind: 'cancelled' };
+            downloadWebFile(new Blob([file], { type: input.mediaType }), input.fileName, sink.cleanup);
+            retain = true;
+            return { kind: 'delivered' };
         } finally {
-            if (!retain) await sink.file.cleanup().catch(() => { /* Keep the settled delivery outcome. */ });
+            if (!retain) await sink.cleanup().catch(() => { /* Keep the settled delivery outcome. */ });
         }
     } catch (error) {
         log.log(`Failed to export usage file: ${error instanceof Error ? error.message : String(error)}`);
@@ -70,7 +65,7 @@ type UsageTextDocument = Readonly<{
 export async function deliverUsageTextDocument(input: UsageTextDocument): Promise<UsageRecapDeliveryOutcome> {
     if (input.isCurrent?.() === false) return { kind: 'cancelled' };
     if (Platform.OS === 'web') {
-        downloadWebFile(new Blob([input.content], { type: input.mimeType }), input.fileName, async () => {});
+        downloadWebFile(new Blob([input.content], { type: input.mimeType }), input.fileName);
         return { kind: 'delivered' };
     }
     return deliverUsageExportDocument({ fileName: input.fileName, mediaType: input.mimeType,

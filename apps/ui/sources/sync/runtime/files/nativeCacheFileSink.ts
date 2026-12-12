@@ -42,6 +42,27 @@ export type NativeCacheFileShareResult =
     | Readonly<{ status: 'unavailable' }>
     | Readonly<{ status: 'canceled' }>;
 
+/** Writes a download into native cache and keeps its file while the receiving app owns the handoff. */
+export async function shareNativeDownload(
+    input: Omit<Parameters<typeof shareNativeCacheFile>[0], 'fileUri'>,
+    fill: (sink: NativeCacheFileSink) => Promise<void | false>,
+): Promise<NativeCacheFileShareResult | Readonly<{ status: 'cache_unavailable'; error: string }>> {
+    const sink = await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName: input.name });
+    if (!sink.ok) return { status: 'cache_unavailable', error: sink.error };
+    let retained = false;
+    try {
+        if (await fill(sink) === false) return { status: 'canceled' };
+        await sink.close();
+        if (input.isCurrent?.() === false) return { status: 'canceled' };
+        const result = await shareNativeCacheFile({ ...input, fileUri: sink.fileUri });
+        retained = result.status === 'shared' && result.retainCacheFile;
+        return result;
+    } finally {
+        // The sink records cleanup errors separately from delivery.
+        if (!retained) await sink.cleanup().catch(() => {});
+    }
+}
+
 /** Shares through the platform owner and reports whether the recipient still owns reads. */
 export async function shareNativeCacheFile(input: Readonly<{
     fileUri: string;

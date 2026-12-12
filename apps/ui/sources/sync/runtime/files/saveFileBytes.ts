@@ -5,7 +5,7 @@ import { dataUriBytes } from '@/utils/files/dataUriBytes';
 
 import { downloadWebFile } from './downloadWebFile';
 import { createWebDownloadFileSink } from '@/hooks/workspaces/transfers/webDownloadFileSink';
-import { createNativeCacheFileSink, shareNativeCacheFile, type NativeCacheFileSink } from './nativeCacheFileSink';
+import { shareNativeDownload, type NativeCacheFileSink } from './nativeCacheFileSink';
 import { desktopHostKind, invokeDesktopHost } from '@/utils/platform/desktopHost';
 import { createDesktopDownloadFileSink, openInDefaultApp } from './openInDefaultApp';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -61,7 +61,7 @@ export async function saveFileBytes(input: FileHandoffInput & Readonly<{ bytes: 
     if (Platform.OS === 'web') {
         if (input.isCurrent?.() === false) return 'canceled';
         input.onHandoff?.();
-        downloadWebFile(new Blob([new Uint8Array(input.bytes)], { type: input.mimeType }), input.fileName, async () => {});
+        downloadWebFile(new Blob([new Uint8Array(input.bytes)], { type: input.mimeType }), input.fileName);
         return 'saved';
     }
     return saveNativeFile(input, sink => sink.writeBytes(input.bytes));
@@ -97,7 +97,7 @@ export async function saveFileUri(input: FileHandoffInput & Readonly<{ uri: stri
             return saveNativeFile(input, async sink => sink.writeBytes(new Uint8Array(await blob.arrayBuffer())));
         }
         input.onHandoff?.();
-        downloadWebFile(blob, input.fileName, async () => {});
+        downloadWebFile(blob, input.fileName);
         return 'saved';
     }
     if (input.uri.startsWith('data:')) {
@@ -121,29 +121,26 @@ export async function saveFileUri(input: FileHandoffInput & Readonly<{ uri: stri
 
 async function saveNativeFile(input: FileHandoffInput, fill: (sink: NativeCacheFileSink) => Promise<void>): Promise<'saved' | 'canceled'> {
     const desktopOpening = Platform.OS === 'web' && input.action === 'open' && desktopHostKind() === 'tauri';
-    const sink = desktopOpening
-        ? { ok: true as const, ...await createDesktopDownloadFileSink({ fileName: input.fileName, invoke: invokeDesktopHost }) }
-        : await createNativeCacheFileSink({ directoryName: 'happier-downloads', fileName: input.fileName });
-    if (!sink.ok) throw new Error(sink.error);
+    if (!desktopOpening) {
+        const shared = await shareNativeDownload({
+            name: input.fileName, mimeType: input.mimeType, isCurrent: input.isCurrent,
+            action: input.action, onHandoff: input.onHandoff,
+            dialogTitle: input.dialogTitle, UTI: input.UTI,
+        }, fill);
+        if (shared.status === 'cache_unavailable') throw new Error(shared.error);
+        if (shared.status === 'unavailable') throw new Error(t('files.fileSharingUnavailable'));
+        return shared.status === 'canceled' ? 'canceled' : 'saved';
+    }
+
+    const sink = await createDesktopDownloadFileSink({ fileName: input.fileName, invoke: invokeDesktopHost });
     let retainCacheFile = false;
     try {
         await fill(sink);
         await sink.close();
-        if (desktopOpening) {
-            if (input.isCurrent?.() === false) return 'canceled';
-            input.onHandoff?.();
-            await openInDefaultApp({ path: sink.fileUri, invoke: invokeDesktopHost });
-            retainCacheFile = true;
-            return 'saved';
-        }
-        const shared = await shareNativeCacheFile({
-            fileUri: sink.fileUri, name: input.fileName, mimeType: input.mimeType, isCurrent: input.isCurrent,
-            action: input.action, onHandoff: input.onHandoff,
-            dialogTitle: input.dialogTitle, UTI: input.UTI,
-        });
-        if (shared.status === 'canceled') return 'canceled';
-        if (shared.status === 'unavailable') throw new Error(t('files.fileSharingUnavailable'));
-        retainCacheFile = shared.retainCacheFile;
+        if (input.isCurrent?.() === false) return 'canceled';
+        input.onHandoff?.();
+        await openInDefaultApp({ path: sink.fileUri, invoke: invokeDesktopHost });
+        retainCacheFile = true;
         return 'saved';
     } finally {
         if (!retainCacheFile) await sink.cleanup();
