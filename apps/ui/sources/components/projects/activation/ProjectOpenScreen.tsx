@@ -719,6 +719,8 @@ function ProjectOpenSubjectSection(
           placeholder={t('projects.sources.addressPlaceholder')}
           fieldTestID="projects.open.subject.addressField"
           monospace
+          // The field spans the row, so a refusal reads under it at the row's width (as on Source detail).
+          accessoryLayout="stacked"
           autoCapitalize="none"
           autoFocus
           error={address.error}
