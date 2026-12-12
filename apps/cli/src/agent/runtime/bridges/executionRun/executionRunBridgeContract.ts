@@ -27,6 +27,7 @@ import type { AgentStartupFailureDetails } from '@happier-dev/protocol/sessions/
 import type { ExecutionRunParentSessionPermissionResponseTarget } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { RuntimePermissionResponseOutcome } from './executionRunHostRuntime';
 import type { ExecutionRunPermissionRequestStore } from './executionRunPermissionResponseTarget';
+import type { stopExecutionRun } from './executionRunStop';
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -144,7 +145,7 @@ export interface ExecutionRunHostBridgeContract {
     runId: string,
     params: Readonly<{ text: string; displayText?: string; localId: string }>,
   ): Promise<{ ok: true } | { ok: false; errorCode: string; error: string }>;
-  stop(runId: string, admittedRun?: ExecutionRunState): Promise<{ ok: boolean; errorCode?: string; error?: string }>;
+  stop(runId: string, admittedRun?: ExecutionRunState): ReturnType<typeof stopExecutionRun>;
   cancelCurrentTurn(runId: string, params: Readonly<{ occurrenceId: string; turnId: string }>): Promise<import('@happier-dev/protocol').ExecutionRunCancelTurnResponse>;
   dispose?(): Promise<void>;
   respondToPermissionRequest(
