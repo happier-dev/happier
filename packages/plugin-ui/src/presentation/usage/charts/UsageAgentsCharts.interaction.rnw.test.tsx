@@ -545,6 +545,23 @@ describe('Agent chart exact data targets', () => {
       }
     } finally { chart.unmount(); }
   });
+  it('keeps the counts on crossing phone Constellation arrows readable', () => {
+    const crowd = ['claude', 'codex', 'muse', 'opencode'].map(id => ({ id, name: id, color: '#888888' }));
+    const chart = mount(<UsageConstellation {...common} width={330} agents={crowd} model={{
+      nodes: crowd.map(agent => ({ agentId: agent.id, share: 0.25 })),
+      edges: [{ from: 'claude', to: 'opencode', kind: 'session', count: 7 },
+        { from: 'codex', to: 'muse', kind: 'run', count: 5 }], unknownStarts: 0,
+    }} labels={{ values: { ...values, agentColumn: 'Agent', shareColumn: 'Share', kindColumn: 'Kind', countColumn: 'Count' },
+      kinds: { session: 'Session', run: 'Run', native: 'Native' }, arrowNote: '', unknownStarts: String, nodesOnly: '', unknownAgent: 'Unknown' }} />);
+    try {
+      const counts = [...chart.container.querySelectorAll('svg text')]
+        .filter(node => ['5', '7'].includes(node.textContent ?? '') && !node.getAttribute('stroke'));
+      expect(counts).toHaveLength(2);
+      const [a, b] = counts.map(node => ({ x: Number(node.getAttribute('x')), y: Number(node.getAttribute('y')) }));
+      expect(Math.abs(a!.x - b!.x) >= 9 || Math.abs(a!.y - b!.y) >= 13).toBe(true);
+    } finally { chart.unmount(); }
+  });
+
   it('exposes Constellation node shares and typed directed edge counts, including self edges', () => {
     const chart = mount(<UsageConstellation {...common} model={{ nodes: [{ agentId: 'claude', share: 0.123456 }, { agentId: 'codex', share: null }],
       edges: [{ from: 'claude', to: 'codex', kind: 'session', count: 1234 }, { from: 'claude', to: 'claude', kind: 'run', count: 2 }], unknownStarts: null }}

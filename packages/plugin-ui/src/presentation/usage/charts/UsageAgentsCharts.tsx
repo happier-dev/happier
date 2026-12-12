@@ -813,6 +813,32 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
         // A crowded ring on a phone has no room under each planet: names sit beside their planet facing the
         // centre, kept inside the drawing, and the Orbit's label owner moves any that would touch down a line.
         const fontSize = svgText.styles.body.fontSize ?? 13;
+        const countHeight = fontSize * 1.5;
+        const occupiedCountCells = new Set<number>();
+        const cellColumns = Math.ceil(width / fontSize);
+        const reserveCount = (x: number, y: number, span: number) => {
+          const left = x - span / 2 - 2, right = x + span / 2 + 2;
+          const top = y - fontSize, bottom = top + countHeight;
+          if (left < 0 || right >= width || top < 0 || bottom >= height) return false;
+          const cells: number[] = [];
+          for (let row = Math.floor(top / fontSize); row <= Math.floor(bottom / fontSize); row++) {
+            for (let column = Math.floor(left / fontSize); column <= Math.floor(right / fontSize); column++) {
+              const cell = row * cellColumns + column;
+              if (occupiedCountCells.has(cell)) return false;
+              cells.push(cell);
+            }
+          }
+          for (const cell of cells) occupiedCountCells.add(cell);
+          return true;
+        };
+        // Keep counts on their own path. In dense crossings the arrow remains inspectable and Values lists every count.
+        const placeCount = (span: number, at: (t: number) => { x: number; y: number }) => {
+          for (const fraction of [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8]) {
+            const point = at(fraction);
+            if (reserveCount(point.x, point.y, span)) return point;
+          }
+          return null;
+        };
         const nameOf = (id: string | null) => shortNameFromMap(agentsById, id, props.labels.unknownAgent);
         const besideLabels = phone && crowded ? (() => {
           const boxes = nodes.map((node) => {
@@ -833,18 +859,26 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
               const [x1, y1] = position.get(edge.from)!, [x2, y2] = position.get(edge.to)!;
               const datum = { keyboard: false, label: `${props.label} · ${fullNameFromMap(agentsById, edge.from, props.labels.unknownAgent)} → ${fullNameFromMap(agentsById, edge.to, props.labels.unknownAgent)} · ${props.labels.kinds[edge.kind]}`,
                 value: formatHappierDataValue(edge.count), color: colour(edge.from) };
-              const countWidth = formatHappierDataValue(edge.count).length * (svgText.styles.body.fontSize ?? 13) * 0.7;
-              const countHeight = (svgText.styles.body.fontSize ?? 13) * 1.5;
+              const countText = String(edge.count);
+              const countWidth = countText.length * fontSize * 0.7;
               if (edge.from === edge.to) {
                 const r = radius(edge.from);
-                const d = `M${r1(x1 - r * 0.75)},${r1(y1 - r * 0.62)}C${r1(x1 - r * 2.4)},${r1(y1 - r * 2.8)} ${r1(x1 + r * 2.4)},${r1(y1 - r * 2.8)} ${r1(x1 + r * 0.75)},${r1(y1 - r * 0.62)}`;
+                const startY = y1 - r * 0.62, controlY = y1 - r * 2.8;
+                const d = `M${r1(x1 - r * 0.75)},${r1(startY)}C${r1(x1 - r * 2.4)},${r1(controlY)} ${r1(x1 + r * 2.4)},${r1(controlY)} ${r1(x1 + r * 0.75)},${r1(startY)}`;
+                const middle = { x: x1, y: y1 - r * 2.35 };
+                const label = placeCount(countWidth, (t) => {
+                  const u = 1 - t;
+                  return { x: x1 + r * (0.75 * (t ** 3 - u ** 3) + 7.2 * u * t * (t - u)),
+                    y: middle.y + (0.75 - 3 * u * t) * (startY - controlY) };
+                });
+                const focus = label ?? middle;
                 edgeMarks.push(<ChartPathMark key={index} testID={`${props.testID}.edge.${index}`} datum={datum} d={d} strokeWidth={r1(stroke)}
                   bounds={{ x: 0, y: 0, width, height }}
-                  focusBounds={{ x: x1 - countWidth / 2, y: y1 - r * 2.35 - (svgText.styles.body.fontSize ?? 13), width: countWidth, height: countHeight }} />);
+                  focusBounds={{ x: focus.x - countWidth / 2, y: focus.y - fontSize, width: countWidth, height: countHeight }} />);
                 return <G key={index}>
                   <Path d={d}
                     fill="none" stroke={colour(edge.from)} strokeOpacity={0.9} strokeWidth={r1(stroke)} strokeDasharray={EDGE_DASH[edge.kind]} markerEnd={`url(#${markerId}-arrow-${edge.from})`} />
-                  {svgText.draw({ x: x1, y: y1 - r * 2.35, anchor: 'middle', tone: 'strong', halo: props.paint.paper, text: String(edge.count) })}
+                  {label && svgText.draw({ ...label, anchor: 'middle', tone: 'strong', halo: props.paint.paper, text: countText })}
                 </G>;
               }
               const dx = x2 - x1, dy = y2 - y1, length = Math.hypot(dx, dy) || 1, ux = dx / length, uy = dy / length;
@@ -853,15 +887,21 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
               const bend = twin ? (edge.kind === 'session' ? -40 : 0) : back ? -40 : 14;
               const sx = x1 + ux * (radius(edge.from) + 4), sy = y1 + uy * (radius(edge.from) + 4), tx = x2 - ux * (radius(edge.to) + 7), ty = y2 - uy * (radius(edge.to) + 7);
               const mx = (sx + tx) / 2 - uy * bend, my = (sy + ty) / 2 + ux * bend;
-              const labelX = (sx + tx) / 2 - uy * bend * 0.62, labelY = (sy + ty) / 2 + ux * bend * 0.62;
+              const at = (t: number) => {
+                const u = 1 - t;
+                return { x: u * u * sx + 2 * u * t * mx + t * t * tx - uy * bend * 0.12,
+                  y: u * u * sy + 2 * u * t * my + t * t * ty + ux * bend * 0.12 + 4 };
+              };
+              const label = placeCount(countWidth, at);
+              const focus = label ?? at(0.5);
               const d = `M${r1(sx)},${r1(sy)}Q${r1(mx)},${r1(my)} ${r1(tx)},${r1(ty)}`;
               edgeMarks.push(<ChartPathMark key={index} testID={`${props.testID}.edge.${index}`} datum={datum} d={d} strokeWidth={r1(stroke)}
                 bounds={{ x: 0, y: 0, width, height }}
-                focusBounds={{ x: labelX - countWidth / 2, y: labelY - (svgText.styles.body.fontSize ?? 13), width: countWidth, height: countHeight }} />);
+                focusBounds={{ x: focus.x - countWidth / 2, y: focus.y - fontSize, width: countWidth, height: countHeight }} />);
               return <G key={index}>
                 <Path d={d} fill="none" stroke={colour(edge.from)} strokeOpacity={0.9} strokeWidth={r1(stroke)}
                   strokeDasharray={EDGE_DASH[edge.kind]} markerEnd={`url(#${markerId}-arrow-${edge.from})`} />
-                {svgText.draw({ x: (sx + tx) / 2 - uy * bend * 0.62, y: (sy + ty) / 2 + ux * bend * 0.62 + 4, anchor: 'middle', tone: 'strong', halo: props.paint.paper, text: String(edge.count) })}
+                {label && svgText.draw({ ...label, anchor: 'middle', tone: 'strong', halo: props.paint.paper, text: countText })}
               </G>;
             })}
             {nodes.map((node) => { const [x, y] = position.get(node.agentId)!; return <G key={`n${node.agentId}`}>

@@ -40,6 +40,30 @@ describe('neutral intervals and outcomes', () => {
       expect(mount.container.querySelectorAll('[data-tooltip="Sample 0"]')).toHaveLength(1);
     } finally { abs.mockRestore(); mount?.unmount(); }
   });
+  it('keeps the named Session clear of other marks when the chart row is crowded', () => {
+    const mount = mountThroughReactNativeWeb(<OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE}
+      testID="value-neighbors" label="Session value" xLabel="Cost" yLabel="Merged" geometry={{ width: 520, height: 320 }}
+      xDomain={[0, 100]} yDomain={[0, 4]} points={[
+        { id: 'named', label: 'Costliest Session', x: 90, y: 1, labelled: true },
+        { id: 'left', label: 'Another Session', x: 82, y: 1 },
+        { id: 'higher', label: 'Higher Session', x: 82, y: 3 },
+      ]} />);
+    try {
+      const label = query(mount.container, 'value-neighbors-label-named')!;
+      expect(label.textContent).toBe('Costliest Session');
+      const placement = getComputedStyle(label.parentElement!);
+      const dot = query(mount.container, 'value-neighbors-point-left')!;
+      const svg = dot.closest('svg')!;
+      const radius = Number(dot.getAttribute('r'));
+      const plotHeight = Number(svg.getAttribute('height')) - 2 * radius;
+      const translation = Number(/translateY\((-?[\d.]+)px\)/.exec(placement.transform)?.[1] ?? 0);
+      const top = Number.parseFloat(placement.top) / 100 * plotHeight + translation;
+      const bottom = top + Number.parseFloat(getComputedStyle(label).lineHeight);
+      const otherY = Number(dot.getAttribute('cy')) - radius;
+      expect(bottom <= otherY - radius || top >= otherY + radius).toBe(true);
+    } finally { mount.unmount(); }
+  });
+
   it('keeps scatter ink visible before its width has been measured', () => {
     const mount = mountThroughReactNativeWeb(<OutcomeScatter theme={SURFACE_CONTEXT_THEME_FIXTURE} testID="unmeasured"
       label="Samples" xLabel="Cost" yLabel="Merged" points={[{ id: 'first', label: 'First', x: 0, y: 0 }, { id: 'last', label: 'Last', x: 1, y: 1 }]} />);

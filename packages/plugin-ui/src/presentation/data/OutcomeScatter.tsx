@@ -194,6 +194,22 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
       selectableKeys: new Set(selectableHits.map((hit) => hit.key)), showPlot, vertexById, vertices, xDomain, yDomain };
   }, [captionLine, datumOf, describe, geometryHeight, hasGeometry, plotWidth, props.points, props.size, props.testID, props.xDomain, props.yDomain,
     nativeTarget, radius, ring, target, width]);
+  const labels = useMemo(() => layout.labelledVertices.flatMap((vertex) => {
+    const before = vertex.x > 0.5;
+    const centerY = vertex.y * layout.plotHeight;
+    const offsets = [-captionLine / 2, -captionLine - radius * 2, radius * 2];
+    // Use the entire name column as the collision region, including long names that fill the line.
+    const beside = layout.vertices.filter((other) => other !== vertex && (before ? other.x < vertex.x : other.x > vertex.x));
+    const offset = offsets.find((candidate) => {
+      const top = centerY + candidate;
+      return top >= 0 && top + captionLine <= layout.plotHeight && !beside.some((other) => {
+        const y = other.y * layout.plotHeight;
+        return y + radius > top && y - radius < top + captionLine;
+      });
+    });
+    // Exact values and the point itself retain the name even when dense ink leaves no clear label line.
+    return offset === undefined ? [] : [{ vertex, before, offset }];
+  }), [captionLine, layout.labelledVertices, layout.plotHeight, layout.vertices, radius]);
   const guides = useMemo(() => (props.xGuides ?? []).filter((guide) => Number.isFinite(guide.value)), [props.xGuides]);
   const hitAt = useCallback((x: number, y: number): ChartPlotHit | undefined => {
     for (let index = layout.interactionHits.length - 1; index >= 0; index--) {
@@ -250,11 +266,9 @@ export function OutcomeScatter(props: OutcomeScatterProps) {
               borderColor: props.theme.colors.mutedText }} />;
         })}
         {dots}
-        {layout.labelledVertices.map((vertex) => {
-          // The name sits on the side with room, at the mark's height; it is ink only, the rows speak it.
-          const before = vertex.x > 0.5;
+        {labels.map(({ vertex, before, offset }) => {
           return <View key={`label-${vertex.point.id}`} aria-hidden importantForAccessibility="no-hide-descendants" pointerEvents="none"
-            style={{ position: 'absolute', top: `${vertex.y * 100}%`, transform: [{ translateY: -captionLine / 2 }],
+            style={{ position: 'absolute', top: `${vertex.y * 100}%`, transform: [{ translateY: offset }],
               ...(before ? { left: 0, right: `${(1 - vertex.x) * 100}%`, paddingRight: radius * 2 }
                 : { left: `${vertex.x * 100}%`, right: 0, paddingLeft: radius * 2 }) }}>
             <HappierText testID={props.testID ? `${props.testID}-label-${vertex.point.id}` : undefined} numberOfLines={1}
