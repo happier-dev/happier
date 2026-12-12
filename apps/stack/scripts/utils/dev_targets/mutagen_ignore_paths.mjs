@@ -7,6 +7,7 @@ export const DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS = Object.freeze([
   '.tsbuildinfo',
   '.turbo',
   '.example-builds',
+  '.happier-plugin',
 ]);
 
 const [NODE_MODULES, DIST, HAPPIER] = DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS;

@@ -3,6 +3,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { killProcessTree, runCaptureResult, spawnProc } from '../proc/proc.mjs';
 import { inspectDevTargetSync, prepareDevTargetSourceCommand, runDevTargetCommand } from './executor.mjs';
+import { DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS } from './mutagen_ignore_paths.mjs';
 import {
   hasCurrentMutagenProjectTarget,
   resolveMutagenProjectTargets,
@@ -108,11 +109,15 @@ async function defaultEnsureReplicaRoots({ targets, stackBaseDir, env, commandRe
   return results.filter(Boolean);
 }
 
-function recoverableNodeModulesRoots(session) {
+// Generated folders that keep a deleted source root alive on the replica, by root.
+// One conflict that is anything else leaves the whole session to a person.
+function strandedReplicaArtifacts(session) {
   const roots = new Set(resolveRecoverableReplicaArtifactConflictRoots(session));
-  if (!roots.size || session.excludedConflicts > 0 || !session.conflicts.every(conflict =>
-    roots.has(conflict.root) && conflict.betaChanges.every(change => change.path === `${conflict.root}/node_modules`))) return [];
-  return [...roots];
+  if (!roots.size || session.excludedConflicts > 0
+    || !session.conflicts.every(conflict => roots.has(conflict.root))) return new Map();
+  return new Map(session.conflicts.map(({ root, betaChanges }) => [root,
+    DEV_TARGET_DISPOSABLE_REPLICA_ARTIFACT_ROOTS.includes(basename(root)) ? [root]
+      : [...new Set(betaChanges.map(({ path }) => `${root}/${path.slice(root.length + 1).split('/', 1)[0]}`))]]));
 }
 
 async function sourcePackageIsAbsent({ sourceDir, root, signal }) {
@@ -124,54 +129,55 @@ async function sourcePackageIsAbsent({ sourceDir, root, signal }) {
   catch (error) { if (error.code === 'ENOENT') return true; throw error; }
 }
 
-// This command runs on the replica after a fresh conflict read. Mutagen's
-// conflict list omits its previously synced files, so inspect the actual
-// directory before touching even an ignored child.
-const removeStrandedNodeModules = [
-  'repo=$1',
-  'relative=$2',
-  'cd -P -- "$repo"',
+// This command runs on the replica after a fresh conflict read. It removes only
+// the generated folders that read named. Replicated source beside them came from
+// the controller, so Mutagen deletes it on the flush that follows; a file changed
+// on the worker would have made the conflict unrecoverable.
+const removeStrandedArtifacts = [
+  'cd -P -- "$1"',
   'base=$(pwd -P)',
-  'candidate="$base/$relative"',
-  'if [ ! -e "$candidate" ] && [ ! -L "$candidate" ]; then exit 0; fi',
-  'cd -P -- "$candidate"',
-  '[ "$(pwd -P)" = "$candidate" ]',
-  'for child in ./* ./.[!.]* ./..?*; do',
-  '  if [ -e "$child" ] || [ -L "$child" ]; then [ "$child" = ./node_modules ]; fi',
+  'shift',
+  'for artifact do',
+  '  parent="$base/$artifact"',
+  '  parent=${parent%/*}',
+  '  if [ ! -d "$parent" ]; then continue; fi',
+  '  cd -P -- "$parent"',
+  '  [ "$(pwd -P)" = "$parent" ]',
+  '  name=${artifact##*/}',
+  '  if [ -e "$name" ] || [ -L "$name" ]; then',
+  '    rm -rf -- "$name"',
+  '    printf "removed %s\\n" "$artifact"',
+  '  fi',
   'done',
-  'if [ ! -e node_modules ] && [ ! -L node_modules ]; then exit 0; fi',
-  '[ -d node_modules ] && [ ! -L node_modules ]',
-  'rm -rf -- node_modules',
-  'printf "%s\n" removed',
 ].join('\n');
 
 export async function repairRecoverableDevTargetSyncConflicts(
   { target, status, sourceDir, stackBaseDir, env, signal, onWait },
   { runCommand = runDevTargetCommand, runControl = runDevTargetControlProcess } = {},
 ) {
-  if (target.platform !== 'posix' || (status && !recoverableNodeModulesRoots(status.session).length)) {
+  if (target.platform !== 'posix' || (status && !strandedReplicaArtifacts(status.session).size)) {
     return { repaired: false, roots: [] };
   }
   return await withDevTargetSyncProjectLifecycleLock({ stackBaseDir, sourceDir, env, signal }, async () => {
     const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
     const readSession = () => readDevTargetSyncProjectSession({ target, mutagenRuntime: runtime, signal }, { runProcess: runControl });
     const current = await readSession();
-    const roots = current.conflictRoots?.length ? recoverableNodeModulesRoots(current.session) : [];
-    if (!roots.length) return { repaired: false, roots: [] };
-    const wait = { status: 'wait', code: 'stranded_replica_node_modules', target: target.name, paths: roots.map(root => `${root}/node_modules`) };
+    const stranded = current.conflictRoots?.length ? strandedReplicaArtifacts(current.session) : new Map();
+    if (!stranded.size) return { repaired: false, roots: [] };
+    const wait = { status: 'wait', code: 'stranded_replica_artifacts', target: target.name, paths: [...stranded.values()].flat() };
     process.stderr.write(`[dev-targets] ${target.name} waiting for mirror repair: ${wait.paths.join(', ')}\n`);
     try {
       if (onWait) await onWait(wait);
       const repaired = [];
-      for (const root of roots) {
+      for (const [root, artifacts] of stranded) {
         if (!await sourcePackageIsAbsent({ sourceDir, root, signal })) continue;
         const result = await runCommand({ target, stackBaseDir, sourceDir,
-          commandArgs: ['sh', '-ceu', removeStrandedNodeModules, 'hstack-sync-repair', target.repoDir, root],
+          commandArgs: ['sh', '-ceu', removeStrandedArtifacts, 'hstack-sync-repair', target.repoDir, ...artifacts],
           syncAlreadyVerified: true, dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
           silent: true, signal, env });
         if (result?.code !== 0) throw new Error(`[dev-targets] ${target.name} refused stale replica artifact repair for ${root}`);
-        if (String(result.stdout ?? result.out ?? '').split(/\r?\n/).includes('removed')) {
-          process.stderr.write(`[dev-targets] ${target.name} removed ${root}/node_modules\n`);
+        for (const line of String(result.stdout ?? result.out ?? '').split(/\r?\n/)) {
+          if (line.startsWith('removed ')) process.stderr.write(`[dev-targets] ${target.name} ${line}\n`);
         }
         repaired.push(root);
       }

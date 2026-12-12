@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -666,7 +666,7 @@ test('sync service repairs a deleted source root blocked only by ignored beta ar
   assert.deepEqual(result.statuses[0].status.repairedRoots, ['packages/plugins/retired-plugin']);
 });
 
-async function createStrandedMirrorFixture(t) {
+async function createStrandedMirrorFixture(t, generated = ['node_modules']) {
   const fixture = await createTempFixture(t, { prefix: 'hstack-sync-stranded-package-' });
   const sourceDir = fixture.path('source');
   const repoDir = fixture.path('replica');
@@ -681,10 +681,13 @@ async function createStrandedMirrorFixture(t) {
   git('init', '--quiet');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '--quiet', '-m', 'cut');
   await mkdir(modules, { recursive: true });
-  await writeFile(join(modules, 'marker'), 'ignored artifact');
+  for (const name of generated) {
+    await mkdir(join(candidate, name), { recursive: true });
+    await writeFile(join(candidate, name, 'marker'), 'ignored artifact');
+  }
   const target = { name: 'worker', platform: 'posix', repoDir };
   const conflict = { root, alphaChanges: [{ path: root, old: { kind: 'directory' }, new: null }],
-    betaChanges: [{ path: `${root}/node_modules`, old: null, new: { kind: 'untracked' } }] };
+    betaChanges: generated.map(name => ({ path: `${root}/${name}`, old: null, new: { kind: 'untracked' } })) };
   const session = { name: resolveMutagenSessionName(target.name, sourceDir), mode: 'one-way-replica', paused: false,
     status: 'watching', successfulCycles: 1, alpha: { connected: true, scanned: true }, beta: { connected: true, scanned: true } };
   const actions = [];
@@ -705,7 +708,7 @@ async function createStrandedMirrorFixture(t) {
       return { code: 0, out: JSON.stringify([{ ...session, conflicts }]) };
     },
   });
-  return { sourceDir, root, candidate, modules, actions, git, repair };
+  return { sourceDir, root, candidate, modules, conflict, actions, git, repair };
 }
 
 test('concurrent reload preflights repair a stranded node_modules once and recheck synchronization', { skip: process.platform === 'win32' }, async t => {
@@ -713,7 +716,7 @@ test('concurrent reload preflights repair a stranded node_modules once and reche
   const waits = [];
   const results = await Promise.all([repair(wait => waits.push(wait)), repair(wait => waits.push(wait))]);
   assert.equal(results.filter(result => result.repaired).length, 1);
-  assert.deepEqual(waits, [{ status: 'wait', code: 'stranded_replica_node_modules', target: 'worker', paths: [`${root}/node_modules`] }]);
+  assert.deepEqual(waits, [{ status: 'wait', code: 'stranded_replica_artifacts', target: 'worker', paths: [`${root}/node_modules`] }]);
   assert.deepEqual(await readdir(candidate), []);
   assert.deepEqual(actions, ['list', 'repair', 'flush', 'list', 'list']);
 });
@@ -734,14 +737,31 @@ test('replica preflight leaves the worker untouched if the package reappears or 
   assert.deepEqual(actions, ['list', 'flush', 'list']);
 });
 
-test('mirror repair refuses any authored sibling and does not delete it or node_modules', { skip: process.platform === 'win32' }, async t => {
-  const { repair, candidate, modules, actions } = await createStrandedMirrorFixture(t);
-  const authored = join(candidate, 'local.ts');
-  await writeFile(authored, '// another lane owns these bytes');
-  await assert.rejects(repair(), /refused stale replica artifact repair.*retired-plugin/);
-  assert.equal(await readFile(authored, 'utf8'), '// another lane owns these bytes');
+test('mirror repair clears every generated folder of a deleted package and leaves its replicated source to Mutagen', { skip: process.platform === 'win32' }, async t => {
+  const generated = ['dist', '.happier', '.happier-plugin', 'node_modules'];
+  const { repair, candidate, root } = await createStrandedMirrorFixture(t, generated);
+  await writeFile(join(candidate, 'package.json'), '{}');
+  const result = await repair();
+  assert.deepEqual(result, { repaired: true, roots: [root] });
+  // Mutagen deletes the replicated source itself once nothing untracked is left in the folder.
+  assert.deepEqual(await readdir(candidate), ['package.json']);
+});
+
+test('mirror repair refuses a conflict that contains a file changed on the worker', { skip: process.platform === 'win32' }, async t => {
+  const { repair, modules, root, conflict, actions } = await createStrandedMirrorFixture(t);
+  conflict.betaChanges.push({ path: `${root}/local.ts`, old: null, new: { kind: 'file' } });
+  assert.deepEqual(await repair(), { repaired: false, roots: [] });
   assert.equal(await readFile(join(modules, 'marker'), 'utf8'), 'ignored artifact');
-  assert.deepEqual(actions, ['list', 'repair']);
+  assert.deepEqual(actions, ['list']);
+});
+
+test('mirror repair does not follow a link out of the replica', { skip: process.platform === 'win32' }, async t => {
+  const { repair, candidate } = await createStrandedMirrorFixture(t);
+  const outside = `${candidate}-outside`;
+  await rename(candidate, outside);
+  await symlink(outside, candidate);
+  await assert.rejects(repair(), /refused stale replica artifact repair.*retired-plugin/);
+  assert.equal(await readFile(join(outside, 'node_modules', 'marker'), 'utf8'), 'ignored artifact');
 });
 
 test('sibling command sync skips an unreachable worker and prepares the reachable ones', { skip: process.platform === 'win32' }, async (t) => {
