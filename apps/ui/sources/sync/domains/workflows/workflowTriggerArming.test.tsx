@@ -54,7 +54,7 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { addWorkflowTrigger, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { TriggerPresetCustodyRow } = await import('@/components/workflows/triggers/TriggerArmCustodyRow');
 const { HostedWorkflowCustodySection } = await import('@/components/automations/settings/HostedWorkflowCustodySection');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
@@ -63,6 +63,7 @@ const { HAPPIER_CLOUD_ORIGIN } = await import('@happier-dev/cli-common/happierCl
 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
+const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
 const { t } = await import('@/text');
 const { WorkflowActionError } = await import('@/sync/domains/workflows/workflowActionError');
 const { resolveWorkflowProblemPresentation } = await import('@/components/workflows/presentation/workflowProblemPresentation');
@@ -591,6 +592,31 @@ describe('saving an unattended trigger held by Happier', () => {
             await waitForTestEvent(row.subscribe, () =>
                 expect(row.getTextContent()).toContain(t('workflows.triggers.custody.presetComputer')));
             expect(row.getTextContent()).not.toContain(t('workflows.triggers.custody.heldByThisHome'));
+
+            // Reopened, the editor states whose computer the saved arm is on, as the Home reads it back.
+            const saved = home.rows.get(added.set.automationId)!;
+            type Draft = React.ComponentProps<typeof WorkflowTriggerSection>['draft'];
+            const unchanged: Draft = { adds: [], updates: {}, removes: [] };
+            const openEditor = async (draft: Draft = unchanged) => renderScreen(<WorkflowTriggerSection testIDPrefix="editor"
+                set={(await listWorkflowTriggerSets({ automationId: added.set.automationId }))[0]!} draft={draft} status="ready"
+                onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} />);
+            const states = async (draft: Draft, copy: 'presetComputer' | 'ownComputers' | 'teamComputer') => {
+                const editor = await openEditor(draft);
+                await waitForTestEvent(editor.subscribe, () =>
+                    expect(editor.getTextContent()).toContain(t(`workflows.triggers.custody.${copy}`)));
+                await editor.unmount();
+            };
+            // A Home that names no arm leaves the line that holds before a save.
+            await states(unchanged, 'presetComputer');
+            home.rows.set(saved.id, { ...saved, arming: { kind: 'device', scope: 'own' } });
+            await states(unchanged, 'ownComputers');
+            home.rows.set(saved.id, { ...saved, arming: { kind: 'device', scope: 'team' } });
+            await states(unchanged, 'teamComputer');
+            // A pending Runs on change asks for a new arm, so the saved one no longer speaks for the set.
+            await states({ ...unchanged, context: { project } }, 'presetComputer');
+            // Nothing keeps custody for a set that is off.
+            const off = await openEditor({ ...unchanged, updates: { [added.set.triggers[0]!.id]: { enabled: false } } });
+            expect(off.findByTestId('editor-trigger-custody')).toBeNull();
         } finally {
             socket.dispose();
             home.encryption.retireAccountMaterial();

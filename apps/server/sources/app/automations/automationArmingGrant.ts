@@ -40,6 +40,7 @@ import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } fr
 import { ENCRYPTED_DATA_KEY_OTHER_TAG, XWING_BOX_V1_OVERHEAD_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, type AutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import type { TeamControllerArmingInstallationReadRequestV1, TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
 import { areSavedSecretRevisionsCurrentInTx } from '@/app/account/savedSecrets/savedSecretCurrentness';
@@ -61,6 +62,7 @@ import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
 import { persistentMachineWhere } from '@/app/machines/machineSelection';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { db } from '@/storage/db';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { prismaRuntime } from '@/storage/prisma';
@@ -691,6 +693,41 @@ export async function withdrawQueuedArmedWorkflowStartsInTx(
 
 function hostedEscrowArmsWhere(accountId: string): Prisma.AutomationWhereInput {
     return { accountId, armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'hosted_escrow') };
+}
+
+/**
+ * Who keeps each armed definition on this Account's page, read from ids only: no arm bytes leave
+ * the database. At most four id reads; all but the first run only when the page has an arm.
+ * Hosted means the Home's service holds it, broker that the person's private Broker does, and Team a
+ * controller delegate of another Account.
+ * Any other arm is on the person's own computer.
+ */
+export async function loadAutomationArmingReadbacks(
+    accountId: string, rows: readonly Readonly<{ id: string }>[],
+): Promise<ReadonlyMap<string, AutomationArmingReadbackV1> | undefined> {
+    if (rows.length === 0) return undefined;
+    const armed = await db.automation.findMany({
+        where: { accountId, id: { in: rows.map(row => row.id) }, armedWorkflowGrant: { not: prismaRuntime.DbNull } },
+        select: { id: true },
+    });
+    if (armed.length === 0) return undefined;
+    const ids = { in: armed.map(row => row.id) };
+    const [hosted, broker, team] = await Promise.all([
+        db.automation.findMany({ where: { ...hostedEscrowArmsWhere(accountId), id: ids }, select: { id: true } }),
+        db.automation.findMany({ where: { accountId, id: ids,
+            armedWorkflowGrant: jsonPathEquals(['issuerMode'], 'private_provision_broker') }, select: { id: true } }),
+        db.automation.findMany({ where: { accountId, id: ids, AND: [
+            { armedWorkflowGrant: jsonPathEquals(['armingDelegation', 'delegate', 'kind'], 'teamController') },
+            { NOT: { armedWorkflowGrant: jsonPathEquals(['armingDelegation', 'delegate', 'accountId'], accountId) } },
+        ] }, select: { id: true } }),
+    ]);
+    const hostedIds = new Set(hosted.map(row => row.id));
+    const brokerIds = new Set(broker.map(row => row.id));
+    const teamIds = new Set(team.map(row => row.id));
+    return new Map(armed.map(({ id }): [string, AutomationArmingReadbackV1] => [id, hostedIds.has(id)
+        ? { kind: 'hosted', scope: 'own' }
+        : brokerIds.has(id) ? { kind: 'broker', scope: 'own' }
+        : { kind: 'device', scope: teamIds.has(id) ? 'team' : 'own' }]));
 }
 
 /** The caller holds the exclusive Account fence used by arming and erasure. */

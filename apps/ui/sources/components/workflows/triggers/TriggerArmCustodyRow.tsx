@@ -6,6 +6,7 @@ import {
   readAutomationArmingKindV1,
   type AutomationArmingPlacementV1,
 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 
@@ -66,11 +67,59 @@ function readCustodyCopy(kind: ArmKind | 'device', homeServerUrl: string): Custo
   }
 }
 
+/** The saved arm's kind. Only the Home's own summary says whose computer holds it. A private Broker's arm has no line here. */
+function readSavedArmKind(arming: AutomationArmingReadbackV1): ArmKind | null {
+  if (arming.kind === 'broker') return null;
+  if (arming.kind === 'hosted') return 'hosted-workflow';
+  return arming.scope === 'team' ? 'team-device' : 'personal-device';
+}
+
+/** What a trigger set says about its custody, and the one thing the person can do about it here. */
+export type TriggerCustody = Readonly<{
+  value: string;
+  description: string;
+  action: Readonly<{ id: 'allow' | 'retry'; title: string; loading: boolean; onPress: () => void }> | null;
+}>;
+
+/** While the Account has not let its Home hold encrypted Workflows: what it would mean, and the choice. */
+function readHostedWorkflowChoice(custody: HostedWorkflowCustody, homeServerUrl: string, onAllowed: () => void): TriggerCustody {
+  const { choice, saving, saveFailed, change, retry } = custody;
+  const happier = isHappierCloudServerUrl(homeServerUrl);
+  const unreadable = choice === 'unreadable';
+  const description = choice === 'loading' ? (happier ? 'offer' : 'offerHome')
+    : unreadable || choice === 'unfinished' ? choice : happier ? 'offDescription' : 'offDescriptionHome';
+  return {
+    value: t(`workflows.triggers.custody.optIn.${choice === 'loading' ? 'checking' : unreadable ? 'unreadableValue' : choice === 'unfinished' ? 'unfinishedValue' : 'off'}`),
+    description: [t(`workflows.triggers.custody.optIn.${description}`), ...(saveFailed ? [t('workflows.triggers.custody.optIn.saveFailed')] : [])].join('\n'),
+    action: choice === 'loading' ? null : {
+      id: unreadable ? 'retry' : 'allow',
+      title: t(unreadable ? 'common.retry' : 'workflows.triggers.custody.optIn.allow'),
+      loading: saving,
+      onPress: unreadable ? retry : () => { void change(true).then(changed => { if (changed) onAllowed(); }); },
+    },
+  };
+}
+
 /**
  * The custody step of saving an enabled unattended trigger: who keeps what the workflow needs while the
- * person is away. Home's shared placement check (`readAutomationArmingKindV1`) decides the arm kind, and
- * the saving Home's service decides who holds a hosted arm. A placement with no arm kind shows nothing.
+ * person is away. The saving Home's service decides who holds a hosted arm. A set with no arm kind has none.
  */
+function useTriggerCustody(kind: ArmKind | 'device' | null, homeServerUrl: string, hostedWorkflowCustody: HostedWorkflowCustody, saved: boolean): TriggerCustody | null {
+  // A choice made here came before any save, so nothing is armed yet.
+  const [allowedHere, setAllowedHere] = React.useState(false);
+  if (kind === null) return null;
+  const asks = kind === 'hosted-workflow' && !saved;
+  if (asks && hostedWorkflowCustody.choice !== 'on') return readHostedWorkflowChoice(hostedWorkflowCustody, homeServerUrl, () => setAllowedHere(true));
+  const copy = readCustodyCopy(kind, homeServerUrl);
+  return {
+    value: t(copy.value),
+    // The arm lasts until it is turned off or the set changes; there is no countdown to show.
+    description: `${t(copy.description)}\n${t(asks && allowedHere ? 'workflows.triggers.custody.optIn.allowed' : 'workflows.triggers.custody.armedState')}`,
+    action: null,
+  };
+}
+
+/** The row for one exact placement. Home's shared placement check (`readAutomationArmingKindV1`) decides the arm kind. */
 export function TriggerArmCustodyRow(
   props: Readonly<{
     testID: string;
@@ -81,85 +130,55 @@ export function TriggerArmCustodyRow(
     hostedWorkflowCustody: HostedWorkflowCustody;
   }>,
 ): React.ReactElement | null {
-  // A choice made here came before any save, so nothing is armed yet.
-  const [allowedHere, setAllowedHere] = React.useState(false);
-  const kind = readPlacementKind(props.placement);
-  if (kind === null) return null;
-  if (kind === 'hosted-workflow' && props.hostedWorkflowCustody.choice !== 'on') {
-    return <HostedWorkflowChoiceRow testID={props.testID} homeServerUrl={props.homeServerUrl}
-      custody={props.hostedWorkflowCustody} onAllowed={() => setAllowedHere(true)} />;
-  }
-  const copy = readCustodyCopy(kind, props.homeServerUrl);
-  return (
-    <Item
-      testID={props.testID}
-      mode="info"
-      showChevron={false}
-      title={t('workflows.triggers.custody.rowTitle')}
-      detail={t(copy.value)}
-      // The arm lasts until it is turned off or the set changes; there is no countdown to show.
-      subtitle={`${t(copy.description)}\n${t(allowedHere && kind === 'hosted-workflow' ? 'workflows.triggers.custody.optIn.allowed' : 'workflows.triggers.custody.armedState')}`}
-      subtitleLines={0}
-    />
-  );
+  const custody = useTriggerCustody(readPlacementKind(props.placement), props.homeServerUrl, props.hostedWorkflowCustody, false);
+  return custody ? <TriggerCustodyItem testID={props.testID} custody={custody} /> : null;
 }
 
 function readPlacementKind(placement: AutomationArmingPlacementV1 | PendingDeviceArmingPlacement): ArmKind | 'device' | null {
   return placement.kind === 'device' ? 'device' : readAutomationArmingKindV1(placement);
 }
 
-/** The same row while the Account has not let its Home hold encrypted Workflows: what it would mean, and the choice. */
-function HostedWorkflowChoiceRow(props: Readonly<{
-  testID: string;
-  homeServerUrl: string;
-  custody: HostedWorkflowCustody;
-  onAllowed: () => void;
-}>): React.ReactElement {
-  const { choice, saving, saveFailed, change, retry } = props.custody;
-  const happier = isHappierCloudServerUrl(props.homeServerUrl);
-  const unreadable = choice === 'unreadable';
-  const description = choice === 'loading' ? (happier ? 'offer' : 'offerHome')
-    : unreadable || choice === 'unfinished' ? choice : happier ? 'offDescription' : 'offDescriptionHome';
+function TriggerCustodyItem(props: Readonly<{ testID: string; custody: TriggerCustody }>): React.ReactElement {
+  const { value, description, action } = props.custody;
   return (
     <Item
       testID={props.testID}
       mode="info"
       showChevron={false}
       title={t('workflows.triggers.custody.rowTitle')}
-      detail={t(`workflows.triggers.custody.optIn.${choice === 'loading' ? 'checking' : choice === 'unreadable' ? 'unreadableValue' : choice === 'unfinished' ? 'unfinishedValue' : 'off'}`)}
-      subtitle={[t(`workflows.triggers.custody.optIn.${description}`), ...(saveFailed ? [t('workflows.triggers.custody.optIn.saveFailed')] : [])].join('\n')}
+      detail={value}
+      subtitle={description}
       subtitleLines={0}
       accessoryLayout="adaptive"
-      rightElement={choice === 'loading' ? undefined : (
-        <View style={styles.action}>
-          <RoundButton
-            testID={`${props.testID}-${unreadable ? 'retry' : 'allow'}`}
-            size="small"
-            display="secondary"
-            title={t(unreadable ? 'common.retry' : 'workflows.triggers.custody.optIn.allow')}
-            loading={saving}
-            onPress={unreadable ? retry : async () => { if (await change(true)) props.onAllowed(); }}
-          />
-        </View>
-      )}
+      rightElement={action ? <TriggerCustodyAction testID={props.testID} action={action} /> : undefined}
     />
   );
 }
 
+/** The choice beside or beneath the custody text, at its own width. */
+export function TriggerCustodyAction(props: Readonly<{ testID: string; action: NonNullable<TriggerCustody['action']> }>): React.ReactElement {
+  const { id, title, loading, onPress } = props.action;
+  return (
+    <View style={styles.action}>
+      <RoundButton testID={`${props.testID}-${id}`} size="small" display="secondary" title={title} loading={loading} onPress={onPress} />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
-  // Beneath the text, the button keeps its own width.
   action: { flexDirection: 'row' },
 });
 
 /**
- * The custody row for a trigger set that runs on a preset. The save asks the same placement owner
- * (`projectPresetArmingPlacement`) whether to arm, so what the row states and what the save does agree.
+ * The custody a trigger set that runs on a preset states. The save asks the same placement owner
+ * (`projectPresetArmingPlacement`) whether to arm, so what is stated and what the save does agree.
  */
-export function TriggerPresetCustodyRow(props: Readonly<{
-  testID: string;
+export function useTriggerPresetCustody(props: Readonly<{
   target: WorkflowProjectTargetV1 | null;
   accountLifetime?: ServerAccountScopeLifetime | null;
-}>): React.ReactElement | null {
+  /** The saved set's arm, when the shown target is the saved one. */
+  arming?: AutomationArmingReadbackV1;
+}>): TriggerCustody | null {
   const accountLifetime = useWorkflowAccountLifetime(props.accountLifetime);
   const activeScope = useActiveServerAccountScope();
   const scope = accountLifetime === undefined ? activeScope : accountLifetime?.scope ?? null;
@@ -168,11 +187,19 @@ export function TriggerPresetCustodyRow(props: Readonly<{
   const presetId = placement?.kind === 'preset' && placement.homeId === profile?.serverIdentityId ? placement.presetId : '';
   const { state: { value: preset } } = useMachinePreset(scope?.serverId ?? '', presetId);
   const armPlacement = preset && presetId && scope ? projectPresetArmingPlacement(preset, scope.accountId) : null;
+  const kind = !armPlacement || !profile ? null : props.arming ? readSavedArmKind(props.arming) : readPlacementKind(armPlacement);
   // Only a Workflow this Home would hold needs the choice, so nothing else reads it.
   const homeServerUrl = profile?.serverUrl ?? '';
-  const hostedWorkflowCustody = useHostedWorkflowCustody(
-    armPlacement && readPlacementKind(armPlacement) === 'hosted-workflow' ? scope : null, homeServerUrl);
-  if (!armPlacement || !profile) return null;
-  return <TriggerArmCustodyRow testID={props.testID} placement={armPlacement} homeServerUrl={homeServerUrl}
-    hostedWorkflowCustody={hostedWorkflowCustody} />;
+  const hostedWorkflowCustody = useHostedWorkflowCustody(kind === 'hosted-workflow' && !props.arming ? scope : null, homeServerUrl);
+  return useTriggerCustody(kind, homeServerUrl, hostedWorkflowCustody, props.arming !== undefined);
+}
+
+/** The custody row for a trigger set that runs on a preset. */
+export function TriggerPresetCustodyRow(props: Readonly<{
+  testID: string;
+  target: WorkflowProjectTargetV1 | null;
+  accountLifetime?: ServerAccountScopeLifetime | null;
+}>): React.ReactElement | null {
+  const custody = useTriggerPresetCustody(props);
+  return custody ? <TriggerCustodyItem testID={props.testID} custody={custody} /> : null;
 }

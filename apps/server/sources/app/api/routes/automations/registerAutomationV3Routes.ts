@@ -21,7 +21,7 @@ import { loadAutomationScheduleOccurrences } from '@/app/automations/automationS
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
-import { readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
+import { loadAutomationArmingReadbacks, readAutomationTriggerRecipientContextInTx, readHostedDataViewDeliveryReviewInTx } from '@/app/automations/automationArmingGrant';
 import { AccountScopedWritePolicyChangedError } from "@/app/encryption/accountScopedWritePolicy";
 import { admitExecutionRunLifecycleAutomationRunsTx, readExecutionRunLifecycleCandidateAutomationIds } from "@/app/automations/automationRunLifecycleAdmission";
 import { resolveAutomationPresetPoolSelections } from '@/app/automations/automationPresetPoolSelection';
@@ -191,14 +191,16 @@ async function toAutomationDefinitionDetailWithCurrentEventStatus(
     automation: AutomationListItem,
     accountCurrentness: AutomationAccountCurrentnessWitnessV1,
 ) {
-    const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, hostedViewArtifactIds] = await Promise.all([
+    const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, hostedViewArtifactIds, armings] = await Promise.all([
         loadAutomationEventStatusProjections({ automations: [automation], includePayloadSchemas: true }),
         loadAutomationSessionLifecycleStatusProjections({ automations: [automation] }),
         loadAutomationLastRunAtProjections(automation.accountId, [automation.id]),
         loadAutomationScheduleOccurrences(automation.accountId, [automation.id]),
         loadAutomationScheduleHolds(automation.accountId, [automation]),
         loadHostedDataViewArtifactIds(automation.accountId, [automation]),
+        loadAutomationArmingReadbacks(automation.accountId, [automation]),
     ]);
+    const arming = armings?.get(automation.id);
     return { ...toAutomationDefinitionDetailApiDto(
         automation,
         accountCurrentness,
@@ -206,7 +208,8 @@ async function toAutomationDefinitionDetailWithCurrentEventStatus(
         eventProjections,
         lifecycleProjections.get(automation.id),
         hostedViewArtifactIds,
-    ), scheduleOccurrences: scheduleOccurrences.get(automation.id) ?? [], scheduleHolds: scheduleHolds.get(automation.id) };
+    ), scheduleOccurrences: scheduleOccurrences.get(automation.id) ?? [], scheduleHolds: scheduleHolds.get(automation.id),
+        ...(arming ? { arming } : {}) };
 }
 
 /** The legacy definition field consumes the same Run summary as Library; it is not persisted. */
@@ -305,7 +308,7 @@ export function registerAutomationV3Routes(
             const includeSharedWorkflowSummaries = !('details' in query)
                 && !query.cursor
                 && (query.workflowDefinitionIds !== undefined || query.workflowDefinitionId !== undefined);
-            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness, sharedWorkflowSummaries, hostedViewArtifactIds] = await Promise.all([
+            const [eventProjections, lifecycleProjections, lastRunAt, scheduleOccurrences, scheduleHolds, accountCurrentness, sharedWorkflowSummaries, hostedViewArtifactIds, armings] = await Promise.all([
                 loadAutomationEventStatusProjections({ automations: rows, ...('details' in query ? { includePayloadSchemas: true as const } : {}) }),
                 loadAutomationSessionLifecycleStatusProjections({ automations: rows }),
                 loadAutomationLastRunAtProjections(accountId, rows.map(row => row.id)),
@@ -316,13 +319,14 @@ export function registerAutomationV3Routes(
                     ? readSharedWorkflowTriggerSummaries({ accountId, workflowDefinitionIds: query.workflowDefinitionIds ?? [query.workflowDefinitionId!] })
                     : undefined,
                 loadHostedDataViewArtifactIds(accountId, rows),
+                'details' in query ? loadAutomationArmingReadbacks(accountId, rows) : undefined,
             ]);
             if (!accountCurrentness) return sendStoredContentFailure(reply);
             if ('details' in query) {
                 return {
                     automations: rows.map(row => ({ ...toAutomationDefinitionDetailApiDto(row, accountCurrentness, lastRunAt.get(row.id) ?? null,
                         eventProjections, lifecycleProjections.get(row.id), hostedViewArtifactIds), scheduleOccurrences: scheduleOccurrences?.get(row.id) ?? [],
-                        scheduleHolds: scheduleHolds?.get(row.id) })),
+                        scheduleHolds: scheduleHolds?.get(row.id), ...(armings?.has(row.id) ? { arming: armings.get(row.id) } : {}) })),
                     nextCursor: page.nextCursor,
                 };
             }

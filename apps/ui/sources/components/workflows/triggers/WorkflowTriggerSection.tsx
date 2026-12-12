@@ -9,6 +9,7 @@ import { AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1 } from '@happier-
 import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { readOfflineAutomationEventName } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -51,6 +52,7 @@ import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import type { TriggerPluginEventRows } from './TriggerPluginEventRows';
 import { WorkflowRequesterDisclosure } from '../presentation/WorkflowRequesterDisclosure';
+import { TriggerCustodyAction, useTriggerPresetCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
@@ -569,6 +571,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     runsOn={runsOn} whereTarget={props.whereTarget}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
             ) : null}
+            {/* A save arms only a set that is on. */}
+            {props.set?.enabled !== false && rows.some(row => row.enabled) ? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
+                target={runsOn} arming={props.draft.context?.project === undefined ? props.set?.arming : undefined} /> : null}
             {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} /> : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
@@ -768,6 +773,35 @@ function WorkflowTriggerInputRow(props: Readonly<{
                     onKeyPress={(event) => { if (event.nativeEvent.key === 'Escape') field.cancel(); }}
                 />
                 <Text style={workflowEditorStyles.metaText}>{t('workflows.triggers.editor.sameForAllTriggers')}</Text>
+            </WorkflowFieldPair>
+        </View>
+    );
+}
+
+/**
+ * Who keeps what the set needs while the person is away, on the card's label track. It states the saved
+ * arm while the set still runs where it was saved, otherwise what saving would request; nothing when the
+ * set's placement has no arm.
+ */
+function WorkflowTriggerCustodyField(props: Readonly<{
+    testIDPrefix: string;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    target: WorkflowProjectTargetV1 | null;
+    arming?: AutomationArmingReadbackV1;
+}>) {
+    const custody = useTriggerPresetCustody(props);
+    if (!custody) return null;
+    const testID = `${props.testIDPrefix}-trigger-custody`;
+    return (
+        <View style={[workflowEditorStyles.actionFieldRow, styles.runsOn]} testID={testID}>
+            <WorkflowFieldPair label={t('workflows.triggers.custody.rowTitle')} trackKey="trigger-custody"
+                note={<Text style={workflowEditorStyles.actionFieldNote}>
+                    {custody.description}
+                </Text>}>
+                <View style={styles.runsOnValue}>
+                    <Text style={workflowEditorStyles.actionFieldText}>{custody.value}</Text>
+                    {custody.action ? <TriggerCustodyAction testID={testID} action={custody.action} /> : null}
+                </View>
             </WorkflowFieldPair>
         </View>
     );

@@ -498,6 +498,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   observationOnly: z.ZodMiniOptional<typeof AutomationObservationOnlyDefinitionV1Schema>;
   hostedDataViewArtifactId: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId;
   hostedDataViewDeliveryReview: typeof AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview;
+  arming: typeof AutomationDefinitionDetailSchema.shape.arming;
   legacy: z.ZodMiniOptional<z.ZodMiniObject<{
     editable: z.ZodMiniLiteral<false>;
     reason: z.ZodMiniLiteral<'created_in_0_2'>;
@@ -543,6 +544,7 @@ export const WorkflowTriggerSetV1Schema: z.ZodMiniObject<{
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   hostedDataViewArtifactId: AutomationDefinitionDetailSchema.shape.hostedDataViewArtifactId,
   hostedDataViewDeliveryReview: AutomationDefinitionDetailSchema.shape.hostedDataViewDeliveryReview,
+  arming: AutomationDefinitionDetailSchema.shape.arming,
   legacy: z.optional(z.strictObject({ editable: z.literal(false), reason: z.literal('created_in_0_2'),
     lockedReason: z.optional(z.enum(['session_key_required', 'migration_required', 'decryption_failed', 'review_required'])),
     placements: z.optional(z.array(zMini.pick(WorkflowProjectTargetV1Schema, { machineId: true, directory: true }))),

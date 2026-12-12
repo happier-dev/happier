@@ -709,11 +709,23 @@ export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
 });
 
 /**
+ * Who keeps a saved definition's arm, read back without any arm bytes: `hosted` is held by the
+ * Home's service, `broker` by the person's private Broker, and `device` by a controller computer,
+ * the person's own or a Team's.
+ */
+export const AutomationArmingReadbackV1Schema = z.strictObject({
+  kind: z.enum(['hosted', 'broker', 'device']),
+  scope: z.enum(['own', 'team']),
+});
+export type AutomationArmingReadbackV1 = z.infer<typeof AutomationArmingReadbackV1Schema>;
+
+/**
  * Authenticated definition detail, also available through explicit private-page
  * demand. Ordinary summary/status/source projections omit its private envelopes.
  */
 export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeof z.extend<typeof AutomationDefinitionBaseSchema, {
     hostedDataViewDeliveryReview: z.ZodMiniOptional<typeof HostedDataViewDeliveryReviewV1Schema>;
+    arming: z.ZodMiniOptional<typeof AutomationArmingReadbackV1Schema>;
     triggers: z.ZodMiniArray<typeof AutomationTriggerDetailSchema>;
     managedGithubRepositoryHooks: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
         triggerId: typeof AutomationTriggerIdSchema;
@@ -741,6 +753,8 @@ export const AutomationDefinitionDetailSchema: z.ZodMiniObject<(ReturnType<typeo
 }>>)['shape'], z.core.$strict> = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(AutomationDefinitionBaseSchema, {
   /** Present only on the opt-in exact Data View schedule review. */
   hostedDataViewDeliveryReview: z.optional(HostedDataViewDeliveryReviewV1Schema),
+  /** Present when the saved template is armed; absent when it is not. */
+  arming: z.optional(AutomationArmingReadbackV1Schema),
   triggers: z.array(AutomationTriggerDetailSchema),
   /** Present only in the result of a Save that attempted managed hook registration. */
   managedGithubRepositoryHooks: z.optional(z.array(z.strictObject({

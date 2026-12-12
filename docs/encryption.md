@@ -4754,6 +4754,11 @@ and, on Happier Cloud, records the Terms acceptance before it turns the setting
 on. Turning it off is a `DELETE`, which withdraws every hosted arm, including
 scheduled delivery arms.
 
+Definition details and trigger sets carry an optional `arming` summary, so the
+app can say who keeps a saved set's access. It holds only the arm's kind
+(`hosted`, `broker` or `device`) and scope (own or Team). The arming owner
+derives it from ids; the read returns no grant or sealed bytes.
+
 Scheduled hosted Data View delivery (`hostedDelivery`) is exempt from the
 Account's hosted escrow setting and uses the View's delivery consent. Opting
 out also withdraws existing scheduled delivery arms. Current View consent can

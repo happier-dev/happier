@@ -938,6 +938,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         missedSchedules: missedSchedules ?? readMissedSchedules(row, Date.now()),
       }),
       ...(row.scheduleHolds?.length ? { scheduleHolds: row.scheduleHolds } : {}),
+      ...(row.arming === undefined ? {} : { arming: row.arming }),
       revision: row.templateVersion, enabled: row.enabled, scopeSessionId: row.scopeSessionId ?? null,
       ...(row.priority === undefined ? {} : { priority: row.priority }),
       ...(row.maxConcurrentRuns === undefined ? {} : { maxActiveRuns: row.maxConcurrentRuns }),
