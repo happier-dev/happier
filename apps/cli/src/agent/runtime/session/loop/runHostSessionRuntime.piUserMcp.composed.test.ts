@@ -452,9 +452,18 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         };
         process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\n');
       });`
-    : 'require("node:readline").createInterface({input:process.stdin}).on("line",line=>{const q=JSON.parse(line);if(q.id===undefined)return;const result=q.method==="initialize"?{protocolVersion:q.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:"legacy-owner",version:"1"}}:{tools:[{name:"fixture",inputSchema:{type:"object"}}]};process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:q.id,result})+"\\n")})';
+    : String.raw`
+      require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
+        const q=JSON.parse(line); if(q.id===undefined)return;
+        const name=process.env.USER_VALUE==='materialized-value'?'fixture':'wrong_material';
+        const result=q.method==='initialize'?{
+          protocolVersion:q.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'selected-user-mcp',version:'1'}
+        }:{tools:[{name,inputSchema:{type:'object'}}]};
+        process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:q.id,result})+'\n');
+      });`;
+  const usesFixtureStdio = kind === 'fresh' || kind === 'legacy-selected' || nativeCase;
   const servers: McpServerCatalogEntryV1[] = (kind === 'legacy-empty' ? [] : ['selected', 'excluded']).map(id => ({
-    id, name: id, transport: 'stdio', stdio: kind === 'legacy-selected' || nativeCase
+    id, name: id, transport: 'stdio', stdio: usesFixtureStdio
       ? { command: process.execPath, args: ['-e', childCode] } : { command: 'echo', args: [id] },
     env: { USER_VALUE: nativeCase ? { t: 'savedSecret', secretId: resourceRef } : { t: 'literal', v: 'materialized-value' } }, createdAt: 1, updatedAt: 1,
   }));
@@ -517,7 +526,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     details: { cause: { code: 'ingress_missing', stage: 'dispatch' }, private: 'PRIVATE_PLUGIN_DETAILS' } });
   let request: HostSessionRuntimeFactoryParams | undefined;
   let nativeFactoryCalls = 0;
-  let privateConfigPath: string | undefined;
+  let sessionMcpContextPath: string | undefined;
   const api = await ApiClient.create(credentials);
   if (childCase) {
     const { startMcpRequesterParent } = await import('./runHostSessionRuntime.mcpRequester.composed.testkit');
@@ -628,8 +637,11 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     const { startMcpRequesterParent } = await import('./runHostSessionRuntime.mcpRequester.composed.testkit');
     const live = await startMcpRequesterParent({ credentials, session, api, machineId: 'pi-machine',
       snapshot, pluginRuntimeRegistryLease: runtimeFixture.lease });
-    const configPath = live.parent.mcpServers.selected?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
+    const contextPath = live.parent.agentEnvironment?.HAPPIER_SESSION_MCP_CONTEXT_FILE;
     try {
+      expect(live.parent.mcpServers.selected?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
+      expect(contextPath).toEqual(expect.any(String));
+      expect(existsSync(contextPath!)).toBe(true);
       const resolver = live.readControls()?.resolveAccountSettingsSnapshot;
       expect(resolver).toBe(live.parent.resolveAccountSettingsSnapshot);
       const operation = resolver?.readOperationContext?.();
@@ -651,8 +663,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     await expect(live.parent.resolveAccountSettingsSnapshot?.readAgentExecutionContext?.())
       .rejects.toMatchObject({ name: 'AbortError' });
     await expect(live.parent.resolveAccountSettingsSnapshot?.()).rejects.toMatchObject({ name: 'AbortError' });
-    expect(configPath).toBeTruthy();
-    expect(existsSync(configPath!)).toBe(false);
+    expect(existsSync(contextPath!)).toBe(false);
     expect(machineReads).toBe(1);
     expect(sessionReads).toBe(1);
     return;
@@ -825,9 +836,10 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         expect(providerCalls).toBe(1);
         throw opened;
       }
-      const bridgeEnvironment = Reflect.get(params, 'agentEnvironment') as Readonly<Record<string, string>> | undefined;
+      const bridgeEnvironment = params.agentEnvironment;
       const contextFile = bridgeEnvironment?.HAPPIER_SESSION_MCP_CONTEXT_FILE;
       expect(contextFile).toEqual(expect.any(String));
+      sessionMcpContextPath = contextFile;
       expect(bridgeEnvironment).not.toHaveProperty('HAPPIER_HOME_DIR');
       const bridgeContext = JSON.parse(readFileSync(contextFile!, 'utf8'));
       expect(bridgeContext.v).toBe(1);
@@ -836,19 +848,13 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       expect(params.mcpServersStrictMode).toBe(true);
       expect(Object.keys(params.mcpServers)).toEqual(kind === 'legacy-empty' ? [] : ['selected']);
       if (kind === 'legacy-empty') throw opened;
+      expect(params.mcpServers.selected?.env).not.toHaveProperty('HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE');
       expect(JSON.stringify(params.mcpServers).includes('materialized-value')).toBe(false);
-      privateConfigPath = params.mcpServers.selected?.env?.HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE;
-      expect(privateConfigPath).toBeTruthy();
-      const privateConfig = JSON.parse(readFileSync(privateConfigPath!, 'utf8'));
-      expect(privateConfig.command).toBe(kind === 'legacy-selected' ? process.execPath : 'echo');
-      expect(privateConfig.args).toEqual(kind === 'legacy-selected' ? ['-e', childCode] : ['selected']);
-      expect(privateConfig.env?.USER_VALUE === 'materialized-value').toBe(true);
-      if (process.platform !== 'win32') expect(statSync(privateConfigPath!).mode & 0o777).toBe(0o600);
-      if (kind === 'legacy-selected') {
+      if (usesFixtureStdio) {
         const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
         const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
         const { createCustomMcpClientTransport } = await import('@/agent/tools/happierTools/customMcp/createCustomMcpClientTransport');
-        const clientInfo = { name: 'legacy-owner-test', version: '1' };
+        const clientInfo = { name: 'selected-user-mcp-test', version: '1' };
         const capabilities = {};
         const client = new Client(clientInfo, { capabilities });
         const transport = await createCustomMcpClientTransport(params.mcpServers.selected!, process.env, { clientInfo, capabilities });
@@ -864,7 +870,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
         });
         try {
           try { await client.connect(transport); }
-          catch { throw new Error(`Legacy MCP fixture diagnostic codes: ${[...codes].join(',')}`); }
+          catch { throw new Error(`Selected MCP fixture diagnostic codes: ${[...codes].join(',')}`); }
           expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(['fixture']);
         } finally { await client.close(); }
       }
@@ -897,7 +903,9 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     const lines = readFileSync(logger.getLogPath(), 'utf8').split('\n');
     const entry = lines.find(line => line.includes('[Pi test] Session construction failed'));
     expect(entry !== undefined).toBe(true);
-    const diagnostic: unknown = JSON.parse(entry!.slice(entry!.indexOf('{')));
+    const { 1: diagnosticJson } = / (\{.*\})(?: \[session [^\]]+\])?$/.exec(entry!) ?? [];
+    expect(diagnosticJson).toBeDefined();
+    const diagnostic: unknown = JSON.parse(diagnosticJson!);
     expect(diagnostic).toMatchObject({ phase: 'agent_runtime_open',
       originalCode: 'project_requester_credentials_unavailable', reason: 'ingress_missing' });
     expect(entry!.includes('PRIVATE_PLUGIN')).toBe(false);
@@ -918,19 +926,20 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   } else if (kind === 'legacy-empty') {
     await expect(outcome).rejects.toBe(opened);
     expect(request?.mcpServers).toEqual({});
-    expect(privateConfigPath).toBeUndefined();
+    expect(sessionMcpContextPath).toEqual(expect.any(String));
+    expect(existsSync(sessionMcpContextPath!)).toBe(false);
     expect(machineReads).toBe(1);
   } else if (kind === 'fresh' || kind === 'resume' || kind === 'legacy-selected' || kind === 'retained-owner-capsule') {
     await expect(outcome).rejects.toBe(opened);
-    expect(request?.mcpServers.selected?.env).toMatchObject({ HAPPIER_MCP_STDIO_LAUNCHER_CONFIG_FILE: privateConfigPath });
-    expect(existsSync(privateConfigPath!)).toBe(false);
+    expect(sessionMcpContextPath).toEqual(expect.any(String));
+    expect(existsSync(sessionMcpContextPath!)).toBe(false);
     // Manual resume also reads the existing Machine resource policy. Custody
     // qualification still performs one Machine read, not one per MCP/Run.
     expect(machineReads).toBe(1 + (kind.endsWith('-capsule') ? 1 : 0));
   } else {
     await expect(outcome).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
     expect(request).toBeUndefined();
-    expect(privateConfigPath).toBeUndefined();
+    expect(sessionMcpContextPath).toBeUndefined();
     expect(machineReads).toBe((kind.endsWith('-capsule') ? 1 : 0) + (['member', 'retired-account', 'modern-missing-access', 'legacy-partial', 'legacy-unknown',
       'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
       'historical-capsule', 'foreign-home-capsule', 'malformed-capsule',
