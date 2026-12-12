@@ -70,8 +70,8 @@ export async function observeCurrentAgentSessionFactory(agentId: CatalogAgentId,
     return Object.freeze({
       nativeAuthenticationRequired: Boolean(runtime.cliAuth || runtime.connectedAccountLaunch
         || definition.connectedAccounts?.length),
-      isCurrent: () => lease.registry.agentRuntimesByAgentId.get(agentId) === runtime
-        && runtime.isCurrent()
+      // Activating a sibling can rebuild the runtime view of this same occurrence.
+      isCurrent: () => lease.registry.isPluginOccurrenceCurrent(runtime.pluginId, runtime.occurrenceId)
         && (definition.primary === 'executionRuns' || !requiresAgentSessionCli(agentId, lease.registry)),
     });
   } finally {

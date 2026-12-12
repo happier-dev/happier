@@ -274,7 +274,7 @@ describe('detectCliSnapshotOnDaemonPath', () => {
       expect(snapshot.clis.claude.resolvedPath).toBe(claudePath);
       expect(snapshot.clis.claude.version).toBe('2.0.69');
       // Native runtime readiness is independent of an Agent CLI executable.
-      expect(snapshot.clis['custom-acp']).toMatchObject({ available: true, installed: true,
+      expect(snapshot.clis['custom-acp'], snapshot.clis['custom-acp'].detectionError?.message).toMatchObject({ available: true, installed: true,
         signIn: { status: 'unknown', loginSupport: 'unsupported' } });
       expect(snapshot.clis['custom-acp'].detectionError).toBeUndefined();
       const requested = await detectCliSnapshotOnDaemonPath({ requestedCliNames: ['custom-acp', 'claude'], bypassCache: true });
