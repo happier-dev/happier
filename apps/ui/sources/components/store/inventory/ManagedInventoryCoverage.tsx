@@ -27,7 +27,7 @@ export function ManagedInventoryCoverage(props: Readonly<{
     sectionsPage?: boolean;
 }>): React.ReactNode {
     const partial: { kind: string; retry: (() => unknown) | undefined }[] = [];
-    const incomplete: { kind: string; retry: (() => unknown) | undefined }[] = [];
+    const incomplete: { kind: string; code: string | undefined; retry: (() => unknown) | undefined }[] = [];
     const failed: { kind: string; code: string | undefined; retry: (() => unknown) | undefined }[] = [];
     for (const { kind, result } of props.families) {
         const coverage = result.coverage;
@@ -39,7 +39,7 @@ export function ManagedInventoryCoverage(props: Readonly<{
             // A page whose section shows its own Next/All says nothing more here; a settled short read is not "loading".
             const state = partialInventoryCoverageState(coverage.partial);
             if (state === 'arriving') partial.push(entry);
-            else if (state === 'incomplete' || !props.sectionsPage) incomplete.push(entry);
+            else if (state === 'incomplete' || !props.sectionsPage) incomplete.push({ ...entry, code: inventoryFamilyDiagnosticCode(coverage) });
             continue;
         }
         failed.push({ ...entry, code: inventoryFamilyDiagnosticCode(coverage) });
@@ -56,6 +56,7 @@ export function ManagedInventoryCoverage(props: Readonly<{
             kind="loading" title={lineTitle(partial)} reason={t('storeInstalled.sectionPartial')} /> : null,
         incomplete.length > 0 ? <SurfaceStateCard key="incomplete" testID={`${props.testIDPrefix}.coverage.incomplete`} size="line"
             kind="unavailable" title={lineTitle(incomplete)} reason={t('storeInstalled.sectionIncomplete')}
+            diagnosticCode={[...new Set(incomplete.flatMap(entry => entry.code ? [entry.code] : []))].join(', ') || undefined}
             action={retryAction(incomplete, 'incomplete')} /> : null,
         failed.length > 0 ? <SurfaceStateCard key="unavailable" testID={`${props.testIDPrefix}.coverage.unavailable`} size="line"
             kind="unavailable" title={lineTitle(failed)}

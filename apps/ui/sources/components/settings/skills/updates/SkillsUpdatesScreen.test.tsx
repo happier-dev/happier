@@ -81,7 +81,7 @@ it('keeps a partial native inventory distinct from an empty Updates inventory an
     expect(screen.findByTestId('store.updates.noSources')).toBeNull();
     expect(screen.findByTestId('store.updates.upToDate')).toBeNull();
     const failure = screen.tree.findAllByType(SurfaceStateCard)
-      .find(node => node.props.testID === 'store.updates.inventory.mcpServer');
+      .find(node => node.props.testID === 'store.updates.coverage.incomplete');
     expect(failure?.props.diagnosticCode).toContain('invalid-stored-content');
   } finally {
     await standardCleanup();

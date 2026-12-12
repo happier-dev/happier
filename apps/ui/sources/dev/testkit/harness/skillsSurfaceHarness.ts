@@ -141,6 +141,10 @@ export async function createSeededSkillsAccountHome(account: ReturnType<typeof c
     } });
     account.home.answer(restored.serverId, '/v1/deployments/environments', { body: { ok: true,
         items: [], runtimeTargetLinks: [], nextCursor: null, coverage: 'complete' } });
+    // Plugins are Store's seventh family: the Account's Availability is read from the Home, and an Account with no installed Plugins answers empty.
+    const { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityMaterializationsReadActionOutputV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+    account.home.answer(restored.serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], {
+        body: PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 0, snapshots: [] }) });
     const catalog = createPromptLibraryCatalogBoundary({ records: options.records });
     await seedSkillsIntoBoundary(boundary, options.skills);
     const homeOrigin = new URL(getServerProfileById(restored.serverId)!.serverUrl).origin;

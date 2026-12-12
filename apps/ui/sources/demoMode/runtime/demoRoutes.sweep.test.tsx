@@ -144,6 +144,7 @@ const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
 const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
 const { AuthenticatedTeamSetupPlanProvider } = await import('@/components/teams/setup/TeamSetupPlanProvider');
 const { RootLayoutRedirectGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
+const { WelcomeHost } = await import('@/components/onboarding/preAuth/WelcomeHost');
 const { EmbedSessionRuntimeProvider } = await import('@/embed/runtime/EmbedSessionRuntimeProvider');
 const { t } = await import('@/text');
 const { resolveSettingsRouteTitleKey } = await import('@/components/settings/navigation/settingsRouteRegistry');
@@ -284,6 +285,8 @@ const routesRequiringDemoRefusal = new Set([
     'settings/home',
     'settings/secrets',
     'settings/connected-services/secrets',
+    // The Demo has no managed browser: the read's typed refusal reaches the page's failed card unchanged.
+    'session/[id]/tab-groups',
 ]);
 
 function usesSignedOutEntry(route: string): boolean {
@@ -317,6 +320,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('connected-services-first-run') && content.includes(t('connectedServicesSettings.firstRunTitle'));
         case 'settings/voice/conversations':
             return has('settings-page-feature-gate-unavailable') && content.includes(t('settings.voiceAssistant'));
+        case 'settings/connected-services/pools':
+            // One page per pool (3bc3be61878): the pool's name is its title field, so a new pool has no title text to find.
+            return has('multi-provider-pools') && has('multi-provider-pool:name') && has('multi-provider-pool:no-legs');
         case 'session/[id]/log':
             return has('session-log') && content.includes(t('sessionLog.title'));
         case 'settings/connected-services/gateway':
@@ -506,7 +512,8 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
 const webPortalTestIds: Readonly<Partial<Record<string, string>>> = {
     'scan/account': 'scan-account-wizard-card',
     'scan/terminal': 'scan-terminal-wizard-card',
-    'auth/password/recover': 'e2ee-password-recovery-card',
+    // The recovery is Welcome's page: the root layout's host draws it outside the route outlet.
+    'auth/password/recover': 'welcome-host',
     'direct/browse': 'external-sessions-browse:modal',
     'external/browse': 'external-sessions-browse:modal',
 };
@@ -655,9 +662,12 @@ async function renderRoute(file: string, load: (typeof routes)[number][1],
                                         <MainAppTabStateProvider>
                                             <InboxSummaryProvider>
                                                 <CommandPaletteProvider>
-                                                    <div data-demo-qa-route-body>
-                                                        <RootLayoutRedirectGate>{outlet}</RootLayoutRedirectGate>
-                                                    </div>
+                                                    {/* The root layout draws a signed-out route's Welcome (the recovery page) here, above the outlet. */}
+                                                    <WelcomeHost>
+                                                        <div data-demo-qa-route-body>
+                                                            <RootLayoutRedirectGate>{outlet}</RootLayoutRedirectGate>
+                                                        </div>
+                                                    </WelcomeHost>
                                                 </CommandPaletteProvider>
                                             </InboxSummaryProvider>
                                         </MainAppTabStateProvider>
