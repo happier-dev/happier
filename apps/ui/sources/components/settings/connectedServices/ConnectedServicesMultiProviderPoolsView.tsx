@@ -1,32 +1,39 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MultiProviderPoolLegV1, MultiProviderPoolModelV1, MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { QualifiedConnectedAccountGroupRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { normalizeAgentCatalogId } from '@/agents/backendCatalog/agentCatalogProjection';
-import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import type { SessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { buildSessionModelSelectionForAgentTarget } from '@/components/sessions/authoring/sessionModelSelectionValue';
-import { SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, SettingRow, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
-import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Switch } from '@/components/ui/forms/Switch';
+import { Icon } from '@/components/ui/icons/Icon';
+import { PageHeaderMarkIcon } from '@/components/ui/layout/PageHeaderMarkSlot';
+import { PageLeaveActions } from '@/components/ui/layout/PageLeaveActions';
+import { CollectionAddMenu } from '@/components/ui/lists/collection/CollectionAddMenu';
+import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { PageLeaveActions } from '@/components/ui/layout/PageLeaveActions';
-import { VirtualizedList } from '@/components/ui/lists/virtualized/VirtualizedList';
+import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
+import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { useConnectedServiceQuotaSnapshots } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSnapshots';
 import { selectConnectedMetadataLabels, useConnectedMetadataCatalog } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
@@ -40,10 +47,11 @@ import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { buildMultiProviderPoolSettingsRoute } from './collection/connectedServicesCollectionRoutes';
+import { ConnectedServiceMark } from './ConnectedServiceMark';
+import { buildMultiProviderPoolSettingsRoute, CONNECTED_SERVICES_COLLECTION_ROUTE } from './collection/connectedServicesCollectionRoutes';
 import { selectNewPoolServices } from './collection/NewPoolMenu';
 import { useConnectedServicesIndex } from './model/useConnectedServicesIndex';
-import { formatMultiProviderPoolModelLabel, projectMultiProviderPoolLegUsage, replaceMultiProviderPoolLegs, type MultiProviderPoolLegUsage } from './multiProviderPoolEditorModel';
+import { projectMultiProviderPoolLegUsage, replaceMultiProviderPoolLegs, type MultiProviderPoolLegUsage } from './multiProviderPoolEditorModel';
 import { PoolMemberRow } from './pools/PoolMemberRow';
 import type { PoolMemberQuota } from './pools/QualifiedPoolDetailView';
 import { presentConnectedServicesIndexAccount } from './model/presentConnectedServicesIndexAccount';
@@ -52,11 +60,14 @@ import { MULTI_PROVIDER_POOL_SETTINGS } from './multiProviderPoolSettings';
 
 const SETTINGS_KEYS = ['multiProviderPoolsV1', 'defaultMultiProviderPoolIdV1'] as const;
 const ENGINE_FIELDS = ['agentTarget'] as const;
-const NONE = 'none:';
-const LIST_STYLE = { flex: 1 } as const;
 const NO_LEG_USAGE: Readonly<Record<string, MultiProviderPoolLegUsage>> = Object.freeze({});
 const NO_MEMBER_ACTIONS: readonly never[] = Object.freeze([]);
-const editorRowKey = (row: EditorRow) => row.key;
+/** A model column keeps room for its Agent mark and a model's name; a narrower table stacks each row's fields. */
+const MODEL_COLUMN_MIN_WIDTH_PX = 180;
+/** The row's end: its remove control, or the same space on the fallback row. */
+const MODEL_ROW_END_WIDTH_PX = 36;
+const cellAddress = (row: number | 'fallback', column: number) => ({ row, column });
+const newGroupItemId = (serviceKey: string) => `new:${serviceKey}`;
 
 /**
  * Each account pool's members and state from the quota snapshots already held for this Account: `cache_only`
@@ -116,36 +127,25 @@ function useMultiProviderPoolLegUsage(
     }, [labelsByKey, legPools, present, quotas.errorsByKey, quotas.loadingByKey, quotas.profiles, quotas.snapshotsByKey]);
 }
 
-/** A chosen model through the pool's one label owner, by the Agent the cell's target names. */
-function describePoolModel(model: MultiProviderPoolModelV1): string {
-    return formatMultiProviderPoolModelLabel(normalizeAgentCatalogId(buildBackendTargetKeyV2(model.agentTarget)), model.modelId, model.effort?.valueId);
-}
-
-type GroupChoice = Readonly<{ id: string; title: string; subtitle: string; group: QualifiedConnectedAccountGroupRef }>;
+type GroupChoice = Readonly<{ id: string; title: string; service: string; group: QualifiedConnectedAccountGroupRef; legacyServiceId: string | null }>;
 type Cell = Readonly<{ column: number; row: number | 'fallback' }>;
-type EditorRow =
-    | Readonly<{ kind: 'leg'; key: string; column: number }>
-    | Readonly<{ kind: 'mapping'; key: string; row: number }>;
 
 function groupKey(group: QualifiedConnectedAccountGroupRef): string {
     return JSON.stringify([buildQualifiedPluginContributionKey(group.service), group.groupId]);
 }
 
-function poolOptionId(id: string): string {
-    return `pool:${id}`;
-}
-
-/** One mounted engine picker serves the selected mapping cell or leg fallback. */
-function PoolModelPicker(props: Readonly<{
+/** One cell of the model table: the shared engine picker, offering only Agents this provider can sign in. */
+const PoolModelCell = React.memo(function PoolModelCell(props: Readonly<{
     testID: string;
-    serverId: string | null;
-    machineId: string | null;
-    leg: MultiProviderPoolLegV1;
+    facts: SessionAuthoringControlFacts;
+    group: QualifiedConnectedAccountGroupRef;
     model: MultiProviderPoolModelV1 | null;
-    onChoose(model: MultiProviderPoolModelV1): void;
+    address: Cell;
+    disabled: boolean;
+    onChoose(address: Cell, model: MultiProviderPoolModelV1 | null): void;
 }>) {
-    const facts = useSessionAuthoringControlFacts({ serverId: props.serverId, machineId: props.machineId, profilesDemanded: false });
-    const serviceKey = buildQualifiedPluginContributionKey(props.leg.group.service);
+    const { facts, group, model, address, onChoose } = props;
+    const serviceKey = buildQualifiedPluginContributionKey(group.service);
     const legFacts = React.useMemo(() => {
         const matchesLeg = (target: NonNullable<typeof facts.agentTargets>[number]) =>
             target.connectedAccounts?.some(account => buildQualifiedPluginContributionKey(account.service) === serviceKey) === true;
@@ -155,7 +155,6 @@ function PoolModelPicker(props: Readonly<{
             retainedAgentTargets: facts.retainedAgentTargets?.filter(matchesLeg),
         };
     }, [facts, serviceKey]);
-    const { model, leg: { group: { groupId } } } = props;
     const values = React.useMemo<WorkflowStepExecutionSelection>(() => ({
         agentTarget: model?.agentTarget,
         modelSelection: model ? buildSessionModelSelectionForAgentTarget({ agentTarget: model.agentTarget, modelId: model.modelId, updatedAt: 0 }) ?? undefined : undefined,
@@ -163,15 +162,19 @@ function PoolModelPicker(props: Readonly<{
             updatedAt: 0, overrides: { [model.effort.optionId]: { value: model.effort.valueId, updatedAt: 0 } },
         }) : undefined,
         connectedServices: { v: 2, bindingsByServiceId: {
-            [serviceKey]: { source: 'connected', selection: 'group', groupId },
+            [serviceKey]: { source: 'connected', selection: 'group', groupId: group.groupId },
         } },
-    }), [model, serviceKey, groupId]);
+    }), [model, serviceKey, group.groupId]);
     return <SessionAuthoringControls
         testIDPrefix={props.testID}
-        presentation="fields"
+        presentation="selects"
         fields={ENGINE_FIELDS}
         facts={legFacts}
         values={values}
+        disabled={props.disabled}
+        // A chosen cell's picker leads with the way back to none.
+        overriddenFields={model ? 'all' : undefined}
+        resetOverride={{ label: t('multiProviderPools.none'), onResetField: () => onChoose(address, null) }}
         onChangeField={() => {}}
         onChangeFields={(selection) => {
             const agentTarget = selection.agentTarget;
@@ -182,27 +185,37 @@ function PoolModelPicker(props: Readonly<{
                 ?? (overrides.length === 1 ? overrides[0] : undefined);
             const effort = effortEntry && typeof effortEntry[1].value === 'string'
                 ? { optionId: effortEntry[0], valueId: effortEntry[1].value } : undefined;
-            props.onChoose({ agentTarget, modelId, ...(effort ? { effort } : {}) });
+            onChoose(address, { agentTarget, modelId, ...(effort ? { effort } : {}) });
         }}
     />;
-}
+});
 
-/** Functional pool editor. IDs on leg actions, mapping cells and Save are shared with viewport QA. */
+/**
+ * One multi-provider pool as one page (lab `multipool`): its name, its providers in priority order with
+ * each one's accounts and what they have left, and the models that stand in for each other across them.
+ * Credentials' Pools group lists the pools, so without one named in the route this opens the default pool,
+ * or the new pool's draft while there is none.
+ */
 export function ConnectedServicesMultiProviderPoolsView() {
     const router = useRouter();
-    const params = useLocalSearchParams<{ poolId?: string | string[] }>();
+    const params = useLocalSearchParams<{ poolId?: string | string[]; add?: string | string[] }>();
     const routePoolId = Array.isArray(params.poolId) ? params.poolId[0] : params.poolId;
+    const adding = (Array.isArray(params.add) ? params.add[0] : params.add) === '1';
+    const requestedSetting = useRequestedSettingAnchor();
     const scope = useActiveServerAccountScope();
     const index = useConnectedServicesIndex({ agents: 'load' });
     const { multiProviderPoolsV1: pools, defaultMultiProviderPoolIdV1: defaultId } = useSettingsValues(SETTINGS_KEYS);
     const { ready, setSetting } = useSettingActionFeedback();
     const groups = React.useMemo(() => index.indexModel.sheets.flatMap(sheet => sheet.pools.map(pool => ({
-        id: groupKey(pool.ref), title: pool.displayName ?? pool.ref.groupId, subtitle: sheet.label, group: pool.ref,
+        id: groupKey(pool.ref), title: pool.displayName ?? pool.ref.groupId, service: sheet.label, group: pool.ref,
+        legacyServiceId: sheet.legacyServiceId,
     }))) satisfies GroupChoice[], [index.indexModel.sheets]);
     const scopeKey = JSON.stringify([scope?.serverId, scope?.accountId]);
     const selected = routePoolId ? pools.find(pool => pool.id === routePoolId) : undefined;
+    const landing = routePoolId || adding ? undefined : pools.find(pool => pool.id === defaultId) ?? pools[0];
     const catalogMachine = index.targetSelection.selectedTargetServerMatchesActiveAccount && index.targetSelection.canExecute
         ? index.targetSelection.selectedTarget : null;
+    if (landing) return <Redirect href={buildMultiProviderPoolSettingsRoute(landing.id, requestedSetting) as never} />;
     return <LivePoolEditor
         key={`${scopeKey}:${routePoolId ?? ''}`}
         missing={Boolean(routePoolId && !selected)}
@@ -212,17 +225,17 @@ export function ConnectedServicesMultiProviderPoolsView() {
         newGroupServices={selectNewPoolServices(index.indexModel)}
         machineId={catalogMachine?.machineId ?? index.appShellProjection.machineId ?? null}
         serverId={scope?.serverId ?? null}
-        pools={pools}
-        defaultId={defaultId}
+        isDefault={selected !== undefined && selected.id === defaultId}
         ready={ready}
         registryReadFailure={index.registryReadFailure}
         setSetting={setSetting}
-        openPool={id => router.push(buildMultiProviderPoolSettingsRoute(id) as never)}
+        openPool={id => router.replace((id ? buildMultiProviderPoolSettingsRoute(id) : CONNECTED_SERVICES_COLLECTION_ROUTE) as never)}
         createGroup={service => router.push(buildNewConnectedAccountPoolRoute(service))}
     />;
 }
 
 type PoolEditorProps = Readonly<{
+    /** The saved pool; absent for a new one. */
     selected?: MultiProviderPoolV1;
     missing: boolean;
     groups: readonly GroupChoice[];
@@ -231,11 +244,11 @@ type PoolEditorProps = Readonly<{
     newGroupServices: ReturnType<typeof selectNewPoolServices>;
     machineId: string | null;
     serverId: string | null;
-    pools: readonly MultiProviderPoolV1[];
-    defaultId: string | null;
+    isDefault: boolean;
     ready: boolean;
     registryReadFailure: ReturnType<typeof useConnectedServicesIndex>['registryReadFailure'];
     setSetting: ReturnType<typeof useSettingActionFeedback>['setSetting'];
+    /** The saved pool after Create; null leaves the page (Discard, Delete). */
     openPool(id: string | null): void;
     createGroup(service: GroupChoice['group']['service']): void;
 }>;
@@ -249,34 +262,30 @@ function LivePoolEditor({ sheets, ...props }: Omit<PoolEditorProps, 'legUsageByG
     sheets: readonly ConnectedServicesIndexSheet[];
 }>) {
     const state = usePoolEditorDraft(props.selected);
-    const legUsageByGroupKey = useMultiProviderPoolLegUsage(sheets, state.draft?.legs);
+    const legUsageByGroupKey = useMultiProviderPoolLegUsage(sheets, state.draft.legs);
     return <PoolEditorBody {...props} {...state} legUsageByGroupKey={legUsageByGroupKey} />;
 }
 
 function usePoolEditorDraft(selected?: MultiProviderPoolV1) {
+    const [blank] = React.useState((): MultiProviderPoolV1 => ({ id: randomUUID(), label: '', legs: [], models: [] }));
     const [edited, setEdited] = React.useState<MultiProviderPoolV1 | null>(null);
-    return { draft: edited ?? selected ?? null, setEdited };
+    return { draft: edited ?? selected ?? blank, dirty: edited !== null, setEdited };
 }
 
-function PoolEditorBody({ draft, setEdited, ...props }: PoolEditorProps & ReturnType<typeof usePoolEditorDraft>) {
-    const [cell, setCell] = React.useState<Cell | null>(null);
+function PoolEditorBody({ draft, dirty, setEdited, ...props }: PoolEditorProps & ReturnType<typeof usePoolEditorDraft>) {
+    const { selected } = props;
+    const { theme } = useUnistyles();
+    const addGlyph = <Icon name="plus" size={14} color={theme.colors.text.primary} />;
     const [busy, setBusy] = React.useState(false);
-    const currentLegGroups = React.useMemo(() => new Set(draft?.legs.map(leg => groupKey(leg.group))), [draft?.legs]);
+    const [tableWidth, setTableWidth] = React.useState<number | null>(null);
+    const facts = useSessionAuthoringControlFacts({ serverId: props.serverId, machineId: props.machineId, profilesDemanded: false });
+    const { publish: publishDraftTitle } = useCollectionDraftTitle();
+    const draftTitle = selected ? '' : draft.label.trim();
+    React.useEffect(() => { publishDraftTitle(draftTitle); }, [draftTitle, publishDraftTitle]);
+    React.useEffect(() => () => publishDraftTitle(''), [publishDraftTitle]);
     const groupsByKey = React.useMemo(() => new Map(props.groups.map(group => [group.id, group])), [props.groups]);
-    const poolItems = React.useMemo(() => props.pools.map(pool => ({ id: poolOptionId(pool.id), title: pool.label })), [props.pools]);
-    const rows = React.useMemo((): EditorRow[] => draft ? [
-        ...draft.legs.map((leg, column): EditorRow => ({ kind: 'leg', key: groupKey(leg.group), column })),
-        // One sheet per mapping row: the models that stand in for each other across the providers, side by side.
-        ...draft.models.map((_, row): EditorRow => ({ kind: 'mapping', key: `mapping:${row}`, row })),
-    ] : [], [draft?.legs, draft?.models.length]);
-    const updateLegs = (legs: MultiProviderPoolLegV1[]) => {
-        if (!draft) return;
-        setCell(null);
-        setEdited(replaceMultiProviderPoolLegs(draft, legs));
-    };
-    const updateModel = (address: Cell, model: MultiProviderPoolModelV1 | null) => {
-        if (!draft) return;
-        const { row, column } = address;
+    const updateLegs = (legs: MultiProviderPoolLegV1[]) => setEdited(replaceMultiProviderPoolLegs(draft, legs));
+    const updateModel = useEventCallback(({ row, column }: Cell, model: MultiProviderPoolModelV1 | null) => {
         setEdited(row === 'fallback' ? {
             ...draft, legs: draft.legs.map(({ group, fallback }, index) => index === column
                 ? { group, ...(model ? { fallback: model } : {}) }
@@ -285,21 +294,15 @@ function PoolEditorBody({ draft, setEdited, ...props }: PoolEditorProps & Return
             ...draft, models: draft.models.map((values, index) => index === row
                 ? values.map((value, legIndex) => legIndex === column ? model : value) : values),
         });
-    };
+    });
     const move = (column: number, direction: -1 | 1) => {
-        if (!draft) return;
         const legs = [...draft.legs];
         const [leg] = legs.splice(column, 1);
-        legs.splice(column + direction, 0, leg);
+        legs.splice(column + direction, 0, leg!);
         updateLegs(legs);
     };
-    const removeMapping = (row: number) => {
-        if (!draft) return;
-        setCell(null);
-        setEdited({ ...draft, models: draft.models.filter((_, index) => index !== row) });
-    };
     const persist = async (value: MultiProviderPoolV1 | null) => {
-        if (!draft || busy) return;
+        if (busy) return;
         setBusy(true);
         try {
             const { settings, settingsVersion } = getStorage().getState();
@@ -313,43 +316,87 @@ function PoolEditorBody({ draft, setEdited, ...props }: PoolEditorProps & Return
                 confirmed: true, expectedSettingsVersion: settingsVersion ?? undefined,
             })) {
                 setEdited(null);
-                setCell(null);
-                if (props.selected?.id !== value?.id) props.openPool(value?.id ?? null);
+                if (selected?.id !== value?.id) props.openPool(value?.id ?? null);
             }
         } finally {
             setBusy(false);
         }
     };
-    const updateLegsStable = useEventCallback(updateLegs);
-    const updateModelStable = useEventCallback(updateModel);
-    const moveStable = useEventCallback(move);
-    const removeMappingStable = useEventCallback(removeMapping);
-    const persistStable = useEventCallback(persist);
-    const renderCell = React.useCallback((address: Cell, group: string, model: MultiProviderPoolModelV1 | null) => {
-        const testID = `multi-provider-pool:cell:${address.row}:${address.column}`;
-        const selecting = cell?.column === address.column && cell.row === address.row;
-        const leg = draft?.legs[address.column];
-        return <>
-            <Item testID={testID} title={group}
-                subtitle={model ? describePoolModel(model) : t('multiProviderPools.chooseModel')}
-                onPress={() => setCell(selecting ? null : address)} disabled={busy} />
-            {selecting && leg && <View>
-                <PoolModelPicker testID={testID} serverId={props.serverId} machineId={props.machineId} leg={leg} model={model}
-                    onChoose={next => { updateModelStable(address, next); setCell(null); }} />
-                {model && <Item testID={`${testID}:clear`} title={t('multiProviderPools.none')}
-                    onPress={() => { updateModelStable(address, null); setCell(null); }} />}
-            </View>}
-        </>;
-    }, [busy, cell?.column, cell?.row, draft?.legs, props.machineId, props.serverId, updateModelStable]);
-    const listHeader = React.useMemo(() => (<>
-        <SettingsPageHeader title={t('multiProviderPools.title')} description={t('multiProviderPools.description')}
-            actions={draft ? <View style={styles.headerActions}>
-                <RoundButton testID="multi-provider-pool:cancel" size="small" display="inverted" title={t('common.cancel')} disabled={busy}
-                    onPress={() => { setEdited(null); setCell(null); if (props.selected) props.openPool(null); }} />
-                <RoundButton testID="multi-provider-pool:save" size="small" title={t('common.save')} loading={busy}
-                    disabled={!props.ready || busy || !draft.label.trim() || draft.legs.length === 0}
-                    onPress={() => fireAndForget(persistStable({ ...draft, label: draft.label.trim() }), { tag: 'multiProviderPool.save' })} />
-            </View> : undefined} />
+
+    if (props.missing && !dirty) return (
+        <ItemList testID="multi-provider-pools" pageColumn="wide">
+            <SettingsPageHeader title={t('multiProviderPools.missingPool')} alwaysShowTitle leading={<PageHeaderMarkIcon name="stack" />} />
+        </ItemList>
+    );
+
+    const legs = draft.legs.map((leg, column) => {
+        const key = groupKey(leg.group);
+        const group = groupsByKey.get(key);
+        return { key, column, leg, group, usage: props.legUsageByGroupKey?.[key],
+            provider: group?.service ?? t('multiProviderPools.missingGroup') };
+    });
+    const usedKeys = new Set(legs.map(leg => leg.key));
+    const legItems: DropdownMenuItem[] = [
+        ...props.groups.filter(group => !usedKeys.has(group.id)).map((group): DropdownMenuItem => ({
+            id: group.id, title: group.title, subtitle: group.service,
+            icon: <ConnectedServiceMark legacyServiceId={group.legacyServiceId} service={group.group.service} size="inline" />,
+        })),
+        ...props.newGroupServices.map((sheet): DropdownMenuItem => ({
+            id: newGroupItemId(sheet.serviceKey), title: t('connectedServicesCollection.newPoolDraft', { service: sheet.label }),
+            icon: <Icon name="plus" size={16} color={theme.colors.text.secondary} />,
+        })),
+    ];
+    const addLeg = (renderTrigger: (toggle: () => void) => React.ReactNode) => <CollectionAddMenu
+        testID="multi-provider-pool:add-leg-menu"
+        items={legItems}
+        label={t('multiProviderPools.addLeg')}
+        searchPlaceholder={t('common.search')}
+        onSelect={id => {
+            const entry = groupsByKey.get(id);
+            if (entry) { updateLegs([...draft.legs, { group: entry.group }]); return; }
+            const sheet = props.newGroupServices.find(candidate => newGroupItemId(candidate.serviceKey) === id);
+            if (sheet) props.createGroup(sheet.service);
+        }}
+        renderTrigger={renderTrigger}
+    />;
+    // Each column keeps room for a model's name beside its Agent mark; with less the row's fields stack.
+    const tableStacked = tableWidth !== null && tableWidth < legs.length * MODEL_COLUMN_MIN_WIDTH_PX;
+    const modelRow = (row: Cell['row'], models: readonly (MultiProviderPoolModelV1 | null)[], end: React.ReactNode) => (
+        <View style={styles.modelRow}>
+            <View style={[styles.modelCells, tableStacked ? styles.modelCellsStacked : null]}>
+                {legs.map(({ key, column, leg, group, provider }) => (
+                    <View key={key} style={tableStacked ? styles.modelCellStacked : styles.modelCell}>
+                        {tableStacked ? <PoolProviderLabel group={group} provider={provider} /> : null}
+                        <PoolModelCell testID={`multi-provider-pool:cell:${row}:${column}`} facts={facts} group={leg.group}
+                            model={models[column] ?? null} address={cellAddress(row, column)} disabled={busy} onChoose={updateModel} />
+                    </View>
+                ))}
+            </View>
+            <View style={styles.modelEnd}>{end}</View>
+        </View>
+    );
+    return <ItemList testID="multi-provider-pools" pageColumn="wide" keyboardShouldPersistTaps="handled">
+        <SettingsPageHeader
+            title={draft.label.trim() || t('multiProviderPools.create')}
+            alwaysShowTitle
+            leading={<PageHeaderMarkIcon name="stack" />}
+            titleEditor={{
+                testID: 'multi-provider-pool:name', value: draft.label, placeholder: t('multiProviderPools.name'),
+                accessibilityLabel: t('multiProviderPools.name'), editable: !busy,
+                onChangeText: label => setEdited({ ...draft, label }),
+            }}
+            description={t('multiProviderPools.description')}
+            // A saved pool is quiet until it is changed; a new one always offers its way out.
+            cancelAction={dirty || !selected ? {
+                testID: 'multi-provider-pool:cancel', title: t('common.cancel'),
+                onPress: () => { setEdited(null); if (!selected) props.openPool(null); },
+            } : undefined}
+            primaryAction={dirty || !selected ? {
+                testID: 'multi-provider-pool:save', title: selected ? t('common.save') : t('connectedServicesPool.create'), loading: busy,
+                disabled: !props.ready || busy || !draft.label.trim() || draft.legs.length === 0,
+                onPress: () => fireAndForget(persist({ ...draft, label: draft.label.trim() }), { tag: 'multiProviderPool.save' }),
+            } : undefined}
+        />
         {props.registryReadFailure && <SurfaceStateCard
             testID="multi-provider-pool:registry-unavailable"
             size="line"
@@ -358,126 +405,136 @@ function PoolEditorBody({ draft, setEdited, ...props }: PoolEditorProps & Return
             reason={props.registryReadFailure.reason}
             action={{ label: t('common.retry'), onPress: props.registryReadFailure.retry }}
         />}
-        <SettingSection section={MULTI_PROVIDER_POOL_SETTINGS.sectionRefs.pools}>
-            <ItemGroup>
-                <SettingRow setting={MULTI_PROVIDER_POOL_SETTINGS.settings.defaultMultiProviderPool}
-                    testID="multi-provider-pool:default"
-                    // A field select sits beside its label while there is room and moves beneath it on a phone.
-                    accessoryLayout="adaptive"
-                    subtitle={t('multiProviderPools.defaultDescription')}
-                    rightElement={<ValueFieldSelect testID="multi-provider-pool:default-picker" label={t('multiProviderPools.defaultTitle')}
-                        items={[{ id: NONE, title: t('multiProviderPools.none') }, ...poolItems]}
-                        selectedId={props.defaultId ? poolOptionId(props.defaultId) : NONE} disabled={!props.ready || busy}
-                        onSelect={id => fireAndForget(props.setSetting(MULTI_PROVIDER_POOL_SETTINGS.settings.defaultMultiProviderPool,
-                            id === NONE ? null : props.pools.find(pool => poolOptionId(pool.id) === id)?.id ?? null,
-                            { confirmed: true }), { tag: 'multiProviderPool.default' })} />} />
-                <SettingRow setting={MULTI_PROVIDER_POOL_SETTINGS.settings.multiProviderPools}
-                    testID="multi-provider-pool:select"
-                    accessoryLayout="adaptive"
-                    // The page header already says what pools do; this row says what choosing one here does.
-                    subtitle={props.missing && !draft ? t('multiProviderPools.missingPool') : t('multiProviderPools.choosePoolDescription')}
-                    subtitleLines={0}
-                    rightElement={<ValueFieldSelect testID="multi-provider-pool:picker" label={t('multiProviderPools.choosePool')}
-                        items={poolItems} selectedId={props.selected ? poolOptionId(props.selected.id) : null}
-                        placeholder={t('multiProviderPools.choosePool')} searchPlaceholder={t('common.search')}
-                        onSelect={id => {
-                            const pool = props.pools.find(entry => poolOptionId(entry.id) === id);
-                            if (pool) { setEdited(null); setCell(null); props.openPool(pool.id); }
-                        }} />} />
-                <Item testID="multi-provider-pool:create" title={t('multiProviderPools.create')} disabled={busy}
-                    onPress={() => { setCell(null); setEdited({ id: randomUUID(), label: '', legs: [], models: [] }); }} />
-            </ItemGroup>
-        </SettingSection>
-        {draft && <ItemGroup title={t('multiProviderPools.legs')}>
-            <Item title={t('multiProviderPools.name')} accessoryLayout="adaptive"
-                rightElement={<FieldTextInput testID="multi-provider-pool:name" value={draft.label}
-                    accessibilityLabel={t('multiProviderPools.name')} editable={!busy}
-                    onChangeText={label => setEdited({ ...draft, label })} />} />
-            <Item title={t('multiProviderPools.addLeg')} accessoryLayout="adaptive"
-                rightElement={<ValueFieldSelect testID="multi-provider-pool:add-leg" label={t('multiProviderPools.addLeg')}
-                    items={props.groups.filter(group => !currentLegGroups.has(group.id))} selectedId={null} disabled={busy}
-                    placeholder={t('multiProviderPools.addLeg')} searchPlaceholder={t('common.search')}
-                    onSelect={id => {
-                        const entry = groupsByKey.get(id);
-                        if (entry) updateLegsStable([...draft.legs, { group: entry.group }]);
-                    }} />} />
-            {props.newGroupServices.length > 0 && <Item title={t('connectedServicesCollection.newPool')} accessoryLayout="adaptive"
-                rightElement={<ValueFieldSelect testID="multi-provider-pool:create-leg-group" label={t('connectedServicesCollection.newPool')}
-                    items={props.newGroupServices.map(sheet => ({ id: sheet.serviceKey, title: sheet.label }))} selectedId={null}
-                    placeholder={t('connectedServicesCollection.newPool')} disabled={busy}
-                    onSelect={id => {
-                        const sheet = props.newGroupServices.find(entry => entry.serviceKey === id);
-                        if (sheet) props.createGroup(sheet.service);
-                    }} />} />}
-        </ItemGroup>}
-    </>), [busy, currentLegGroups, draft, groupsByKey, persistStable, poolItems, props.createGroup, props.defaultId, props.groups, props.missing, props.newGroupServices, props.openPool, props.pools, props.ready, props.registryReadFailure, props.selected, props.setSetting, updateLegsStable]);
-    const renderItem = React.useCallback(({ item }: Readonly<{ item: EditorRow }>) => {
-        if (!draft) return null;
-        const labelOf = (column: number) => {
-            const group = groupsByKey.get(groupKey(draft.legs[column].group));
-            return group ? `${group.subtitle} · ${group.title}` : t('multiProviderPools.missingGroup');
-        };
-        if (item.kind === 'leg') {
-            const last = draft.legs.length - 1;
-            const usage = props.legUsageByGroupKey?.[item.key];
-            // Priority leads the provider's name; reorder and remove stay one press away at the header's end.
-            return <ItemGroup title={`${item.column + 1} · ${labelOf(item.column)}`} testID={`multi-provider-pool:leg:${item.column}`}
-                action={<View style={styles.legActions}>
-                    {usage?.quotaReached ? <StatusPill testID={`multi-provider-pool:leg:${item.column}:quota-reached`} variant="warning"
-                        hideDot label={t('multiProviderPools.quotaReached')} /> : null}
-                    <IconButton testID={`multi-provider-pool:leg:${item.column}:up`} iconName="arrow-up" variant="plain"
-                        accessibilityLabel={t('multiProviderPools.moveUp')} tooltip={t('multiProviderPools.moveUp')}
-                        disabled={busy || item.column === 0} onPress={() => moveStable(item.column, -1)} />
-                    <IconButton testID={`multi-provider-pool:leg:${item.column}:down`} iconName="arrow-down" variant="plain"
-                        accessibilityLabel={t('multiProviderPools.moveDown')} tooltip={t('multiProviderPools.moveDown')}
-                        disabled={busy || item.column === last} onPress={() => moveStable(item.column, 1)} />
-                    <IconButton testID={`multi-provider-pool:leg:${item.column}:remove`} iconName="x" variant="plain"
-                        accessibilityLabel={t('common.remove')} tooltip={t('common.remove')} disabled={busy}
-                        onPress={() => updateLegsStable(draft.legs.filter((_, column) => item.column !== column))} />
-                </View>}>
-                {/* Who works first inside this provider, with what each has left (lab multipool account rows). */}
-                {usage?.members.map(member => <PoolMemberRow key={member.accountId}
-                    testID={`multi-provider-pool:leg:${item.column}:account:${member.accountId}`}
-                    title={member.title} identityLabel={member.identityLabel} active={member.active} enabled={member.enabled}
-                    note={null} usage={member.usage} onMakeActive={null} onEnabledChange={null} onOpen={null} actions={NO_MEMBER_ACTIONS} />)}
-                {renderCell({ row: 'fallback', column: item.column }, t('multiProviderPools.fallback'), draft.legs[item.column].fallback ?? null)}
-            </ItemGroup>;
-        }
-        return <ItemGroup title={item.row === 0 ? t('multiProviderPools.mapping') : undefined}>
-            {draft.legs.map((_, column) => <React.Fragment key={column}>
-                {renderCell({ row: item.row, column }, labelOf(column), draft.models[item.row][column] ?? null)}
-            </React.Fragment>)}
-            <Item testID={`multi-provider-pool:mapping:${item.row}:remove`} title={t('common.remove')} disabled={busy}
-                destructive showChevron={false} onPress={() => removeMappingStable(item.row)} />
-        </ItemGroup>;
-    }, [busy, draft, groupsByKey, moveStable, props.legUsageByGroupKey, removeMappingStable, renderCell, updateLegsStable]);
-    const listFooter = React.useMemo(() => (draft ? <>
-        <ItemGroup>
-            <Item testID="multi-provider-pool:add-mapping" title={t('multiProviderPools.addMapping')} disabled={busy || draft.legs.length === 0}
-                onPress={() => setEdited({ ...draft, models: [...draft.models, draft.legs.map(() => null)] })} />
-        </ItemGroup>
-        {props.selected && props.selected.id === draft.id ? <PageLeaveActions actions={[{
+        <SettingAnchor setting={MULTI_PROVIDER_POOL_SETTINGS.settings.multiProviderPools}>
+            {legs.length === 0 ? <ItemGroup>
+                {addLeg(toggle => <SurfaceStateCard
+                    testID="multi-provider-pool:no-legs"
+                    kind="empty"
+                    size="details"
+                    icon={<Icon name="stack" size={28} color={theme.colors.text.secondary} />}
+                    title={t('connectedServicesPool.multiEmptyTitle')}
+                    reason={t('connectedServicesPool.multiEmptyReason')}
+                    // With no account pool to add yet, the way forward is connecting the accounts a pool holds.
+                    action={legItems.length > 0 ? { label: t('multiProviderPools.addLeg'), onPress: toggle, disabled: busy }
+                        : { label: t('connectedServicesCollection.connectService'), onPress: () => props.openPool(null) }}
+                />)}
+            </ItemGroup> : <ItemGroup
+                title={t('multiProviderPools.legs')}
+                description={t('connectedServicesPool.multiOrderDescription')}
+                action={legItems.length > 0 ? addLeg(toggle => <RoundButton testID="multi-provider-pool:add-leg" size="small" display="secondary"
+                    title={t('multiProviderPools.addLeg')} leading={addGlyph} disabled={busy} onPress={toggle} />) : undefined}
+            >
+                {legs.flatMap(({ key, column, leg, group, provider, usage }) => [
+                    <Item key={key} testID={`multi-provider-pool:leg:${column}`}
+                        leftElement={<View style={styles.legLead}>
+                            <Text style={styles.legNumber}>{column + 1}</Text>
+                            <ConnectedServiceMark legacyServiceId={group?.legacyServiceId ?? null} service={leg.group.service} size="inline" />
+                        </View>}
+                        title={provider}
+                        subtitle={[group?.title, usage ? t('connectedServicesSettings.accountCount', { count: usage.members.length }) : null].filter(Boolean).join(' · ') || undefined}
+                        rightElement={<View style={styles.legEnd}>
+                            {usage?.quotaReached ? <StatusPill testID={`multi-provider-pool:leg:${column}:quota-reached`} variant="warning"
+                                hideDot label={t('multiProviderPools.quotaReached')} /> : null}
+                            <ItemRowActions title={provider} overflowOnly compactActionIds={[]}
+                                overflowTriggerTestID={`multi-provider-pool:leg:${column}:more`}
+                                actions={[
+                                    { id: 'up', title: t('multiProviderPools.moveUp'), icon: 'arrow-up', disabled: busy || column === 0, onPress: () => move(column, -1) },
+                                    { id: 'down', title: t('multiProviderPools.moveDown'), icon: 'arrow-down', disabled: busy || column === legs.length - 1, onPress: () => move(column, 1) },
+                                    { id: 'remove', title: t('common.remove'), icon: 'minus-circle', destructive: true, disabled: busy, onPress: () => updateLegs(draft.legs.filter((_, at) => at !== column)) },
+                                ]} />
+                        </View>}
+                        rightElementOutsidePressable
+                        showChevron={false}
+                        accessoryLayout="inline" />,
+                    // Who works first inside this provider, with what each has left.
+                    ...(usage?.members ?? []).map(member => <PoolMemberRow key={`${key}:${member.accountId}`}
+                        testID={`multi-provider-pool:leg:${column}:account:${member.accountId}`}
+                        title={member.title} identityLabel={member.identityLabel} active={member.active} enabled={member.enabled}
+                        note={null} usage={member.usage} onMakeActive={null} onEnabledChange={null} onOpen={null} actions={NO_MEMBER_ACTIONS}
+                        // Not reorderable here: the empty lead keeps the accounts on their provider's text edge.
+                        reorderHandle={<View style={styles.legLead} />} />),
+                ])}
+            </ItemGroup>}
+        </SettingAnchor>
+        {/* Models only stand in for each other between two providers. */}
+        {legs.length > 1 ? <ItemGroup
+            title={t('multiProviderPools.mapping')}
+            description={t('connectedServicesPool.multiMappingDescription')}
+            action={<RoundButton testID="multi-provider-pool:add-mapping" size="small" display="secondary"
+                title={t('multiProviderPools.addMapping')} leading={addGlyph} disabled={busy}
+                onPress={() => setEdited({ ...draft, models: [...draft.models, draft.legs.map(() => null)] })} />}
+        >
+            <SectionContentRow>
+                <View testID="multi-provider-pool:models" onLayout={event => {
+                    const { width } = event.nativeEvent.layout;
+                    if (width > 0) setTableWidth(width - MODEL_ROW_END_WIDTH_PX);
+                }} style={styles.table}>
+                    {tableStacked ? null : <View style={styles.modelRow}>
+                        <View style={styles.modelCells}>
+                            {legs.map(({ key, group, provider }) => <View key={key} style={styles.modelCell}>
+                                <PoolProviderLabel group={group} provider={provider} />
+                            </View>)}
+                        </View>
+                        <View style={styles.modelEnd} />
+                    </View>}
+                    {draft.models.map((models, row) => <React.Fragment key={row}>
+                        {modelRow(row, models, <IconButton testID={`multi-provider-pool:mapping:${row}:remove`} iconName="x" variant="plain"
+                            accessibilityLabel={t('common.remove')} tooltip={t('common.remove')} disabled={busy}
+                            onPress={() => setEdited({ ...draft, models: draft.models.filter((_, at) => at !== row) })} />)}
+                    </React.Fragment>)}
+                </View>
+            </SectionContentRow>
+            <SectionContentRow>
+                <View style={styles.table}>
+                    <View>
+                        <Text style={styles.fallbackTitle}>{t('multiProviderPools.fallback')}</Text>
+                        <Text style={styles.fallbackDescription}>{t('connectedServicesPool.multiFallbackDescription')}</Text>
+                    </View>
+                    {modelRow('fallback', draft.legs.map(leg => leg.fallback ?? null), null)}
+                </View>
+            </SectionContentRow>
+        </ItemGroup> : null}
+        {selected ? <ItemGroup>
+            <SettingRow setting={MULTI_PROVIDER_POOL_SETTINGS.settings.defaultMultiProviderPool}
+                testID="multi-provider-pool:default"
+                subtitle={t('multiProviderPools.defaultDescription')}
+                rightElement={<Switch testID="multi-provider-pool:default-switch" compact value={props.isDefault} disabled={!props.ready || busy}
+                    accessibilityLabel={t('multiProviderPools.defaultTitle')}
+                    onValueChange={next => fireAndForget(props.setSetting(MULTI_PROVIDER_POOL_SETTINGS.settings.defaultMultiProviderPool,
+                        next ? selected.id : null, { confirmed: true }), { tag: 'multiProviderPool.default' })} />} />
+        </ItemGroup> : null}
+        {selected ? <PageLeaveActions actions={[{
             testID: 'multi-provider-pool:delete', label: t('common.delete'), display: 'destructive', icon: 'trash',
             disabled: busy || !props.ready,
             onPress: () => fireAndForget((async () => {
-                if (await Modal.confirm(t('common.delete'), draft.label, { destructive: true })) await persistStable(null);
+                if (await Modal.confirm(t('common.delete'), draft.label, { destructive: true })) await persist(null);
             })(), { tag: 'multiProviderPool.delete' }),
         }]} /> : null}
-    </> : null), [busy, draft, persistStable, props.ready, props.selected]);
-    return <VirtualizedList
-        testID="multi-provider-pools"
-        data={rows}
-        extraData={props.legUsageByGroupKey}
-        keyExtractor={editorRowKey}
-        style={LIST_STYLE}
-        keyboardShouldPersistTaps="handled"
-        ListHeaderComponent={listHeader}
-        renderItem={renderItem}
-        ListFooterComponent={listFooter}
-    />;
+    </ItemList>;
+}
+
+/** A provider named over its column of models (or over its field once a narrow page stacks them). */
+function PoolProviderLabel(props: Readonly<{ group: GroupChoice | undefined; provider: string }>) {
+    return <View style={styles.providerLabel}>
+        <ConnectedServiceMark legacyServiceId={props.group?.legacyServiceId ?? null} service={props.group?.group.service} size="inline" />
+        <Text style={styles.providerName} numberOfLines={1}>{props.provider}</Text>
+    </View>;
 }
 
 const styles = StyleSheet.create((theme) => ({
-    headerActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
-    legActions: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 },
+    /** Every row of the order starts its text on one edge: the number and mark, or the same space under them. */
+    legLead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, width: 44 },
+    legNumber: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.secondary, fontVariant: ['tabular-nums'], minWidth: 10, textAlign: 'center' },
+    legEnd: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    table: { gap: theme.space.s10 },
+    modelRow: { flexDirection: 'row', alignItems: 'center' },
+    modelCells: { flex: 1, minWidth: 0, flexDirection: 'row', gap: theme.space.s12 },
+    modelCellsStacked: { flexDirection: 'column', gap: theme.space.s8 },
+    modelCell: { flex: 1, minWidth: 0 },
+    modelCellStacked: { gap: theme.space.s4 },
+    modelEnd: { width: MODEL_ROW_END_WIDTH_PX, alignItems: 'flex-end' },
+    providerLabel: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, minWidth: 0 },
+    providerName: { ...Typography.variant('meta', 'medium'), color: theme.colors.text.secondary, flexShrink: 1 },
+    fallbackTitle: { ...Typography.variant('label'), color: theme.colors.text.primary },
+    fallbackDescription: { ...Typography.variant('body'), color: theme.colors.text.secondary },
 }));

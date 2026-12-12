@@ -315,6 +315,23 @@ describe('ConnectedServicesRailView (lab csvc C1 rail)', () => {
         expect(onOpenPool).toHaveBeenCalledWith(expect.objectContaining({ serviceKey: CLAUDE_KEY }), 'work-pool');
     });
 
+    it('lists each multi-provider pool by name with its providers, opens the pressed one, and draws the new one as a draft', async () => {
+        const onOpenMultiProviderPool = vi.fn();
+        const multiProviderPools = [{ id: 'primary', title: 'Primary coding pool', subtitle: 'OpenAI Codex → Claude' }];
+        const screen = await render({ multiProviderPools, onOpenMultiProviderPool, selection: { kind: 'multiProviderPools', poolId: 'primary' } });
+        expect(screen.findByTestId('connected-services-rail:multi-provider-pools')).toBeNull();
+        const { Item } = await import('@/components/ui/lists/Item');
+        const row = screen.findAllByType(Item).find((node) => node.props.testID === 'connected-services-rail:multi-provider-pool:primary');
+        expect(row?.props.title).toBe('Primary coding pool');
+        expect(row?.props.subtitle).toBe('OpenAI Codex → Claude');
+        expect(row?.props.selected).toBe(true);
+        screen.pressByTestId('connected-services-rail:multi-provider-pool:primary');
+        expect(onOpenMultiProviderPool).toHaveBeenCalledWith('primary');
+
+        const drafting = await render({ multiProviderPools, onOpenMultiProviderPool, selection: { kind: 'multiProviderPoolDraft' } });
+        expect(drafting.findByTestId('connected-services-rail:multi-provider-pool-draft')).not.toBeNull();
+    });
+
     it('lists gateways after the pools they compose and opens the pressed one; without any the group is absent', async () => {
         const onOpenGateway = vi.fn();
         const gateway = { connectionId: 'pc_gateway', title: 'Main gateway', detailRoute: '/(app)/settings/providers/pc_gateway', revision: 3, slotServices: [], summary: 'Not set', agents: [], enabled: true };

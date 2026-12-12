@@ -7,7 +7,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
-import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -34,12 +33,15 @@ export type PoolMemberUsage =
 export type PoolMemberNote = Readonly<{ icon: 'info'; text: string }>;
 
 const LOADING_METERS = ['first', 'second'] as const;
+/** The meter's card columns (name, value, reset) with a readable bar between them. */
+const USAGE_COLUMN_WIDTH_PX = 296;
 /**
  * Below this row width the meters move under the member's identity (the lab's phone twin) while the
- * switch stays beside the name. Compact rows offer the remaining actions by long press;
- * intentional Organize mode supplies the shared drag grip on phones.
+ * switch stays beside the name: the rest of the row is the handle, the controls and room for an email.
+ * Compact rows offer the remaining actions by long press; intentional Organize mode supplies the shared
+ * drag grip on phones.
  */
-const INLINE_USAGE_MIN_ROW_WIDTH_PX = PAGE_LIST_METRICS.rowStackBelowWidthPx;
+const INLINE_USAGE_MIN_ROW_WIDTH_PX = USAGE_COLUMN_WIDTH_PX + 344;
 
 /**
  * A pool member (lab `csvc` PL): drag handle (priority), its name (Active), who it is (email · plan) and
@@ -77,8 +79,8 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
         setInlineUsage((current) => (current === next ? current : next));
     }, []);
 
-    // Beside the name the meter stacks (what is left over the bar, the reset under it) so the row keeps
-    // one line of controls (lab s2svc:pool); under the name, on a narrow row, it runs inline.
+    // One line per window, beside the name or under it (lab csvc PL): two windows stand level with the name
+    // and its email, so the meters never outgrow the row.
     const usage = props.usage.kind === 'meters' && props.usage.meters.length > 0 ? (
         <UsageMeterStack testID={`${props.testID}:meters`}>
             {props.usage.meters.map((meter) => (
@@ -91,14 +93,13 @@ export const PoolMemberRow = React.memo(function PoolMemberRow(props: Readonly<{
                     tone={resolveQuotaMeterTone(meter)}
                     estimated={meter.status === 'estimated'}
                     size="card"
-                    layout={inlineUsage ? 'stacked' : 'inline'}
                 />
             ))}
         </UsageMeterStack>
     ) : props.usage.kind === 'loading' ? (
         <UsageMeterStack testID={`${props.testID}:meters-loading`}>
             {LOADING_METERS.map((key) => (
-                <UsageMeterRow key={key} label="" remainingPct={null} resetsAt={null} tone="neutral" loading />
+                <UsageMeterRow key={key} label="" remainingPct={null} resetsAt={null} tone="neutral" size="card" loading />
             ))}
         </UsageMeterStack>
     ) : props.usage.kind === 'signedOut' ? (
@@ -203,7 +204,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         minWidth: 0,
     },
     usage: {
-        width: 200,
+        width: USAGE_COLUMN_WIDTH_PX,
         maxWidth: '100%',
         flexShrink: 1,
         minWidth: 0,

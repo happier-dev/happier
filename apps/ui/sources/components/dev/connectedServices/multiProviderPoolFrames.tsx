@@ -17,8 +17,8 @@ function groupId(group: Readonly<{ service: Readonly<{ pluginId: string; localId
 const CODEX_GROUP = { service: CHATGPT, groupId: 'codex-team' };
 const CLAUDE_GROUP = { service: CLAUDE, groupId: 'claude-team' };
 const GROUPS = [
-    { id: groupId(CODEX_GROUP), title: 'Work rotation', subtitle: 'OpenAI Codex', group: CODEX_GROUP },
-    { id: groupId(CLAUDE_GROUP), title: 'Team Max + Backup', subtitle: 'Claude', group: CLAUDE_GROUP },
+    { id: groupId(CODEX_GROUP), title: 'Work rotation', service: 'OpenAI Codex', group: CODEX_GROUP, legacyServiceId: 'openai-codex' },
+    { id: groupId(CLAUDE_GROUP), title: 'Team Max + Backup', service: 'Claude', group: CLAUDE_GROUP, legacyServiceId: 'claude-subscription' },
 ] as const;
 
 function model(agent: 'codex' | 'claude', modelId: string, effort?: string): MultiProviderPoolModelV1 {
@@ -62,13 +62,14 @@ const noop = () => {};
 const settle = async () => false;
 
 /**
- * Dev-only `/dev/multi-provider-pool` frames: the real pool editor body at fixture props (two providers in
- * priority order, two model pairs and a fallback). Nothing is saved: the setting writer refuses.
+ * Dev-only `/dev/multi-provider-pool` frames: the real pool page at fixture props (two providers in priority
+ * order, two model pairs and a fallback), or `?frame=new`, the new pool's draft. Nothing is saved: the
+ * setting writer refuses.
  */
 export function MultiProviderPoolFrames(props: Readonly<{ frame: string | null }>) {
-    const editing = props.frame !== 'index';
+    const editing = props.frame !== 'new';
     return (
-        <View style={styles.page} testID={`multi-provider-pool-specimen-${editing ? 'editor' : 'index'}`}>
+        <View style={styles.page} testID={`multi-provider-pool-specimen-${editing ? 'editor' : 'new'}`}>
             {/* Mounted as the page mounts it: the editor owns its own list. */}
             <PoolEditor
                     selected={editing ? POOL : undefined}
@@ -78,8 +79,7 @@ export function MultiProviderPoolFrames(props: Readonly<{ frame: string | null }
                     newGroupServices={[]}
                     machineId={null}
                     serverId={null}
-                    pools={[POOL]}
-                    defaultId={POOL.id}
+                    isDefault
                     ready
                     registryReadFailure={null}
                     setSetting={settle as never}

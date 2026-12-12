@@ -23,7 +23,7 @@ it('keeps the open pool engine catalog stable when the pool name changes', async
     const builds = vi.spyOn(engineOptions, 'buildSessionAgentPickerOptions');
     const screen = await renderScreen(<InjectedAuthProvider credentials={null}><MultiProviderPoolFrames frame="editor" /></InjectedAuthProvider>);
     try {
-        await screen.pressByTestIdAsync('multi-provider-pool:cell:0:1');
+        await screen.pressByTestIdAsync('multi-provider-pool:cell:0:1-agentTarget');
         await flushHookEffects();
         expect(builds.mock.calls.length).toBeGreaterThan(0);
         builds.mockClear();

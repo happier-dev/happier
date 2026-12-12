@@ -10,8 +10,11 @@ export const CONNECTED_SERVICES_GATEWAY_ROUTE = '/settings/connected-services/ga
 /** Saved Secrets, folded into Credentials (owner 10-30): one page in the collection, a secret selected by `secret`. */
 export const CONNECTED_SERVICES_SECRETS_ROUTE = '/settings/connected-services/secrets';
 
-export function buildMultiProviderPoolSettingsRoute(poolId?: string | null): string {
-    const query = poolId ? `?${new URLSearchParams({ poolId })}` : '';
+/** A multi-provider pool's page, the new pool's draft (`add`), or the default pool; `setting` keeps a search anchor. */
+export function buildMultiProviderPoolSettingsRoute(poolId?: string | null | 'add', setting?: string | null): string {
+    const params = new URLSearchParams(poolId === 'add' ? { add: '1' } : poolId ? { poolId } : {});
+    if (setting) params.set('setting', setting);
+    const query = params.size > 0 ? `?${params}` : '';
     return `/(app)${SETTINGS_ROUTES.connectedServicesPools}${query}`;
 }
 
@@ -50,6 +53,7 @@ export type ConnectedServicesSelection =
     | Readonly<{ kind: 'account'; serviceKey: string; accountId: string }>
     | Readonly<{ kind: 'pool'; serviceKey: string; groupId: string }>
     | Readonly<{ kind: 'multiProviderPools'; poolId: string | null }>
+    | Readonly<{ kind: 'multiProviderPoolDraft' }>
     | Readonly<{ kind: 'accountDraft'; serviceKey: string }>
     | Readonly<{ kind: 'poolDraft'; serviceKey: string }>
     | Readonly<{ kind: 'gatewayDraft'; contributionKey: string }>
@@ -97,7 +101,9 @@ export function resolveConnectedServicesSelection(pathname: string, params: Para
     }
     if (normalized === CONNECTED_SERVICES_COLLECTION_ROUTE) return { kind: 'index' };
     if (normalized === CONNECTED_SERVICES_AGENT_SIGN_IN_ROUTE) return { kind: 'agentSignIn' };
-    if (normalized === SETTINGS_ROUTES.connectedServicesPools) return { kind: 'multiProviderPools', poolId: readParam(params, 'poolId') };
+    if (normalized === SETTINGS_ROUTES.connectedServicesPools) {
+        return readParam(params, 'add') === '1' ? { kind: 'multiProviderPoolDraft' } : { kind: 'multiProviderPools', poolId: readParam(params, 'poolId') };
+    }
     if (normalized === CONNECTED_SERVICES_SECRETS_ROUTE) {
         const ref = readParam(params, 'secret');
         if (ref) return { kind: 'secret', ref };
