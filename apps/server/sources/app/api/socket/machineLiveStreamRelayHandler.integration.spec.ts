@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import {
   MACHINE_LIVE_STREAM_SOCKET_EVENT,
@@ -288,7 +288,7 @@ function selfTargetStartMessage(streamId = 'stream_1', capOverrides: Partial<Liv
   } as const;
 }
 
-function emittedFrames(emit: ReturnType<typeof vi.fn>): MachineLiveStreamFrameV1[] {
+function emittedFrames(emit: Mock): MachineLiveStreamFrameV1[] {
   const frames: MachineLiveStreamFrameV1[] = [];
   for (const [event, payload] of emit.mock.calls) {
     if (event !== MACHINE_LIVE_STREAM_SOCKET_EVENT) continue;
@@ -1943,7 +1943,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('notifies the minted viewer socket when a viewer-targeted stream expires on frame ingress', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -2389,7 +2389,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('fails closed instead of relaying viewer-path controls to the source machine room when viewerSocketId is missing', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -2446,7 +2446,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('fails closed instead of delivering no-state self-target controls to an envelope viewerSocketId', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -2495,7 +2495,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('fails closed instead of relaying source controls to a target machine after viewer state is gone', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -2555,7 +2555,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('fails closed instead of relaying viewer-path frames to the source machine room when viewerSocketId is missing', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -2610,7 +2610,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('emits viewer_socket_required when an ack-drained self-target frame cannot reach a viewer', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -2682,7 +2682,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('routes cap-failure controls to the server-held viewer socket, not a self-asserted envelope socket', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -3087,7 +3087,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('tears down a viewer-targeted stream when the minted viewer socket disconnects', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -3208,7 +3208,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('notifies the minted viewer socket when the source machine disconnects', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {
@@ -3262,7 +3262,7 @@ describe('machineLiveStreamRelayHandler', () => {
 
   it('isolates two viewer tabs so each receives only its own stream', async () => {
     const { machineLiveStreamRelayHandler } = await import('./machineLiveStreamRelayHandler');
-    const emitByRoom = new Map<string, ReturnType<typeof vi.fn>>();
+    const emitByRoom = new Map<string, Mock>();
     const to = vi.fn((room: string) => {
       let emit = emitByRoom.get(room);
       if (!emit) {

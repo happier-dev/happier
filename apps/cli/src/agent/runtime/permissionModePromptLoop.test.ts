@@ -66,7 +66,7 @@ function createRuntime() {
     sendTurnPrompt: vi.fn<RuntimeTurnOperations['sendTurnPrompt']>(async () => {}),
     steerInFlightTurn: vi.fn(async () => {}),
     waitForTurnCompletion: vi.fn(async () => {}),
-    subscribeRuntimeEvents: vi.fn(() => () => {}),
+    subscribeRuntimeEvents: vi.fn<RuntimeTurnOperations['subscribeRuntimeEvents']>(() => () => {}),
     respondToPermission: vi.fn<NonNullable<RuntimeTurnOperations['respondToPermission']>>(async () => ({ delivered: true })),
     cancelTurn: vi.fn(async () => {}),
     readSessionIdentity: vi.fn(() => ({ sessionId: 'resume-from-runtime' })),
@@ -1461,8 +1461,8 @@ describe('runPermissionModePromptLoop', () => {
     const session = createPromptLoopSession();
     const queue = createModeQueue();
     const runtime = createRuntime();
-    let runtimeMessageHandler: ((message: unknown) => void) | null = null;
-    runtime.subscribeRuntimeEvents = vi.fn((handler: (message: unknown) => void) => {
+    let runtimeMessageHandler: Parameters<RuntimeTurnOperations['subscribeRuntimeEvents']>[0] | null = null;
+    runtime.subscribeRuntimeEvents.mockImplementation((handler) => {
       runtimeMessageHandler = handler;
       return () => {
         runtimeMessageHandler = null;
@@ -1543,8 +1543,8 @@ describe('runPermissionModePromptLoop', () => {
     const session = createPromptLoopSession();
     const queue = createModeQueue();
     const runtime = createRuntime();
-    let runtimeMessageHandler: ((message: unknown) => void) | null = null;
-    runtime.subscribeRuntimeEvents = vi.fn((handler: (message: unknown) => void) => {
+    let runtimeMessageHandler: Parameters<RuntimeTurnOperations['subscribeRuntimeEvents']>[0] | null = null;
+    runtime.subscribeRuntimeEvents.mockImplementation((handler) => {
       runtimeMessageHandler = handler;
       return () => {
         runtimeMessageHandler = null;
@@ -1623,8 +1623,8 @@ describe('runPermissionModePromptLoop', () => {
     const session = createPromptLoopSession();
     const queue = createModeQueue();
     const runtime = createRuntime();
-    let runtimeMessageHandler: ((message: unknown) => void) | null = null;
-    runtime.subscribeRuntimeEvents = vi.fn((handler: (message: unknown) => void) => {
+    let runtimeMessageHandler: Parameters<RuntimeTurnOperations['subscribeRuntimeEvents']>[0] | null = null;
+    runtime.subscribeRuntimeEvents.mockImplementation((handler) => {
       runtimeMessageHandler = handler;
       return () => {
         runtimeMessageHandler = null;

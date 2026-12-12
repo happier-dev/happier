@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
@@ -12,29 +12,29 @@ import { updateArtifactHttpMutation } from "./artifactMutationHttpResponse";
 
 type ArtifactTxFixture = {
     account: {
-        findUnique: ReturnType<typeof vi.fn>;
-        update: ReturnType<typeof vi.fn>;
+        findUnique: Mock;
+        update: Mock;
     };
-    accountChange: { findUnique: ReturnType<typeof vi.fn>; upsert: ReturnType<typeof vi.fn> };
-    publicSessionShare: { findUnique: ReturnType<typeof vi.fn> };
+    accountChange: { findUnique: Mock; upsert: Mock };
+    publicSessionShare: { findUnique: Mock };
     artifactRevision: {
-        create: ReturnType<typeof vi.fn>;
-        findMany: ReturnType<typeof vi.fn>;
-        deleteMany: ReturnType<typeof vi.fn>;
+        create: Mock;
+        findMany: Mock;
+        deleteMany: Mock;
     };
     artifactBlob: {
-        findMany: ReturnType<typeof vi.fn>;
-        findUnique: ReturnType<typeof vi.fn>;
-        findFirst: ReturnType<typeof vi.fn>;
-        deleteMany: ReturnType<typeof vi.fn>;
+        findMany: Mock;
+        findUnique: Mock;
+        findFirst: Mock;
+        deleteMany: Mock;
     };
     artifact: {
-        findUnique: ReturnType<typeof vi.fn>;
-        findFirst: ReturnType<typeof vi.fn>;
-        create: ReturnType<typeof vi.fn>;
-        updateMany: ReturnType<typeof vi.fn>;
-        delete: ReturnType<typeof vi.fn>;
-        deleteMany: ReturnType<typeof vi.fn>;
+        findUnique: Mock;
+        findFirst: Mock;
+        create: Mock;
+        updateMany: Mock;
+        delete: Mock;
+        deleteMany: Mock;
     };
 };
 

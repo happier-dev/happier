@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 const loggerInfoMock = vi.fn();
 const loggerWarnMock = vi.fn();
@@ -67,13 +67,13 @@ const REGISTRATION = {
 };
 
 function createDeps(overrides: Partial<{
-    requestMaterialization: ReturnType<typeof vi.fn>;
-    release: ReturnType<typeof vi.fn>;
-    readCredentials: ReturnType<typeof vi.fn>;
-    resolveSessionSpawnDefaults: ReturnType<typeof vi.fn>;
-    recoverRejectedStart: ReturnType<typeof vi.fn>;
-    recoverRuntimeFailure: ReturnType<typeof vi.fn>;
-    refreshRuntimeAuth: ReturnType<typeof vi.fn>;
+    requestMaterialization: Mock;
+    release: Mock;
+    readCredentials: Mock;
+    resolveSessionSpawnDefaults: Mock;
+    recoverRejectedStart: Mock;
+    recoverRuntimeFailure: Mock;
+    refreshRuntimeAuth: Mock;
 }> = {}) {
     const requestMaterialization = overrides.requestMaterialization ?? vi.fn(async () => ({
         ok: true as const,

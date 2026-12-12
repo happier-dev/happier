@@ -1,6 +1,6 @@
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 import type {
@@ -825,12 +825,12 @@ async function runtimeRegistry(input: Readonly<{
   localId: string;
   runtime: ManagedProviderRuntime;
   invocationCleanup: () => void;
-  projectEndpointAccess: ReturnType<typeof vi.fn>;
-  acquireRuntime: ReturnType<typeof vi.fn>;
-  createInvocationServices: ReturnType<typeof vi.fn>;
-  addRuntimeDisposable: ReturnType<typeof vi.fn>;
-  settleRetiredBackgroundServices: ReturnType<typeof vi.fn>;
-  disposeRegistry: ReturnType<typeof vi.fn>;
+  projectEndpointAccess: Mock;
+  acquireRuntime: Mock;
+  createInvocationServices: Mock;
+  addRuntimeDisposable: Mock;
+  settleRetiredBackgroundServices: Mock;
+  disposeRegistry: Mock;
   runManagedProviderExplicitStart?: (
     operation: ManagedProviderExplicitStartJoinInput,
   ) => Promise<ManagedProviderExplicitStartJoinResult>;

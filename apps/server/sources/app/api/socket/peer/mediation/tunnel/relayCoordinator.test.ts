@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import type { PeerTcpTunnelRelayEnvelope } from "@happier-dev/protocol";
 import type { Redis } from "ioredis";
 import { Server, type Socket } from "socket.io";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 
 import { getSocketRooms } from "@/app/api/socketRooms";
 import { createMachineSocketOwnershipRegistry } from '@/app/api/socket/machineSocketOwnershipRegistry';
@@ -330,7 +330,7 @@ describe("createPeerTcpTunnelRelayCoordinator", () => {
         const admitBatch = async (
             batch: ReadonlyArray<Readonly<{
                 tunnelKey: string;
-                onMachineDisconnect: ReturnType<typeof vi.fn>;
+                onMachineDisconnect: Mock;
             }>>,
             grantPrefix: string,
         ): Promise<void> => {

@@ -1,6 +1,6 @@
 import { SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import {
     signAccountContentKeyBindingV1,
     computeContentPublicKeyFingerprint,
@@ -17,7 +17,7 @@ import { prismaRuntime } from '@/storage/prisma';
 
 const authentication = createPresentUserSessionAccessAuthentication();
 
-type MockFunction = ReturnType<typeof vi.fn>;
+type MockFunction = Mock;
 type SessionWriteTxMock = {
     $queryRaw?: MockFunction;
     $executeRaw?: MockFunction;

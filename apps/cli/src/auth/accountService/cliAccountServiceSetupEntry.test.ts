@@ -20,7 +20,7 @@ import { sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1'
 import { deriveAccountXWingDraft11PublicKey, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readStoredCredentials, updateSettings, writeCredentialsTokenOnly, type StoredCredentials } from '@/persistence';
@@ -346,7 +346,7 @@ async function configureProductionJourney(options: Readonly<{
   redeemedAssertions(): readonly unknown[];
   waitForApproval(): Promise<void>;
   readPersistedSession(): Promise<Record<string, unknown>>;
-  continueMachineAndService: ReturnType<typeof vi.fn>;
+  continueMachineAndService: Mock;
   activeServerIdBeforeJourney: string;
   modeRequests: readonly Readonly<{
     url: string;

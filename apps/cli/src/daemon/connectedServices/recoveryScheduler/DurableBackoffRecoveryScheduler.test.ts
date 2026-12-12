@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import { createRecoveryIntentFileStore } from './recoveryIntentFileStore';
-import type { DurableBackoffRecoveryStore } from './DurableBackoffRecoveryScheduler';
+import type { DurableBackoffRecoveryScheduler, DurableBackoffRecoveryStore } from './DurableBackoffRecoveryScheduler';
 
 // The scheduler uses Node timers directly. Forward that OS boundary to the test clock.
 vi.mock('node:timers', async (importOriginal) => ({
@@ -126,7 +126,7 @@ function normalizeIntent(value: unknown): TestIntent | null {
 
 function strategy(overrides: {
   nowMs?: () => number;
-  recover?: ReturnType<typeof vi.fn>;
+  recover?: ConstructorParameters<typeof DurableBackoffRecoveryScheduler<TestIntent>>[0]['recover'];
   jitterMs?: () => number;
 	  store?: {
 	    read: (sessionId: string) => unknown | null;

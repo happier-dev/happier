@@ -998,9 +998,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         onMessageCallback = cb;
         return 0;
       });
-      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+      port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
-        if (msg.kind === 'capture_submit' && typeof msg.requestId === 'string') {
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'capture_submit'
+            && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {
             onMessageCallback?.({
               kind: 'capture_ack',
@@ -1199,9 +1200,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         onMessageCallback = cb;
         return 0;
       });
-      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+      port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
-        if (msg.kind === 'drag_in_authorize' && typeof msg.requestId === 'string') {
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
+            && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {
             onMessageCallback?.({
               kind: 'drag_in_ack',
@@ -1429,9 +1431,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         onMessageCallback = cb;
         return 0;
       });
-      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+      port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
-        if (msg.kind === 'drag_in_authorize' && typeof msg.requestId === 'string') {
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
+            && 'requestId' in msg && typeof msg.requestId === 'string') {
           pendingDragInRequestId = msg.requestId;
         }
       });
@@ -1651,9 +1654,10 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
         onMessageCallback = cb;
         return 0;
       });
-      port.postMessage = vi.fn((msg: Record<string, unknown>) => {
+      port.postMessage = vi.fn((msg: unknown) => {
         mock.postedNativeMessages.push(msg);
-        if (msg.kind === 'drag_in_authorize' && typeof msg.requestId === 'string') {
+        if (msg && typeof msg === 'object' && 'kind' in msg && msg.kind === 'drag_in_authorize'
+            && 'requestId' in msg && typeof msg.requestId === 'string') {
           queueMicrotask(() => {
             onMessageCallback?.({
               kind: 'drag_in_ack',

@@ -1,4 +1,5 @@
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
+import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import axios, { AxiosError } from 'axios';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
@@ -588,7 +589,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
 
         const client = createClient(authoritySession);
-        client.onUserMessage(vi.fn());
+        client.onUserMessage(vi.fn<SessionProviderInputConsumer>());
         await expect(client.materializeNextPendingMessageSafely()).resolves.toEqual({
             type: 'retryable_transport',
         });
@@ -2264,7 +2265,7 @@ describe('ApiSessionClient pending queue materialization', () => {
 
         try {
             await waitForPendingInputContract(client);
-            client.onUserMessage(vi.fn());
+            client.onUserMessage(vi.fn<SessionProviderInputConsumer>());
             await vi.waitFor(() => expect(userSocket.connected).toBe(true));
             const firstWake = client.waitForMetadataUpdate();
             userSocket.trigger('update', {

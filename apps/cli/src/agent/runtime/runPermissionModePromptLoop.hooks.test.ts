@@ -76,7 +76,7 @@ function createRuntime() {
     sendTurnPrompt: vi.fn<RuntimeTurnOperations['sendTurnPrompt']>(async () => undefined),
     steerInFlightTurn: vi.fn(async () => undefined),
     waitForTurnCompletion: vi.fn(async () => undefined),
-    subscribeRuntimeEvents: vi.fn(() => () => undefined),
+    subscribeRuntimeEvents: vi.fn<RuntimeTurnOperations['subscribeRuntimeEvents']>(() => () => undefined),
     respondToPermission: vi.fn<NonNullable<RuntimeTurnOperations['respondToPermission']>>(async () => ({ delivered: true })),
     cancelTurn: vi.fn(async () => undefined),
     readSessionIdentity: vi.fn(() => ({ sessionId: 'provider-session-1' })),
@@ -86,6 +86,15 @@ function createRuntime() {
     shouldResumeAfterPermissionModeChange: vi.fn(() => true),
     isProviderNativeCommand: vi.fn((_prompt: string) => false),
   };
+}
+
+function createPromptFailureObserver() {
+  type OnPromptFailure = NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>;
+  const issues: ReturnType<typeof classifyPrimarySessionRuntimeIssue>[] = [];
+  const onPromptFailure = vi.fn<OnPromptFailure>((error, context) => {
+    issues.push(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+  });
+  return { onPromptFailure, issues };
 }
 
 type WithoutHostEventCommit<Input> = Input extends unknown ? Omit<Input, 'commitHostEvent'> : never;
@@ -654,8 +663,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
 
   it('settles a native configuration refusal with the same sanitized cause as the runtime issue', async () => {
     const runtime = createRuntime();
-    const onPromptFailure = vi.fn((error: unknown, context: NonNullable<Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1]>) =>
-      classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+    const { onPromptFailure, issues } = createPromptFailureObserver();
     const diagnostic = { code: 'opencode_configuration_rejected', severity: 'error' as const,
       message: 'Model is not selectable; Bearer synthetic-private-token' };
     const error = Object.assign(new Error('role_policy_unenforceable'), {
@@ -668,10 +676,10 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
-      diagnostic: expect.objectContaining({ code: onPromptFailure.mock.results[0]?.value.code,
-        message: onPromptFailure.mock.results[0]?.value.sanitizedPreview }),
+      diagnostic: expect.objectContaining({ code: issues[0]?.code,
+        message: issues[0]?.sanitizedPreview }),
     }));
-    expect(onPromptFailure.mock.results[0]?.value).toMatchObject({ code: diagnostic.code, source: 'agent_session_error' });
+    expect(issues[0]).toMatchObject({ code: diagnostic.code, source: 'agent_session_error' });
     expect(JSON.stringify(result.observeProviderInputSettlement.mock.calls)).not.toContain('synthetic-private-token');
     expect(onPromptFailure).toHaveBeenCalledWith(error, { preparingPrompt: true, startupPhase: 'turn_start' });
   });
@@ -680,17 +688,16 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     const runtime = createRuntime();
     // Native runtime operations cross the external Agent process boundary.
     runtime.updateSessionRuntimeConfig.mockRejectedValue(new Error('PRIVATE_NATIVE_CONFIGURATION'));
-    const onPromptFailure = vi.fn((error: unknown, context: NonNullable<Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1]>) =>
-      classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+    const { onPromptFailure, issues } = createPromptFailureObserver();
     const result = await runSingleSpecialCommand({
       text: 'continue after model selection', localId: 'model-recovery', runtime, onPromptFailure,
     });
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
-    expect(onPromptFailure.mock.results[0]?.value).toMatchObject({
+    expect(issues[0]).toMatchObject({
       code: 'agent_session_error', source: 'agent_session_error',
       failureCause: { phase: 'turn_start', failureReason: 'unclassified_provider_error' },
     });
-    expect(JSON.stringify(onPromptFailure.mock.results[0]?.value)).not.toContain('PRIVATE_');
+    expect(JSON.stringify(issues[0])).not.toContain('PRIVATE_');
     expect(result.observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
       kind: 'rejected_before_effect', diagnostic: expect.objectContaining({
         details: expect.objectContaining({
@@ -703,10 +710,9 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
   it('surfaces a native completion failure through the same typed turn issue owner', async () => {
     const runtime = createRuntime();
     runtime.waitForTurnCompletion.mockRejectedValue(new Error('PRIVATE_NATIVE_COMPLETION'));
-    const onPromptFailure = vi.fn((error: unknown, context: NonNullable<Parameters<NonNullable<Parameters<typeof runPermissionModePromptLoop>[0]['onPromptFailure']>>[1]>) =>
-      classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, ...context }));
+    const { onPromptFailure, issues } = createPromptFailureObserver();
     const result = await runSingleSpecialCommand({ text: 'continue', localId: 'completion', runtime, onPromptFailure });
-    expect(onPromptFailure.mock.results[0]?.value).toMatchObject({
+    expect(issues[0]).toMatchObject({
       code: 'agent_session_error', failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error' },
     });
     expect(JSON.stringify(result.enqueueAgentMessageCommitted.mock.calls)).not.toContain('PRIVATE_NATIVE_COMPLETION');
@@ -909,11 +915,11 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
   });
 
   it('preserves canonical runtime sequences at checkpoint start and final boundaries', async () => {
-    const listeners = new Set<(event: unknown) => void>();
+    const listeners = new Set<Parameters<RuntimeTurnOperations['subscribeRuntimeEvents']>[0]>();
     const observed: unknown[] = [];
     const runtime = {
       ...createRuntime(),
-      subscribeRuntimeEvents: vi.fn((onEvent: (event: unknown) => void) => {
+      subscribeRuntimeEvents: vi.fn<RuntimeTurnOperations['subscribeRuntimeEvents']>((onEvent) => {
         listeners.add(onEvent);
         return () => { listeners.delete(onEvent); };
       }),
@@ -932,7 +938,7 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     };
     await runSingleSpecialCommand({
       text: 'edit through shell', localId: 'checkpoint-chronology',
-      runtime: runtime as ReturnType<typeof createRuntime>,
+      runtime,
       checkpointLifecycle: {
         onTurnStarted: (event) => { observed.push(event); },
         onTurnFinal: (event) => { observed.push(event); },

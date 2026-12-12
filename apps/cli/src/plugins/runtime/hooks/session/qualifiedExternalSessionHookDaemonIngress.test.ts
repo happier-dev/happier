@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import type {
     AgentExternalSessionHooksContribution,
@@ -151,7 +151,7 @@ function runtime(nowMs: number) {
     };
 }
 
-function setup(resolveDurableCurrentLink: ReturnType<typeof vi.fn>) {
+function setup(resolveDurableCurrentLink: Mock) {
     const nowMs = Date.now();
     const activeRuntime = runtime(nowMs);
     const acquireObserver = vi.fn();

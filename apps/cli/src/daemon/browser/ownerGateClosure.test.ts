@@ -1,5 +1,5 @@
 import type { RuntimeActionExecuteArgs } from '@happier-dev/protocol';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi, type Mock } from 'vitest';
 
 import type { BrowserDaemonFeatureGate, BrowserDaemonFeatureGateId } from './featureGate';
 import {
@@ -8,12 +8,12 @@ import {
 } from './actions/runtimeActionExecutor';
 
 type BrowserRouteCalls = Readonly<{
-  control: ReturnType<typeof vi.fn>;
-  context: ReturnType<typeof vi.fn>;
-  automation: ReturnType<typeof vi.fn>;
-  diagnostics: ReturnType<typeof vi.fn>;
-  recording: ReturnType<typeof vi.fn>;
-  recordingAttach: ReturnType<typeof vi.fn>;
+  control: Mock;
+  context: Mock;
+  automation: Mock;
+  diagnostics: Mock;
+  recording: Mock;
+  recordingAttach: Mock;
 }>;
 
 type BrowserGateCase = Readonly<{

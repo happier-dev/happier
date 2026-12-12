@@ -1,6 +1,6 @@
 import { sessionDirectGrantProjectionFixture } from '@/app/session/access/sessionAccess.testkit';
 import type { Prisma } from "@prisma/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
     deriveSessionPermissionMediationRecordLocatorV1,
@@ -63,24 +63,24 @@ import { inTx } from '@/storage/inTx';
 type ProtocolActivationDatabase = Parameters<typeof initializeSessionSystemRecordsProtocolV1Activation>[0];
 
 type TxMock = {
-    account: { findUnique: ReturnType<typeof vi.fn> };
-    sessionGrant: { findMany: ReturnType<typeof vi.fn> };
-    teamMembership: { findMany: ReturnType<typeof vi.fn>; findFirst: ReturnType<typeof vi.fn> };
-    sessionFollowEdge: { findMany: ReturnType<typeof vi.fn> };
+    account: { findUnique: Mock };
+    sessionGrant: { findMany: Mock };
+    teamMembership: { findMany: Mock; findFirst: Mock };
+    sessionFollowEdge: { findMany: Mock };
     session: {
-        findUnique: ReturnType<typeof vi.fn>;
-        findFirst: ReturnType<typeof vi.fn>;
-        findMany: ReturnType<typeof vi.fn>;
+        findUnique: Mock;
+        findFirst: Mock;
+        findMany: Mock;
     };
     sessionSystemRecord: {
-        count: ReturnType<typeof vi.fn>;
-        findUnique: ReturnType<typeof vi.fn>;
-        findMany: ReturnType<typeof vi.fn>;
-        findFirst: ReturnType<typeof vi.fn>;
-        create: ReturnType<typeof vi.fn>;
-        update: ReturnType<typeof vi.fn>;
-        updateMany: ReturnType<typeof vi.fn>;
-        deleteMany: ReturnType<typeof vi.fn>;
+        count: Mock;
+        findUnique: Mock;
+        findMany: Mock;
+        findFirst: Mock;
+        create: Mock;
+        update: Mock;
+        updateMany: Mock;
+        deleteMany: Mock;
     };
 };
 

@@ -1,4 +1,5 @@
 import { AxiosError, AxiosHeaders } from 'axios';
+import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createManagedConnectionSupervisor, DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
 
@@ -2124,7 +2125,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
     hasPendingDebt = true;
     expect(calls).toEqual([]);
 
-    api.onUserMessage(vi.fn());
+    api.onUserMessage(vi.fn<SessionProviderInputConsumer>());
 
     expect(calls).toEqual(['consumer-attached', 'pending-wake']);
   });
@@ -2178,7 +2179,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       },
     });
 
-    api.onUserMessage(vi.fn());
+    api.onUserMessage(vi.fn<SessionProviderInputConsumer>());
 
     expect(catchUpSessionMessages).toHaveBeenCalledWith({
       afterSeq: 36,

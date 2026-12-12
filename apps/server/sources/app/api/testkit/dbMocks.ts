@@ -1,6 +1,6 @@
-import { vi } from "vitest";
+import { vi, type Mock } from "vitest";
 
-type MockFn = ReturnType<typeof vi.fn>;
+type MockFn = Mock;
 type DbMockLeaf = readonly string[];
 type DbMockValue = DbMockLeaf | DbMockShape;
 type ModuleMockFactory<TModule extends object> = TModule | (() => TModule);
@@ -144,7 +144,7 @@ export const inTxPostgresControlStatementMock = {
 };
 
 export function createDbTransactionMock<TTx extends object>(createTxState: () => TTx): {
-    transaction: ReturnType<typeof vi.fn>;
+    transaction: Mock;
     readSnapshot: <T>(read: (reader: TTx) => Promise<T>) => Promise<T>;
     wrapDb: <TDb extends object>(db: TDb) => TransactionalDb<TDb, TTx>;
 } {
