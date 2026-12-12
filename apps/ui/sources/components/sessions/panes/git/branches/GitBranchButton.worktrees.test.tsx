@@ -47,6 +47,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
     rpc: async (method, input, targetId) => {
         calls.push({ method, input, targetId });
         if (method === RPC_METHODS.SCM_BRANCH_LIST) return { success: true, branches };
+        if (method === RPC_METHODS.SCM_WORKTREES_ENRICHMENT) return { success: true, worktrees: [
+            { path: '/repo/.worktrees/squashed', mergeStatus: 'merged_patch_id' },
+        ] };
         if (method === RPC_METHODS.SCM_WORKTREE_CREATE) return {
             success: true, reused: false, worktreePath: '/repo/.dev/worktree/feature-auth', branchName: 'feature-auth',
             ...(sourceRootPath ? { sourceRootPath } : {}),
@@ -126,6 +129,25 @@ function requests(method: string) {
 }
 
 describe('GitBranchButton worktrees', () => {
+    it('shows the admitted merge classification after opening a menu with a lightweight snapshot', async () => {
+        const { GitBranchButton } = await import('./GitBranchButton');
+        const lightweight = snapshot([
+            { path: '/repo', branch: 'main', isCurrent: true, isMain: true },
+            { path: '/repo/.worktrees/squashed', branch: 'squashed', isCurrent: false },
+        ]);
+        const screen = await renderScreen(<runtime.Wrapper>
+            <GitBranchButton sessionId="s1" serverId={runtime.serverId} snapshot={lightweight} />
+        </runtime.Wrapper>);
+        expect(requests(RPC_METHODS.SCM_WORKTREES_ENRICHMENT)).toHaveLength(0);
+        await screen.pressByTestIdAsync('scm-branch-menu-trigger');
+        await waitForHomeGovernance(() => expect(
+            screen.findHostByTestId('workspace-worktree-merged-patch-id:/repo/.worktrees/squashed'),
+        ).not.toBeNull());
+        expect(requests(RPC_METHODS.SCM_WORKTREES_ENRICHMENT)).toMatchObject([
+            { targetId: 'machine-1', input: { cwd: '/repo', worktreePaths: ['/repo/.worktrees/squashed'] } },
+        ]);
+    });
+
     it('surfaces sibling worktrees and opens a new session in the selected worktree', async () => {
         publishSession('/repo', false);
         const screen = await openMenu(snapshot([

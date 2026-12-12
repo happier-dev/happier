@@ -9,6 +9,7 @@ import { useRepoScmBranchList } from '@/scm/repository/useRepoScmBranchList';
 import { repoScmWorktreeService } from '@/scm/repository/repoScmWorktreeService';
 import { runSessionScmMutation, type ScmMutationCall } from '@/scm/operations/runSessionScmMutation';
 import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
+import { mergeWorktreesEnrichmentIntoSnapshot, scmRepositoryService } from '@/scm/scmRepositoryService';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { sessionScmBranchCheckout, sessionScmBranchCreate, sessionScmStashCreate } from '@/sync/ops';
 import { storage, useSetting } from '@/sync/domains/state/storage';
@@ -112,14 +113,39 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         refreshKey: `${currentBranch ?? ''}\u0000${snapshot?.stashCount ?? 0}`,
     });
 
+    const worktreeList = snapshot?.repo.worktrees;
+    const machineId = machineTarget?.machineId;
+    const worktreeEnrichmentRequest = React.useMemo(() => {
+        if (!open || !machineId || !targetServerId || !repoPath || !worktreeList) return null;
+        const worktreePaths = filterVisibleRepoWorktreeRows(worktreeList)
+            .filter(worktree => worktree.isCurrent !== true)
+            .map(worktree => worktree.path);
+        return worktreePaths.length > 0 ? { serverId: targetServerId, machineId, path: repoPath, worktreePaths } : null;
+    }, [machineId, open, repoPath, targetServerId, worktreeList]);
+    const [worktreeEnrichment, setWorktreeEnrichment] = React.useState<{
+        request: NonNullable<typeof worktreeEnrichmentRequest>;
+        entries: NonNullable<Awaited<ReturnType<typeof scmRepositoryService.fetchWorktreesEnrichment>>>;
+    } | null>(null);
+
+    React.useEffect(() => {
+        if (!worktreeEnrichmentRequest) return;
+        let cancelled = false;
+        void scmRepositoryService.fetchWorktreesEnrichment(worktreeEnrichmentRequest).then(entries => {
+            if (!cancelled && entries) setWorktreeEnrichment({ request: worktreeEnrichmentRequest, entries });
+        });
+        return () => { cancelled = true; };
+    }, [worktreeEnrichmentRequest]);
+
     const worktreeRows = React.useMemo(() => {
-        const worktrees = snapshot?.repo.worktrees ?? [];
-        return [...filterVisibleRepoWorktreeRows(worktrees)].sort((left, right) => {
+        const worktrees = snapshot && worktreeEnrichment?.request === worktreeEnrichmentRequest
+            ? mergeWorktreesEnrichmentIntoSnapshot(snapshot, worktreeEnrichment.entries).repo.worktrees
+            : worktreeList;
+        return filterVisibleRepoWorktreeRows(worktrees ?? []).sort((left, right) => {
             if (left.isCurrent === true && right.isCurrent !== true) return -1;
             if (left.isCurrent !== true && right.isCurrent === true) return 1;
             return (left.branch ?? left.path).localeCompare(right.branch ?? right.path);
         });
-    }, [snapshot?.repo.worktrees]);
+    }, [snapshot, worktreeEnrichment, worktreeEnrichmentRequest, worktreeList]);
 
     const openNewSessionForDirectory = React.useCallback((directory: string, preparedLifetime?: ActiveServerAccountScopeLifetime) => {
         const lifetime = preparedLifetime ?? captureActiveServerAccountScopeLifetime();

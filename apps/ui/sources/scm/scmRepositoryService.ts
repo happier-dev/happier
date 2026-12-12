@@ -330,6 +330,14 @@ export function mergeWorktreesEnrichmentIntoSnapshot(
             merged.lastActivityAt = enrichmentEntry.lastActivityAt;
             didChange = didChange || worktree.lastActivityAt !== enrichmentEntry.lastActivityAt;
         }
+        if (enrichmentEntry.mergeStatus !== undefined) {
+            merged.mergeStatus = enrichmentEntry.mergeStatus;
+            didChange = didChange || worktree.mergeStatus !== enrichmentEntry.mergeStatus;
+        }
+        if (enrichmentEntry.mergedByPatchId !== undefined) {
+            merged.mergedByPatchId = enrichmentEntry.mergedByPatchId;
+            didChange = didChange || worktree.mergedByPatchId !== enrichmentEntry.mergedByPatchId;
+        }
         return merged;
     });
 
