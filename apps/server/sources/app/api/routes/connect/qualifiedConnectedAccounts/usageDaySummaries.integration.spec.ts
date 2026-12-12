@@ -163,7 +163,10 @@ describe('qualified usage day summaries', () => {
             const missing = { ...query, recordId: 'paug_v1_nonexistent-record' };
             const warm = { ...query, projection: { range: { startAtMs: firstDay, endAtMs: nextDay }, resolution: 'accepted_observations' } };
             const cold = { source: { ref, bindingKind: 'account' }, includeCoverage: true };
-            const batchRequest = { method: 'POST' as const, url: `${accepted}/day-summaries/read-batch`, payload: { queries: [warm, missing, cold] } };
+            const maintenance = { ...query, range: { startAtMs: firstDay, endAtMs: nextDay + 86_400_000 }, maintenance: true };
+            const absentMaintenance = { ...maintenance, recordId: missing.recordId };
+            const batchRequest = { method: 'POST' as const, url: `${accepted}/day-summaries/read-batch`,
+                payload: { queries: [warm, missing, cold, maintenance, absentMaintenance] } };
             const other = await db.account.create({ data: { encryptionMode: 'plain' } });
             const refused = await app.inject({ ...batchRequest, headers: { 'x-test-user-id': other.id } });
             expect(refused.statusCode, refused.body).toBe(200);
@@ -173,6 +176,8 @@ describe('qualified usage day summaries', () => {
                 { index: 0, kind: 'projection', value: { status: 'not_found' } },
                 { index: 1, kind: 'summary', value: { status: 'not_found' } },
                 { index: 2, kind: 'source', value: null },
+                { index: 3, kind: 'summary', value: { status: 'not_found' } },
+                { index: 4, kind: 'summary', value: { status: 'not_found' } },
             ]);
             const admissionSnapshots = new Set<string>();
             let duplicateSourceRecordReads = 0;
@@ -208,16 +213,12 @@ describe('qualified usage day summaries', () => {
             expect(duplicateSourceRecordReads, 'extra record reads for source authorization').toBe(0);
             expect(Buffer.byteLength(JSON.stringify(resolved.summaries)))
                 .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
-            const maintenance = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers,
-                payload: { queries: [{ ...query, range: { startAtMs: firstDay, endAtMs: nextDay + 86_400_000 }, maintenance: true }] } });
-            expect(maintenance.statusCode).toBe(200);
-            const maintenanceFrames = maintenance.body.trim().split('\n')
-                .map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
-            expect(maintenanceFrames).toMatchObject([{ index: 0, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [],
+            expect(frames.filter(frame => frame.index === 3)).toMatchObject([{ index: 3, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [],
                 maintenance: { summaries: [{ dayStartAtMs: firstDay }], missingDays: [
                     { dayStartAtMs: firstDay, rewriteOnly: true },
                     { dayStartAtMs: nextDay, precedingSummary: { dayStartAtMs: firstDay }, coverage: { observationCount: 2 } },
                 ] } } }]);
+            expect(frames.filter(frame => frame.index === 4)).toEqual([{ index: 4, kind: 'summary', value: { status: 'not_found' } }]);
             const rewritten = await read(coalesced.nextCursor);
             expect(readProviderAccountUsageDayChangeV1(rewritten.changes)).toEqual({ recordId: first.recordId, dayStartAtMs: firstDay,
                 afterCursor: coalesced.nextCursor, throughCursor: rewritten.nextCursor,

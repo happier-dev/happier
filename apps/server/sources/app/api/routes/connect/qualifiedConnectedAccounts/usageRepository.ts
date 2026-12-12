@@ -1458,7 +1458,7 @@ async function readQualifiedProviderAccountUsageDaySummariesInTx(
 
 type QualifiedUsageBatchQuery = Extract<ProviderAccountUsageDaySummaryBatchQueryV1, { source: unknown } | { recordId: string }>;
 
-/** All ordinary batch queries share one admission snapshot. */
+/** Coverage, projection and maintenance reads share one admission snapshot. */
 export async function readQualifiedProviderAccountUsageBatchQueries(params: Readonly<{
     accountId: string; queries: readonly QualifiedUsageBatchQuery[];
 }>) {
@@ -1499,9 +1499,12 @@ async function readAdmittedProviderAccountUsageBatchQueryInTx(
         { accountId, recordId }, { ...options, addressedSource: false });
     const current = admitQualifiedProviderAccountUsageRows(admittedRows,
         { accountId, source: source?.source, readAccountAdmission });
+    const maintenance = 'maintenance' in query && query.maintenance;
     const summary = query.includeCoverage
         ? current.status === 'resolved' ? await readQualifiedProviderAccountUsageDaySummariesInTx(tx,
-            { accountId, recordId, range: query.range, includeCoverage: true }, current.record) : current
+            { accountId, recordId, range: query.range, ...(maintenance
+                ? { includeMissingDays: true, requireClockBounds: true, requireCompact: true }
+                : { includeCoverage: true }) }, current.record) : current
         : undefined;
     if (!query.projection || !summary) return { source, current, summary };
     if (summary.status !== 'resolved') return { source, current, summary, projection: summary };

@@ -213,6 +213,37 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("q
         expect({ transactions, admissions }).toEqual({ transactions: 1, admissions: 1 });
     });
 
+    it('serves maintenance and ordinary summaries in one PostgreSQL snapshot', async () => {
+        const { account, payload, headers } = await fixture();
+        const foreign = await fixture();
+        await writeQualifiedProviderAccountUsageRecord({ accountId: account.id, ...payload });
+        await writeQualifiedProviderAccountUsageRecord({ accountId: foreign.account.id, ...foreign.payload });
+        const dayMs = 86_400_000;
+        const startAtMs = Math.floor(payload.snapshot.observedAtMs / dayMs) * dayMs;
+        const range = { startAtMs, endAtMs: startAtMs + dayMs };
+        let transactions = 0;
+        await withAuthenticatedTestApp(registerQualifiedConnectedAccountCredentialRoutesV4, async app => {
+            const response = await observeTransactions(() => { transactions++; }, () => app.inject({
+                method: 'POST', url: `${route}/day-summaries/read-batch`, headers,
+                payload: { queries: [
+                    { source: payload.source, includeCoverage: true, range },
+                    { recordId: payload.recordId, includeCoverage: true, maintenance: true, range },
+                    { recordId: foreign.payload.recordId, includeCoverage: true, maintenance: true, range },
+                ] },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            const frames = response.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+            expect(frames).toMatchObject([
+                { index: 0, kind: 'source', value: { recordId: payload.recordId } },
+                { index: 0, kind: 'summary', value: { status: 'resolved' } },
+                { index: 1, kind: 'summary', value: { status: 'resolved', summaries: [], missingDays: [],
+                    maintenance: { missingDays: [{ dayStartAtMs: startAtMs, coverage: { observationCount: 1 } }] } } },
+                { index: 2, kind: 'summary', value: { status: 'not_found' } },
+            ]);
+        });
+        expect(transactions).toBe(1);
+    });
+
     /** Continue once the competitor commits or PostgreSQL proves it waits on this transaction. */
     async function commitOrBlock(tx: Tx, write: () => Promise<unknown>, pending: Promise<unknown>[]) {
         const [{ pid }] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;

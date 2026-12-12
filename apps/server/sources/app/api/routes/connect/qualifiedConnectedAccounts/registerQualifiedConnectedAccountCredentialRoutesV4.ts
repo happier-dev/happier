@@ -1451,20 +1451,11 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         const quotaOffsets = new Map(quotaQueries.map(({ index }, offset) => [index, offset]));
         let quotas: ReturnType<typeof readQualifiedConnectedAccountQuotasBatch> | undefined;
         const dayQueries = request.body.queries.flatMap((query, index) =>
-            'source' in query || 'recordId' in query && !('maintenance' in query && query.maintenance) ? [{ index, query }] : []);
+            'source' in query || 'recordId' in query ? [{ index, query }] : []);
         const dayOffsets = new Map(dayQueries.map(({ index }, offset) => [index, offset]));
         let daySummaries: ReturnType<typeof readQualifiedProviderAccountUsageBatchQueries> | undefined;
         void Promise.all(request.body.queries.map(async (query, index) => {
             try {
-                if ('maintenance' in query && query.maintenance) {
-                    const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId: query.recordId,
-                        range: query.range, includeMissingDays: true, requireClockBounds: true, requireCompact: true });
-                    send({ index, kind: 'summary', value: result.status === 'resolved' ? {
-                        status: 'resolved', summaries: [], missingDays: [],
-                        maintenance: { summaries: result.summaries, missingDays: result.missingDays },
-                    } : { status: result.status } });
-                    return;
-                }
                 if ('quota' in query) {
                     quotas ??= readQualifiedConnectedAccountQuotasBatch({ accountId, refs: quotaQueries.map(item => item.ref) });
                     const quota = (await quotas)[quotaOffsets.get(index)!]!;
@@ -1506,6 +1497,13 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                 }
                 if (!query.includeCoverage) return;
                 const result = batch.summary!;
+                if ('maintenance' in query && query.maintenance) {
+                    send({ index, kind: 'summary', value: result.status === 'resolved' ? {
+                        status: 'resolved', summaries: [], missingDays: [],
+                        maintenance: { summaries: result.summaries, missingDays: result.missingDays },
+                    } : { status: result.status } });
+                    return;
+                }
                 send({ index, kind: 'summary', value: result.status === 'resolved' ? {
                     status: result.status,
                     summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
