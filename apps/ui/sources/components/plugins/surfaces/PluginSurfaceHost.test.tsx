@@ -9168,7 +9168,7 @@ describe('PluginSurfacePlacementHost', () => {
         await screen.unmount();
     });
 
-    it('mounts generated RNW with the canonical SDK render context and no invented Re.Pack identity', async () => {
+    it.each(['web', 'desktop'] as const)('mounts generated RNW with the canonical SDK render context and no invented Re.Pack identity on %s', async (hostPlatform) => {
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server_1', accountId: 'account-a' }, { serverIdentityId: 'srv_server_1' });
         reactNativeSurfaceProps.length = 0;
         surfaceEnvironment.dark = true;
@@ -9375,7 +9375,7 @@ describe('PluginSurfacePlacementHost', () => {
         } satisfies PluginUiProjectionModel;
         const rowProjectionValue = {
             pluginUiProjection: rowDestinations, pluginBrowserProjection: null, phase: 'current' as const,
-            interactionEnabled: true, machineId: 'machine_1', serverId: 'server_1', platform: 'web' as const,
+            interactionEnabled: true, machineId: 'machine_1', serverId: 'server_1', platform: hostPlatform,
             reloadConnectedAccountProjection: () => {}, accountLifetime: captureActiveServerAccountScopeLifetime(), clientExecutableActivation: { status: 'ready' as const },
             reloadClientExecutables: () => {},
         };
@@ -9398,7 +9398,7 @@ describe('PluginSurfacePlacementHost', () => {
                     serverId="server_1"
                     pluginUiProjection={projection}
                     sessionId="session-generated"
-                    platform="web"
+                    platform={hostPlatform}
                     reactNativeLoaderBackend={reactNativeLoaderBackend}
                     />
                 </PluginSurfaceFocusEligibilityProvider></AppShellPluginUiProjectionValueProvider>
@@ -9440,6 +9440,12 @@ describe('PluginSurfacePlacementHost', () => {
         };
 
         expect(props.hostApi).toBeUndefined();
+        // Exact bytes can come from the verified persistent Artifact cache
+        // without a daemon origin. That does not grant daemon effect authority:
+        // the independently asserted contributed Action remains typed unavailable.
+        expect(props.load).toEqual(expect.any(Function));
+        await expect(props.load?.()).resolves.toEqual({ renderSurface });
+        expect(loadInstalledBundle).toHaveBeenCalledTimes(1);
         const renderDestinationRow = props.privateHostBindings?.presentationHost?.renderDestinationRow;
         if (!renderDestinationRow) throw new Error('Expected the mounted destination row adapter');
         const rowChild = React.createElement('DestinationRowContent');
@@ -9518,6 +9524,14 @@ describe('PluginSurfacePlacementHost', () => {
                     !GENERATED_DESTINATION_UNAVAILABLE_HOST_METHODS.has(method)
                     && method !== 'publishCurrentUiContext'
                     && method !== 'openManagedMachineConfiguration'
+                    // This mount supplies none of the AppShell publishers,
+                    // pickers or discussion owners these methods need.
+                    && method !== 'watchCurrentUiAction'
+                    && method !== 'openSideChat'
+                    && method !== 'openExpressionPicker'
+                    && method !== 'resolveExpression'
+                    && method !== 'openMediaSourcePicker'
+                    && method !== 'mutateDiscussionReaction'
                 ),
             ),
         });
@@ -9536,12 +9550,6 @@ describe('PluginSurfacePlacementHost', () => {
                     severity: 'error',
                 }],
             });
-        // Exact bytes can come from the verified persistent Artifact cache
-        // without a daemon origin. That does not grant daemon effect authority:
-        // the independently asserted contributed Action remains typed unavailable.
-        expect(props.load).toEqual(expect.any(Function));
-        await expect(props.load?.()).resolves.toEqual({ renderSurface });
-        expect(loadInstalledBundle).toHaveBeenCalledTimes(1);
 
         const projectionWithMalformedRawCacheDigest = (): PluginUiProjectionModel => {
             const projection = structuredClone(generatedProjection);

@@ -4368,7 +4368,6 @@ function PluginSurfaceHostMount(props: Readonly<(
                     }
                     : {}),
                 moduleReference,
-                hostPlatform: props.platform ?? 'web',
                 backend: effectiveReactNativeLoaderBackend,
                 isCurrent: controller.isCurrent,
             })

@@ -104,7 +104,7 @@ describe('Account artifact-byte lifecycle', () => {
         const pending = createPluginUiReactNativeInstalledArtifactLoad({
             reader: readPluginAccountAvailability(scope), accountLifetime: lifetime, artifactGraph,
             identity: { pluginId: 'fixture.pending', contributionId: 'panel', artifactId: 'panel', platform: 'web', artifactDigest },
-            moduleReference: undefined, hostPlatform: 'web', isCurrent: () => !mount.signal.aborted,
+            moduleReference: undefined, isCurrent: () => !mount.signal.aborted,
         })(mount.signal).then(() => { outcome = 'loaded'; }, (error: unknown) => {
             outcome = error instanceof Error && 'code' in error ? error.code : error;
         });
@@ -195,7 +195,7 @@ describe('Account artifact-byte lifecycle', () => {
         const mount = () => createPluginUiReactNativeInstalledArtifactLoad({
             reader: readPluginAccountAvailability(scope), accountLifetime: lifetime, artifactGraph, backend,
             identity: { pluginId, contributionId: 'panel', artifactId: 'panel', platform: 'web', artifactDigest },
-            moduleReference: undefined, hostPlatform: 'web', isCurrent: () => true,
+            moduleReference: undefined, isCurrent: () => true,
         })(new AbortController().signal);
         try {
             const [first, second] = await Promise.all([mount(), mount()]);

@@ -646,7 +646,6 @@ export type PluginUiReactNativeInstalledArtifactLoadInput = Readonly<{
     daemonProjectionSelection?: PluginArtifactDaemonProjectionSelectionInput;
     executionOrigin?: PluginMachineExecutionOriginV1 | null;
     moduleReference: PluginReactNativeExecutableModuleReference | undefined;
-    hostPlatform: string;
     backend?: PluginReactNativeLoaderBackend;
     /** The one mount/controller lifetime, never a renderer-local epoch. */
     isCurrent: () => boolean;
@@ -709,7 +708,6 @@ export function createPluginUiReactNativeInstalledArtifactLoad(
                 : await moduleRegistry.shareEvaluation(sharedModuleFence, () => loadPluginReactNativeBundleModule({
                     cache: getInstalledPluginReactNativeBundleCache(),
                     identity: input.identity,
-                    hostPlatform: input.hostPlatform,
                     ...(input.moduleReference ? { moduleReference: input.moduleReference } : {}),
                     ...(input.backend ? { backend: input.backend } : {}),
                 }));
