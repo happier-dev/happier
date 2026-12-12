@@ -81,6 +81,7 @@ const plan = (name: string | null) => ({
     toolOutputRetentionDays: null,
     pinnedSessions: 10,
     artifactStorageBytes: null,
+    voiceMinutesPerMonth: name === 'Plus' ? 30 : 0,
   },
   usage: { pinnedSessions: 0, artifactStorageBytes: null },
   supporter: { active: false, since: null, number: null, recurringSince: null },
@@ -217,6 +218,39 @@ describe('Dictation: Happier Voice', () => {
     expect(chosen(screen)).toBe('hosted');
     expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     expect(screen.findByTestId('settings.voice.dictation.processing')).toBeTruthy();
+    expect(addMinutes(screen)).toHaveLength(0);
+  });
+
+  it.each([
+    { source: 'prepaid pack', monthlyMinutes: 0, packMinutes: 18 },
+    { source: 'monthly grant', monthlyMinutes: 18, packMinutes: 0 },
+  ])('shows available minutes from a $source without attributing them to the plan', async ({ monthlyMinutes, packMinutes }) => {
+    const screen = await render(hostedDictation(), balance({
+      monthlyIncludedSeconds: monthlyMinutes * 60,
+      remainingSeconds: 18 * 60,
+      packRemainingSeconds: packMinutes * 60,
+      planId: 'lite',
+    }), 'Lite');
+
+    expect(row(screen, 'hosted').description).toBe(
+      t('settingsVoice.pages.minutes.minLeft', { minutes: 18 }),
+    );
+    expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
+    expect(addMinutes(screen)).toHaveLength(0);
+  });
+
+  it('shows the renewable limit without attributing it to a paid plan', async () => {
+    const screen = await render(hostedDictation(), balance({
+      monthlyIncludedSeconds: 0,
+      remainingSeconds: 0,
+      sessionLimitSeconds: 1200,
+      planId: null,
+    }), null);
+
+    expect(row(screen, 'hosted').description).toBe(
+      t('settingsVoice.pages.minutes.perConversation', { minutes: 20 }),
+    );
+    expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     expect(addMinutes(screen)).toHaveLength(0);
   });
 

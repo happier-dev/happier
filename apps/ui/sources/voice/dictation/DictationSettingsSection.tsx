@@ -22,6 +22,7 @@ import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettin
 import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
 import { getVoiceLocalNeuralSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
+import { useAccountPlanValue, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
 import {
   type VoiceSettings,
 } from '@/sync/domains/settings/voiceSettings';
@@ -72,6 +73,7 @@ import { HostedVoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessi
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
+const selectPlanIncludesVoice = (entry: AccountPlanEntry) => (entry.data?.limits.voiceMinutesPerMonth ?? 0) > 0;
 
 type DictationReadinessCheck = Readonly<{
   providerId: string;
@@ -356,15 +358,22 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
     readiness,
     machine: { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel },
   }), [executionMachine.machineLabel, executionMachine.selectedMachineId, pipelineStt.localNeuralExecution, pipelineStt.providerId, pipelineStt.title, readiness]);
-  // Happier Voice's minutes, read while this page is presented: its row says what the plan includes, and at a
-  // confirmed 0 the chosen row offers the one way to add more, when the server sells it.
+  // Read minutes while this page is presented. A confirmed zero can offer more minutes on the chosen row.
   const hostedOffered = engineOptions.some((option) => option.id === 'hosted');
   const minutes = useHappierVoiceMinutes(useLayoutPresentationActive() && hostedOffered);
   const planName = useHappierVoicePlanName();
+  const planIncludesVoice = useAccountPlanValue(selectPlanIncludesVoice);
   const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitMinutes !== undefined || minutes.leftMinutes > 0;
-  const hostedSubtitle = hostedHasMinutes === null || planName === null ? t('settingsVoice.pages.minutes.managed')
-    : hostedHasMinutes ? t('settingsVoice.pages.minutes.includedWith', { plan: planName })
-    : t('settingsVoice.pages.minutes.noMinutesManaged', { plan: planName });
+  let hostedSubtitle = t('settingsVoice.pages.minutes.managed');
+  if (minutes?.sessionLimitMinutes !== undefined) {
+    hostedSubtitle = t('settingsVoice.pages.minutes.perConversation', { minutes: minutes.sessionLimitMinutes });
+  } else if (minutes && minutes.leftMinutes > 0) {
+    hostedSubtitle = planName && planIncludesVoice && minutes.monthlyLeftMinutes > 0
+      ? t('settingsVoice.pages.minutes.includedWith', { plan: planName })
+      : t('settingsVoice.pages.minutes.minLeft', { minutes: minutes.leftMinutes });
+  } else if (minutes && planName !== null) {
+    hostedSubtitle = t('settingsVoice.pages.minutes.noMinutesManaged', { plan: planName });
+  }
 
   const router = useRouter();
   const cleanupOn = useSetting('voiceCleanupRunnerV1') != null;
