@@ -17,7 +17,7 @@ type ResourceContext = Parameters<NonNullable<PluginDynamicResourceRuntime['crea
 
 export const TELEMETRY_SERVICE_SUMMARY_FIELDS = {
     'http-p95': { property: 'p95Ms', title: 'p95', unit: 'ms', columnPriority: 19 },
-    'http-error-rate': { property: 'errorRate', title: 'Errors', unit: '1', columnPriority: 18 },
+    'http-error-rate': { property: 'errorRate', title: 'Errors', unit: '1', columnPriority: 21 },
 } as const;
 
 /** The finite Action owns source admission and the existing database lease for every demanded read. */

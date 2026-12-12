@@ -75,6 +75,9 @@ describe('Telemetry plugin manifest', () => {
         expect.objectContaining({ id, source: expect.objectContaining({ fact: id }), byline: true,
           column: expect.objectContaining(optionalColumn) }))),
     } });
+    const requestsColumn = extension?.filterFields?.find(field => field.id === TELEMETRY_REQUESTS_FIELD_ID_V1)?.column;
+    const errorsColumn = extension?.filterFields?.find(field => field.id === 'http-error-rate')?.column;
+    expect(errorsColumn?.priority).toBeGreaterThan(requestsColumn?.priority ?? Number.POSITIVE_INFINITY);
   });
 
   it('passes the host manifest parser', () => {
