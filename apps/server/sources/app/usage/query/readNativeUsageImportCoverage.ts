@@ -14,8 +14,13 @@ export async function readNativeUsageImportCoverage(
     const machines = scope.machines.length ? [...new Set(scope.machines)] : null;
     const agents = scope.agents.length ? [...new Set(expandAgentRoutingIdAliases(scope.agents))] : null;
     const sources = scope.sources.length ? [...new Set(scope.sources)] : null;
+    const baseBindings = 8;
+    // Each remaining filter needs at least one bind in every query.
+    const minimumAgentBindings = Number(agents !== null);
+    const minimumMachineBindings = Number(machines !== null);
     const sourceChunks = sources
-        ? portableQueryChunks({ values: sources, bindingsPerValue: 1, fixedBindings: 8 })
+        ? portableQueryChunks({ values: sources, bindingsPerValue: 1,
+            fixedBindings: baseBindings + minimumAgentBindings + minimumMachineBindings })
         : [null];
     const imports = new Map<string, UsageNativeImportCoverageResult['imports'][number]>();
     let chunkCount = 0;
@@ -23,12 +28,14 @@ export async function readNativeUsageImportCoverage(
     for (const sourceChunk of sourceChunks) {
         const sourceBindings = sourceChunk ? sourceChunk.length : 0;
         const agentChunks = agents
-            ? portableQueryChunks({ values: agents, bindingsPerValue: 1, fixedBindings: 8 + sourceBindings })
+            ? portableQueryChunks({ values: agents, bindingsPerValue: 1,
+                fixedBindings: baseBindings + sourceBindings + minimumMachineBindings })
             : [null];
         for (const agentChunk of agentChunks) {
             const agentBindings = agentChunk ? agentChunk.length : 0;
             const machineChunks = machines
-                ? portableQueryChunks({ values: machines, bindingsPerValue: 1, fixedBindings: 8 + sourceBindings + agentBindings })
+                ? portableQueryChunks({ values: machines, bindingsPerValue: 1,
+                    fixedBindings: baseBindings + sourceBindings + agentBindings })
                 : [null];
             for (const machineChunk of machineChunks) {
                 chunkCount += 1;

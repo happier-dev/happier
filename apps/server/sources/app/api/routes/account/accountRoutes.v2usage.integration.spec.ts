@@ -5,6 +5,7 @@ import { USAGE_ACCOUNTING_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/proto
 import { EphemeralUpdateSchema } from "@happier-dev/protocol/updates";
 import { eventRouter } from "@/app/events/eventRouter";
 
+import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createApiCorsOptions } from '../../api';
@@ -51,7 +52,7 @@ describe("accountRoutes v2 usage", () => {
     let harness: LightSqliteHarness;
 
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-account-usage-", initAuth: false });
+        harness = await createLightSqliteHarness({ tempDirPrefix: "happier-account-usage-", initAuth: true });
         // Spy after the real route graph initializes, preserving its payload builders.
         vi.spyOn(eventRouter, "emitEphemeral").mockImplementation(emitEphemeral);
     }, 120_000);
@@ -79,24 +80,32 @@ describe("accountRoutes v2 usage", () => {
         ]);
     });
 
-    it('reads accepted native import coverage in Account scope without a connected Machine', async () => {
+    it('reads accepted native import coverage across SQL chunks in Account scope without a connected Machine', async () => {
         const account = await db.account.create({ data: { publicKey: 'native-import-coverage' } });
         const other = await db.account.create({ data: { publicKey: 'native-import-coverage-other' } });
-        const seed = (accountId: string, agentId: string, observedAt: number, createdAt: number, captureOrigin = 'native') =>
-            db.usageEvent.create({ data: { accountId, machineId: 'offline', agentId, source: 'native_log',
+        const seed = (accountId: string, agentId: string, observedAt: number, createdAt: number,
+            captureOrigin = 'native', source = 'native_log') =>
+            db.usageEvent.create({ data: { accountId, machineId: 'offline', agentId, source,
                 scope: 'turn_delta', observedAt: new Date(observedAt), createdAt: new Date(createdAt), metadata: { captureOrigin } } });
         await seed(account.id, 'claude', 100, 1_000);
-        await seed(account.id, 'claude', 200, 1_100);
+        await seed(account.id, 'claude', 200, 1_100, 'native', 'native_log_tail');
         await seed(account.id, 'claude', 800, 1_900, 'runtime');
         await seed(account.id, 'codex', 300, 1_200);
         await seed(other.id, 'claude', 900, 2_000);
+        const token = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const narrow = { agents: ['claude'], machines: ['offline'] };
+        const wideSources = { ...narrow,
+            sources: ['native_log', ...Array.from({ length: 940 }, (_, index) => `other-source-${index}`), 'native_log_tail'] };
+        const wideAgents = { ...narrow, agents: ['claude', ...Array.from({ length: 941 }, (_, index) => `other-agent-${index}`)] };
         await withAuthenticatedTestApp(accountRoutes, async app => {
-            const response = await app.inject({ method: 'POST', url: '/v2/usage/sources/import-coverage',
-                headers: { 'x-test-user-id': account.id }, payload: { agents: ['claude'], machines: ['offline'] } });
-            expect(response.statusCode).toBe(200);
-            expect(response.json()).toEqual({ imports: [{ machineId: 'offline', agentId: 'claude', recordCount: 2,
-                firstObservedAtMs: 100, lastObservedAtMs: 200, lastReceivedAtMs: 1_100 }] });
-        });
+            for (const [label, payload] of [['narrow scope', narrow], ['wide source scope', wideSources], ['wide Agent scope', wideAgents]] as const) {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/sources/import-coverage',
+                    headers: { authorization: `Bearer ${token}` }, payload });
+                expect(response.statusCode, `${label}: ${response.body}`).toBe(200);
+                expect(response.json()).toEqual({ imports: [{ machineId: 'offline', agentId: 'claude', recordCount: 2,
+                    firstObservedAtMs: 100, lastObservedAtMs: 200, lastReceivedAtMs: 1_100 }] });
+            }
+        }, { authentication: 'real' });
     });
 
     it('keeps vendor API-equivalent provenance out of the authenticated Reported subtotal', async () => {
