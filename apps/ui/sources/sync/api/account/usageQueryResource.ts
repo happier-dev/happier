@@ -4263,6 +4263,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         ? { machineId: ConnectedServicePoolSelectionGetRequestV1Schema.parse(reference.input).machineId } : {}),
                 });
                 syncQualifiedSubscriptions();
+                syncRetainedHomeObserver();
                 // Demand reattaches retained collection observations first;
                 // their closed-view changes belong to this same admission.
                 const admission = reference.hostRead === USAGE_QUERY_ACTION_ID_V1 ? readUsageAdmission(reference, queries) : undefined;
@@ -4285,6 +4286,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                     accountModeCurrentness.dispose();
                     listeners.delete(observe);
                     syncQualifiedSubscriptions();
+                    syncRetainedHomeObserver();
                     options?.signal?.removeEventListener('abort', dispose);
                 };
                 options?.signal?.addEventListener('abort', dispose, { once: true });
@@ -4434,9 +4436,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     syncQualifiedSubscriptions();
     let unwatchRetainedHome: (() => void) | undefined;
     function syncRetainedHomeObserver() {
-        // The Account also retains private evidence from finite reads, including
-        // History reads that never publish a displayed Resource slice.
-        if (slicesByQuery.size > 0 || sessionInputs.hasRetainedInputs()) {
+        // A mounted read can be denied before it has any slice to retain.
+        // Its subscriber still needs the Home wake when access is granted.
+        if (listeners.size > 0 || slicesByQuery.size > 0 || sessionInputs.hasRetainedInputs()) {
             unwatchRetainedHome ??= subscribeHomeAccountChange(onRetainedHomeChange, {
                 reconnect: { readNotCurrent: () => [...listeners.values()].some(({ reference }) => readNeedsRecovery(reference)) },
             });
