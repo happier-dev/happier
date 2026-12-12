@@ -2942,14 +2942,6 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
-  it('says a failed attempt\'s cause in words and keeps one serving version and its Health fact', async () => {
-    const detail = environmentDetailForHome();
-    const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
-    if (!servingId) throw new Error('Expected a serving receipt in the fixture');
-    const base = createDeploymentReceiptDetailV1();
-    const { commitSubject: _subject, ...withoutSubject } = base.content;
-    const serving = createDeploymentReceiptDetailV1({
-      deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'running_unverified' }), content: withoutSubject });
   it('says Not checked and offers Add a check when nothing watches a serving Environment (monitoring-1115 a2)', async () => {
     const base = environmentDetailForHome();
     const servingId = base.targetLinks.find(row => row.targetLink.id === base.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
@@ -2973,6 +2965,14 @@ describe('Project deployments page', () => {
     } finally { controller.retire(); }
   });
 
+  it('says a failed attempt\'s cause in words and keeps one serving version and its Health fact', async () => {
+    const detail = environmentDetailForHome();
+    const servingId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)?.targetLink.activeDeploymentId;
+    if (!servingId) throw new Error('Expected a serving receipt in the fixture');
+    const base = createDeploymentReceiptDetailV1();
+    const { commitSubject: _subject, ...withoutSubject } = base.content;
+    const serving = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: servingId, state: 'running_unverified' }), content: withoutSubject });
     const failed = createDeploymentReceiptDetailV1({
       deployment: createOpenedReceiptHeaderV1({ id: 'failed-attempt', state: 'failed' }),
       content: { ...withoutSubject, failure: { code: 'machine_target_not_current', phase: 'admission' } } });
