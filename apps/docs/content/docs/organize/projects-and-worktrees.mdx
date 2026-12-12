@@ -456,6 +456,9 @@ apps/*/.env.local
 Happier copies regular files that Git ignores in both checkouts. It skips
 existing destination files and refuses symlinks and paths outside the checkout.
 The worktree creation result can report copied, skipped, and refused paths.
+The Session branch menu shows this summary. CLI and agent callers can read
+the same lists in `worktreeInclude` on the
+[worktree create Action](/plugins/api/host-actions#scmworktreecreate) response.
 Review refused paths before starting work that depends on those files.
 
 Workbench cleanup can show **Merged (squash/rebase match)** when Git detects
