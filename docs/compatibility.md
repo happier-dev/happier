@@ -518,7 +518,8 @@ Persisted takeover checks the target runner's workspace before committing histor
 A retry can choose the saved workspace again if another client has already updated
 it. A running session in a different workspace blocks the takeover before import.
 If an existing runner stops during import, the session stays linked so the user can
-retry takeover.
+retry takeover. If only its launcher exits, takeover can continue with the same
+runner after the daemon transfers its tracking to the runner's PID.
 
 Cancellation is cooperative during transcript reading and uploading. The current
 page, media or upload effect may finish before cancellation settles. No further
