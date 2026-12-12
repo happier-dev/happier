@@ -186,7 +186,7 @@ describe('Machine Run get through the shared registered handler', () => {
         expect(privateRead.run.error?.runtimeIssueV1).toEqual(runtimeIssueV1);
         // The clear Session socket is a sibling projection of the same retained error.
         expect.soft(projectExecutionRunSessionUpdateState({ ...privateRead.run, error: {
-            ...privateRead.run.error!, message: 'Native prose', details: { path: '/private/project' },
+            ...privateRead.run.error!, message: 'Native prose at /private/project', details: { reason: 'unavailable' },
         } }).error).toEqual({ code: 'usage_limit', runtimeIssueV1: recoveryIssue });
         // Removing the published registration must make this same front door
         // fail, even though the in-process handler remains available.
