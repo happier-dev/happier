@@ -7486,7 +7486,9 @@ qualified contributed Action ID with an API token. It sends the contribution
 identity and its input through `action.invoke`. Home admits the Action and
 selected Machine under the token's grant. An admitted Action on the requester's
 own Machine can use that installation's Connected Account purpose bindings for
-the declared operation.
+the declared operation. The CLI uses the discovered schema to compile flags
+and sends contributed input through the same invocation owner. JSON failures
+carry that owner’s typed refusal.
 
 Genuinely local, interactive, streaming and multi-step commands — authentication,
 installation, daemon lifecycle, transcript follow, provider configuration — stay

@@ -239,24 +239,6 @@ export async function resolveActionDefinitionForCliCompletion(
   }
 }
 
-async function validateDiscoveredActionInput(definition: ActionDefinitionV1, input: unknown): Promise<void> {
-  const [{ compilePluginJsonSchema }, { isValidPluginJsonSchemaValue }] = await Promise.all([
-    import('@happier-dev/protocol/plugins/actions/json-schema-validation'),
-    import('@happier-dev/protocol/plugins/actions/protocol-composable-schema'),
-  ]);
-  let validate: ReturnType<typeof compilePluginJsonSchema>;
-  try {
-    validate = compilePluginJsonSchema(definition.inputSchema);
-  } catch {
-    throw Object.assign(new Error('The contributed Action published an invalid input schema.'), {
-      code: 'invalid_action_definition',
-    });
-  }
-  if (!isValidPluginJsonSchemaValue(validate, input)) {
-    invalidInvokeArguments(`Invalid input for ${definition.id}.`);
-  }
-}
-
 async function renderInvokeDefinitionHelp(definition: ActionDefinitionV1, compiled: InvokeCompiledFields): Promise<void> {
   const { buildActionCliInvokeHelpModel, renderActionCliHelpModel } = await import('@/cli/actions/commandHelp');
   console.log(renderActionCliHelpModel(buildActionCliInvokeHelpModel({
@@ -588,7 +570,6 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         input: input as Readonly<Record<string, unknown>>, secretInput: definition, signal,
         execute: (actionId, readInput) => executeAction(actionId, readInput, { ...context, actionRequestId: randomUUID() }),
       });
-      await validateDiscoveredActionInput(definition, input);
     }
     invocation = {
       actionId: 'action.invoke',

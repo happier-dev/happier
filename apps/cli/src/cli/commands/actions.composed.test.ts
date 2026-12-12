@@ -1819,17 +1819,27 @@ describe('actions root command', () => {
     expect(process.exitCode).toBe(1);
   });
 
-  it('validates contributed field input against the discovered canonical schema before invocation', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const execute = vi.fn(async () => ({ ok: true as const, result: { actionSpec: contributedActionDefinition() } }));
-
-    await handleActionsCommand(['invoke', 'example.plugin/actions/do-work', '--note', 'hello', '--mode', 'unknown'], {
+  it('preserves the contributed Action owner refusal for malformed JSON input', async () => {
+    let output = '';
+    vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
+      output += String(chunk);
+      const callback = args.find(argument => typeof argument === 'function');
+      if (typeof callback === 'function') callback();
+      return true;
+    });
+    const details = { issues: [{ code: 'invalid_type', path: ['note'], message: 'Expected string.' }] };
+    const execute = vi.fn(async (actionId: string) => actionId === 'action.spec.get'
+      ? { ok: true as const, result: { actionSpec: contributedActionDefinition() } }
+      : { ok: false as const, errorCode: 'plugin_action_input_schema_invalid',
+          error: 'The Action input does not match its schema.', details });
+    await handleActionsCommand(['invoke', 'example.plugin/actions/do-work', '--input-json', '{"note":42}', '--json'], {
       readCredentialsFn: async () => credentials('api_token'),
-      createExecutorFn: (() => ({ execute })) as any,
+      createExecutorFn: () => ({ execute, resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); } }),
     });
 
-    expect(execute).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(output)).toMatchObject({ ok: false, error: {
+      code: 'plugin_action_input_schema_invalid', details,
+    } });
     expect(process.exitCode).toBe(1);
   });
 
