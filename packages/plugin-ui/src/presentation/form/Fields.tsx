@@ -33,7 +33,7 @@ import {
 import { HappierLabel } from '../content/Foundation.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
-import { HappierPageRowFieldLayoutContext, type HappierPageRowFieldLayout } from '../layout/pageRowField.js';
+import { HAPPIER_STACKED_FIELD_LAYOUT, HappierPageRowFieldLayoutContext } from '../layout/pageRowField.js';
 import {
   HappierItemGroupBehavior,
   useHappierItemGroupItemBehavior,
@@ -364,8 +364,6 @@ const FIELD_LABEL_TEXT_STYLE = { flex: 1, minWidth: 0 } as const;
 export const HAPPIER_FIELD_DISABLED_OPACITY = 0.5;
 
 /** A framed field's control sits beneath its label, so on a narrow form it spans the field like every stacked control. */
-const HAPPIER_STACKED_FIELD_LAYOUT: HappierPageRowFieldLayout = Object.freeze({ maxWidthPx: null, stacked: true });
-
 export function HappierField(props: HappierFieldProps) {
   const hintStyle = useHappierTypeRoleStyle('meta', props.theme);
   const marksOptional = useContext(HappierFormOptionalMarksContext);
