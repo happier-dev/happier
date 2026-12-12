@@ -52,6 +52,7 @@ describe('SideChatFloatingFrame (web) commit cost contract', () => {
       await act(async () => root.render(<Harness />));
       const header = container.querySelector<HTMLElement>('[data-testid="drag-header"]')!;
       const frame = header.parentElement!;
+      const initialTransform = frame.style.transform;
       frame.setPointerCapture = vi.fn();
 
       // Zero-delta pointer click on drag header must NOT commit geometry.
@@ -77,7 +78,7 @@ describe('SideChatFloatingFrame (web) commit cost contract', () => {
         dispatchPointer(header, 'pointercancel', { pointerId: 4 });
       });
       expect(onCommit).toHaveBeenCalledTimes(1);
-      expect(frame.style.transform).toBe('translate3d(100px, 100px, 0)');
+      expect(frame.style.transform).toBe(initialTransform);
     } finally {
       await act(async () => root.unmount());
       container.remove();
