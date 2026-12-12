@@ -7,15 +7,22 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { workflowRunSqlIdentifier } from '@/app/workflows/workflowRunAttention';
 
+export async function readHostedDataViewIdsForArtifact(tx: Pick<Tx, 'dataView'>, input: Readonly<{
+    viewArtifactId: string;
+    accountId: string;
+}>) {
+    const views = await tx.dataView.findMany({ where: input, select: { id: true } });
+    return views.map(view => view.id);
+}
+
 /** Erase the hosted source, its sealed delivery arms, and retained projections under the Artifact publication lock. */
 export async function removeHostedDataViewsForArtifactInTx(tx: Tx, input: Readonly<{
     viewArtifactId: string;
     accountId: string;
 }>): Promise<void> {
     const { accountId } = input;
-    const views = await tx.dataView.findMany({ where: input, select: { id: true } });
-    if (views.length === 0) return;
-    const ids = views.map(view => view.id);
+    const ids = await readHostedDataViewIdsForArtifact(tx, input);
+    if (ids.length === 0) return;
     for (const idChunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 6 })) {
         const viewIds = { in: [...idChunk] };
         await tx.dataView.deleteMany({ where: { accountId, id: viewIds } });

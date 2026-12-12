@@ -83,6 +83,18 @@ describe('hosted Data View Automation definition', () => {
             const list = await app.inject({ method: 'GET', url: '/v3/automations', headers: { authorization: `Bearer ${token}` } });
             expect(list.statusCode, list.body).toBe(200);
             expect(list.json()).toMatchObject({ automations: [{ id: set.automationId, hostedDataViewArtifactId: view.viewArtifactId }] });
+            const selectArtifact = (hostedDataViewArtifactId: string) => app.inject({
+                method: 'POST', url: '/v3/automations/query', headers: { authorization: `Bearer ${token}` },
+                payload: { hostedDataViewArtifactId, limit: 1 },
+            });
+            const selected = await selectArtifact(view.viewArtifactId);
+            expect(selected.statusCode, selected.body).toBe(200);
+            expect(selected.json()).toMatchObject({
+                automations: [{ id: set.automationId, hostedDataViewArtifactId: view.viewArtifactId }], nextCursor: null,
+            });
+            const unrelated = await selectArtifact(randomUUID());
+            expect(unrelated.statusCode, unrelated.body).toBe(200);
+            expect(unrelated.json()).toMatchObject({ automations: [], nextCursor: null });
             const exact = await executor.execute('workflow.trigger.list', { automationId: set.automationId }, context);
             expect(exact).toMatchObject({ ok: true, result: { sets: [{ automationId: set.automationId, hostedDataViewArtifactId: view.viewArtifactId }] } });
 

@@ -25,6 +25,7 @@ import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/remov
 import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx, stageManagedSep3415WebhookEndpointTx } from '@/app/plugins/webhooks/endpointStore';
 import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { db } from "@/storage/db";
+import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
@@ -5114,6 +5115,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     includeUnindexedManagedTargets?: true;
     managedTargetUnindexed?: true;
     healthCheckSources?: AutomationDefinitionListRequest['healthCheckSources'];
+    hostedDataViewArtifactId?: string;
     /** The explicit private-detail query uses the canonical full definition selection. */
     details?: true;
     legacySessionLifecycleSelections?: true;
@@ -5156,6 +5158,9 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
                     ...readLegacyAutomationSessionSelection(trigger, serverId) })),
             })) };
     }
+    const dataViewIds = params.hostedDataViewArtifactId === undefined ? undefined
+        : await readHostedDataViewIdsForArtifact(db, { accountId: params.accountId, viewArtifactId: params.hostedDataViewArtifactId });
+    if (dataViewIds?.length === 0) return { automations: [], nextCursor: null };
     const healthSelection = params.healthCheckSources;
     const exactHealthSources = healthSelection && 'sources' in healthSelection ? healthSelection.sources : undefined;
     const healthEnvironmentId = healthSelection && 'environmentId' in healthSelection ? healthSelection.environmentId : undefined;
@@ -5169,6 +5174,7 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
         where: {
             accountId: params.accountId,
             ...listedAutomationVisibility,
+            ...(dataViewIds === undefined ? {} : { cloudJobKind: 'data_view_run', cloudDataViewId: { in: dataViewIds } }),
             ...(params.automationIds === undefined ? {} : { id: { in: [...new Set(params.automationIds)] } }),
             ...(params.workflowDefinitionId !== undefined ? { workflowDefinitionId: params.workflowDefinitionId } : {}),
             ...(params.workflowDefinitionIds !== undefined ? { workflowDefinitionId: { in: [...new Set(params.workflowDefinitionIds)] } } : {}),

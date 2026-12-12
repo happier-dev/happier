@@ -330,13 +330,13 @@ export async function disarmHostedDataViewBrokerForArtifact(artifactId: string, 
     try {
         let cursor: string | null = null;
         do {
-            const page = await listAutomationDefinitions(account.credentials, cursor ? { cursor } : {}, account);
+            const page = await listAutomationDefinitions(account.credentials,
+                { hostedDataViewArtifactId: artifactId, ...(cursor ? { cursor } : {}) }, account);
             account.assertCurrent();
             signal?.throwIfAborted();
             for (const definition of page.automations) {
-                if (definition.hostedDataViewArtifactId === artifactId) {
-                    await disarmHostedDataViewTriggers(definition, () => true, operation);
-                }
+                if (definition.hostedDataViewArtifactId !== artifactId) brokerRefusal('broker_scope_mismatch');
+                await disarmHostedDataViewTriggers(definition, () => true, operation);
             }
             cursor = page.nextCursor;
         } while (cursor !== null);

@@ -804,6 +804,7 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   subject: z.optional(AutomationSubjectV1Schema),
   contextSubjects: z.optional(z.array(AutomationSubjectV1Schema)),
   workflowDefinitionId: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
+  hostedDataViewArtifactId: z.optional(IDENTIFIER_SCHEMA),
   /** Exact selected Automations, sized by the existing definition page contract. */
   automationIds: z.optional(z.array(IDENTIFIER_SCHEMA).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS))),
   /** Body-bearing list selection for the definitions in one demanded library page. */
@@ -820,6 +821,9 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
 }).check(z.superRefine((value, context) => {
   if (value.automationIds !== undefined && Object.keys(value).some(key => !['automationIds', 'limit', 'cursor', 'details'].includes(key))) {
     context.addIssue({ code: 'custom', path: ['automationIds'], message: 'Automation ID selection cannot be combined with another definition selection' });
+  }
+  if (value.hostedDataViewArtifactId !== undefined && Object.keys(value).some(key => !['hostedDataViewArtifactId', 'limit', 'cursor'].includes(key))) {
+    context.addIssue({ code: 'custom', path: ['hostedDataViewArtifactId'], message: 'Hosted View selection cannot be combined with another definition selection' });
   }
   if (value.actionId === undefined && value.phase !== undefined) {
     context.addIssue({ code: 'custom', path: ['actionId'], message: 'Phase selection requires an Action' });

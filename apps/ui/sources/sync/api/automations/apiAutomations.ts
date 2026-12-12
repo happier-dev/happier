@@ -131,7 +131,7 @@ export async function listAutomationDefinitions(
     if (query.scopeSessionId !== undefined) search.set('scopeSessionId', query.scopeSessionId);
     if (query.scope !== undefined) search.set('scope', query.scope);
     const selectedPage = query.automationIds !== undefined || query.healthCheckSources !== undefined || query.subject !== undefined || query.actionId !== undefined || query.workflowDefinitionIds !== undefined || query.workflowSummaries === true || query.managedTarget !== undefined
-        || query.managedTargetUnindexed !== undefined;
+        || query.managedTargetUnindexed !== undefined || query.hostedDataViewArtifactId !== undefined;
     const raw = await readAutomationApiJson(selectedPage ? '/v3/automations/query' : `/v3/automations?${search.toString()}`, {
         headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: selectedPage }),
         ...(selectedPage ? { method: 'POST', body: JSON.stringify(query) } : {}),

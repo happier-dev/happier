@@ -299,6 +299,7 @@ export function registerAutomationV3Routes(
                 ...(query.includeUnindexedManagedTargets !== undefined ? { includeUnindexedManagedTargets: query.includeUnindexedManagedTargets } : {}),
                 ...(query.managedTargetUnindexed !== undefined ? { managedTargetUnindexed: query.managedTargetUnindexed } : {}),
                 ...(query.healthCheckSources !== undefined ? { healthCheckSources: query.healthCheckSources } : {}),
+                ...(query.hostedDataViewArtifactId !== undefined ? { hostedDataViewArtifactId: query.hostedDataViewArtifactId } : {}),
                 ...('details' in query ? { details: true as const } : {}),
                 ...(query.legacySessionLifecycleSelections ? { legacySessionLifecycleSelections: true as const } : {}),
             });
