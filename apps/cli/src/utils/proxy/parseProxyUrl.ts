@@ -68,7 +68,7 @@ export function normalizeProxyUrl(raw: string | undefined | null): string | null
       ? '80'
       : '443';
 
-  const auth = url.username
+  const auth = url.username || url.password
     ? `${encodeUserinfo(url.username)}${url.password ? `:${encodeUserinfo(url.password)}` : ''}@`
     : '';
 

@@ -21,6 +21,10 @@ describe('normalizeProxyUrl', () => {
     expect(normalizeProxyUrl('http://CORP%5Calice:pa%3Ass@proxy.local:3128')).toBe('http://CORP%5Calice:pa%3Ass@proxy.local:3128');
   });
 
+  it('keeps the proxy password when the username is empty', () => {
+    expect(normalizeProxyUrl('http://:p%40ss@proxy.local:3128')).toBe('http://:p%40ss@proxy.local:3128');
+  });
+
   it('keeps a stray percent sign in credentials literal', () => {
     expect(normalizeProxyUrl('http://alice:p%ss@proxy.local:3128')).toBe('http://alice:p%25ss@proxy.local:3128');
   });
