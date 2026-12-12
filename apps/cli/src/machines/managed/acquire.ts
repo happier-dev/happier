@@ -736,7 +736,44 @@ function readManagedGuestCommandWrapper(identity: ManagedMachineFullV1['enrollme
 type TargetHolderPlacementScope = Pick<ManagedMachineFullV1,
     'homeId' | 'controller' | 'resource' | 'intentRevision' | 'enrollmentIdentity' | 'workspaceAttachment'>
     & Readonly<{ transport: 'native' | 'ssh'; providerOccurrenceId: string }>;
-type TargetHolderPlacements = Map<string, Readonly<{ scope: TargetHolderPlacementScope; verified: VerifiedManagedGuestSessionHolder }>>;
+type TargetHolderPlacementEntry = Readonly<{
+    scope: TargetHolderPlacementScope;
+    verified: VerifiedManagedGuestSessionHolder;
+    lifetimes: Set<AbortSignal>;
+}>;
+type TargetHolderPlacements = Map<string, TargetHolderPlacementEntry>;
+
+function readReusableTargetHolderPlacement(
+    placements: TargetHolderPlacements | undefined,
+    managedId: string,
+    scope: TargetHolderPlacementScope | undefined,
+): Readonly<{ carried: TargetHolderPlacementEntry | undefined; previous: VerifiedManagedGuestSessionHolder | undefined }> {
+    const carried = scope ? placements?.get(managedId) : undefined;
+    const previous = carried && scope && isDeepStrictEqual(carried.scope, scope) ? carried.verified : undefined;
+    return { carried, previous };
+}
+
+function retainTargetHolderPlacement(
+    placements: TargetHolderPlacements,
+    managedId: string,
+    scope: TargetHolderPlacementScope,
+    verified: VerifiedManagedGuestSessionHolder,
+    lifetime: AbortSignal,
+): void {
+    if (lifetime.aborted) return;
+    const existing = placements.get(managedId);
+    const reusable = existing && isDeepStrictEqual(existing.scope, scope) && isDeepStrictEqual(existing.verified, verified)
+        ? existing : undefined;
+    const entry: TargetHolderPlacementEntry = reusable ?? { scope, verified, lifetimes: new Set() };
+    entry.lifetimes.add(lifetime);
+    if (!reusable) placements.set(managedId, entry);
+    lifetime.addEventListener('abort', () => {
+        entry.lifetimes.delete(lifetime);
+        if (entry.lifetimes.size === 0 && placements.get(managedId) === entry) {
+            placements.delete(managedId);
+        }
+    }, { once: true });
+}
 
 function readManagedRepositoryCacheRoot(input: ManagedMachineAcquisitionDriverInput, machine: ManagedMachineFullV1,
     requesterAccountId: string, guestHome: string, repositoryCacheSafe: boolean): string | undefined {
@@ -929,14 +966,16 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             const phaseCorrelation = { sessionId: request.committedSessionId, managedId: request.managedId };
             const holder = request.holder;
             holderScope = holder && (session || sync) ? placementScope(admitted, transportKind) : undefined;
-            const carried = sync ? holderPlacements?.get(request.managedId) : undefined;
-            const previous = holderScope && isDeepStrictEqual(carried?.scope, holderScope) ? carried?.verified : undefined;
+            const { carried, previous } = readReusableTargetHolderPlacement(holderPlacements, request.managedId, holderScope);
             placed = holder ? await measureSessionLaunchPhase('guest_holder_delivery', phaseCorrelation, () =>
                 ensureManagedGuestSessionHolder({ io, version: holder.version,
                     ...(!carried && admitted.workspaceAttachment ? { platform: admitted.workspaceAttachment } : {}),
                     resolveArtifacts: holder.resolveArtifacts, signal: finiteSignal, previous,
-                    ...(session && holderPlacements && holderScope ? { retainVerification: verified => { verifiedHolder = verified; } } : {}) }))
+                    ...(holderPlacements && holderScope ? { retainVerification: verified => { verifiedHolder = verified; } } : {}) }))
                 : { platform: await probeManagedNativeGuestPlatform(io.exec, finiteSignal) };
+            if (!verifiedHolder && previous && placed === previous.placement) {
+                verifiedHolder = previous;
+            }
             if (probe) {
                 const repositoryCacheRoot = readManagedRepositoryCacheRoot(input, current, request.requesterAccountId, placed.platform.home, repositoryCacheSafe);
                 if (!repositoryCacheRoot) throw new ManagedMachineControllerError('provider_unavailable');
@@ -1044,11 +1083,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         }
         if (holderPlacements && verifiedHolder && holderScope && !lifetime.aborted
             && isDeepStrictEqual(holderScope, placementScope(current, transportKind))) {
-            const entry = { scope: holderScope, verified: verifiedHolder };
-            holderPlacements.set(request.managedId, entry);
-            lifetime.addEventListener('abort', () => {
-                if (holderPlacements.get(request.managedId) === entry) holderPlacements.delete(request.managedId);
-            }, { once: true });
+            retainTargetHolderPlacement(holderPlacements, request.managedId, holderScope, verifiedHolder, lifetime);
         }
         const repositoryCacheRoot = readManagedRepositoryCacheRoot(input, current, request.requesterAccountId, placed.platform.home, repositoryCacheSafe);
         return Object.freeze({
