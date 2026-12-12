@@ -35,7 +35,11 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     onFailure?: DeploymentMachineReviewV1['onFailure'];
 }>): DeploymentMachineReviewV1 {
     const { environment, inputBasis, servingReceipt } = input;
-    const downtime = projectDeploymentDowntimeClassV1(environment.content.ownServer?.rollout, servingReceipt !== null);
+    const environmentContent = environment.content;
+    if (!environmentContent) {
+        throw new Error('Own-server deployment review requires unredacted Environment content');
+    }
+    const downtime = projectDeploymentDowntimeClassV1(environmentContent.ownServer?.rollout, servingReceipt !== null);
     const buildPlatforms = (inputBasis.servicePlatforms ?? []).filter(pair => inputBasis.buildServices?.includes(pair.service))
         .map(pair => pair.platform);
     const railpack = inputBasis.sourceIntent.kind === 'repository' ? inputBasis.sourceIntent.railpack : undefined;
@@ -60,13 +64,13 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         ...[...boundNames].filter(name => !usedNames.has(name)).map(name => ({ kind: 'unusedBinding' as const, name })),
         ...composeVariableNames.filter(name => !boundNames.has(name)).map(name => ({ kind: 'unboundVariable' as const, name })),
     ];
-    const preMigrationBackup = environment.content.ownServer?.migration
+    const preMigrationBackup = environmentContent.ownServer?.migration
         ? resolveOwnServerPreMigrationBackupReview({
             environmentId: environment.environment.id,
-            configuration: environment.content.backup,
-            data: environment.content.template?.data,
+            configuration: environmentContent.backup,
+            data: environmentContent.template?.data,
             bindings: inputBasis.bindings,
-            backupBeforeMigration: environment.content.ownServer.backupBeforeMigration !== false,
+            backupBeforeMigration: environmentContent.ownServer.backupBeforeMigration !== false,
             hasServingDeployment: servingReceipt !== null,
         })
         : undefined;
@@ -74,8 +78,8 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         ...(variableUseWarnings?.length ? { variableUseWarnings } : {}),
         ...(input.deferredTelemetryCollectorMachineId ? { deferredTelemetryCollectorMachineId: input.deferredTelemetryCollectorMachineId } : {}),
         ...(inputBasis.health ? { health: inputBasis.health } : {}),
-        environment: { id: environment.environment.id, name: environment.content.name,
-            ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}) },
+        environment: { id: environment.environment.id, name: environmentContent.name,
+            ...(environmentContent.ingress ? { ingress: environmentContent.ingress } : {}) },
         revision: projectDeploymentReviewRevisionV1(inputBasis.sourceIntent, input.commitSubject),
         replaces: servingReceipt ? { deploymentId: servingReceipt.deployment.id,
             revision: projectDeploymentReviewRevisionV1(servingReceipt.content.sourceIntent, servingReceipt.content.commitSubject) } : null,
@@ -86,9 +90,9 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         ...(referenceChanges.length ? { referenceChanges } : {}),
         ...(input.onFailure === undefined ? {} : { onFailure: input.onFailure }),
         ...(downtime ? { downtime } : {}),
-        rollbackStorage: { keepPreviousDeployments: environment.content.retainPreviousDeployments },
+        rollbackStorage: { keepPreviousDeployments: environmentContent.retainPreviousDeployments },
         ...(input.storage ? { storage: { warnings: [...input.storage.warnings] } } : {}),
-        ...(environment.content.ownServer ? { ownServer: environment.content.ownServer } : {}),
+        ...(environmentContent.ownServer ? { ownServer: environmentContent.ownServer } : {}),
         ...(preMigrationBackup ? { preMigrationBackup } : {}),
         target: input.target };
 }

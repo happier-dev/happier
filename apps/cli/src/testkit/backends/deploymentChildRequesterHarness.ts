@@ -10,7 +10,7 @@ import { createDeploymentCandidatePublicationV1, ExternalActionExecutionAuthoriz
     projectDeploymentPreparationAdmissionV1, projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, sealExternalActionRequestV2, createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions';
-import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { createHostReviewedChildPortV1, readHostAdmittedReviewedChildHttpProofV1, type HostReviewedChildPolicyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -41,7 +41,7 @@ export async function createDeploymentChildRequesterHarness(options: Readonly<{
     profileId?: string;
     job?: DeploymentChildRpcV1;
     rootActionId?: 'deployments.templates.instantiate' | 'deployments.environments.create' | 'deployments.deploy';
-    reviewedChild?: Readonly<{ actionId: string; role: string; input: unknown }>;
+    reviewedChild?: Readonly<{ actionId: HostReviewedChildPolicyV1['action']; role: string; input: JsonValue }>;
     rootInput?: unknown;
     switchedRoot?: true;
     source?: Readonly<{ id: string; revision: number }>;
