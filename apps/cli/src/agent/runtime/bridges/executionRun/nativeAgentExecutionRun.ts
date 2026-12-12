@@ -1,4 +1,5 @@
 import { AgentExecutionRunEventSchema } from '@happier-dev/protocol/runtime/agentExecutionRunV1';
+import { createNativeAgentInputRequest, createNativeAgentTurnInteraction } from '@happier-dev/agents';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -1120,8 +1121,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         effectiveCallerPermissionMode?: string;
         actionRequestAttributionV1?: ActionRequestAttributionV1;
     }>) | undefined;
-    let inputTurnOrdinal = 0;
-    let activeInputTurn: Readonly<{ turnId: string; inputIds: readonly [string] }> | null = null;
+    const turnInteraction = createNativeAgentTurnInteraction(runId);
     let conversationTurnSettlement: Promise<void> | null = null;
     const processOwner = params.options.scope === 'detached'
         ? params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost() : null;
@@ -1146,7 +1146,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         rejectTerminal(error);
     }
 
-    function logProviderFailure(phase: 'open' | 'send' | 'stop' | 'event', code: string): void {
+    function logProviderFailure(phase: 'open' | 'send' | 'stop' | 'event' | 'cleanup', code: string): void {
         logger.warn('[EXECUTION RUN] provider failure', {
             runId,
             agentId: params.lease.agentId,
@@ -1155,6 +1155,14 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             code: sanitizeProviderDiagnosticText(code),
             selectedMembers: readConnectedServiceChildMemberLogContextFromEnv(launchEnvironment?.values ?? {}),
         });
+    }
+
+    async function cleanUpNative(effect: () => void | Promise<void>): Promise<void> {
+        try {
+            await effect();
+        } catch (error) {
+            logProviderFailure('cleanup', readExecutionRunErrorCode(error) ?? 'agent_execution_run_cleanup_failed');
+        }
     }
 
     function assertUsable(): void {
@@ -1182,20 +1190,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         return withSupportedNativeOutputSchema(resolved, params.options.selectedModelSupportsStructuredOutput);
     }
 
-    function beginInputTurn(localInputId?: string): Readonly<{ turnId: string; inputIds: readonly [string] }> {
-        // This labels host input admission, not the finite SDK adapter's native
-        // transport turn. The shared local input id correlates those contexts.
-        const ordinal = ++inputTurnOrdinal;
-        const turn = { turnId: `${runId}-turn-${ordinal}`,
-            inputIds: [localInputId ?? `${runId}-input-${ordinal}`] as const };
-        activeInputTurn = turn;
-        return turn;
-    }
-
     function readActiveTurnAdmissionWitness(): AgentInvocationTurnAdmissionWitness | null {
+        const activeInputTurn = turnInteraction.read();
         if (!activeInputTurn || terminal || disposed) return null;
         return {
-            inputId: activeInputTurn.inputIds[0], turnId: activeInputTurn.turnId,
+            inputId: activeInputTurn.inputId, turnId: activeInputTurn.turnId,
             userMessageSeq: null, userMessageSeqs: [],
             callerPermissionMode: normalizeExecutionRunPermissionMode(admittedInputMeta?.effectiveCallerPermissionMode ?? params.options.permissionMode),
             ...(admittedInputMeta?.causalPermissionAuthority
@@ -1205,11 +1204,11 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         };
     }
 
-    function failRuntime(message: string, code?: string): void {
+    function failRuntime(failure: string | Error, code?: string): void {
         if (terminal) return;
         terminal = true;
-        const error = code ? createExecutionRunCodedError(code, message) : new Error(message);
-        emit({ type: 'status', status: 'error', detail: message });
+        const error = typeof failure === 'string' ? createExecutionRunCodedError(code ?? 'execution_run_failed', failure) : failure;
+        emit({ type: 'status', status: 'error', detail: error.message });
         rejectTurnCompletion(error);
     }
 
@@ -1217,16 +1216,21 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
         const message = toHostMessage(normalizedEvent, sanitizeProviderDiagnosticText);
         if (message) emit(message);
         if (normalizedEvent.kind === 'run-complete' || normalizedEvent.kind === 'run-cancelled') {
-            activeInputTurn = null;
+            if (!params.retainedConversation) turnInteraction.retire();
             // A retained conversation settles this input, while its host Run
             // remains available. Only the finite facet equates the two lifetimes.
             terminal = !params.retainedConversation;
             turnSettled = true;
-            if (normalizedEvent.kind === 'run-complete' && !params.sessionTurnRecoveryOwned && params.options.connectedServiceRuntimeTurnCompleted) {
+            if (normalizedEvent.kind === 'run-cancelled' && params.retainedConversation) {
+                const error = normalizedEvent.diagnostic
+                    ? createExecutionRunDiagnosticError(normalizedEvent.diagnostic, normalizedEvent.emittedAtMs, params.lease.agentId)
+                    : undefined;
+                rejectTerminal(Object.assign(new Error('Native Agent turn cancelled', { cause: error }), { name: 'AbortError' }));
+            } else if (normalizedEvent.kind === 'run-complete' && !params.sessionTurnRecoveryOwned && params.options.connectedServiceRuntimeTurnCompleted) {
                 void params.options.connectedServiceRuntimeTurnCompleted().then(resolveTerminal, resolveTerminal);
             } else resolveTerminal();
         } else if (normalizedEvent.kind === 'run-failed') {
-            activeInputTurn = null;
+            if (!params.retainedConversation) turnInteraction.retire();
             terminal = true;
             rejectTurnCompletion(normalizedEvent.diagnostic ? createExecutionRunDiagnosticError({
                 ...normalizedEvent.diagnostic,
@@ -1349,7 +1353,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             }
         }
         if (normalizedEvent.kind === 'run-failed') {
-            activeInputTurn = null;
+            if (!params.retainedConversation) turnInteraction.retire();
             logProviderFailure('event', normalizedEvent.diagnostic?.code ?? 'agent_execution_run_failed');
         }
         if (allowRecovery && normalizedEvent.kind === 'run-failed' && normalizedEvent.diagnostic && checkpointId
@@ -1387,12 +1391,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             emitRunEvent({ kind: 'checkpoint', checkpointId: event.providerSessionId });
             return;
         }
+        const active = turnInteraction.observe(event);
         if (event.kind === 'runtime-ended') {
             // A correlated turn failure already owns recovery; native process
             // exit can repeat that failure while the old runtime is retiring.
             if (recovery) return;
-            const allowRecovery = activeInputTurn !== null;
-            activeInputTurn = null;
+            const allowRecovery = active !== null;
             const fail = () => {
                 emitRunEvent({ kind: 'run-failed',
                     diagnostic: event.diagnostic ?? { code: 'agent_execution_run_ended', severity: 'error' } }, allowRecovery);
@@ -1409,18 +1413,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             else fail();
             return;
         }
-        const active = activeInputTurn;
         if (!active) return;
+        if (event.kind === 'input-accepted') {
+            const evidence = { ...event, emittedAtMs: event.emittedAtMs ?? Date.now() };
+            for (const listener of runtimeEventListeners) listener(evidence);
+            return;
+        }
         if (event.kind === 'input-rejected' || event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
-            if (event.inputIds.length !== active.inputIds.length || !event.inputIds.every(id => active.inputIds.includes(id))) return;
-            if (event.kind === 'input-delivery-failed' && event.delivery.turnId !== active.turnId) return;
-            activeInputTurn = null;
             // Typed non-admission/custody facts prohibit continuation regardless
             // of the provider diagnostic's vocabulary or retryability.
             emitRunEvent({ kind: 'run-failed', diagnostic: event.kind === 'input-rejected' ? event.diagnostic : event.issue }, false);
             return;
         }
-        if (!('turnId' in event) || event.turnId !== active.turnId) return;
         switch (event.kind) {
             case 'tool-call':
             case 'tool-result': {
@@ -1445,18 +1449,14 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             case 'turn-complete':
             case 'turn-cancelled':
             case 'turn-failed': {
-                activeInputTurn = null;
                 const settle = () => emitRunEvent(event.kind === 'turn-failed'
                     ? { kind: 'run-failed', diagnostic: event.diagnostic }
                     : event.kind === 'turn-cancelled'
                         ? { kind: 'run-cancelled', ...(event.diagnostic ? { diagnostic: event.diagnostic } : {}) }
                         : { kind: 'run-complete' });
-                const custody = (params.createExecutionRunContext ?? params.createSessionContext)?.onTurnTerminal?.(active.turnId);
-                if (custody) {
-                    const settlement = custody.then(settle, error => {
-                        const failure = sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
-                        failRuntime(failure.message, readExecutionRunErrorCode(failure) ?? undefined);
-                    });
+                const onTurnTerminal = (params.createExecutionRunContext ?? params.createSessionContext)?.onTurnTerminal;
+                if (onTurnTerminal) {
+                    const settlement = cleanUpNative(() => onTurnTerminal(active.turnId)).then(settle);
                     conversationTurnSettlement = settlement;
                     void settlement.then(() => { if (conversationTurnSettlement === settlement) conversationTurnSettlement = null; });
                 } else settle();
@@ -1480,24 +1480,18 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             ...(options?.causalPermissionAuthority ? { causalPermissionAuthority: options.causalPermissionAuthority } : {}),
         };
         if (opened.kind === 'finite') {
-            const turn = beginInputTurn(options?.localInputId);
-            try {
-                const result = await opened.runtime.send(input, { ...providerOptions, localInputId: turn.inputIds[0] });
-
-                if (result.status !== 'admitted') activeInputTurn = null;
-                return result.status !== 'admitted' && result.diagnostic
-                    ? { ...result, diagnostic: sanitizeNativeProviderDiagnostic(result.diagnostic, sanitizeProviderDiagnosticText) }
-                    : result;
-            } catch (error) {
-                activeInputTurn = null;
-                throw error;
-            }
+            const turn = turnInteraction.begin(options?.localInputId);
+            const result = await turnInteraction.send(turn, () => opened.runtime.send(input, { ...providerOptions, localInputId: turn.inputId }));
+            return result.status !== 'admitted' && result.diagnostic
+                ? { ...result, diagnostic: sanitizeNativeProviderDiagnostic(result.diagnostic, sanitizeProviderDiagnosticText) }
+                : result;
         }
+        if (conversationTurnSettlement) await conversationTurnSettlement;
         if (terminal) {
             await terminalPromise;
             throw new Error(`Native Agent execution run '${runId}' has already terminated`);
         }
-        if (activeInputTurn) return { status: 'unavailable' as const };
+        if (turnInteraction.read()) return { status: 'unavailable' as const };
         const authority = resolveExecutionRunInputAuthority({
             permissionMode: params.options.permissionMode,
             ...(options?.causalPermissionAuthority !== undefined
@@ -1509,22 +1503,38 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             code: authority.errorCode, message: authority.error, severity: 'error',
         } };
         if (turnSettled) { resetTurnCompletion(); turnSettled = false; }
-        const { turnId, inputIds } = beginInputTurn(options?.localInputId);
+        const turn = turnInteraction.begin(options?.localInputId);
         try {
-            const result = await opened.runtime.send({ inputIds: [...inputIds], input, delivery: { kind: 'newTurn', turnId },
-                ...(options?.causalPermissionAuthority ? { causalPermissionAuthority: options.causalPermissionAuthority } : {}) }, {
+            const request = createNativeAgentInputRequest(turn, input, { kind: 'newTurn', turnId: turn.turnId }, options?.causalPermissionAuthority);
+            const result = await turnInteraction.send(turn, () => opened.runtime.send(request, {
                 ...providerOptions, permissionIntent: normalizeExecutionRunPermissionMode(authority.effectiveCallerPermissionMode),
-            });
+            }));
 
             return result.status !== 'admitted' && result.diagnostic
                 ? { ...result, diagnostic: sanitizeNativeProviderDiagnostic(result.diagnostic, sanitizeProviderDiagnosticText) }
                 : result;
         } catch (error) {
-            activeInputTurn = null;
             const failure = sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
-            failRuntime(failure.message, readExecutionRunErrorCode(failure) ?? undefined);
+            failRuntime(failure);
             throw failure;
         }
+    }
+
+    async function cancelNative(opened: NativeRun, inputIds?: readonly string[]): Promise<boolean> {
+        let result: Awaited<ReturnType<AgentExecutionRunRuntime['stop']>> | null;
+        try {
+            result = opened.kind === 'finite'
+                ? await opened.runtime.stop({ signal })
+                : await turnInteraction.cancel(async turnId => await opened.runtime.cancel?.({ turnId, reason: 'user' }, { signal })
+                    ?? { status: 'unsupported' as const }, inputIds);
+        } catch (error) {
+            logProviderFailure('stop', readExecutionRunErrorCode(error) ?? 'agent_execution_run_stop_failed');
+            throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
+        }
+        if (result?.status === 'unavailable' || result?.status === 'unsupported') {
+            throw new Error(`Native Agent execution run stop is ${result.status}`);
+        }
+        return result !== null;
     }
 
     async function prepareNativeContext(): Promise<AgentExecutionRunRuntimeContextV1> {
@@ -1580,7 +1590,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             } catch (error) {
                 const lease = executionRunContextLease;
                 executionRunContextLease = null;
-                await lease?.dispose();
+                await cleanUpNative(() => lease?.dispose());
                 throw error;
             }
             return context;
@@ -1611,12 +1621,12 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             assertUsable();
             let opened: NativeRun;
             const initialTurn = !params.retainedConversation && request.kind === 'create'
-                ? beginInputTurn(request.localInputId) : null;
+                ? turnInteraction.begin(request.localInputId) : null;
             const admittedRequest = {
                 ...request,
                 ...(request.kind === 'create' ? {
                     input: withRunSkillIndex(request.input, executionRunContextLease?.skillIndex),
-                    ...(initialTurn ? { localInputId: initialTurn.inputIds[0] } : {}),
+                    ...(initialTurn ? { localInputId: initialTurn.inputId } : {}),
                 } : {}),
                 ...(executionRunContextLease?.mcpServers ? { mcpServers: executionRunContextLease.mcpServers } : {}),
                 ...(executionRunContextLease?.mcpServersStrictMode !== undefined ? { mcpServersStrictMode: executionRunContextLease.mcpServersStrictMode } : {}),
@@ -1665,7 +1675,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(initialActionAttribution) } : {}),
                     ...(admittedInputMeta?.effectiveCallerPermissionMode !== undefined
                         ? { effectiveCallerPermissionMode: admittedInputMeta.effectiveCallerPermissionMode } : {}),
-                    ...(initialTurn ? { localInputId: initialTurn.inputIds[0] }
+                    ...(initialTurn ? { localInputId: initialTurn.inputId }
                         : request.localInputId ? { localInputId: request.localInputId } : {}),
                     ...(request.resultContract ? { resultContract: request.resultContract } : {}),
                     ...(request.causalPermissionAuthority ? { causalPermissionAuthority: request.causalPermissionAuthority } : {}),
@@ -1675,17 +1685,21 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                     : opened.runtime.watch(event => { if (nativeRuntime === opened) handleConversationEvent(event); });
                 if (opened.kind === 'conversation' && request.kind === 'create') {
                     const result = await sendNative(opened, withRunSkillIndex(request.input, executionRunContextLease?.skillIndex), { ...admittedInputMeta, signal });
-                    if (result.status !== 'admitted') throw createExecutionRunCodedError(result.diagnostic?.code ?? 'agent_execution_run_input_rejected', diagnosticMessage(result.diagnostic, sanitizeProviderDiagnosticText));
+                    if (result.status !== 'admitted') {
+                        throw createExecutionRunDiagnosticError(
+                            result.diagnostic ?? { code: 'agent_execution_run_input_rejected', severity: 'error' },
+                            Date.now(), params.lease.agentId,
+                        );
+                    }
                 }
                 if (rejectedStart) throw rejectedStart;
             } catch (error) {
                 if (nativeRuntime === opened) nativeRuntime = null;
-                if (rejectedStart === error) {
-                    // The rejected member's handle is released for finite and retained Runs alike.
-                    try { await opened.runtime.dispose(); } catch { /* Preserve the classified pre-start refusal. */ }
-                    throw error;
-                }
-                await opened.runtime.dispose();
+                const watch = watchDisposable;
+                watchDisposable = null;
+                if (watch) await cleanUpNative(() => watch.dispose());
+                await cleanUpNative(() => opened.runtime.dispose());
+                if (rejectedStart === error) throw error;
                 throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
             } finally {
                 openingInitialInput = false;
@@ -1699,7 +1713,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             const failure = sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
             const code = readExecutionRunErrorCode(failure) ?? 'agent_execution_run_open_failed';
             logProviderFailure('open', code);
-            failRuntime(failure.message, code);
+            failRuntime(failure);
             throw failure;
         });
         return await nativeRuntimePromise;
@@ -1851,18 +1865,19 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 logProviderFailure('send', readExecutionRunErrorCode(error) ?? 'agent_execution_run_send_failed');
                 throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
             }
-            if (result.status !== 'admitted') {
-                const message = diagnosticMessage(result.diagnostic, sanitizeProviderDiagnosticText);
-                const code = result.diagnostic?.code ?? 'agent_execution_run_failed';
-                logProviderFailure('send', code);
-                failRuntime(message, code);
-                throw createExecutionRunCodedError(code, message);
-            }
-            // The execution-run-native surface has a deliberately looser
-            // refusal shape than Agent Session delivery. Non-admission was
-            // converted to an exception above, so expose only the proven
-            // admitted arm at this adapter boundary.
-            return { status: 'admitted' as const };
+            if (result.status === 'admitted') return { status: 'admitted' as const };
+            const diagnostic = result.diagnostic ?? { code: 'agent_execution_run_input_rejected', severity: 'error' as const };
+            logProviderFailure('send', diagnostic.code);
+            return { status: result.status, diagnostic, retryable: false };
+        },
+        get cancelActiveTurn() {
+            const opened = nativeRuntime;
+            if (opened?.kind !== 'conversation' || !opened.runtime.cancel) return undefined;
+            return async (runtimeId: string, inputIds: readonly string[]) => {
+                assertUsable();
+                if (runtimeId !== runId || nativeRuntime !== opened) return false;
+                return await cancelNative(opened, inputIds);
+            };
         },
         async cancel(runtimeId) {
             assertUsable();
@@ -1876,22 +1891,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 return;
             }
             const opened = nativeRuntime ?? (nativeRuntimePromise ? await nativeRuntimePromise : null);
-            if (!opened) return;
-            let result: Awaited<ReturnType<AgentExecutionRunRuntime['stop']>>;
-            try {
-                result = opened.kind === 'finite'
-                    ? await opened.runtime.stop({ signal })
-                    : activeInputTurn
-                        ? await opened.runtime.cancel?.({ turnId: activeInputTurn.turnId, reason: 'user' }, { signal }) ?? { status: 'unsupported' }
-                        : { status: 'notRunning' };
-            } catch (error) {
-                logProviderFailure('stop', readExecutionRunErrorCode(error) ?? 'agent_execution_run_stop_failed');
-                throw sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
-            }
-            if (result.status === 'unavailable' || result.status === 'unsupported') {
-                throw new Error(`Native Agent execution run stop is ${result.status}`);
-            }
-            activeInputTurn = null;
+            if (opened) await cancelNative(opened);
         },
         subscribeMessages(handler) {
             listeners.add(handler);
@@ -2159,10 +2159,12 @@ export function createNativeAgentSessionExecutionRunHostRuntime(params: Readonly
                     // host boundary instead of treating handle creation as acceptance.
                     const initialInputResult = initialAdmission.result;
                     if (initialInputResult && initialInputResult.status !== 'admitted') {
-                        throw createExecutionRunCodedError(
-                            initialInputResult.diagnostic?.code ?? 'agent_execution_run_input_rejected',
-                            diagnosticMessage(initialInputResult.diagnostic, params.options.sanitizeProviderDiagnosticText ?? (value => value)),
-                        );
+                        if (initialInputResult.diagnostic) {
+                            throw createExecutionRunDiagnosticError(sanitizeNativeProviderDiagnostic(
+                                initialInputResult.diagnostic, params.options.sanitizeProviderDiagnosticText ?? (value => value),
+                            ), Date.now(), params.lease.agentId);
+                        }
+                        throw createExecutionRunCodedError('agent_execution_run_input_rejected', diagnosticMessage(undefined, value => value));
                     }
                 } catch (error) {
                     unsubscribeMcpToolPolicy?.();
@@ -2272,6 +2274,18 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     const runId = readRequiredString(params.options.runId, 'a run id');
     const launchEnvironment = buildLaunchEnvironment(params.options);
     const sanitize = params.options.sanitizeProviderDiagnosticText ?? ((value: string) => value);
+    async function cleanUpSession(effect: () => void | Promise<void>): Promise<void> {
+        try {
+            await effect();
+        } catch (error) {
+            logger.warn('[EXECUTION RUN] retained Session cleanup failed', {
+                runId,
+                agentId: params.lease.agentId,
+                code: sanitize(readExecutionRunErrorCode(error) ?? 'agent_execution_run_cleanup_failed'),
+            });
+        }
+    }
+
     const ownedAbortController = new AbortController();
     const signal = params.generationSignal
         ? AbortSignal.any([ownedAbortController.signal, params.generationSignal])
@@ -2290,7 +2304,8 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
     let turnOrdinal = 0;
     let pendingTurnTerminalSettlement: Promise<void> | null = null;
     let pendingTurnInputId: string | null = null;
-    let pendingTurnAdmissionFailure: Error | null = null;
+    let pendingTurnAdmissionFailure: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> | null = null;
+    const readPendingTurnAdmissionFailure = () => pendingTurnAdmissionFailure;
     let resumedProviderSessionId: string | null = null;
     let skillIndex: string | undefined;
     let sessionContextPromise: Promise<NativeAgentSessionContextLease> | null = null;
@@ -2459,10 +2474,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     const outcome = normalizeHostProviderInputOutcome(evidence);
                     if (!outcome) return;
                     if (outcome.localId === pendingTurnInputId && outcome.kind === 'rejected_before_effect') {
-                        pendingTurnAdmissionFailure = createExecutionRunCodedError(
-                            outcome.diagnostic.code,
-                            diagnosticMessage(outcome.diagnostic, sanitize),
-                        );
+                        pendingTurnAdmissionFailure = outcome;
                     }
                     for (const listener of inputOutcomeListeners) listener(outcome);
                 });
@@ -2482,25 +2494,18 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         onTurnTerminal &&
                         (event.kind === 'turn-complete' || event.kind === 'turn-failed' || event.kind === 'turn-cancelled')
                     ) {
-                        const settlement = onTurnTerminal(event.turnId).then(
-                            () => publish(event),
-                            error => { publish(event); throw error; },
-                        );
+                        const settlement = cleanUpSession(() => onTurnTerminal(event.turnId)).then(() => publish(event));
                         pendingTurnTerminalSettlement = settlement;
-                        // Publish after the owner settles interactions. The
-                        // turn-completion waiter still propagates errors.
+                        // Publish after the owner retires pending interactions.
                         void settlement.catch(() => undefined);
                     } else {
                         publish(event);
                     }
                 });
             } catch (error) {
-                try {
-                    await opened?.dispose('runtime_recovery');
-                } finally {
-                    await disposeSessionContext?.();
-                    disposeSessionContext = null;
-                }
+                await cleanUpSession(() => opened?.dispose('runtime_recovery'));
+                await cleanUpSession(() => disposeSessionContext?.());
+                disposeSessionContext = null;
                 throw error;
             }
         })().catch(error => {
@@ -2519,7 +2524,11 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
         }
         // A native refusal never started a turn. The Session owner returns to
         // idle, but this Run still owes its caller a failed operation/result.
-        completionError ??= pendingTurnAdmissionFailure;
+        if (!completionError && pendingTurnAdmissionFailure) {
+            completionError = createExecutionRunDiagnosticError(
+                pendingTurnAdmissionFailure.diagnostic, Date.now(), params.lease.agentId,
+            );
+        }
         pendingTurnInputId = null;
         const settlement = pendingTurnTerminalSettlement;
         if (settlement) {
@@ -2648,7 +2657,11 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                                 ? { actionRequestAttributionV1: params.options.actionRequestAttributionV1 } : {}),
                         });
                     } catch (error) {
-                        throw pendingTurnAdmissionFailure ?? error;
+                        const refusal = readPendingTurnAdmissionFailure();
+                        if (!refusal) throw error;
+                        throw createExecutionRunDiagnosticError(
+                            sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize), Date.now(), params.lease.agentId,
+                        );
                     }
                 }
                 return Object.freeze({ runtimeId: runId });
@@ -2694,7 +2707,10 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                         : {}),
                 });
             } catch (error) {
-                throw pendingTurnAdmissionFailure ?? error;
+                const refusal = readPendingTurnAdmissionFailure();
+                if (!refusal) throw error;
+                return { status: 'rejected' as const, retryable: refusal.retryable,
+                    diagnostic: sanitizeNativeProviderDiagnostic(refusal.diagnostic, sanitize) };
             }
             return { status: 'admitted' as const };
         },

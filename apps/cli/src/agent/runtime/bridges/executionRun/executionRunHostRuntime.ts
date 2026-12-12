@@ -23,9 +23,10 @@ export type ExecutionRunNativeInputContext = ExecutionRunInputContext & Readonly
 
 export type ExecutionRunHostRuntimeMessageHandler = (message: AgentMessage) => void;
 
-/** Host-only recovery progress and detached termination extend the SDK events. */
+/** Host-only recovery progress and scope-neutral detached evidence extend the SDK events. */
 export type ExecutionRunHostRuntimeEvent = AgentSessionRuntimeEvent
     | Readonly<{ kind: 'recovery-waiting'; turnId: string; recovery: SessionUsageLimitRecoveryV1 }>
+    | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'sessionId' | 'sequence'>
     | Omit<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'sessionId' | 'sequence'>;
 
 export type ExecutionRunRuntimeProvisionOptions = Readonly<{
@@ -102,6 +103,8 @@ export type ExecutionRunHostRuntime = Readonly<{
     /** Validated native turn evidence; generic Run status is not exact completion proof. */
     subscribeRuntimeEvents?: (handler: (event: ExecutionRunHostRuntimeEvent) => void) => () => void;
     readActiveTurnAdmissionWitness?: () => AgentInvocationTurnAdmissionWitness | null;
+    /** Detached conversation cancellation targets the exact admitted input, independent of Run Stop. */
+    cancelActiveTurn?: (runtimeId: string, inputIds: readonly string[]) => Promise<boolean>;
     cancel: (runtimeId: string) => Promise<void>;
     /** Closes native launch admission and verifies exit of this Run's owned processes. */
     stopOwnedProcesses?: () => Promise<void>;

@@ -56,7 +56,7 @@ export type ExecutionRunWorkflowObservationBinding = Readonly<{
 export function projectExecutionRunWorkflowInputAcceptance(
   controller: ExecutionRunBackendController,
   runId: string,
-  event: Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>,
+  event: Pick<Extract<AgentSessionRuntimeEvent, { kind: 'input-accepted' }>, 'inputIds' | 'emittedAtMs'>,
 ): void {
   const binding = controller.workflowObservation;
   if (controller.cancelled || !binding || !event.inputIds.includes(binding.localInputId)) return;

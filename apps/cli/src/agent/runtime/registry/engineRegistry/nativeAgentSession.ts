@@ -1,4 +1,4 @@
-import { isProviderAttachTerminalHost } from '@happier-dev/agents';
+import { createNativeAgentInputRequest, isNativeAgentTurnTerminal, isProviderAttachTerminalHost, matchesNativeAgentInput } from '@happier-dev/agents';
 import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import { readSessionModelSelectionProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
 import { createSessionHolderAdoptedTurnReader, hasSessionHolderAdoptToken } from '@/subprocess/supervision/sessionHolder';
@@ -2193,18 +2193,6 @@ function parseNativeStructuredInput(
         : AgentRuntimeJsonValueV1Schema.parse(structuredInput);
 }
 
-function hasExactCorrelation(
-    correlation: NativeInputCorrelation,
-    event: Extract<AgentSessionRuntimeEvent, {
-        kind: 'input-accepted' | 'input-rejected' | 'input-custody-unknown' | 'input-delivery-failed';
-    }>,
-): boolean {
-    if (event.inputIds.length !== 1 || event.inputIds[0] !== correlation.inputId) return false;
-    if (event.kind !== 'input-accepted' && event.kind !== 'input-delivery-failed') return true;
-    return event.delivery.turnId === correlation.turnId
-        && event.delivery.kind === correlation.deliveryKind;
-}
-
 function createAgentSessionContinuationUnreachableError(
     diagnostic: Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>['diagnostic'],
 ): Error {
@@ -2601,11 +2589,7 @@ export function createNativeAgentSessionOperations(
             if (turnId) completion.observedTurnIds.add(turnId);
             return;
         }
-        if (
-            event.kind === 'turn-complete'
-            || event.kind === 'turn-cancelled'
-            || event.kind === 'turn-failed'
-        ) {
+        if (isNativeAgentTurnTerminal(event)) {
             settleTurnCompletion(event);
         }
     };
@@ -2748,7 +2732,7 @@ export function createNativeAgentSessionOperations(
         if (event.inputIds.length !== 1) return;
         const inputId = event.inputIds[0];
         const correlation = inputId ? inputCorrelations.get(inputId) : undefined;
-        if (!correlation || !hasExactCorrelation(correlation, event)) return;
+        if (!correlation || !matchesNativeAgentInput(correlation, event)) return;
         if (acceptedInputIds.has(correlation.inputId) && event.kind !== 'input-delivery-failed') return;
         if (rejectedInputIds.has(correlation.inputId) && event.kind !== 'input-rejected') return;
         if (event.kind === 'input-custody-unknown' || event.kind === 'input-delivery-failed') {
@@ -2861,7 +2845,7 @@ export function createNativeAgentSessionOperations(
         ) {
             const correlatedInputId = input.inputIds.length === 1 ? input.inputIds[0] : null;
             const correlation = correlatedInputId ? inputCorrelations.get(correlatedInputId) : undefined;
-            if (!correlation || !hasExactCorrelation(correlation, input)) {
+            if (!correlation || !matchesNativeAgentInput(correlation, input)) {
                 logger.warn('[NativeAgentSession] rejected conflicting Queue correlation evidence', {
                     code: 'agent_runtime_input_correlation_conflict',
                     eventKind: input.kind,
@@ -4071,25 +4055,18 @@ export function createNativeAgentSessionOperations(
                 });
                 let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
                 try {
-                    result = await session.send({
-                        inputIds: [correlation.inputId],
-                        input: {
+                    result = await session.send(createNativeAgentInputRequest(
+                        correlation,
+                        {
                             text: prompt,
                             ...(structuredInput === undefined ? {} : { structuredInput }),
                             ...(meta?.outputSchema === undefined ? {} : { outputSchema: meta.outputSchema }),
                         },
-                        delivery: correlation.deliveryKind === 'steer'
-                            ? { kind: 'steer', turnId: correlation.turnId }
-                            : { kind: 'newTurn', turnId: correlation.turnId },
-                        ...(correlation.causalPermissionAuthority
-                            ? {
-                                causalPermissionAuthority:
-                                    copyCausalPermissionAuthorityForNativeRuntime(
-                                        correlation.causalPermissionAuthority,
-                                    ),
-                            }
-                            : {}),
-                    });
+                        { kind: 'newTurn', turnId: correlation.turnId },
+                        correlation.causalPermissionAuthority
+                            ? copyCausalPermissionAuthorityForNativeRuntime(correlation.causalPermissionAuthority)
+                            : undefined,
+                    ));
                     logger.infoFile('[NativeAgentSession] Turn phase', {
                         phase: 'send_returned', sessionId: expectedSessionId,
                         turnId: correlation.turnId, localId: correlation.inputId, status: result.status,
@@ -4194,23 +4171,16 @@ export function createNativeAgentSessionOperations(
             }));
             let result: Awaited<ReturnType<AgentSessionRuntime['send']>>;
             try {
-                result = await session.send({
-                    inputIds: [correlation.inputId],
-                    input: {
+                result = await session.send(createNativeAgentInputRequest(
+                    correlation,
+                    {
                         text: message,
                         ...(structuredInput === undefined ? {} : { structuredInput }),
                         ...(meta?.outputSchema === undefined ? {} : { outputSchema: meta.outputSchema }),
                     },
-                    delivery: { kind: 'steer', turnId: activeTurnId },
-                    ...(authority
-                        ? {
-                            causalPermissionAuthority:
-                                copyCausalPermissionAuthorityForNativeRuntime(
-                                    authority,
-                                ),
-                        }
-                        : {}),
-                });
+                    { kind: 'steer', turnId: activeTurnId },
+                    authority ? copyCausalPermissionAuthorityForNativeRuntime(authority) : undefined,
+                ));
             } catch (error) {
                 if (!acceptedInputIds.has(correlation.inputId) && !uncertainInputIds.has(correlation.inputId)) {
                     uncertainInputIds.add(correlation.inputId);

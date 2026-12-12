@@ -17,6 +17,10 @@ export function borrowExecutionRunRuntimeTurn(
         readPermissionCapability: () => runtime.permissionCapability,
         readPendingPermissionRequests: () => runtime.readPendingPermissionRequests?.bind(runtime),
         readInteraction: () => runtime.interaction,
+        readCancelActiveTurn() {
+            const cancelActiveTurn = runtime.cancelActiveTurn?.bind(runtime);
+            return cancelActiveTurn && (async (_runtimeId, inputIds) => isCurrent() && await cancelActiveTurn(runtimeId, inputIds));
+        },
         readExecuteAction: () => runtime.executeAction?.bind(runtime),
         readToolNormalizationSource: () => runtime.toolNormalizationSource,
         readResumeSupport: opts => runtime.readResumeSupport(opts),

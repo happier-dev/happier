@@ -44,7 +44,19 @@ export async function createExecutionRunHostBackendFromSessionRuntime(
       : { ...common, kind: 'create' };
   return await createExecutionRunHostBackendFromConversationRuntime<AgentSessionRuntimeEvent>({
     request,
-    openConversation: async () => await options.openSession(sessionRequest),
+    openConversation: async () => {
+      const session = await options.openSession(sessionRequest);
+      return {
+        send: session.send.bind(session),
+        ...(session.cancel ? { cancel: session.cancel.bind(session) } : {}),
+        watch(listener) {
+          return session.watch(event => {
+            if (event.sessionId === sessionId) listener(event);
+          });
+        },
+        dispose: session.dispose.bind(session),
+      };
+    },
     ...(options.readCheckpointId ? { readCheckpointId: options.readCheckpointId } : {}),
     ...(options.observeSessionUsage ? { observeUsage: options.observeSessionUsage } : {}),
   });

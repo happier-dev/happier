@@ -1,8 +1,10 @@
 import { expect, it } from 'vitest';
 import type {
   AgentExecutionRunOpenRequest,
+  AgentExecutionRunEvent,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
+  AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { createExecutionRunHostBackendFromSessionRuntime } from './sessionAdapter';
@@ -76,6 +78,42 @@ it.each([
       delivery: { kind: 'newTurn', turnId: 'run-turn-1' }, causalPermissionAuthority,
     }, inputOptions]]);
   } finally {
+    await runtime.dispose();
+  }
+});
+
+it('settles an attached finite Run only on evidence from the opened Session and its exact delivery', async () => {
+  let emit!: (event: AgentSessionRuntimeEvent) => void;
+  let dispatched!: Parameters<AgentSessionRuntime['send']>[0];
+  const runtime = await createExecutionRunHostBackendFromSessionRuntime({
+    request: { kind: 'create', cwd: '/repo', runId: 'exact-run', profile: { pluginId: 'fixture', localId: 'default' },
+      input: { text: 'finish the bounded turn' } },
+    sessionId: 'owning-session',
+    openSession() {
+      return {
+        async send(input) { dispatched = input; return { status: 'admitted' }; },
+        watch(listener) { emit = listener; return { dispose() {} }; },
+        dispose() {},
+      };
+    },
+  });
+  const events: AgentExecutionRunEvent[] = [];
+  const watch = runtime.watch(event => events.push(event));
+  const { turnId } = dispatched.delivery;
+  const identity = { sessionId: 'owning-session', emittedAtMs: 42, turnId };
+  try {
+    emit({ ...identity, sessionId: 'other-session', kind: 'turn-complete', sequence: 1 });
+    emit({ ...identity, sequence: 1, kind: 'input-delivery-failed',
+      inputIds: dispatched.inputIds, delivery: { kind: 'followUp', turnId },
+      issue: { code: 'different_delivery', severity: 'error' }, duplicateRisk: 'unknown' });
+    emit({ ...identity, sequence: 2, kind: 'message-delta', channel: 'assistant', text: 'exact result' });
+    emit({ ...identity, sequence: 3, kind: 'turn-complete' });
+    expect(events.filter(event => event.kind === 'output-delta')).toEqual([expect.objectContaining({ text: 'exact result' })]);
+    expect(events.filter(event => event.kind === 'run-complete' || event.kind === 'run-failed')).toEqual([
+      expect.objectContaining({ kind: 'run-complete' }),
+    ]);
+  } finally {
+    await watch.dispose();
     await runtime.dispose();
   }
 });

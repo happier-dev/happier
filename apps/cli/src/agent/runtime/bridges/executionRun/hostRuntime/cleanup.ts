@@ -9,6 +9,7 @@ export function withExecutionRunHostRuntimeCleanup(
         readPermissionCapability: () => runtime.permissionCapability,
         readPendingPermissionRequests: () => runtime.readPendingPermissionRequests?.bind(runtime),
         readInteraction: () => runtime.interaction,
+        readCancelActiveTurn: () => runtime.cancelActiveTurn?.bind(runtime),
         readDirectVoiceTurn: () => runtime.streamDirectVoiceTurn,
         readExecuteAction: () => runtime.executeAction?.bind(runtime),
         readToolNormalizationSource: () => runtime.toolNormalizationSource,

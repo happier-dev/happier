@@ -404,17 +404,26 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     });
 
-    it('settles detached idle process death through the same Run owner without a Session identity', async () => {
+    it.each(['idle process death', 'cancel and continue'] as const)('settles detached %s through the Run owner without a Session identity', async (scenario) => {
         let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        const nativeTurnIds: string[] = [];
+        const cancel = vi.fn(async (_input: { turnId: string; reason: string }) => ({ status: 'requested' as const }));
         const factory: AgentSessionExecutionRunRuntimeFactoryV1 = {
             async open() { throw new Error('Finite open is not a retained conversation'); },
             async openConversation() { return {
                 watch(listener) { publish = listener; listener({ kind: 'provider-session-id', providerSessionId: 'detached-native' }); return { dispose() {} }; },
                 async send(input) {
+                    nativeTurnIds.push(input.delivery.turnId);
+                    publish!({ kind: 'input-accepted', inputIds: input.inputIds,
+                        delivery: { kind: 'steer', turnId: input.delivery.turnId }, emittedAtMs: 41 });
+                    publish!({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery, emittedAtMs: 42 });
                     publish!({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-                    publish!({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                    if (scenario !== 'cancel and continue' || nativeTurnIds.length !== 2) {
+                        publish!({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                    }
                     return { status: 'admitted' as const };
                 },
+                cancel,
                 async dispose() {},
             }; },
         };
@@ -429,11 +438,40 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         const backend = createLazyExecutionRunHostRuntime({ resolveRuntime: async () => native });
         // Registration precedes lazy creation, as it does in real Start and Resume.
         const { manager, internals, attachment } = composeRetainedRun(undefined, undefined, false, 'sidechain-1', backend, true);
-        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, resumeHandle: { kind: 'provider_session.v1',
+        const requester = { accountId: 'requester', serverId: 'test-home', machineId: 'machine-1', installationId: 'installation-1' };
+        internals.runs.set('run-1', { ...internals.runs.get('run-1')!, requesterWorkAttributionV1: requester, resumeHandle: { kind: 'provider_session.v1',
             backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_BACKEND_ID }), providerSessionId: 'detached-native' } });
         try {
-            await backend.provisionRuntime({ initialPrompt: 'Complete the first detached input.' });
+            const provisioned = await backend.provisionRuntime({ initialPrompt: 'Complete the first detached input.' });
             await backend.waitForTurnCompletion?.();
+            if (scenario === 'cancel and continue') {
+                internals.controllers.get('run-1')!.runtimeId = provisioned.runtimeId;
+                const rpc = createExecutionRunRpcActionDeps({ manager, context: { sessionId: null, cwd: '/repo' },
+                    isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+                        reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+                const commit = vi.fn(async () => {});
+                await expect(manager.send('run-1', { message: 'Hold this turn', localInputId: 'cancel-me',
+                    workflowObservationSink: { commit } })).resolves.toMatchObject({ ok: true });
+                expect(commit).toHaveBeenCalledExactlyOnceWith({ kind: 'input_accepted', runId: 'run-1',
+                    localInputId: 'cancel-me', acceptedAtMs: 42 });
+                const addressed = manager.getPublic('run-1')!.inputTurns!;
+                const input = { runId: 'run-1', occurrenceId: addressed.occurrenceId, turnId: addressed.current!.turnId };
+                await expect(rpc.executionRunCancelTurn!(null, input, { requesterWorkAttributionV1: { ...requester, accountId: 'someone-else' } }))
+                    .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
+                await expect(rpc.executionRunCancelTurn!(null, input, { requesterWorkAttributionV1: requester }))
+                    .resolves.toMatchObject({ ok: true, status: 'requested' });
+                expect(cancel).toHaveBeenCalledExactlyOnceWith({ turnId: nativeTurnIds[1], reason: 'user' }, { signal: expect.any(AbortSignal) });
+                expect(manager.getPublic('run-1')?.inputTurns?.current?.state).toBe('active');
+                publish!({ kind: 'turn-cancelled', turnId: nativeTurnIds[1]! });
+                await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.last)
+                    .toMatchObject({ state: 'cancelled', inputIds: ['cancel-me'] }));
+                await expect(manager.send('run-1', { message: 'Continue', localInputId: 'next-input' })).resolves.toMatchObject({ ok: true });
+                await vi.waitFor(() => expect(manager.getPublic('run-1')?.inputTurns?.last)
+                    .toMatchObject({ state: 'completed', inputIds: ['next-input'] }));
+                expect(nativeTurnIds).toHaveLength(3);
+                expect(new Set(nativeTurnIds).size).toBe(3);
+                return;
+            }
             publish!({ kind: 'runtime-ended', emittedAtMs: 3, cause: 'processExited', retryable: true,
                 diagnostic: { code: 'native_process_exited', severity: 'error' } });
             await manager.waitForTerminal('run-1');

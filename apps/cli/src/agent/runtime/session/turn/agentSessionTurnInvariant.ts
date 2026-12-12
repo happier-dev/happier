@@ -1,4 +1,5 @@
 import { createProviderContinuationContexts } from './providerContinuations';
+import { isNativeAgentTurnTerminal } from '@happier-dev/agents';
 import { isSessionScopedRuntimeTranscriptEvent } from '../events/runtimeTranscriptScope';
 import { parseAgentSessionRuntimeEventFast } from '../events/agentSessionRuntimeEventStream';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
@@ -85,14 +86,6 @@ export function readAgentSessionProviderIdentityConflict(input: Readonly<{
         && input.event.providerSessionId !== input.expectedProviderSessionId
         ? diagnostic('agent_runtime_provider_session_conflict', input.event)
         : null;
-}
-
-function isTerminalEvent(event: AgentSessionRuntimeEvent): event is Extract<AgentSessionRuntimeEvent, {
-    kind: 'turn-complete' | 'turn-failed' | 'turn-cancelled';
-}> {
-    return event.kind === 'turn-complete'
-        || event.kind === 'turn-failed'
-        || event.kind === 'turn-cancelled';
 }
 
 function readTurnId(event: AgentSessionRuntimeEvent): string | null {
@@ -327,7 +320,7 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
                 return accept(event, providerContinuationContext);
             }
 
-            if (isTerminalEvent(event)) {
+            if (isNativeAgentTurnTerminal(event)) {
                 const turn = turns.get(event.turnId);
                 if (!turn) {
                     return reject(

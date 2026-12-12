@@ -123,7 +123,7 @@ function nativeRows(providerSessionId: string, prompt: string) {
 
 describe('Claude SDK native resume proof with the host file follower', () => {
     it.skipIf(process.platform !== 'linux' && process.platform !== 'darwin').each([
-        'persisted', 'first file', 'disabled', 'historical', 'replaced', 'directory',
+        'persisted', 'first file', 'different prompt', 'different session', 'disabled', 'historical', 'replaced', 'directory',
         'outside home', 'symlink escape', 'parent redirect', 'ordinary hook',
     ] as const)(
         'requires a new row in the owned member transcript for cold Send (%s)', async kind => {
@@ -197,7 +197,8 @@ describe('Claude SDK native resume proof with the host file follower', () => {
                 await writeFile(path, nativeRows(fixture.providerSessionId, prompt).repeat(2));
             } else if (kind !== 'disabled' && kind !== 'historical' && kind !== 'directory') {
                 if (kind === 'first file') await mkdir(dirname(path), { recursive: true });
-                await appendFile(path, nativeRows(fixture.providerSessionId, prompt));
+                await appendFile(path, nativeRows(kind === 'different session' ? 'different-session' : fixture.providerSessionId,
+                    kind === 'different prompt' ? 'some other input' : prompt));
             }
             await fixture.exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'done',
                 session_id: fixture.providerSessionId, queued_turn_count: 0, usage: {}, modelUsage: {} });

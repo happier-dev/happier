@@ -8,6 +8,7 @@ import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@/agent/runtime/turn
 import {
     createNativeAgentSessionExecutionRunHostRuntime,
     createNativeAgentSessionInteractionHostRuntime,
+    type NativeAgentSessionContextLeaseFactory,
 } from './nativeAgentExecutionRun';
 import { createVoiceSessionContextLease } from './testkit/nativeSessionContext';
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -199,7 +200,11 @@ describe('native Session Run parity', () => {
         try {
             await host.provisionRuntime();
             await expect(host.deliverInput('run-unavailable', { text: 'generate' }, { localId: 'initial', turnId: 'turn-initial' }))
-                .rejects.toThrow();
+                .resolves.toEqual({
+                    status: 'rejected',
+                    diagnostic: { code: 'native_terminal_host_unavailable', severity: 'error' },
+                    retryable,
+                });
             await expect(host.waitForTurnCompletion!()).rejects.toMatchObject({ code: 'native_terminal_host_unavailable' });
             await expect(host.waitForTurnCompletion!()).rejects.toMatchObject({ code: 'native_terminal_host_unavailable' });
         } finally { await host.dispose(); }
@@ -356,7 +361,7 @@ describe('native Session Run parity', () => {
         } finally { await host.dispose(); await rm(directory, { recursive: true, force: true }); }
     });
 
-    it('sanitizes retained failure completion while preserving native recovery evidence', async () => {
+    it.each([false, true])('preserves sanitized native recovery evidence when terminal cleanup fails (%s)', async (cleanupFails) => {
         let publishRuntimeEvent: ((event: AgentSessionRuntimeEvent) => void) | undefined;
         const runtime: AgentRuntime = { sessions: { async open() { return {
             async send(request) {
@@ -376,7 +381,11 @@ describe('native Session Run parity', () => {
             options: { cwd: '/repo', runId: 'run-failure', scope: 'session_owned', backendId: 'acme.retained/default',
                 permissionMode: 'read_only', sanitizeProviderDiagnosticText: text => text.replaceAll('provider-secret', '[REDACTED]') },
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
-            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+            createSessionContext: Object.assign(
+                ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) =>
+                    createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+                { async onTurnTerminal() { if (cleanupFails) throw new Error('terminal cleanup failed'); } },
+            ),
         });
         try {
             await host.provisionRuntime();

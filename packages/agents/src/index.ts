@@ -9,6 +9,12 @@ export const CANONICAL_AGENT_CLI_RUNTIME_SPECS = CANONICAL_AGENT_CLI_RUNTIME_SPE
 export { acceptsReleasedExternalSessionTranscriptCursor } from './resolveReleasedExternalSessionTranscriptCursorCompatibility.js';
 export { readReleasedOutputNonTranscriptRecordTypes } from './definitions/releasedOutputTranscriptRecordReader.js';
 export {
+  createNativeAgentInputRequest,
+  createNativeAgentTurnInteraction,
+  isNativeAgentTurnTerminal,
+  matchesNativeAgentInput,
+} from './runtime/session/nativeTurnInteraction.js';
+export {
   areSameAgentRoutingIdentity,
   indexAgentRoutingIdsByContributionIdentity,
   readAgentRoutingIdForContributionIdentity,

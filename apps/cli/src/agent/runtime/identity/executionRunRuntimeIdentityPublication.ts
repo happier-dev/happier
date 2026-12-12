@@ -36,6 +36,7 @@ export function withExecutionRunRuntimeIdentityPublication(params: Readonly<{
     readPermissionCapability: () => params.runtime.permissionCapability,
     readPendingPermissionRequests: () => params.runtime.readPendingPermissionRequests?.bind(params.runtime),
     readInteraction: () => params.runtime.interaction,
+    readCancelActiveTurn: () => params.runtime.cancelActiveTurn?.bind(params.runtime),
     readExecuteAction: () => params.runtime.executeAction?.bind(params.runtime),
     readToolNormalizationSource: () => params.runtime.toolNormalizationSource,
     readStopOwnedProcesses: () => params.runtime.stopOwnedProcesses?.bind(params.runtime),

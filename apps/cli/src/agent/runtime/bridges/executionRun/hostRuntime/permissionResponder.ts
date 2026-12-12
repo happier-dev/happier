@@ -29,6 +29,7 @@ export function withExecutionRunPermissionResponder(
     readPermissionCapability: () => 'responds',
     readPendingPermissionRequests: () => runtime.readPendingPermissionRequests?.bind(runtime),
     readInteraction: () => runtime.interaction,
+    readCancelActiveTurn: () => runtime.cancelActiveTurn?.bind(runtime),
     readExecuteAction: () => runtime.executeAction?.bind(runtime),
     readToolNormalizationSource: () => runtime.toolNormalizationSource,
     readStopOwnedProcesses: () => runtime.stopOwnedProcesses?.bind(runtime),

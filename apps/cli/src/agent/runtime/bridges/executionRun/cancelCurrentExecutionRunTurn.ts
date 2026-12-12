@@ -29,10 +29,13 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
     return { ok: false, errorCode: 'execution_run_not_current', error: 'Execution run occurrence is no longer current' };
   }
   const turn = controller.currentInputTurn;
+  const turnNotActive = { ok: false, errorCode: 'execution_run_turn_not_active', error: 'Execution run turn is no longer active' } as const;
   if (!controller.turnInFlight || !turn || turn.state !== 'active' || turn.turnId !== params.turnId) {
-    return { ok: false, errorCode: 'execution_run_turn_not_active', error: 'Execution run turn is no longer active' };
+    return turnNotActive;
   }
-  if (controller.backend.interaction?.capabilities.cancel !== true || !controller.runtimeId) {
+  const { backend, runtimeId, turnEpoch } = controller;
+  const cancelActiveTurn = backend.cancelActiveTurn;
+  if ((!cancelActiveTurn && backend.interaction?.capabilities.cancel !== true) || !runtimeId) {
     return { ok: false, errorCode: 'execution_run_cancel_unsupported', error: 'Execution run turn cancellation is unavailable' };
   }
   if (controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === controller.turnEpoch) {
@@ -45,14 +48,22 @@ export async function cancelCurrentExecutionRunTurn(params: Readonly<{
     };
   }
   controller.turnCancelReason = 'cancel';
-  controller.turnCancelEpoch = controller.turnEpoch;
-  try {
-    await controller.backend.cancel(controller.runtimeId);
-  } catch (error) {
-    if (controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === controller.turnEpoch) {
+  controller.turnCancelEpoch = turnEpoch;
+  const clearRequest = () => {
+    if (controller.turnCancelReason === 'cancel' && controller.turnCancelEpoch === turnEpoch) {
       controller.turnCancelReason = null;
       controller.turnCancelEpoch = null;
     }
+  };
+  try {
+    if (cancelActiveTurn) {
+      if (!await cancelActiveTurn(runtimeId, turn.inputIds)) {
+        clearRequest();
+        return turnNotActive;
+      }
+    } else await backend.cancel(runtimeId);
+  } catch (error) {
+    clearRequest();
     return {
       ok: false,
       errorCode: 'execution_run_cancel_failed',
