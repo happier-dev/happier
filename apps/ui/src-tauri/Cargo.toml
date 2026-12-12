@@ -36,7 +36,7 @@ libc = "0.2"
 flate2 = "1.1"
 tauri = { version = "2.12.1", features = ["tray-icon", "macos-private-api"] }
 tauri-plugin-log = "2"
-tauri-plugin-http = "=2.5.2"
+tauri-plugin-http = { version = "=2.5.2", features = ["gzip", "brotli"] }
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"

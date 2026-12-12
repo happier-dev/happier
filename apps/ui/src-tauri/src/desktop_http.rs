@@ -126,6 +126,8 @@ fn build_clients() -> Result<Clients, String> {
         reqwest::Client::builder()
             .cookie_provider(jar.clone())
             .redirect(policy)
+            .gzip(true)
+            .brotli(true)
             .build()
             .map_err(|error| format!("desktop HTTP client unavailable: {error}"))
     };
@@ -585,6 +587,279 @@ mod tests {
         });
         assert_eq!(fallback_origin.as_deref(), Some("https://fallback.example"));
         assert_eq!(fallback_calls, 1);
+    }
+
+    // RFC 7932 brotli compression of `compressible_json_fixture()` (15,336 bytes -> 616 bytes).
+    const BROTLI_JSON_FIXTURE_B64: &str = "G+c7wC0LbGdbeKOppaMZJQ7xqHu5ESq9RfbCvkJWK6b8acR2kvmURmiqKJiYJEubax2Wrr4tEkeXp8LK4B/+FHw7mItBfV33FHlsm1N0j+Br+5E/MASTLtiN4GzpStaYMenb38n2vMxvQvy/ee/ru/AjwU2M4rqEj/E9UThn4bWXIhc+LerF307Lg38vTd693e91/R9eyYXo4jp9Ah8W/b4b9sXiQnyz5MzLD0sV2i+WPvPxm2UK6w/Lnvn5y3ITePTjG67bF7AfhC2wH4QNsB+ELbAfhA2wH4QtsB+EDbAfhC2wH4QNsB+EhvaDqCBfRA35IirIF1FDvogK8kXUkC+ignwRNeSLqCBfRA37Ii7YN3HDvokL9k3csG/ign0TN+ybuGDfxA37Ji7YN3EjvkkK8UPSiB+SQvyQNOKHpBA/JI34ISnED0kjfkgK8UPSKD+kCuUXqUb5RapQfpFqlF+kCuUXqUb5RapQfpFqlF+kCuUXqUb7RbrQfpNutN+kC+036Ub7TbrQfpNutN+kC+036Ub7TbrQfpNujN9kCuMPmcb4Q6Yw/pBpjD9kCuMPmcb4Q6Yw/pBpjD9kCuMPmcb6Q7aw/pJtrL9kC+sv2cb6S7aw/pJtrL9kC+sv2cb6S7aw/pJtnL/kCucfucb5R65w/pFrnH/kCucfucb5R65w/pFrnH/kCucfuRk8+rF+E3gOA+s3g+cwsH4TeA4D6zeD5zCwfhN4DgPrN4PnMLB+E3gOA+s3g+cwsH4TeA4DZ30NjgMDDfwMVPAz0MDPQAU/Aw38DFTwM9DAz0AFPwMN/AxUZL6xAw==";
+
+    struct ObservedNegotiation {
+        accept_encoding: Option<String>,
+        wire_body_bytes: usize,
+        encoded_on_wire: bool,
+    }
+
+    fn compressible_json_fixture() -> Vec<u8> {
+        let mut json = String::from("{\"sessions\":[");
+        for i in 0..120 {
+            if i > 0 {
+                json.push(',');
+            }
+            let active = if i % 2 == 0 { "true" } else { "false" };
+            json.push_str(&format!(
+                "{{\"id\":\"sess_{i:03}\",\"seq\":{},\"active\":{active},\"title\":\"Session item {i} with repeated metadata payload for compression verification\"}}",
+                i + 1
+            ));
+        }
+        json.push_str("]}");
+        let bytes = json.into_bytes();
+        assert_eq!(bytes.len(), 15_336);
+        bytes
+    }
+
+    fn accept_encoding_allows(header_value: &str, encoding: &str) -> bool {
+        header_value.split(',').any(|token| {
+            let mut parts = token.split(';');
+            let name = parts.next().unwrap_or("").trim();
+            let zero_q = parts.any(|param| {
+                let mut kv = param.splitn(2, '=');
+                kv.next().map(str::trim).is_some_and(|key| key.eq_ignore_ascii_case("q"))
+                    && kv.next().map(str::trim).and_then(|value| value.parse::<f32>().ok()) == Some(0.0)
+            });
+            name.eq_ignore_ascii_case(encoding) && !zero_q
+        })
+    }
+
+    /// A one-connection HTTP/1.1 server that negotiates `preferred_encoding` from the incoming
+    /// `Accept-Encoding` header and returns compressed or uncompressed bytes while recording the
+    /// exact header and wire byte count observed.
+    fn serve_negotiated(
+        preferred_encoding: &'static str,
+        raw_body: Vec<u8>,
+        compressed_body: Vec<u8>,
+    ) -> (String, std::thread::JoinHandle<ObservedNegotiation>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let url = format!("http://{}/negotiate", listener.local_addr().expect("addr"));
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 8192];
+            loop {
+                let read = stream.read(&mut buffer).expect("read");
+                request.extend_from_slice(&buffer[..read]);
+                if read == 0 || String::from_utf8_lossy(&request).contains("\r\n\r\n") {
+                    break;
+                }
+            }
+            let head_text = String::from_utf8_lossy(&request);
+            let accept_encoding = head_text.lines().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.trim().eq_ignore_ascii_case("accept-encoding").then(|| value.trim().to_owned())
+            });
+            let encoded_on_wire = accept_encoding
+                .as_deref()
+                .is_some_and(|value| accept_encoding_allows(value, preferred_encoding));
+            let wire_body = if encoded_on_wire { &compressed_body } else { &raw_body };
+            let mut response = if encoded_on_wire {
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: {preferred_encoding}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    wire_body.len()
+                )
+            } else {
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    wire_body.len()
+                )
+            }
+            .into_bytes();
+            response.extend_from_slice(wire_body);
+            stream.write_all(&response).expect("write");
+            ObservedNegotiation {
+                accept_encoding,
+                wire_body_bytes: wire_body.len(),
+                encoded_on_wire,
+            }
+        });
+        (url, handle)
+    }
+
+    fn read_full_response(
+        http: &DesktopHttp,
+        key: RequestKey,
+        cfg: ClientConfig,
+    ) -> (serde_json::Value, Vec<u8>) {
+        let frame = tauri::async_runtime::block_on(http.fetch(key.clone(), None, cfg)).expect("fetch");
+        let (head, body) = decode(&frame);
+        if head["streamed"] == true {
+            assert!(body.is_empty());
+            let messages = Mutex::new(Vec::<Vec<u8>>::new());
+            tauri::async_runtime::block_on(http.read_body(key, |message| {
+                messages.lock().expect("messages").push(message);
+                Ok(())
+            }))
+            .expect("read body");
+            let messages = messages.into_inner().expect("messages");
+            assert_eq!(messages.last(), Some(&vec![CHUNK_END]));
+            let bytes: Vec<u8> = messages[..messages.len() - 1]
+                .iter()
+                .flat_map(|message| {
+                    assert_eq!(message.last(), Some(&CHUNK_MORE));
+                    message[..message.len() - 1].to_vec()
+                })
+                .collect();
+            assert!(http.requests().is_empty());
+            (head, bytes)
+        } else {
+            assert!(http.requests().is_empty());
+            (head, body)
+        }
+    }
+
+    fn response_header<'a>(head: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+        head["headers"].as_array()?.iter().find_map(|pair| {
+            let header_name = pair[0].as_str()?;
+            header_name.eq_ignore_ascii_case(name).then(|| pair[1].as_str()).flatten()
+        })
+    }
+
+    #[test]
+    fn requests_advertise_gzip_and_decompress_gzip_json_responses() {
+        let raw = compressible_json_fixture();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).expect("gzip write");
+        let gzipped = encoder.finish().expect("gzip finish");
+
+        let (url, server) = serve_negotiated("gzip", raw.clone(), gzipped.clone());
+        let http = DesktopHttp::default();
+        let cfg = ClientConfig {
+            method: "GET".into(),
+            url: url.parse().expect("url"),
+            // Caller-forged Accept-Encoding is forbidden and must be ignored by the host.
+            headers: vec![("accept-encoding".into(), "identity".into())],
+            data: None,
+            max_redirections: None,
+        };
+        let (head, body) = read_full_response(&http, ("main".into(), 101), cfg);
+        let observed = server.join().expect("server");
+        println!(
+            "p5_gzip_probe: accept_encoding={:?} encoded_on_wire={} wire_body_bytes={} raw_body_bytes={} gzip_body_bytes={}",
+            observed.accept_encoding,
+            observed.encoded_on_wire,
+            observed.wire_body_bytes,
+            raw.len(),
+            gzipped.len(),
+        );
+
+        assert!(
+            observed.encoded_on_wire,
+            "expected gzip wire transfer, got Accept-Encoding={:?}, wire_bytes={} (raw_bytes={}, gzip_bytes={})",
+            observed.accept_encoding,
+            observed.wire_body_bytes,
+            raw.len(),
+            gzipped.len(),
+        );
+        let accept = observed.accept_encoding.as_deref().expect("Accept-Encoding header");
+        assert!(accept_encoding_allows(accept, "gzip"), "Accept-Encoding must advertise gzip, got: {accept}");
+        assert!(accept_encoding_allows(accept, "br"), "Accept-Encoding must advertise br, got: {accept}");
+        assert!(!accept_encoding_allows(accept, "deflate"), "Accept-Encoding must not advertise deflate, got: {accept}");
+        assert!(!accept_encoding_allows(accept, "zstd"), "Accept-Encoding must not advertise zstd, got: {accept}");
+        assert!(!accept_encoding_allows(accept, "identity"), "forged Accept-Encoding: identity must be stripped, got: {accept}");
+        assert_eq!(observed.wire_body_bytes, gzipped.len());
+        assert!(observed.wire_body_bytes < raw.len() / 5);
+        assert_eq!(body, raw, "decoded gzip response body must match original JSON byte-for-byte");
+        assert_eq!(response_header(&head, "content-type"), Some("application/json"));
+        assert_eq!(response_header(&head, "content-encoding"), None, "decompressed response must strip content-encoding");
+        assert_eq!(response_header(&head, "content-length"), None, "decompressed response must strip stale compressed content-length");
+    }
+
+    #[test]
+    fn requests_advertise_brotli_and_decompress_brotli_json_responses() {
+        use base64::Engine as _;
+
+        let raw = compressible_json_fixture();
+        let brotli_bytes = base64::engine::general_purpose::STANDARD
+            .decode(BROTLI_JSON_FIXTURE_B64)
+            .expect("decode brotli fixture");
+        assert_eq!(brotli_bytes.len(), 616);
+
+        let (url, server) = serve_negotiated("br", raw.clone(), brotli_bytes.clone());
+        let http = DesktopHttp::default();
+        let (head, body) = read_full_response(&http, ("main".into(), 102), config(&url));
+        let observed = server.join().expect("server");
+        println!(
+            "p5_brotli_probe: accept_encoding={:?} encoded_on_wire={} wire_body_bytes={} raw_body_bytes={} brotli_body_bytes={}",
+            observed.accept_encoding,
+            observed.encoded_on_wire,
+            observed.wire_body_bytes,
+            raw.len(),
+            brotli_bytes.len(),
+        );
+
+        assert!(
+            observed.encoded_on_wire,
+            "expected brotli wire transfer, got Accept-Encoding={:?}, wire_bytes={} (raw_bytes={}, brotli_bytes={})",
+            observed.accept_encoding,
+            observed.wire_body_bytes,
+            raw.len(),
+            brotli_bytes.len(),
+        );
+        let accept = observed.accept_encoding.as_deref().expect("Accept-Encoding header");
+        assert!(accept_encoding_allows(accept, "br"), "Accept-Encoding must advertise br, got: {accept}");
+        assert!(accept_encoding_allows(accept, "gzip"), "Accept-Encoding must advertise gzip, got: {accept}");
+        assert_eq!(observed.wire_body_bytes, brotli_bytes.len());
+        assert!(observed.wire_body_bytes < raw.len() / 10);
+        assert_eq!(body, raw, "decoded brotli response body must match original JSON byte-for-byte");
+        assert_eq!(response_header(&head, "content-type"), Some("application/json"));
+        assert_eq!(response_header(&head, "content-encoding"), None, "decompressed response must strip content-encoding");
+        assert_eq!(response_header(&head, "content-length"), None, "decompressed response must strip stale compressed content-length");
+    }
+
+    #[test]
+    fn range_requests_preserve_identity_accept_encoding() {
+        let raw = b"0123456789abcdef".to_vec();
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).expect("gzip write");
+        let gzipped = encoder.finish().expect("gzip finish");
+
+        let (url, server) = serve_negotiated("gzip", raw.clone(), gzipped);
+        let http = DesktopHttp::default();
+        let cfg = ClientConfig {
+            method: "GET".into(),
+            url: url.parse().expect("url"),
+            headers: vec![("range".into(), "bytes=0-15".into())],
+            data: None,
+            max_redirections: None,
+        };
+        let (head, body) = read_full_response(&http, ("main".into(), 103), cfg);
+        let observed = server.join().expect("server");
+
+        assert_eq!(observed.accept_encoding.as_deref(), Some("identity"));
+        assert!(!observed.encoded_on_wire);
+        assert_eq!(observed.wire_body_bytes, raw.len());
+        assert_eq!(head["streamed"], false);
+        assert_eq!(body, raw);
+    }
+
+    #[test]
+    fn head_response_with_content_encoding_succeeds_without_body() {
+        let (url, server) = serve_once(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-encoding: gzip\r\n\r\n".to_vec(),
+        );
+        let http = DesktopHttp::default();
+        let cfg = ClientConfig {
+            method: "HEAD".into(),
+            url: url.parse().expect("url"),
+            headers: vec![],
+            data: None,
+            max_redirections: None,
+        };
+        let frame = tauri::async_runtime::block_on(http.fetch(("main".into(), 104), None, cfg))
+            .expect("HEAD fetch");
+        let (head, body) = decode(&frame);
+        assert_eq!(head["status"], 200);
+        assert_eq!(head["streamed"], false);
+        assert!(body.is_empty());
+        assert!(http.requests().is_empty());
+        server.join().expect("server");
     }
 
 }
