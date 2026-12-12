@@ -4,7 +4,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { hideAppSplash, scheduleHideAppSplashOnNextFrame } from '@/boot/hideAppSplash';
 import { loadAsync as loadExpoFontsAsync } from 'expo-font';
 import { loadBundledFontAssets } from '@/constants/bundledFonts';
-import { FontAwesome, Ionicons } from '@expo/vector-icons';
+import { Ionicons } from '@expo/vector-icons';
 import { Slot, Stack } from 'expo-router';
 import { useCurrentRoutePathname, useCurrentRoutePathnameSelector, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
 import { ctx } from 'expo-router/_ctx';
@@ -684,7 +684,6 @@ async function loadFonts() {
 
         const fontMap = {
             ...loadBundledFontAssets(),
-            ...FontAwesome.font,
             ...Ionicons.font,
         };
 

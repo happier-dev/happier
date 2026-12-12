@@ -903,16 +903,17 @@ describe('app/_layout init resilience', () => {
         }
     });
 
-    it('preloads both FontAwesome and Ionicons icon fonts on native', async () => {
+    it('preloads Ionicons without registering unused FontAwesome on native', async () => {
         mockedPlatformOS = 'ios';
 
         await renderSettledRootLayout();
 
         expect(loadAsyncMock).toHaveBeenCalledTimes(1);
-        expect(loadAsyncMock.mock.calls[0]?.[0]).toEqual(expect.objectContaining({
-            ...fontAwesomeFontMock,
+        const fontMap = loadAsyncMock.mock.calls[0]?.[0];
+        expect(fontMap).toEqual(expect.objectContaining({
             ...ioniconsFontMock,
         }));
+        expect(fontMap).not.toHaveProperty('FontAwesome');
     });
 
     it('wraps the provider stack with AppCrashRecoveryBoundary', async () => {
@@ -1100,9 +1101,11 @@ describe('app/_layout init resilience', () => {
         await flushHookEffects({ cycles: 1 });
 
         expect(loadAsyncMock).toHaveBeenCalledTimes(0);
-        expect(fontLoadMock).toHaveBeenCalledTimes(11);
+        expect(fontLoadMock).toHaveBeenCalledTimes(10);
         expect(fontLoadMock).toHaveBeenCalledWith('1em "Inter-Regular"');
         expect(fontLoadMock).toHaveBeenCalledWith('1em "IBMPlexMono-Regular"');
+        expect(fontLoadMock).toHaveBeenCalledWith('1em "Ionicons"');
+        expect(fontLoadMock).not.toHaveBeenCalledWith('1em "FontAwesome"');
         expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1);
 
         for (const resolveFontLoad of fontLoadResolvers.slice(0, -1)) {
@@ -1120,6 +1123,8 @@ describe('app/_layout init resilience', () => {
         const texts = appended.map((n) => String(n?.textContent ?? ''));
         expect(texts.some((t) => t.includes('@font-face'))).toBe(true);
         expect(texts.some((t) => t.includes('Inter-Regular'))).toBe(true);
+        expect(texts.some((t) => t.includes('Ionicons'))).toBe(true);
+        expect(texts.some((t) => t.includes('FontAwesome'))).toBe(false);
         expect(texts.some((t) => t.includes('example.com/font.ttf'))).toBe(true);
         expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1);
     });
@@ -1138,7 +1143,8 @@ describe('app/_layout init resilience', () => {
 
         const screen = await renderSettledRootLayout();
 
-        expect(fontLoadMock).toHaveBeenCalledTimes(11);
+        expect(fontLoadMock).toHaveBeenCalledTimes(10);
+        expect(fontLoadMock).not.toHaveBeenCalledWith('1em "FontAwesome"');
         expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(1);
     });
 
