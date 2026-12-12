@@ -668,11 +668,16 @@ latest retained offline/online pair cannot recover overwritten transitions or
 guarantee delivery while that client is absent.
 
 In 0.3 development builds, open a retained plugin Event in **Workflows →**
-**Events** and choose **Automate this event**. Where the source configuration
-is still readable, the editor opens an unsaved draft with that source and its
-execution Machine. Review the draft, its trigger and its steps before saving.
-To enable a disabled plugin Event trigger, confirm **Turn on** in the editor
-and save the change.
+**Events** and choose **Automate this event**. If the event used checkpointed
+pull or a live socket and its source configuration is still available, the
+editor opens an unsaved draft with that source and its observing Machine.
+Review **Runs on**, the trigger and the steps before saving. To enable the
+disabled trigger, confirm **Turn on** in the editor and save the change.
+
+Open the selected Event's payload disclosure to read its retained data. In
+an encrypted Account, use a device that has this Account's encryption key.
+The observation and its linked Run can still be visible while the payload
+stays locked.
 
 An existing Run detail with readable event evidence also offers **Create a
 trigger from this event**. This preselects the event, not its private source
