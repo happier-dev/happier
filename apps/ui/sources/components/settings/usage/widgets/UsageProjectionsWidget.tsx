@@ -177,7 +177,7 @@ function earlierCurvesText(earlier: ReturnType<typeof projectUsageEarlierCurves>
   const first = earlier.excluded[0];
   if (!first) return t('usage.board.plans.pastCyclesNoneEnded');
   return t('usage.board.plans.earlierNone', {
-    reason: first.reason === 'single_reading' ? t('usage.board.plans.earlierSingleReading') : planPaceReasonText(first.reason),
+    reason: first.reason === 'single_reading' ? t('usage.board.plans.earlierSingleReading') : planPaceReasonText(first.reason, 'ended'),
   });
 }
 
@@ -817,7 +817,7 @@ function PastCycleRow(props: Readonly<{ cycle: UsagePlanPastCycle; nowMs: number
           t(value.method === 'terminal_observation' ? 'usage.board.plans.pastCycleAtReset' : 'usage.board.plans.pastCycleLinear'),
           t('usage.board.plans.estimatedFrom', { count: value.sampleCount }),
         ].join(' · ')
-      : t('usage.board.plans.pastCycleNotMeasured', { reason: planPaceReasonText(value.reason) });
+      : t('usage.board.plans.pastCycleNotMeasured', { reason: planPaceReasonText(value.reason, 'ended') });
   const visual = (
     <View testID={props.testID} style={styles.cycle} accessible accessibilityLabel={`${ended}, ${detail}${value.status === 'available' ? ` · ${formatHappierDataExactShare(value.usedFraction, getPreferredLanguage())}` : ''}`}>
       <Text style={[styles.cycleWhen, text.detail]} numberOfLines={1}>
@@ -861,9 +861,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const text = usePlanText();
   const expired = window.paceUnavailable === 'stale';
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
-  const resetPhrase = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
-  const reset = resetPhrase && statement.kind === 'depletes'
-    ? t('usage.board.plans.capacityResets', { time: resetPhrase }) : resetPhrase;
+  const reset = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
   // A phone has room for the run-out and its reset on one line. Inline meters keep their shared column widths.
   const resetInVerdict = props.stacked && statement.kind === 'depletes';
   // Freshness is said once for the card; only a row whose reading is older says so, as its meta (82B B3).

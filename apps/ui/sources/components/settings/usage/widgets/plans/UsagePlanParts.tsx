@@ -261,18 +261,21 @@ export function formatPlanPercent(fraction: number): string {
   return `${Math.round(Math.max(0, fraction) * 100)}%`;
 }
 
-/** "in 2h 15m" through the one countdown owner. */
+// A plan window whose reset has passed says so; "Outdated" never said what had happened to it.
+const PLAN_COUNTDOWN_FORMATTER = { ...ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER, durationOutdated: () => t('usage.board.plans.resetPassed') };
+
+/** "2h 15m" through the one countdown owner. */
 export function formatPlanCountdown(
   atMs: number | null,
   nowMs: number,
 ): string | null {
-  return formatResetCountdown(nowMs, atMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER);
+  return formatResetCountdown(nowMs, atMs, PLAN_COUNTDOWN_FORMATTER);
 }
 
-/** "resets in 2h 15m" while the reset is ahead; a passed one reads as the bare word. */
+/** "resets in 2h 15m" while the reset is ahead; a passed one reads "already reset". */
 export function formatPlanResetPhrase(atMs: number | null, nowMs: number): string | null {
-  return formatResetCountdownPhrase(nowMs, atMs, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER,
-    (time) => t('connectedServicesCollection.meterResetsIn', { time }));
+  return formatResetCountdownPhrase(nowMs, atMs, PLAN_COUNTDOWN_FORMATTER,
+    (time) => t('usage.board.plans.capacityResets', { time: t('connectedServicesCollection.meterResetsIn', { time }) }));
 }
 
 const PACE_REASON_KEYS = {
@@ -281,7 +284,8 @@ const PACE_REASON_KEYS = {
   stale: 'usage.board.plans.paceStale',
   unknown_window: 'usage.board.plans.paceUnknownWindow',
   zero_elapsed: 'usage.board.plans.paceJustStarted',
-  outside_window: 'usage.board.plans.paceOutsideWindow',
+  // The reading belongs to a window that has since reset (or not begun): the next reading brings the projection back.
+  outside_window: 'usage.board.plans.paceAwaitingReading',
   unknown_utilization: 'usage.board.plans.paceUnknownUsage',
   inconsistent_counters: 'usage.board.plans.paceCountersDisagree',
   counter_reset: 'usage.board.plans.paceCounterReset',
@@ -292,7 +296,9 @@ const PACE_REASON_KEYS = {
 } as const;
 
 /** A pace or ended-window reason in words; the owners' vocabularies share these keys. */
-export function planPaceReasonText(reason: string): string {
+export function planPaceReasonText(reason: string, window: 'current' | 'ended' = 'current'): string {
+  // No reading to come can fill a window that has ended.
+  if (window === 'ended' && reason === 'outside_window') return t('usage.board.plans.paceOutsideWindow');
   if (reason === 'unknown_denominator') return t('usage.board.plans.paceLimitUnknown');
   const key = (PACE_REASON_KEYS as Readonly<Record<string, (typeof PACE_REASON_KEYS)[keyof typeof PACE_REASON_KEYS]>>)[reason];
   return key ? t(key) : t('usage.board.plans.endedUnusedInsufficient');

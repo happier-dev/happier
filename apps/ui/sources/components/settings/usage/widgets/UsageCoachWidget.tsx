@@ -3,7 +3,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataExactValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataExactValue, formatHappierDataValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import type {
   UsageCoachConceptEvaluation,
   UsageCoachDetectorId,
@@ -131,6 +131,16 @@ function formatMeasurement(
     return `${value} ${coachMetricLabel(measurement)}`;
   }
   return `${formatMeasurementValue(measurement)} ${coachMetricLabel(measurement)}`;
+}
+
+/** What was found, with its size where the finding measures one share. */
+function coachFindingTitle(finding: UsageCoachFinding): string {
+  const code = finding.summaryCode;
+  if (code !== 'cache_economics_observed') return t(`usage.board.coach.summary_${code}`);
+  const hit = finding.measurements.find(measurement => measurement.metric === 'cache_hit_ratio');
+  return t('usage.board.coach.summary_cache_economics_observed', {
+    percent: hit ? `${100 - Math.round(hit.value * 100)}%` : formatHappierDataValue(null),
+  });
 }
 
 /** The figure alone, as a chart mark says it: the finding's line beside it already names the measure. */
@@ -476,7 +486,7 @@ export function UsageCoachWidget(props: UsageBodyProps) {
             return <View key={finding.evidenceKey} style={styles.hiddenRow}>
               <Icon name={DETECTOR_GLYPHS[finding.detectorId]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />
               <View style={styles.hiddenText}>
-                <Text style={styles.checkName} numberOfLines={2}>{t(`usage.board.coach.summary_${finding.summaryCode}`)}</Text>
+                <Text style={styles.checkName} numberOfLines={2}>{coachFindingTitle(finding)}</Text>
                 <Text style={styles.quiet}>{snoozedUntilMs !== null
                   ? t('usage.board.coach.hiddenSnoozed', { time: formatAsOfTime(snoozedUntilMs) })
                   : t('usage.board.coach.hiddenDismissed')}</Text>
@@ -675,7 +685,7 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const error =
     snapshot.error?.evidenceKey === finding.evidenceKey ? snapshot.error : null;
   const approval = snapshot.approval?.evidenceKey === finding.evidenceKey;
-  const title = t(`usage.board.coach.summary_${finding.summaryCode}`);
+  const title = coachFindingTitle(finding);
   const [optionsOpen, setOptionsOpen] = React.useState(false);
   const toggleOptions = useUsageDisclosureCommand(t('usage.board.coach.findingOptions', { title }), optionsOpen,
     () => setOptionsOpen(value => !value), controller !== null);

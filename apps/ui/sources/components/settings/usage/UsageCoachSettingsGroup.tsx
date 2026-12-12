@@ -56,7 +56,8 @@ export function UsageCoachSettingsGroup(props: Readonly<{ serverId: string; test
             })}
             <DropdownMenu testID={`${props.testID}.model`} open={modelOpen} closeOnSelect={false} onOpenChange={setModelOpen}
                 selectedId={modelMode} itemTrigger={{ title: t('usage.board.coach.detector_model_misfit'),
-                    subtitle: t('usage.board.coach.modelEvidenceDescription'), showSelectedSubtitle: false }}
+                    subtitle: t('usage.board.coach.modelEvidenceDescription'), showSelectedSubtitle: false,
+                    itemProps: { subtitleLines: 0 } }}
                 items={MODEL_MODES.map(id => ({ id, title: t(`usage.board.coach.modelMode_${id}`) }))}
                 onSelect={choice => {
                     const modelSuggestion = MODEL_MODES.find(mode => mode === choice);

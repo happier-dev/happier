@@ -421,7 +421,8 @@ function ResetList(
         const account = byKey.get(event.accountKey);
         const name = account ? props.nameOf(account) : null;
         const when = formatMoment(event.atMs, props.nowMs);
-        const countdown = formatPlanCountdown(event.atMs, props.nowMs);
+        // A passed renewal or credit is just its date; only a window resets.
+        const countdown = event.kind === 'reset' || event.atMs > props.nowMs ? formatPlanCountdown(event.atMs, props.nowMs) : null;
         const left = event.kind === 'reset' && event.window?.remainingFraction != null
           ? t('usage.board.plans.listLeftNow', { percent: formatPlanPercent(event.window.remainingFraction) })
           : null;

@@ -21,7 +21,7 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
 
-import { planAccountStatesMode, readPlanAccountsStatement, planWindowStatement, UsagePlanAccountStates } from './UsagePlanParts';
+import { formatPlanCountdown, formatPlanResetPhrase, planAccountStatesMode, planPaceReasonText, readPlanAccountsStatement, planWindowStatement, UsagePlanAccountStates } from './UsagePlanParts';
 import type { UsagePlanAccount, UsagePlanWindow } from './usagePlansModel';
 import type { UsagePlanAccountName } from './useUsagePlans';
 
@@ -50,6 +50,27 @@ describe('exhausted-window presentation', () => {
     expect(planWindowStatement({ ...window, pace: null }, now)).toMatchObject({ kind: 'used_up' });
     expect(planWindowStatement({ ...window, remainingFraction: 0.1 }, now)).toMatchObject({ kind: 'depletes' });
     expect(planWindowStatement({ ...window, remainingFraction: null, pace: null }, now)).toMatchObject({ kind: 'unavailable' });
+  });
+});
+
+describe('a window reset, said one way', () => {
+  const HOUR = 3_600_000;
+  it('names the reset with its noun wherever a window is ahead, and says a passed one has reset', () => {
+    const ahead = t('usage.board.plans.capacityResets', { time: t('connectedServicesCollection.meterResetsIn', {
+      time: t('connectedServices.quota.duration.daysHours', { days: 2, hours: 4 }) }) });
+    expect(formatPlanResetPhrase(now + 52 * HOUR, now)).toBe(ahead);
+    expect(formatPlanResetPhrase(now - HOUR, now)).toBe(t('usage.board.plans.resetPassed'));
+    expect(formatPlanCountdown(now - HOUR, now)).toBe(t('usage.board.plans.resetPassed'));
+    expect(formatPlanResetPhrase(now - HOUR, now)).not.toBe(t('connectedServices.quota.duration.outdated'));
+  });
+
+  it('says a window whose reset has passed waits for its next reading, and an ended one is outside its window', () => {
+    const window: UsagePlanWindow = { key: 'five', meterId: 'five', label: 'Five-hour', remainingFraction: 0.4,
+      resetAtMs: now - HOUR, windowDurationMs: 5 * HOUR, tone: 'neutral', estimated: false, comparable: true,
+      paceUnavailable: 'outside_window', pace: null };
+    expect(planWindowStatement(window, now)).toMatchObject({ kind: 'unavailable', text: t('usage.board.plans.paceAwaitingReading') });
+    expect(planPaceReasonText('outside_window')).toBe(t('usage.board.plans.paceAwaitingReading'));
+    expect(planPaceReasonText('outside_window', 'ended')).toBe(t('usage.board.plans.paceOutsideWindow'));
   });
 });
 
