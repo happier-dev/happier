@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { TeamMemberMutationResultV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -19,6 +20,7 @@ describe('Team-owned Artifact CRUD through the signed Account Actions', () => {
     let member: Account;
     let outsider: Account;
     let teamId: string;
+    let secondAdminMembershipId: string;
 
     async function invoke(account: Account, actionId: ActionId, input: unknown) {
         const response = await account.executeReviewed(actionId, input);
@@ -42,9 +44,11 @@ describe('Team-owned Artifact CRUD through the signed Account Actions', () => {
             initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token),
         })).id;
         for (const [account, role] of [[secondAdmin, 'admin'], [member, 'member']] as const) {
-            await invoke(owner, 'teams.members.add', {
+            const membership = TeamMemberMutationResultV1Schema.parse(await invoke(owner, 'teams.members.add', {
                 v: 1, teamId, role, accountId: readAccountIdFromToken(account.credentials.token), historyAccess: 'all_existing',
-            });
+            }));
+            if (!('id' in membership)) throw new Error('Artifact authority fixture requires an active membership');
+            if (role === 'admin') secondAdminMembershipId = membership.id;
         }
     });
 
@@ -53,8 +57,8 @@ describe('Team-owned Artifact CRUD through the signed Account Actions', () => {
     const header = { v: 1, kind: 'prompt_doc.v2', title: 'Release checklist' };
     const body = (markdown: string) => JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 2 });
 
-    async function create(teamOwned: boolean) {
-        return ArtifactActionOutputSchemasV1['artifact.create'].parse(await invoke(owner, 'artifact.create', {
+    async function create(teamOwned: boolean, creator = owner) {
+        return ArtifactActionOutputSchemasV1['artifact.create'].parse(await invoke(creator, 'artifact.create', {
             header, body: body('Original checklist'),
             ...(teamOwned ? { owner: { kind: 'team', teamId } } : {}),
         }));
@@ -101,8 +105,8 @@ describe('Team-owned Artifact CRUD through the signed Account Actions', () => {
             .resolves.toMatchObject({ artifactId, deleted: true });
     });
 
-    it.fails('lets the second Team admin manage the record and limits member grants to content (Team U1)', async () => {
-        const { artifactId } = await create(true);
+    it.fails('lets another Team admin manage the record after creator removal and limits member grants to content (Team U1)', async () => {
+        const { artifactId } = await create(true, secondAdmin);
         await invoke(owner, 'artifact.access.grants.set', {
             artifactId, principal: { kind: 'team', teamId }, accessLevel: 'view',
         });
@@ -114,21 +118,29 @@ describe('Team-owned Artifact CRUD through the signed Account Actions', () => {
         });
         expect(readOnlyUpdate.ok).toBe(false);
 
-        await edit(secondAdmin, artifactId, 'Edited by a different admin');
-        expect((await read(owner, artifactId)).body).toBe(body('Edited by a different admin'));
+        await edit(owner, artifactId, 'Edited by a different admin');
+        expect((await read(secondAdmin, artifactId)).body).toBe(body('Edited by a different admin'));
         for (const accessLevel of ['edit', 'admin'] as const) {
-            await invoke(secondAdmin, 'artifact.access.grants.set', {
+            await invoke(owner, 'artifact.access.grants.set', {
                 artifactId, principal: { kind: 'account', accountId: readAccountIdFromToken(member.credentials.token) }, accessLevel,
             });
             const { revision } = await edit(member, artifactId, `Member content edit with ${accessLevel}`);
-            expect((await read(secondAdmin, artifactId)).body).toBe(body(`Member content edit with ${accessLevel}`));
+            expect((await read(owner, artifactId)).body).toBe(body(`Member content edit with ${accessLevel}`));
             expect((await member.executeReviewed('artifact.access.grants.set', {
                 artifactId, principal: { kind: 'account', accountId: readAccountIdFromToken(outsider.credentials.token) }, accessLevel: 'view',
             })).ok).toBe(false);
             expect((await member.executeReviewed('artifact.delete', { artifactId, expectedRevision: revision })).ok).toBe(false);
         }
-        const { revision } = await read(secondAdmin, artifactId);
-        await expect(invoke(secondAdmin, 'artifact.delete', { artifactId, expectedRevision: revision }))
+        expect(await invoke(owner, 'teams.members.remove', { v: 1, teamId, membershipId: secondAdminMembershipId }))
+            .toMatchObject({ status: 'removed' });
+        const { revision, header } = await read(owner, artifactId);
+        expect(await invoke(secondAdmin, 'artifact.get', { artifactId })).toEqual({ artifact: null });
+        expect(await secondAdmin.executeReviewed('artifact.update', {
+            artifactId, expectedRevision: revision, header, body: body('Removed creator edit'),
+        })).toMatchObject({ ok: false });
+        expect(await secondAdmin.executeReviewed('artifact.delete', { artifactId, expectedRevision: revision }))
+            .toMatchObject({ ok: false });
+        await expect(invoke(owner, 'artifact.delete', { artifactId, expectedRevision: revision }))
             .resolves.toMatchObject({ artifactId, deleted: true });
     });
 });
