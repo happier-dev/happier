@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 
 import { resolveAgentCatalogProjection, resolveConfiguredAcpAgentCatalogProjection } from './agentCatalogProjection';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { resolveBuiltInAgentForRegistryId } from '@/agents/registry/resolveBuiltInAgentForRegistryId';
+import { BUNDLED_CANONICAL_AGENT_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
+import { adaptDaemonContributionRegistryProjectionToMergedProjectionInputs } from './daemonContributionRegistryProjectionAdapters';
 
 describe('bundled Agent declarations without a machine projection', () => {
     it('reads a canonical selected target key through the same cold display owner', () => {
@@ -55,6 +58,25 @@ describe('bundled Agent declarations without a machine projection', () => {
                 'fixture.agents/codex': { agentId: 'fixture.agents/codex', identity: external, cloudSession: true },
             },
         })).toMatchObject({ cloudSession: true, identity: external });
+    });
+
+    it('offers hosted models from the current daemon declaration and honors their withdrawal', () => {
+        const id = 'cursor';
+        const declaration = BUNDLED_CANONICAL_AGENT_DECLARATIONS[id];
+        if (!declaration) throw new Error('Missing bundled Cursor declaration');
+        const project = (capabilities?: typeof declaration.capabilities) => {
+            const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, agentsById: {
+                [id]: { id, identity: declaration.identity, cloudSession: true, capabilities },
+            } });
+            const { mergedProviderProjectionById } = adaptDaemonContributionRegistryProjectionToMergedProjectionInputs(projection);
+            return resolveAgentCatalogProjection(id, { enabledAgentIds: [], mergedProviderProjectionById });
+        };
+        expect(project(declaration.capabilities)).toMatchObject({
+            projectionGeneration: 1,
+            cloudSession: true,
+            capabilities: { cloudModels: true },
+        });
+        expect(project(undefined).capabilities).toBeNull();
     });
 
     it('does not lend bundled declarations to a colliding external Agent or a missing dynamic contribution', () => {
