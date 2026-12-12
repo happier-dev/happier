@@ -56,7 +56,7 @@ test('scheduled dev native preparation and publication consume the same certifie
   const channel = workflow('release-channel').jobs;
   for (const [prepare, publish, flag] of [
     ['prepare_ui_mobile', 'publish_ui_mobile', 'shared_dev_mobile_prepared'],
-    ['prepare_desktop_production', 'publish_ui_desktop', 'shared_desktop_prepared'],
+    ['prepare_desktop_production', 'finalize_ui', 'shared_desktop_prepared'],
   ]) {
     assert.equal(entry[prepare].with.preparation_only, true);
     assert.match(entry[prepare].with.source_ref, /prepare_release_candidate.outputs.source_sha/);
@@ -65,7 +65,7 @@ test('scheduled dev native preparation and publication consume the same certifie
     assert.match(entry.release_channels.with[flag], new RegExp(`needs\\.${prepare}\\.result == 'success'`));
     assert.match(channel[publish].if, new RegExp(`inputs\\.${flag}`));
     assert.ok(prerequisites(entry, 'release_channels').has('source_validation'));
-    if (publish === 'publish_ui_desktop') assert.ok(prerequisites(channel, publish).has('verify_candidates'));
+    if (publish === 'finalize_ui') assert.ok(prerequisites(channel, 'publish_ui_desktop').has(publish) && prerequisites(channel, 'publish_ui_desktop').has('verify_candidates'));
     else assert.ok(prerequisites(channel, publish).has('verify_release_candidates'), 'dev mobile publishes only after every selected candidate is verified; its build still overlaps verification');
     const prepared = channel[publish].with.use_prepared;
     assert.equal(typeof prepared === 'boolean' ? prepared : evaluate(prepared, { environment: 'dev' }, {}), true);
