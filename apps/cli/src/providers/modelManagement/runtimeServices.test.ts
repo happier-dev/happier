@@ -1,4 +1,4 @@
-import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PluginConnectedAccountAuthenticationV2Schema, PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import { createCliActionInventoryDeps } from '@/session/actions/cliActionDeps/createCliActionInventoryDeps';
@@ -860,7 +860,7 @@ describe('runtime provider model-management composition', () => {
     throw new Error('Unexpected model-settings effect');
   };
 
-  it('observes through the installed source Agent without requiring the worker or borrowing ambient Account authority', async () => {
+  it('observes a retained native-import catalog through the installed source Agent without borrowing ambient Account authority', async () => {
     const service = { pluginId: 'acme.managed-run', localId: 'accounts' };
     const fixture = await createManagedRunLaunchFixture({ connectedAccounts: [{ purpose: 'source-models', service: service.localId,
       required: false, materializationKinds: ['httpHeaders'] }] });
@@ -877,11 +877,33 @@ describe('runtime provider model-management composition', () => {
     let targetReads = 0;
     let nativeReads = 0;
     const unavailable = async (): Promise<never> => { throw new Error('Unexpected mutation or delivery'); };
+    const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({
+      defaultModeId: 'native-import',
+      modes: [{
+        id: 'native-import', kind: 'manual', credentialOrigin: 'native_import', fields: [], outcomeReconciliation: 'none',
+        configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
+          id: 'legacyProfile', title: 'Happier profile', schema: { type: 'string' },
+          required: false, secret: false, presentation: { hidden: true },
+        }] },
+      }],
+    });
+    const profile = QualifiedConnectedAccountProfileV4Schema.parse({
+      ref: { service, accountId: 'selected-source' }, displayName: 'Source', status: 'connected',
+      authenticationModeId: 'native-import', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null, configurationReady: false, scopes: [],
+    });
+    const resolveTarget = createPurposeTargetResolver({
+      available: true,
+      resolveService: async () => ({ service, authentication }),
+      listAccounts: async () => {
+        targetReads++;
+        return current ? [profile] : [];
+      },
+    });
     const purposes = createConnectedAccountPurposeBindingOwner({
       store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
       selectTarget: unavailable, materializeAccount: unavailable, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable,
-      resolveTarget: async target => { targetReads++; return current && target.kind === 'account'
-        ? { account: target.account, displayName: 'Source' } : null; },
+      resolveTarget,
     });
     const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
       acquireRuntimeLease: async () => ({ ...fixture.lease, registry }),

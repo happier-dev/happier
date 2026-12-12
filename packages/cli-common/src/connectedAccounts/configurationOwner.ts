@@ -19,7 +19,7 @@ import type {
 } from './authenticationAttemptOwner.js';
 import { cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
-import { PluginConnectedAccountAuthenticationModeV2Schema, type PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { PluginConnectedAccountAuthenticationModeV2Schema, requiresConnectedAccountConfigurationRevisionV1, type PluginConnectedAccountConfigurationFieldV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 
 type MaybePromise<T> = T | Promise<T>;
 type RuntimeIdentity = Readonly<{
@@ -1148,10 +1148,11 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             }
             await assertRuntimeCurrent(input.service, runtimeIdentity);
             const normalized = await normalize({ target, mode: effective.mode, record });
-            // When all fields are deferred, the first authorization can start
-            // before there is any stored configuration for this attempt.
+            const requiresStoredConfiguration = modeConfiguration(effective.displayMode)
+                && !(input.established && target.kind === 'account'
+                    && !requiresConnectedAccountConfigurationRevisionV1(effective.displayMode));
             const revision = normalized.revision ?? (
-                modeConfiguration(effective.displayMode) ? null : UNCONFIGURED_REVISION
+                requiresStoredConfiguration ? null : UNCONFIGURED_REVISION
             );
             if (!initialAttempt && !input.established && !await isTargetRevisionCurrent(
                 input.service,

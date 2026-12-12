@@ -304,6 +304,14 @@ describe('qualified connected-account V4 wire contract', () => {
   });
 
   it('derives V4 usability from the selected descriptor mode without redefining configuration readiness', () => {
+    const importField = {
+      id: 'legacyProfile',
+      title: 'Happier profile',
+      schema: { type: 'string' },
+      required: false,
+      secret: false,
+      presentation: { hidden: true },
+    };
     const authentication = PluginConnectedAccountAuthenticationV2Schema.parse({
       defaultModeId: 'no-config',
       modes: [{
@@ -326,6 +334,28 @@ describe('qualified connected-account V4 wire contract', () => {
             required: true,
             presentation: { control: 'text' },
           }],
+        },
+      }, {
+        id: 'native-import',
+        kind: 'manual',
+        credentialOrigin: 'native_import',
+        fields: [],
+        outcomeReconciliation: 'none',
+        configuration: {
+          scope: 'account',
+          changeBehavior: 'reconnect',
+          fields: [importField],
+        },
+      }, {
+        id: 'configured-import',
+        kind: 'manual',
+        credentialOrigin: 'native_import',
+        fields: [],
+        outcomeReconciliation: 'none',
+        configuration: {
+          scope: 'account',
+          changeBehavior: 'reconnect',
+          fields: [{ ...importField, required: true }],
         },
       }, {
         id: 'service-config',
@@ -365,6 +395,16 @@ describe('qualified connected-account V4 wire contract', () => {
     })).toBe(true);
     expect(isQualifiedConnectedAccountProfileUsableV4({
       profile: { ...profile, authenticationModeId: 'account-config' },
+      authentication,
+      now: 100,
+    })).toBe(false);
+    expect(isQualifiedConnectedAccountProfileUsableV4({
+      profile: { ...profile, authenticationModeId: 'native-import' },
+      authentication,
+      now: 100,
+    })).toBe(true);
+    expect(isQualifiedConnectedAccountProfileUsableV4({
+      profile: { ...profile, authenticationModeId: 'configured-import' },
       authentication,
       now: 100,
     })).toBe(false);

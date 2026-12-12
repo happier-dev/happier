@@ -1,5 +1,7 @@
-import type {
-  PluginConnectedAccountAuthenticationModeV2} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import {
+  requiresConnectedAccountConfigurationRevisionV1,
+  type PluginConnectedAccountAuthenticationModeV2,
+} from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import type {
   QualifiedConnectedAccountProfileV4,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -30,6 +32,6 @@ export function isConnectedAccountConfigurationBlocked(input: Readonly<{
       mode.id,
     );
   }
-  return mode.configuration?.scope === 'account'
+  return requiresConnectedAccountConfigurationRevisionV1(mode)
     && !input.account.configurationReady;
 }

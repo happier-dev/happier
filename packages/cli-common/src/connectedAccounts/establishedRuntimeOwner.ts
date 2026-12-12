@@ -691,12 +691,13 @@ export function createConnectedAccountEstablishedRuntimeOwner<
       const admitted = await configurationOwner.admit({
         intent: 'reconnect', service: input.account.service, account: input.account,
         mode, occurrenceId: contributionOccurrenceId, sourceCustody,
-        ...(record ? { expectedConfigurationRevision: record.revision } : {}),
+        ...(record ? { expectedConfigurationRevision: record.revision }
+          : target.kind === 'account' ? { established: { record } } : {}),
       });
-      if (admitted.status !== 'ready' || !record
-        || admitted.snapshot.revision !== record.revision) {
+      if (admitted.status !== 'ready' || (record && admitted.snapshot.revision !== record.revision)) {
         throw new Error('Connected-account established configuration is unavailable');
       }
+      if (!record) return { configuration: null, serviceConfigurationFingerprint: undefined };
       const resolved = await resolveDirectMaterialConfiguration(
         { ...record, values: admitted.snapshot.values }, admitted.secretReader ?? params.configuration.secrets, input.signal,
       );
@@ -863,16 +864,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
         ) {
           throw new Error('Connected-account configuration authentication mode is stale');
         }
-        if (
-          (
-            descriptorConfiguration?.scope === 'account'
-            && initial.configuration === null
-          )
-          || (
-            descriptorConfiguration?.scope !== 'account'
-            && initial.configuration !== null
-          )
-        ) {
+        if (descriptorConfiguration?.scope !== 'account' && initial.configuration !== null) {
           throw new Error(
             'Connected-account configuration sidecar does not match its descriptor scope',
           );

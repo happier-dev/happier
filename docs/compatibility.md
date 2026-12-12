@@ -5575,6 +5575,12 @@ accounting format, new writer or released client update floor is introduced.
 
 ## Connected Account authentication facts (0.3 development)
 
+Existing Codex and Antigravity native imports keep their credential revision
+when a development build adds the optional Happier profile selector. The
+selector is used when importing an earlier profile. The daemon can use an
+established native login with no saved selector, and Home continues to report
+whether the credential has a stored configuration revision.
+
 Signed Agent Session reads of a native authentication attempt use a dedicated
 read RPC on the admitted custodian Machine. The native attempt owner supplies
 the same response. Both Home and the daemon need the matching development build

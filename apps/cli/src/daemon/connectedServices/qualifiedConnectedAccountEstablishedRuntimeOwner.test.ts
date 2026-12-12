@@ -20,6 +20,7 @@ import type { PluginReloadController } from '@/plugins/runtime/reload/controller
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
+import type { HostConnectedAccountRuntime } from '@/plugins/runtime/connectedAccounts/hostRuntime';
 import { createConnectedAccountHostRuntimeInvoker } from '@/plugins/runtime/connectedAccounts/runtimeInvoker';
 import {
   createConnectedAccountConfigurationOwner,
@@ -1044,6 +1045,76 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       getAccountEncryptionMode: async () => 'plain',
       readCredential: async () => snapshot,
     })).rejects.toBeInstanceOf(Error);
+  });
+
+  it('opens a retained native import with no configuration sidecar after the descriptor adds an optional import field', async () => {
+    const nativeDescriptor = PluginConnectedAccountDescriptorContributionV2Schema.parse({
+      id: service.localId, title: 'Native import', authentication: { defaultModeId: 'native-import', modes: [{
+        id: 'native-import', kind: 'manual', credentialOrigin: 'native_import', fields: [], outcomeReconciliation: 'none',
+        configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
+          id: 'legacyProfile', title: 'Happier profile', schema: { type: 'string' },
+          required: false, secret: false, presentation: { hidden: true },
+        }] },
+      }] },
+    });
+    const occurrenceId = createPluginRuntimeOccurrenceId('native-import');
+    const runtime: HostConnectedAccountRuntime = {
+      authentication: { modes: {} },
+      refresh: async () => ({ status: 'connected' }),
+      revoke: async () => ({ status: 'remoteUnsupported' }),
+      status: async () => ({ status: 'connected' }),
+      async materialize(_request, context) {
+        const accessToken = await context.credentials.get('accessToken');
+        if (typeof accessToken !== 'string') throw new Error('Missing fixture access token');
+        expect(context.configuration.values).toEqual({});
+        return { kind: 'environment', env: { TOKEN: accessToken } };
+      },
+    };
+    const registered = { ref: service, descriptor: nativeDescriptor, occurrenceId, runtime, owner: 'host' as const,
+      sourceCustody: { kind: 'host' as const }, isCurrent: () => true };
+    const registry = {
+      connectedAccountContributions: { describe: () => registered },
+      resolveConnectedAccountRuntime: async () => registered,
+      connectedAccountRuntimeInvoker: createConnectedAccountHostRuntimeInvoker({
+        resolveRuntime: async () => registered,
+        resolvePlugin: () => ({ version: '1.0.0', hostAccessRequests: [] }),
+        resolveHostPolicy: () => ({ hostAccess: [], serviceBinding:
+          createPluginInvocationServiceBinding('native-import-generation', 'producer') }),
+        createServices: () => ({}) as PluginInvocationContext['services'],
+        registerRawForRedaction() {},
+      }),
+    };
+    const snapshot = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+      ref: account, authenticationModeId: 'native-import', revisionSemantics: 'revisioned',
+      credentialRevision: requestAuthCredentialRevision, configurationRevision: null,
+      content: plainEnvelope('credential', { v: 1, values: { accessToken: 'imported-access', expiresAtMs: '9999999999999' } }),
+      metadata: { scopes: [], kind: 'oauth' }, health: { v: 1, status: 'connected', reconnectRequired: false },
+    });
+    const readConfiguration = vi.fn(async () => null);
+    const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
+      reloadController: {
+        acquireRuntimeRegistry: async () => ({ registry, release: async () => {} }), isRuntimeRegistryCurrent: () => true,
+      },
+      credentials: { token: 'fixture-account', encryption: null }, getAccountEncryptionMode: async () => 'plain',
+      readCredential: async () => snapshot, readConfiguration,
+      configuration: { read: readConfiguration, secrets: { admit: async () => {}, has: async () => false, read: async () => null } },
+    });
+    const material = await owner.readMaterialSnapshot({ account });
+    expect(material).toMatchObject({
+      credential: { values: { accessToken: 'imported-access' } },
+      credentialRevision: requestAuthCredentialRevision, configurationRevision: null, configuration: null,
+    });
+    await expect(material.isCurrent()).resolves.toBe(true);
+    await expect(owner.invokeWithReceipt({
+      account,
+      expectedCredentialRevision: requestAuthCredentialRevision,
+      expectedConfigurationRevision: null,
+      operation: { kind: 'materialize', request: { kind: 'environment', keys: ['TOKEN'] } },
+    })).resolves.toMatchObject({
+      result: { kind: 'environment', env: { TOKEN: 'imported-access' } },
+      basis: { credentialConfigurationRevision: null },
+    });
+    expect(readConfiguration).not.toHaveBeenCalled();
   });
 
   it('feeds recipient-opened direct material through the installed contribution runtime without a source-row read', async () => {

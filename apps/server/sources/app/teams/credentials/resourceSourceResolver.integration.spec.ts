@@ -141,6 +141,29 @@ describe("Team credential source identity", () => {
     const resolve = (custodianAccountId: string, source: unknown) => inTx((tx) =>
         resolveTeamCredentialResourceSourceInTx(tx, { custodianAccountId, source }));
 
+    it("keeps a native import without a configuration sidecar current only for its custodian", async () => {
+        const owner = await createOwner();
+        const other = await createOwner();
+        const created = await mutateQualifiedConnectedServiceCredential({
+            accountId: owner.id, ref, authenticationModeId: "native-import",
+            expectedCredentialRevision: null,
+            content: { t: "plain", v: { accessToken: "synthetic-access-token" } },
+            metadata: { kind: "oauth", scopes: [] },
+        });
+        expect(created.status).toBe("written");
+        const credential = await db.serviceAccountToken.findFirstOrThrow({ where: { accountId: owner.id } });
+        const source = {
+            v: 1 as const, kind: "connected_account" as const,
+            target: { kind: "account" as const, account: ref }, credentialIncarnation: credential.id,
+        };
+        const result = await resolve(owner.id, source);
+        expect(result).toMatchObject({ status: "current", requestPolicyCurrentness: {
+            kind: "connected_account", identity: { incarnation: credential.id, authenticationModeId: "native-import", configurationRevision: null },
+        } });
+        expect(result).not.toHaveProperty("authenticationFailure");
+        await expect(resolve(other.id, source)).resolves.toEqual({ status: "unavailable", reason: "source_missing" });
+    });
+
     it("resolves a page of repeated and distinct source lifetimes with bounded persistence reads", async () => {
         const owner = await createOwner();
         const secondRef = { service, accountId: "second-private-account" };

@@ -31,7 +31,7 @@ import {
   QualifiedConnectedAccountRefSchema,
   sameQualifiedConnectedAccountRef,
 } from './qualifiedConnectedAccountPersistence.js';
-import { ConnectedAccountDirectExportProjectionV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
+import { ConnectedAccountDirectExportProjectionV1Schema, requiresConnectedAccountConfigurationRevisionV1 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { PluginConnectedAccountAuthenticationV2 } from './pluginConnectedAccountAuthenticationV2.js';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from './qualifiedConnectedAccountsV4.js';
 
@@ -490,8 +490,8 @@ export function isQualifiedConnectedAccountProfileActiveV4(
 
 /**
  * Determines whether a current V4 credential can be used for a purpose under
- * the exact descriptor mode that created it. `configurationReady` remains a
- * projection fact: it gates only modes whose configuration is account-scoped.
+ * the exact descriptor mode that created it. `configurationReady` reports the
+ * presence of a stored configuration revision.
  */
 export function isQualifiedConnectedAccountProfileUsableV4(input: Readonly<{
   profile: QualifiedConnectedAccountProfileV4;
@@ -507,7 +507,7 @@ export function isQualifiedConnectedAccountProfileUsableV4(input: Readonly<{
     candidate.id === authenticationModeId
   ));
   if (!mode) return false;
-  return mode.configuration?.scope !== 'account'
+  return !requiresConnectedAccountConfigurationRevisionV1(mode)
     || input.profile.configurationReady;
 }
 

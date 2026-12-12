@@ -197,6 +197,27 @@ describe('ConnectedAccountServiceContent focused ownership', () => {
         expect(onConfigureService).toHaveBeenCalledWith('enterprise');
     });
 
+    it('does not present an optional profile choice as blocked on a retained native import', async () => {
+        const nativeImport = PluginConnectedAccountAuthenticationModeV2Schema.parse({
+            id: 'native-import', kind: 'manual', credentialOrigin: 'native_import', fields: [], outcomeReconciliation: 'none',
+            configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{
+                id: 'legacyProfile', title: 'Happier profile', schema: { type: 'string' },
+                required: false, secret: false, presentation: { hidden: true },
+            }] },
+        });
+        const retained = { ...account, authenticationModeId: nativeImport.id };
+        const onConfigureAccount = vi.fn();
+        const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}
+            title="Acme" service={service} focus={{ kind: 'account', accountId: 'work' }}
+            modes={[nativeImport]} accounts={[retained]} busy={false} onConfigureAccount={onConfigureAccount}
+        />);
+        const row = 'qualified-account-detail:configuration';
+        expect(screen.findByTestId(row)).toBeTruthy();
+        expect(screen.root.findAll(node => node.props.testID === row && node.props.detail !== undefined)).toHaveLength(0);
+        await screen.pressByTestIdAsync(row);
+        expect(onConfigureAccount).toHaveBeenCalledWith(retained.ref);
+    });
+
     it('omits account configuration for an unfenced account', async () => {
         const onConfigureAccount = vi.fn();
         const screen = await renderContent(<ConnectedAccountServiceContent isControllerCurrent={captureActiveServerAccountScopeCurrentness().isCurrent}

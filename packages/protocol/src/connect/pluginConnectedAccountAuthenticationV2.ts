@@ -390,6 +390,15 @@ export const PluginConnectedAccountAuthenticationModeV2Schema =
 export type PluginConnectedAccountAuthenticationModeV2 =
   z.infer<typeof PluginConnectedAccountAuthenticationModeV2Schema>;
 
+/** Whether an established credential must carry a stored configuration revision. */
+export function requiresConnectedAccountConfigurationRevisionV1(mode: PluginConnectedAccountAuthenticationModeV2): boolean {
+  if (mode.configuration?.scope !== 'account') return false;
+  // Import choices without defaults are only used to acquire the credential.
+  // Accounts imported before those choices were added have no sidecar.
+  return mode.kind !== 'manual' || mode.credentialOrigin !== 'native_import'
+    || mode.configuration.fields.some(field => field.required || field.secret || field.default !== undefined);
+}
+
 /** Current mode plus observed credential kind owns export eligibility; unknown legacy kinds use the establishing mode. */
 export function resolveConnectedAccountDirectExportContractV1(
   mode: PluginConnectedAccountAuthenticationModeV2,
