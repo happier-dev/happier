@@ -1,5 +1,6 @@
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
+import { logger } from '@/ui/logger';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readSessionMemoryCeilingOverride, SessionGuardNoticeResponseV1Schema, type SessionGuardNoticeStateV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
 import type { TrackedSession } from '../types';
@@ -29,7 +30,13 @@ export function createGuardSessionAccess(input: Readonly<{
         ...(requester ? { requesterBootstrap: requester.bootstrap } : {}),
         isTrackedCurrent: () => input.isTrackedCurrent(tracked), ...(signal ? { signal } : {}) });
     } finally {
-      if (requester) await input.releaseRequesterSessionRuntimeContext(requester);
+      if (requester) {
+        try {
+          await input.releaseRequesterSessionRuntimeContext(requester);
+        } catch {
+          logger.warn('[DAEMON GUARD] Requester retirement incomplete');
+        }
+      }
     }
   };
   const sendNotice = async (tracked: TrackedSession, state: SessionGuardNoticeStateV1, signal?: AbortSignal) => {

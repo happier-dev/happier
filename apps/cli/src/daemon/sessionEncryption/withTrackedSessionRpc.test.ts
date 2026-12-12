@@ -18,6 +18,8 @@ import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protoco
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { logger } from '@/ui/logger';
+import type { RequesterSessionRuntimeContext } from './requesterSessionCredentials';
 
 const sessionId = 'caaaaaaaaaaaaaaaaaaaaaaaa';
 afterEach(() => vi.restoreAllMocks());
@@ -28,7 +30,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-async function setup(notify: () => Promise<void>) {
+async function setup(notify: () => Promise<void>, closeRequester?: () => Promise<void>) {
   const channel = await createRequesterCurrentnessSocketHarness();
   let current = true;
   let metadata: Metadata = createTestMetadata();
@@ -64,6 +66,18 @@ async function setup(notify: () => Promise<void>) {
   });
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: sessionId };
   const sessions = new Map([[tracked.trackingKey, tracked]]);
+  if (closeRequester) {
+    const attribution = { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' };
+    tracked.requesterWorkAttributionV1 = attribution;
+    // This fixture supplies opened requester ports. Only their external close fails.
+    tracked.requesterSessionRuntimeContext = {
+      bootstrap: { attribution, credentials: { token: 'fixture-guest', encryption: null },
+        accountEncryptionMode: 'plain', serverHttpBaseUrl: 'https://guard-home.test', getBoundSessionId: () => sessionId,
+        isCurrent: async () => true },
+      isCurrent: async () => true,
+      dispose: closeRequester,
+    } as unknown as RequesterSessionRuntimeContext;
+  }
   const guard = createGuardSessionAccess({
     readAccess: () => ({ credentials: { token: 'fixture-token', encryption: null }, custodianAccountId: 'account',
       serverId: 'home', machineId: 'machine', serverHttpBaseUrl: 'https://guard-home.test' }),
@@ -80,6 +94,7 @@ async function setup(notify: () => Promise<void>) {
   return {
     metadata: () => metadata,
     retire: () => { current = false; },
+    removeRunner: () => { sessions.delete(tracked.trackingKey); },
     sendGuardNotice: () => guard.sendNotice(tracked, { kind: 'stopping', stopAt: 300_000, rule: 'idle_sessions' }),
     send: (signal: AbortSignal, timeoutMs?: number | null) => {
       const access = { tracked: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: sessionId },
@@ -102,6 +117,24 @@ describe('tracked Session Guard notice acknowledgement lifetime', () => {
       owner.retire();
       await expect(owner.sendGuardNotice()).resolves.toBe(false);
     } finally { await owner.close(); }
+  });
+
+  it('keeps the Guard acknowledgement when runner removal leaves a failing requester close', async () => {
+    const entered = deferred();
+    const released = deferred();
+    const closeRequester = vi.fn(async () => { throw new Error('Requester close failed at the I/O boundary'); });
+    const diagnostic = vi.spyOn(logger, 'warn');
+    const owner = await setup(async () => { entered.resolve(); await released.promise; }, closeRequester);
+    try {
+      const notice = Promise.allSettled([owner.sendGuardNotice()]);
+      await Promise.race([entered.promise, notice]);
+      owner.removeRunner();
+      released.resolve();
+      expect((await notice)[0]).toEqual({ status: 'fulfilled', value: true });
+      expect(owner.metadata()).toHaveProperty('sessionGuardStateV1.kind', 'stopping');
+      expect(closeRequester).toHaveBeenCalledOnce();
+      expect(diagnostic).toHaveBeenCalledWith('[DAEMON GUARD] Requester retirement incomplete');
+    } finally { released.resolve(); await owner.close(); }
   });
 
   it('admits a real delayed Guard acknowledgement beyond the default RPC deadline without changing that default', async () => {
