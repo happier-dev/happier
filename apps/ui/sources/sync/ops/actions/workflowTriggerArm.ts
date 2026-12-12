@@ -1,7 +1,8 @@
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 import { projectArmedWorkflowRunMaterialV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { ConversationNotificationDestinationV1Schema } from '@happier-dev/channels-protocol/v1';
-import { projectHostedChannelsConnectionCustody, projectHostedChannelsDeliveryConnection } from '@happier-dev/plugins-channels/happier-plugin-ui/channels-account-runtime';import {
+import { projectHostedChannelsConnectionCustody, projectHostedChannelsDeliveryConnection } from '@happier-dev/plugins-channels/happier-plugin-ui/channels-account-runtime';
+import {
     MACHINE_PRESET_TEAM_KEY_PENDING,
     selectAdmittedMachinePresetReadProjectionV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
