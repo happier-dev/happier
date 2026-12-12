@@ -62,12 +62,15 @@ function eventText(event: UsagePlanEvent): string {
   }
 }
 
+/** The exact moment in the reader's own zone and words, to the second the row's shorter time leaves out. */
+const RESET_EXACT_TIME_OPTIONS: Intl.DateTimeFormatOptions = Object.freeze({ dateStyle: 'medium', timeStyle: 'medium' });
+
 /** The moment's exact precision and the current allowance stay in domain units, never generic milliseconds. */
 function resetEventDatum(event: UsagePlanEvent, title: string): HappierChartDatum | null {
   const remaining = event.kind === 'reset' ? event.window?.remainingFraction : null;
   const percent = remaining == null ? null : formatHappierDataExactShare(remaining, getPreferredLanguage());
   if (event.atMs % 60_000 === 0 && (percent === null || formatPlanPercent(remaining!) === percent)) return null;
-  return { keyboard: false, label: [title, eventText(event)].filter(Boolean).join(' · '), value: [new Date(event.atMs).toISOString(),
+  return { keyboard: false, label: [title, eventText(event)].filter(Boolean).join(' · '), value: [formatWithCachedDateTimeFormatter(event.atMs, getPreferredLanguage(), RESET_EXACT_TIME_OPTIONS),
     percent === null ? null : t('usage.board.plans.listLeftNow', { percent })].filter(Boolean).join(' · ') };
 }
 

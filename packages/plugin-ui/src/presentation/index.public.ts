@@ -783,6 +783,7 @@ export {
 export {
   describeHappierDataChart,
   formatHappierDataExactShare,
+  formatHappierDataExactValue,
   formatHappierDataShare,
   formatHappierDataValue,
   formatHappierDuration,

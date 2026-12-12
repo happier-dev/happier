@@ -288,7 +288,7 @@ export function UsageWorkSessionRows(
   );
   const [expanded, setExpanded] = React.useState(false);
   const shown = leadingUsageRows(props.parts, expanded);
-  const openSession = useUsageWorkSessionCommands(shown.rows, props.sessionLabel, props.navigateSession);
+  const openSession = useUsageWorkSessionCommands(shown.rows, props.sessionLabel, props.navigateSession, props.serverId);
   const linked = (sessionId: string) => (bySession.get(sessionId)?.outcomes.length ?? 0) > 0;
   const anyLinked = props.parts.some(part => linked(part.sessionId));
   const outcomeOnce = props.title !== undefined && props.outcomesRead === true && props.parts.length > 0 && !anyLinked;

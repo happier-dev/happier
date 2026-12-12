@@ -112,7 +112,7 @@ describe('Rhythm and planet chart datum targets', () => {
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
         expect(mount.container.textContent).toContain(values.unknownLabel);
         expect(mount.container.textContent).not.toContain('—');
-        if (encoding === 'amount') expect(mount.container.querySelector('[role="table"]')!.textContent).toContain('1,234.56789');
+        if (encoding === 'amount') expect(mount.container.querySelector('[role="table"]')!.textContent).toContain('1,234.5679');
       } finally { mount.unmount(); }
     }
   });
@@ -233,7 +233,7 @@ describe('Rhythm and planet chart datum targets', () => {
         expect(entries.map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1235 tokens' : 'Busiest', 'Not recorded', 'No activity']));
         if (encoding === 'amount') expect(entries).toContainEqual(expect.objectContaining({ label: 'Activity · 2026-09-04', value: 'Not recorded' }));
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
-        if (encoding === 'amount') expect(mount.container.querySelector('[role="table"]')!.textContent).toContain('1,234.56789');
+        if (encoding === 'amount') expect(mount.container.querySelector('[role="table"]')!.textContent).toContain('1,234.5679');
       } finally { mount.unmount(); }
     }
   });

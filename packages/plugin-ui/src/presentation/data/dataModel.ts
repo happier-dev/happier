@@ -74,9 +74,18 @@ export function formatHappierDuration(ms: number, locale?: string): string {
   return formatSeconds(ms / 1000, locale);
 }
 
-/** Retain caller-owned units and wording alongside any precision its visible formatter hides. */
+/**
+ * The closer reading beside a figure its formatter rounds: whole numbers in full, fractions to four decimals (four
+ * significant digits below one), so a price reads "3.5268" and a fraction of a cent never reads as zero.
+ */
+export function formatHappierDataExactValue(value: HappierDataValue, locale?: string): string {
+  return formatHappierDataValue(typeof value !== 'number' || !Number.isFinite(value) || Number.isInteger(value) ? value
+    : Math.abs(value) >= 1 ? Number(value.toFixed(4)) : Number(value.toPrecision(4)), locale);
+}
+
+/** The caller's own wording leads; any precision it hides follows it. */
 export function formatHappierDataValueWithPrecision(exact: string, formatted: string): string {
-  return formatted.includes(exact) ? formatted : `${exact} (${formatted})`;
+  return formatted.includes(exact) ? formatted : `${formatted} (${exact})`;
 }
 
 export { formatHappierDataBytes, formatHappierDataBytesParts, type HappierDataBytesKind } from './formatBytes.js';

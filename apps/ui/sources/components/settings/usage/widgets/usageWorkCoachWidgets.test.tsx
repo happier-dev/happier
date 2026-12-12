@@ -597,8 +597,8 @@ describe('Work and Coach widget bodies', () => {
       eventCount: 1, tokens: row.tokens, cost: row.cost })) } };
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} query={normalizeUsageQuery({ ...query, metric: 'cost' })}
       slice={withFixtureWorkAccounting({ ...slice, accounting, work })} id="usage_project_ledger" testID="ledger" />);
-    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'ledger.projects-datum-0')?.props.datum.value).toContain('USD 1.23456');
-    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'ledger.projects-datum-1')?.props.datum.value).toContain('EUR 1.23456');
+    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'ledger.projects-datum-0')?.props.datum.value).toContain('USD 1.2346');
+    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'ledger.projects-datum-1')?.props.datum.value).toContain('EUR 1.2346');
     await screen.pressByTestIdAsync('ledger.project.project-0.toggle');
     expect(screen.findByTestId('ledger.project.project-0.detail')).toBeTruthy();
   });
@@ -883,7 +883,7 @@ describe('Work and Coach widget bodies', () => {
     }] } }]) {
       const hook = await renderHook(() => useUsageWork(withFixtureWorkAccounting({ ...slice, work: unnamed, accounting }), query, 'home'));
       expect(hook.getCurrent().projectLabel(opaque)).toBe(t('usage.board.work.unknownProject'));
-      expect(hook.getCurrent().sessionLabel('private-session-identifier')).toBe(t('session.untitled'));
+      expect(hook.getCurrent().sessionLabel('private-session-identifier')).not.toContain('private-session-identifier');
       expect(hook.getCurrent().summary?.projects).toMatchObject([{ projectKey: null, unnamedProjectCount: 1 }]);
       await hook.unmount();
     }
@@ -899,9 +899,30 @@ describe('Work and Coach widget bodies', () => {
     const { sessionLabel } = hook.getCurrent();
     const [first, second] = [sessionLabel('untitled-1'), sessionLabel('untitled-2')];
     expect(first).not.toBe(second);
-    expect(first.startsWith(t('session.untitled'))).toBe(true);
-    expect(first.length).toBeGreaterThan(t('session.untitled').length);
+    // Neither row is held on this device: that is a name not read yet, never a Session nobody named.
+    for (const label of [first, second, sessionLabel('lone-session')]) expect(label).not.toContain(t('session.untitled'));
     await hook.unmount();
+  });
+  it('reads the names of the drawn Work Sessions together and then shows them', async () => {
+    const previous = storage.getState();
+    const serverId = actionHome!.homes.work!.id;
+    const ids = ['drawn-1', 'drawn-2', 'drawn-3'];
+    const projection = allocateFixtureWork({ contributions: ids.map((id, index) => ({
+      ...contribution(`drawn-${index}`, id, 't1'), observedAtMs: 1_700_000_000_000 + index * 900_000 })), evidence: [] });
+    const sync = (await import('@/sync/runtime/getSyncSingleton')).getSyncSingleton();
+    const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
+    storage.setState({ sessionListRowsByServerId: {} });
+    const screen = await renderScreen(<UsageSessionValueWidget {...props} serverId={serverId}
+      slice={withFixtureWorkAccounting({ ...slice, work: projection })} id="usage_session_value" testID="value" />);
+    try {
+      expect(hydrate.mock.calls.map(([addresses]) => addresses.map(address => address.sessionId).sort())).toEqual([ids]);
+      expect(screen.getTextContent()).not.toContain(t('session.untitled'));
+      await act(async () => storage.getState().applyServerScopedSessionListRows(serverId, ids.map((id, index) =>
+        createSessionListRenderableSessionFixture({ id, metadata: { name: `Named work ${index + 1}`, path: '/work', host: 'host', machineId: 'machine' } })),
+        { source: 'ordinary', mode: 'append' }));
+      for (const index of [1, 2, 3]) expect(screen.getTextContent()).toContain(`Named work ${index}`);
+      expect(hydrate).toHaveBeenCalledTimes(1);
+    } finally { hydrate.mockRestore(); await screen.unmount(); storage.setState(previous, true); }
   });
   it('J-B39 keeps same-folder Projects distinct in visible and accessible ledger titles (R138)', async () => {
     const { resolveMachineDisplayNames } = await import('@/utils/sessions/machineDisplayNames');
@@ -1590,7 +1611,7 @@ describe('Work and Coach widget bodies', () => {
     const screen = await renderScreen(wide(priced));
     expect(screen.findHostByTestId('coach.finding.context_bloat.trend')).toBeTruthy();
     expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'coach.finding.context_bloat.meta.detail')?.props.datum.value).toContain('3,001');
-    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'coach.finding.context_bloat.estimate.detail')?.props.datum.value).toContain('USD 1.23456');
+    expect(screen.findAllByType(ChartDatum).find(node => node.props.testID === 'coach.finding.context_bloat.estimate.detail')?.props.datum.value).toContain('USD 1.2346');
     // The spark's caption names its largest sample and when it was taken, never a trailing zero as "Latest"
     // (acceptance 11-21 #12).
     expect(screen.getTextContent()).toContain(t('usage.board.coach.peakSample', { value: '' }).trim());
@@ -1979,14 +2000,14 @@ describe('Work and Coach widget bodies', () => {
       id="usage_session_value" testID="value" />;
     const screen = await renderScreen(body([reported]));
     const summary = screen.findAllByType(ChartDatum).find(node => node.props.datum.label === usagePeriodPhrase(sessionQuery));
-    expect.soft(summary?.props.datum).toMatchObject({ value: expect.stringMatching(/^1\.23456 \(€1\.23\)$/), subtitle: expect.stringContaining('€1.23') });
+    expect.soft(summary?.props.datum).toMatchObject({ value: expect.stringMatching(/^€1\.23 \(1\.2346\)$/), subtitle: expect.stringContaining('€1.23') });
     expect(screen.getTextContent()).toContain('€1.23');
     await screen.update(body([reported, estimated]));
     const turnDatums = screen.findAllByType(ChartDatum)
       .filter(node => String(node.props.testID).startsWith('value.autopsy.turns-datum-')).map(node => node.props.datum);
     expect.soft(turnDatums).toEqual(expect.arrayContaining([
-      expect.objectContaining({ value: 'EUR 1.23456', subtitle: expect.stringContaining('reported') }),
-      expect.objectContaining({ value: 'USD 4.56789', subtitle: expect.stringContaining('estimated') }),
+      expect.objectContaining({ value: 'EUR 1.2346', subtitle: expect.stringContaining('reported') }),
+      expect.objectContaining({ value: 'USD 4.5679', subtitle: expect.stringContaining('estimated') }),
     ]));
     expect(screen.getTextContent()).toContain('$4.57');
   });

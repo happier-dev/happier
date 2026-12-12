@@ -12,6 +12,7 @@ import { HappierProgress } from '../content/Foundation.js';
 import {
   formatHappierDataShare,
   formatHappierDataExactShare,
+  formatHappierDataExactValue,
   formatHappierDataValue,
   formatHappierDataValueWithPrecision,
   estimateHappierDataColumnWidths,
@@ -161,6 +162,8 @@ export function HappierDataRows(props: HappierDataRowsProps) {
         const title = row[0] === undefined ? '' : formatHappierDataValue(row[0], text.locale);
         const visibleValue = (value: HappierDataValue) => typeof value === 'number' && Number.isFinite(value) && props.valueFormatter
           ? props.valueFormatter(value) : formatHappierDataValue(value, text.locale);
+        const exactReading = (value: HappierDataValue) => props.valueFormatter
+          ? formatHappierDataExactValue(value, text.locale) : formatHappierDataValue(value, text.locale);
         let line = '';
         for (let i = 0; i < lineCellIndexes.length; i += 1) {
           const value = row[lineCellIndexes[i]!];
@@ -181,7 +184,7 @@ export function HappierDataRows(props: HappierDataRowsProps) {
           {visibleValue(amount)}
           {props.showProportionShares === false || share === null ? null : <HappierText style={text.caption} tabularNumbers>{` ${formatHappierDataShare(share, text.locale)}`}</HappierText>}
         </HappierText>;
-        const exactAmount = typeof amount === 'number' && Number.isFinite(amount) ? formatHappierDataValue(amount, text.locale) : null;
+        const exactAmount = typeof amount === 'number' && Number.isFinite(amount) ? exactReading(amount) : null;
         const spokenAmount = exactAmount !== null && amount !== null && amount !== undefined
           ? formatHappierDataValueWithPrecision(exactAmount, visibleValue(amount)) : null;
         const shownShare = rowShare ?? (props.showProportionShares === false ? null : share);
@@ -210,7 +213,7 @@ export function HappierDataRows(props: HappierDataRowsProps) {
               const value = row[index + 1];
               const spokenValue = index + 1 === proportionIndex && admittedDatum ? admittedDatum.value
                 : index + 1 === proportionIndex && spokenAmount !== null ? spokenAmount
-                : value === undefined ? undefined : formatHappierDataValueWithPrecision(formatHappierDataValue(value, text.locale), visibleValue(value));
+                : value === undefined ? undefined : formatHappierDataValueWithPrecision(exactReading(value), visibleValue(value));
               return readable(column, value, text.locale, spokenValue);
             }).filter((value): value is string => value !== null),
               ...(shownShare === null ? [] : [formatHappierDataShare(shownShare, text.locale)])].join(', ')}

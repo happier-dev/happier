@@ -1,6 +1,6 @@
 import { Circle, G, Path, Rect } from 'react-native-svg';
 import { ChartDrawing, ChartPlotHitTarget, chartBoundsContain, type ChartPlotHit } from '../../data/ChartDatum.js';
-import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
+import { formatHappierDataExactShare, formatHappierDataExactValue, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import { HappierText } from '../../text/Text.js';
 import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
@@ -162,7 +162,7 @@ export function UsageWeekTide(props: UsageChartBaseProps & Readonly<{ model: Usa
       hasRows={grid.length > 0}
       table={() => ({ columns: [{ label: props.labels.values.weekdayColumn }, ...columns.map((label) => ({ label, priority: 'secondary' as const }))],
         rows: grid.map((row, index) => [props.labels.weekdays[index] ?? '', ...row.map((value) => value === null ? unknown
-          : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)))] as const) })} />
+          : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataExactValue(value), props.labels.values.formatValue(value)))] as const) })} />
   </UsageChartColumn>;
 }
 
@@ -269,7 +269,7 @@ export function UsageDaylight(props: UsageChartBaseProps & Readonly<{ model: Usa
       hasRows={props.model.hours.length > 0 || night !== null}
       table={() => {
         const rows = props.model.hours.map((value, hour) => [props.labels.clock(hour), value === null ? unknown
-          : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataValue(value), props.labels.values.formatValue(value)), ...(night ? [''] : [])]);
+          : props.model.encoding === 'ordinal' ? props.labels.values.levelNames[value] ?? '' : formatHappierDataValueWithPrecision(formatHappierDataExactValue(value), props.labels.values.formatValue(value)), ...(night ? [''] : [])]);
         if (night) rows.push([props.labels.night(night.fromHour, night.toHour, night.share), '', night.share === null ? unknown : formatHappierDataExactShare(night.share)]);
         return { columns: [{ label: props.labels.values.hourColumn }, { label: props.labels.values.valueColumn }, ...(night ? [{ label: '%' }] : [])], rows };
       }} />

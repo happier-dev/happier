@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { formatHappierDataValue, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataExactValue, type HappierChartDatum } from '@happier-dev/plugin-ui/presentation';
 import { UsageAccountingMetricSchema, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { UsageWorkContribution } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
@@ -9,7 +9,8 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { useMachineDisplayById } from '@/sync/store/hooks';
 import { getSessionMachineLabel, isMachineDisplayNamePending, resolveMachineDisplayNames, type MachineNameSource } from '@/utils/sessions/machineDisplayNames';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
 import {
@@ -36,6 +37,7 @@ const summaries = new WeakMap<object, {
 }>();
 const EMPTY_SESSION_IDENTITIES: readonly UsageWorkSessionIdentity[] = Object.freeze([]);
 const EMPTY_MACHINE_IDS: readonly string[] = Object.freeze([]);
+const NO_SESSION_ADDRESSES: Parameters<typeof useSessionContentDemand>[0] = Object.freeze([]);
 
 /** The Work bodies' shared reading of one slice: U7's allocation grouped once, labels and drill. */
 export function useUsageWork(
@@ -93,7 +95,7 @@ export function useUsageWork(
     qualifier?: string,
   ): HappierChartDatum | null => {
     if (value === null || query.metric === 'cost' && moneyBasis === null) return null;
-    const exact = formatHappierDataValue(value, getPreferredLanguage());
+    const exact = formatHappierDataExactValue(value, getPreferredLanguage());
     const visible = format(value, moneyBasis);
     if (!qualifier && visible.includes(exact)) return null;
     const exactAmount = query.metric === 'cost' ? `${moneyBasis!.currency} ${exact}` : `${exact} ${t('usage.board.page.tokensUnit')}`;
@@ -165,21 +167,21 @@ export function useUsageWorkSessionNavigation(
   const machinePlace = React.useCallback((ids: readonly string[]) =>
     usageMachinePlace(ids, selectedMachineNames), [selectedMachineNames]);
   const isSessionVisible = useSessionRecordingVisibility();
+  const titles = useSessionDisplayTitles(React.useMemo(() => sessionIds.map(sessionId => ({ sessionId, serverId })), [sessionIds, serverId]));
   const displaySessionLabels = React.useMemo(() => {
-    const base = (sessionId: string) => {
-      if (!isSessionVisible({ sessionId, serverId })) return t('session.untitled');
-      const renderable = renderables?.[sessionId];
-      return renderable ? getSessionName(renderable, serverId) : t('session.untitled');
-    };
-    const counts = countLabels(sessions.map(row => base(row.sessionId)));
-    return new Map(sessions.map(row => {
-      const label = base(row.sessionId);
-      if (!isSessionVisible({ sessionId: row.sessionId, serverId }) || counts.get(label)! < 2) return [row.sessionId, label] as const;
+    const bases = sessions.map((row, index) => !isSessionVisible({ sessionId: row.sessionId, serverId }) ? t('session.untitled')
+      : titles[index] ?? t('notifications.activity.defaultSessionTitle'));
+    const counts = countLabels(bases);
+    return new Map(sessions.map((row, index) => {
+      const label = bases[index]!;
+      // A name this device does not hold yet is the plain word told apart by when and where it ran, never "Untitled".
+      const unnamed = (titles[index] ?? null) === null;
+      if (!isSessionVisible({ sessionId: row.sessionId, serverId }) || !unnamed && counts.get(label)! < 2) return [row.sessionId, label] as const;
       const when = row.lastObservedAtMs > 0 ? formatUsageCalendarDate(row.lastObservedAtMs, query.timeZoneOffsetMinutes ?? 0,
         { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
       return [row.sessionId, [label, when, machinePlace(row.machineIds)].filter(Boolean).join(' · ')] as const;
     }));
-  }, [sessions, renderables, serverId, machinePlace, query.timeZoneOffsetMinutes, isSessionVisible]);
+  }, [sessions, titles, serverId, machinePlace, query.timeZoneOffsetMinutes, isSessionVisible]);
   const sessionLabel = React.useCallback(
     (sessionId: string) => !isSessionVisible({ sessionId, serverId }) ? t('session.untitled')
       : displaySessionLabels.get(sessionId) ?? t('session.untitled'),
@@ -206,7 +208,13 @@ export function useUsageWorkSessionCommands(
   sessions: readonly Readonly<{ sessionId: string }>[],
   sessionLabel: (sessionId: string) => string,
   navigateSession: (sessionId: string) => void,
+  /** The Home whose drawn rows these are: their names are read together, only for the rows on screen. */
+  drawnRowsServerId?: string,
 ) {
+  useSessionContentDemand(
+    drawnRowsServerId === undefined ? NO_SESSION_ADDRESSES : sessions.map(({ sessionId }) => ({ sessionId, serverId: drawnRowsServerId })),
+    { tag: 'usage.work.sessionNames', hydrate: 'unsettled', contentDemand: 'list-display' },
+  );
   const { invoke } = useCurrentUiContextLocalCommands(sessions.map(({ sessionId }) => ({
     key: sessionId,
     title: `${t('common.open')}: ${sessionLabel(sessionId)}`,

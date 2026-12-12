@@ -4,7 +4,7 @@ import * as React from 'react';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { formatHappierDataValue, UsageRecapBody, type UsageRecapHighlight } from '@happier-dev/plugin-ui/presentation';
+import { formatHappierDataExactValue, UsageRecapBody, type UsageRecapHighlight } from '@happier-dev/plugin-ui/presentation';
 import { getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
 import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -193,8 +193,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
             : formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
         if (highlight.id === 'usage') {
           const totals = readUsageRecapTotals(viewModel);
-          const tokens = formatHappierDataValue(totals.tokens, getPreferredLanguage());
-          const money = totals.cost === null ? null : formatHappierDataValue(totals.cost, getPreferredLanguage());
+          const tokens = formatHappierDataExactValue(totals.tokens, getPreferredLanguage());
+          const money = totals.cost === null ? null : formatHappierDataExactValue(totals.cost, getPreferredLanguage());
           const subtitle = `${qualifyUsageRecapTotal(tokens, totals.tokensQualifier)} ${t('usage.tokens')}`;
           const value = filters.metric === 'cost' && money !== null
             ? qualifyUsageRecapTotal(`${totals.currency} ${money}`, totals.costQualifier)
@@ -204,7 +204,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
         }
         const count = highlight.id === 'model' ? viewModel.insights.favoriteModelChangeCount
           : highlight.id === 'rhythm' && highlight.visual?.kind === 'rankBars' ? highlight.visual.rows[0]?.value : undefined;
-        const exact = count === undefined ? undefined : formatHappierDataValue(count, getPreferredLanguage());
+        const exact = count === undefined ? undefined : formatHappierDataExactValue(count, getPreferredLanguage());
         return exact !== undefined && !highlight.subtitle.includes(exact)
           ? { ...base, datum: { label: highlight.value, value: `${exact} ${t(highlight.id === 'model' ? 'usage.modelSwitches' : 'usage.events')}`, subtitle: highlight.label } }
           : base;

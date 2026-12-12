@@ -87,7 +87,7 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
   ].flatMap(group => partitionUsageWorkMoneyRows(group.rows, props.query.metric)
     .map(part => ({ ...group, ...part, key: `${group.id}:${part.key}`, scaleKey: part.key,
       lead: leadingUsageRows(part.rows, expandedGroups.includes(group.id)) }))) : [];
-  const openSession = useUsageWorkSessionCommands(groups.flatMap(group => group.lead.rows), sessionLabel, navigateSession);
+  const openSession = useUsageWorkSessionCommands(groups.flatMap(group => group.lead.rows), sessionLabel, navigateSession, props.serverId);
   // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing)
   // and holds no line for one (fix 19).
   const { period } = useUsageCardCaptionFacts(props.query);

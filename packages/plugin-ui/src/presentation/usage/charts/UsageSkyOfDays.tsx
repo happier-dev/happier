@@ -13,7 +13,7 @@ import {
 import { HappierText } from '../../text/Text.js';
 import { happierSvgGradientStop } from '../../layout/svgGradientStop.js';
 import { ChartDrawing, ChartPlotHitTarget, findTopChartMark } from '../../data/ChartDatum.js';
-import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
+import { formatHappierDataExactValue, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import {
@@ -685,7 +685,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                       ? (levelNames[day.level ?? 0] ?? '')
                       : day.value == null
                         ? labels.values.notRecorded
-                        : formatHappierDataValueWithPrecision(formatHappierDataValue(day.value), labels.formatValue(day.value)),
+                        : formatHappierDataValueWithPrecision(formatHappierDataExactValue(day.value), labels.formatValue(day.value)),
                 ...(byAgent
                   ? [day.state === 'active' ? leaderName(day.leader) : '']
                   : []),

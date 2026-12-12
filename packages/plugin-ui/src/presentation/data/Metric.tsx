@@ -5,7 +5,7 @@ import type { HappierUiTheme } from '../../environment/types.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTextStepStyle } from '../layout/pageText.js';
 import { useOptionalHappierUiTypography } from '../../environment/context.js';
-import { formatHappierDataValue, formatHappierDataValueWithPrecision, type HappierDataValue } from './dataModel.js';
+import { formatHappierDataExactValue, formatHappierDataValue, formatHappierDataValueWithPrecision, type HappierDataValue } from './dataModel.js';
 import { HAPPIER_DATA_METRICS, useHappierDataTextStyles } from './dataText.js';
 import { ChartDatum, useChartInteractionAvailable } from './ChartDatum.js';
 import { HappierSkeletonTitle } from '../feedback/Skeleton.js';
@@ -95,7 +95,8 @@ export function HappierDataMetric(props: HappierDataMetricProps) {
   const text = useHappierDataTextStyles(props.theme);
   const typography = useOptionalHappierUiTypography();
   const chartInteractionAvailable = useChartInteractionAvailable();
-  const exact = props.pending ? '' : formatHappierDataValue(props.value, text.locale);
+  const exact = props.pending ? '' : props.valueFormatter && props.value !== null ? formatHappierDataExactValue(props.value, text.locale)
+    : formatHappierDataValue(props.value, text.locale);
   const value = props.pending
     ? ''
     : typeof props.value === 'number' &&

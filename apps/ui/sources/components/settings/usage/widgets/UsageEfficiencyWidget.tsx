@@ -6,7 +6,7 @@ import {
   CompositionStrip,
   ChartDatum,
   formatHappierDataExactShare,
-  formatHappierDataValue,
+  formatHappierDataExactValue,
   HappierDataMetric,
   UsageChartValues,
 } from '@happier-dev/plugin-ui/presentation';
@@ -124,13 +124,13 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const cacheCaption = joinUsageCaption(cacheDetail, efficiency.cacheHitRatePct !== null ? breakdownCaption : null) || undefined;
   const exactCacheRate = efficiency.cacheHitRatePct === null ? null : formatHappierDataExactShare(efficiency.cacheHitRatePct / 100, getPreferredLanguage());
   const exactCacheBasis = view.cacheSavings?.cacheSavingsUsd != null
-    ? `USD ${formatHappierDataValue(view.cacheSavings.cacheSavingsUsd, getPreferredLanguage())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
+    ? `USD ${formatHappierDataExactValue(view.cacheSavings.cacheSavingsUsd, getPreferredLanguage())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
   const figures = [efficiency.cacheHitRatePct, efficiency.costPerMtokUsd, perMergedPr?.costUsd ?? null].filter(value => value !== null).length;
   const cacheFigure = <HappierDataMetric testID={`${props.testID}.cacheHit`} theme={chartTheme} size="stat" showLabel
     label={t('usage.board.page.cacheHit')} value={efficiency.cacheHitRatePct ?? 0}
     valueFormatter={value => `${Math.round(value)}%`} caption={cacheCaption} />;
   const cacheHidden = exactCacheRate !== null && (`${Math.round(efficiency.cacheHitRatePct!)}%` !== exactCacheRate
-    || !cacheDetail.includes(formatHappierDataValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
+    || !cacheDetail.includes(formatHappierDataExactValue(view.cacheSavings?.cacheSavingsUsd ?? efficiency.cachedReadTokens!, getPreferredLanguage())));
   return (
     <View style={usageEfficiencyStyles.body} testID={`${props.testID}.efficiency`}>
       {/* A figure this query did not produce gets no slot (82B B2, as `usageKnownStats` decides for stat lists): the

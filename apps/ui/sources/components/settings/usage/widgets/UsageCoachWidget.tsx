@@ -3,7 +3,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, formatHappierDataExactValue, HappierDataMetric, HappierPressable, StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import type {
   UsageCoachConceptEvaluation,
   UsageCoachDetectorId,
@@ -101,10 +101,10 @@ const EMPTY_SNAPSHOT: UsageCoachSnapshot = {
 const COACH_LINE_MEASUREMENTS = 3;
 
 function formatExactCoachValue(value: number, unit: UsageCoachFinding['measurements'][number]['unit'], currency?: string): string {
-  return unit === 'currency' ? `${currency ?? 'USD'} ${formatHappierDataValue(value, getPreferredLanguage())}`
+  return unit === 'currency' ? `${currency ?? 'USD'} ${formatHappierDataExactValue(value, getPreferredLanguage())}`
     : unit === 'milliseconds' ? formatUsageDurationExact(value)
       : unit === 'bytes' ? formatWithCachedNumberFormatter(value, getPreferredLanguage(), { style: 'unit', unit: 'byte', maximumSignificantDigits: 15 })
-        : formatHappierDataValue(value, getPreferredLanguage());
+        : formatHappierDataExactValue(value, getPreferredLanguage());
 }
 
 type CoachMetric = UsageCoachFinding['measurements'][number]['metric'];
@@ -153,7 +153,7 @@ function formatMeasurementValue(measurement: UsageCoachFinding['measurements'][n
 function measurementHidesPrecision(measurement: UsageCoachFinding['measurements'][number]) {
   const value = measurement.unit === 'milliseconds' ? measurement.value / 1000
     : measurement.metric === 'cache_hit_ratio' ? measurement.value * 100 : measurement.value;
-  return !formatMeasurement(measurement).includes(formatHappierDataValue(value, getPreferredLanguage()));
+  return !formatMeasurement(measurement).includes(formatHappierDataExactValue(value, getPreferredLanguage()));
 }
 
 /** One point per 5 px of the 180 px trend column: a dense series reads as its envelope, not a solid block. */
@@ -715,12 +715,12 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
       : formatHappierDataBytes(estimate.value, { kind: 'storage' })
     : null;
   const withEstimateDetail = (visual: React.ReactNode) => estimate && estimateValue
-    && !estimateValue.includes(formatHappierDataValue(estimate.value, getPreferredLanguage()))
+    && !estimateValue.includes(formatHappierDataExactValue(estimate.value, getPreferredLanguage()))
     ? <ChartDatum testID={`${props.testID}.estimate.detail`} datum={{ label: t(`usage.board.coach.estimate_${estimate.kind}`, { value: '' }),
       value: formatExactCoachValue(estimate.value, estimate.unit, estimate.currency),
       subtitle: [t(`usage.board.coach.method_${estimate.method}`), ...estimate.assumptions].join(' · ') }}>{visual}</ChartDatum> : visual;
   const withModelDetail = (visual: React.ReactNode) => comparison && [comparison.modelCost, comparison.candidateCost].some(value =>
-    !formatUsageCost(value, comparison.currency).includes(formatHappierDataValue(value, getPreferredLanguage())))
+    !formatUsageCost(value, comparison.currency).includes(formatHappierDataExactValue(value, getPreferredLanguage())))
     ? <ChartDatum testID={`${props.testID}.model.detail`} datum={{ label: title,
       value: `${comparison.modelId}: ${formatExactCoachValue(comparison.modelCost, 'currency', comparison.currency)} · ${comparison.candidateModelId}: ${formatExactCoachValue(comparison.candidateCost, 'currency', comparison.currency)}`,
       subtitle: qualifiedModel ?? undefined }}>{visual}</ChartDatum> : visual;

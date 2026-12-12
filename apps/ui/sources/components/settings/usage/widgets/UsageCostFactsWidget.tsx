@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { UsageAnalyticsCostFactKind } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { isMonetaryUsageFact, vendorApiEquivalentUsageCostSource } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { ChartDatum, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
@@ -66,8 +66,8 @@ function costFactTokensCaption(fact: CostFact, tokens: string | null): string | 
 /** The exact value and the population used to calculate it, shared by both basis disclosures. */
 function readCostFactBasis(fact: CostFact, appCalls: boolean, unpricedNote: string | null) {
   const tokens = resolveUsageMeasuredTokens(fact.tokens);
-  const exactTokens = formatHappierDataValue(tokens.total, getPreferredLanguage());
-  const exactAmount = fact.amountUsd === null ? null : formatHappierDataValue(fact.amountUsd, getPreferredLanguage());
+  const exactTokens = formatHappierDataExactValue(tokens.total, getPreferredLanguage());
+  const exactAmount = fact.amountUsd === null ? null : formatHappierDataExactValue(fact.amountUsd, getPreferredLanguage());
   return {
     label: costFactTitle(fact, appCalls),
     value: exactAmount === null ? `${exactTokens} ${t('usage.board.page.tokensUnit')}` : `${fact.currency} ${exactAmount}`,
@@ -129,7 +129,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const basisChip = total && !basisOnPage ? (() => {
     const leadTokens = leadFact ? resolveUsageMeasuredTokens(leadFact.tokens) : null;
     const pricedTokens = leadFact && leadTokens ? [costFactTokensCaption(leadFact, leadTokens.total === null ? null
-      : formatHappierDataValue(leadTokens.total, getPreferredLanguage())),
+      : formatHappierDataExactValue(leadTokens.total, getPreferredLanguage())),
       leadTokens.fromParts ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ') : null;
     // The row's caveats are read on demand, under the basis (81 R10, clarity §3): the figures count overlapping
     // populations, unpriced tokens may still carry recorded money, and API money names its prices.

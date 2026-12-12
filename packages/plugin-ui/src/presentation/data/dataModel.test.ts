@@ -7,8 +7,10 @@ import {
   formatHappierDataBytes,
   formatHappierDataBytesParts,
   formatHappierDataExactShare,
+  formatHappierDataExactValue,
   formatHappierDataShare,
   formatHappierDataValue,
+  formatHappierDataValueWithPrecision,
   formatHappierDuration,
   resolveHappierDataShares,
   resolveHappierDataTableColumns,
@@ -28,6 +30,15 @@ describe('shared data presentation rules', () => {
       expect(formatHappierDataValue(1.25, 'en-GB')).toBe('1.25');
       expect(numberFormat).toHaveBeenCalledTimes(4);
     } finally { numberFormat.mockRestore(); }
+  });
+  it('leads a reading with its formatted figure and follows with a closer one a person can read', () => {
+    const exact = formatHappierDataExactValue(3.52677238888889, 'en-US');
+    expect(exact).toBe('3.5268');
+    expect(formatHappierDataValueWithPrecision(exact, '$3.53')).toBe('$3.53 (3.5268)');
+    expect(formatHappierDataValueWithPrecision(formatHappierDataExactValue(3.5, 'en-US'), '$3.50')).toBe('$3.50');
+    // Whole counts keep every digit, and a sliver of a cent never reads as zero.
+    expect(formatHappierDataExactValue(12_345_678, 'en-US')).toBe('12,345,678');
+    expect(formatHappierDataExactValue(0.0000123456, 'en-US')).toBe('0.00001235');
   });
   it('normalizes stacked observations without treating a comparison overlay as another part', () => {
     const geometry = resolveHappierSeriesGeometry([

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, formatHappierDataValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, formatHappierDataExactShare, formatHappierDataExactValue, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -342,8 +342,8 @@ function PlanRow(
     : price.paid ? t('usage.board.plans.planPaidBasis')
       : price.list ? t('usage.board.plans.planListBasis', { date: formatWithCachedDateTimeFormatter(price.list.asOfMs,
         getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null;
-  const exactPrice = selectedPrice ? formatHappierDataValue(selectedPrice.amount, getPreferredLanguage()) : null;
-  const exactFigure = multiple !== null ? `${formatHappierDataValue(multiple, getPreferredLanguage())}×`
+  const exactPrice = selectedPrice ? formatHappierDataExactValue(selectedPrice.amount, getPreferredLanguage()) : null;
+  const exactFigure = multiple !== null ? `${formatHappierDataExactValue(multiple, getPreferredLanguage())}×`
     : selectedPrice && exactPrice && !(amountText ?? '').includes(exactPrice) ? `${selectedPrice.currency} ${exactPrice}` : null;
   const figure = keyFact === null ? null : (
     <Text style={[styles.price, text.title]} numberOfLines={1}>
@@ -433,14 +433,14 @@ function PlanExtras(props: Readonly<{ value: UsagePlanInsights['accounts'][numbe
           date: formatWithCachedDateTimeFormatter(multiple.priceAsOfMs, getPreferredLanguage(), { day: 'numeric', month: 'short', year: 'numeric' }) }) : null,
   ].filter(Boolean).join(' · ') : t('usage.board.plans.planValueInsufficient');
   const percent = (fraction: number) => formatHappierDataExactShare(fraction, getPreferredLanguage());
-  const money = (amount: number, currency: string) => `${currency} ${formatHappierDataValue(amount, getPreferredLanguage())}`;
+  const money = (amount: number, currency: string) => `${currency} ${formatHappierDataExactValue(amount, getPreferredLanguage())}`;
   const numericFacts = [
     ...(value.status === 'available' ? [{ label: t('usage.board.plans.planValueTitle'), exact: money(value.amountUsd, value.currency),
-      hidden: !formatUsageCost(value.amountUsd, value.currency).includes(formatHappierDataValue(value.amountUsd, getPreferredLanguage())) }] : []),
+      hidden: !formatUsageCost(value.amountUsd, value.currency).includes(formatHappierDataExactValue(value.amountUsd, getPreferredLanguage())) }] : []),
     ...(multiple?.status === 'available' ? [{ label: t('usage.board.plans.planValueTitle'),
-      exact: `${formatHappierDataValue(multiple.multiple, getPreferredLanguage())}× · ${money(multiple.priceAmount, multiple.currency)}`,
-      hidden: !valueText.includes(formatHappierDataValue(multiple.multiple, getPreferredLanguage()))
-        || !formatUsageCost(multiple.priceAmount, multiple.currency).includes(formatHappierDataValue(multiple.priceAmount, getPreferredLanguage())) }] : []),
+      exact: `${formatHappierDataExactValue(multiple.multiple, getPreferredLanguage())}× · ${money(multiple.priceAmount, multiple.currency)}`,
+      hidden: !valueText.includes(formatHappierDataExactValue(multiple.multiple, getPreferredLanguage()))
+        || !formatUsageCost(multiple.priceAmount, multiple.currency).includes(formatHappierDataExactValue(multiple.priceAmount, getPreferredLanguage())) }] : []),
     ...props.value.weather.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.weatherTitle')} · ${row.label}`,
       exact: `${percent(row.projectedUsedFraction)} · ${t('usage.board.plans.estimatedFrom', { count: row.sampleCount })}`,
       hidden: formatPlanPercent(row.projectedUsedFraction) !== percent(row.projectedUsedFraction) })),
@@ -448,8 +448,8 @@ function PlanExtras(props: Readonly<{ value: UsagePlanInsights['accounts'][numbe
       exact: percent(row.remainingFraction), hidden: formatPlanPercent(row.remainingFraction) !== percent(row.remainingFraction) })),
     ...props.value.pricePerReset.filter(row => row.status === 'available').map(row => ({ label: `${t('usage.board.plans.pricePerResetTitle')} · ${row.label}`,
       exact: `${money(row.amount, row.currency)} · ${row.recordedResetCount} · ${money(row.priceAmount, row.currency)}`,
-      hidden: !formatUsageCost(row.amount, row.currency).includes(formatHappierDataValue(row.amount, getPreferredLanguage()))
-        || !formatUsageCost(row.priceAmount, row.currency).includes(formatHappierDataValue(row.priceAmount, getPreferredLanguage())) })),
+      hidden: !formatUsageCost(row.amount, row.currency).includes(formatHappierDataExactValue(row.amount, getPreferredLanguage()))
+        || !formatUsageCost(row.priceAmount, row.currency).includes(formatHappierDataExactValue(row.priceAmount, getPreferredLanguage())) })),
   ];
   const visual = <View style={styles.rowFit} accessible testID={`${props.testID}.values.exact`}
     accessibilityLabel={[...numericFacts.map(fact => `${fact.label}: ${fact.exact}`), valueText].join(' · ')}>

@@ -59,7 +59,7 @@ describe('a data table in its sheet', () => {
 
 describe('public data nodes through React Native Web', () => {
   it.each([
-    { label: 'Cost', value: 30.05874, formatted: '$30.06', exact: '30.05874' },
+    { label: 'Cost', value: 30.05874, formatted: '$30.06', exact: '30.0587' },
     { label: 'Tokens', value: 4186010, formatted: '4.2M', exact: '4,186,010' },
   ])('keeps $label units and precision in row and metric exact-value names', ({ label, value, formatted, exact }) => {
     const theme = createSurfaceContext().theme;
@@ -173,7 +173,7 @@ describe('public data nodes through React Native Web', () => {
         valueFormatter={value => value > 1000 ? '4.2M' : String(value)} rows={[[ 'Glass', 4186010 ], ['Small', 48]]} />
     </ChartInteractionProvider>);
     try {
-      expect(query(mount.container, 'precise-datum-0')!.title).toContain('Glass: 4,186,010');
+      expect(query(mount.container, 'precise-datum-0')!.title).toContain('Glass: 4.2M (4,186,010)');
       expect(query(mount.container, 'precise-datum-1')).toBeNull();
       expect(query(mount.container, 'precise-row-0')!.textContent).toContain('4.2M');
     } finally { mount.unmount(); }

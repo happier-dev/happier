@@ -849,6 +849,10 @@ it('names reset rows as the exact-values path and includes hidden precision with
   const screen = await renderPlanAccessibility(<UsageResetPlannerWidget {...bodyProps([read])} id="usage_resets" testID="reset" />);
   expect(screen.findByTestId('reset.list')?.props.accessibilityLabel).toContain(t('usage.board.charts.showValues'));
   expect(screen.findByTestId('reset.list.0')?.props.accessibilityLabel).toContain('69.88%');
+  // The closer reading is the reader's own clock to the second, never a UTC machine timestamp.
+  const exactReset = new Intl.DateTimeFormat(getPreferredLanguage(), { dateStyle: 'medium', timeStyle: 'medium' }).format(now + DAY + 123);
+  expect(screen.findByTestId('reset.list.0')?.props.accessibilityLabel).toContain(exactReset);
+  expect(screen.findAllByType(ChartDatum).map(node => String(node.props.datum.value)).join(' ')).not.toContain(new Date(now + DAY + 123).toISOString());
   expect(screen.findAllByType(ChartDatum).every(node => node.props.datum.keyboard === false)).toBe(true);
   expect(screen.findAll(node => typeof node.type === 'string' && node.props.testID === 'reset.list.0.detail')[0]?.props.focusable).toBe(false);
 });
