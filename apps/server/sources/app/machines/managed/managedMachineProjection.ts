@@ -7,7 +7,7 @@ import { ManagedMachineFullV1Schema, ManagedOpaqueMachineSetupStateV1Schema, Man
     type ManagedMachineV1, type ManagedMachineFullV1, type ManagedOpaquePresetMachineV1, type ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedOpaquePresetObservationV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { deriveManagedDevcontainerChildProjectionV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
-import { ManagedMachinePresetEnvelopeV1Schema, type ManagedMachinePresetEnvelopeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetContentV1Schema, ManagedMachinePresetEnvelopeV1Schema, type ManagedMachinePresetEnvelopeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedDeclaration, StoredManagedAdmission, StoredManagedMachine } from './managedRows';
 
 /**
@@ -51,6 +51,21 @@ export function readStoredOpaquePresetLaunch(value: unknown): StoredOpaquePreset
     const parsed = StoredPresetEnvelopeSchema.parse(envelope);
     requireStoredPresetMode(contentEncryptionMode, parsed.content);
     return { contentEncryptionMode, ...parsed };
+}
+
+/** Project a retained pre-opaque raw preset row as plain opaque content; malformed envelopes still fail closed. */
+export function readStoredPresetLaunch(row: Readonly<{ name: string; launch: unknown }>): StoredOpaquePresetLaunch {
+    if (hasStoredOpaquePresetEnvelope(row.launch)) return readStoredOpaquePresetLaunch(row.launch);
+    if (typeof row.launch !== 'object' || row.launch === null || Array.isArray(row.launch)) {
+        throw new Error('Expected stored opaque preset launch');
+    }
+    const launchName = typeof (row.launch as Readonly<{ name?: unknown }>).name === 'string'
+        ? (row.launch as Readonly<{ name: string }>).name.trim()
+        : '';
+    const name = row.name.trim() || launchName;
+    const parsed = ManagedMachinePresetContentV1Schema.safeParse({ v: 1, name, launch: row.launch });
+    if (!parsed.success) throw new Error('Expected stored opaque preset launch');
+    return { contentEncryptionMode: 'plain', content: { t: 'plain', v: parsed.data }, recipients: [] };
 }
 
 /** The Account-owned allocation was written by storeOpaquePresetLaunch. Check its mode before disclosure. */

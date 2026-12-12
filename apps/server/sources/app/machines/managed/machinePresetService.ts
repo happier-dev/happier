@@ -1,6 +1,8 @@
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { Prisma } from "@prisma/client";
 import { isDeepStrictEqual } from 'node:util';
+import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
+import { acceptHostedTermsOptInInTx, HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema, ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRecipientCensusInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type AccountEncryptionMigrateManagedMachinePresetsDirectiveV1, type ManagedMachinePresetAccountEncryptionMigrationInventoryV1, type ManagedMachinePresetV1, type ManagedMachinePresetCreateInputV1, type ManagedMachinePresetRecipientCensusInputV1, type ManagedMachinePresetRecipientCensusResultV1, type ManagedMachinePresetUpdateInputV1, type ManagedMachinePresetRevisionInputV1, type ManagedMachinePresetGetInputV1, type ManagedMachinePresetListInputV1, type ManagedMachinePresetGetResultV1, type ManagedMachinePresetListResultV1, type PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isManagedResizeActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { readHostedPresetLaunchRefusalV1 } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
@@ -48,7 +50,7 @@ import {
     type PresetContext,
     type PresetCreation,
 } from './machinePresetSave';
-import { readAdmittedOpaquePresetLaunch, readManagedController } from './managedMachineProjection';
+import { readAdmittedOpaquePresetLaunch, readManagedController, readStoredPresetLaunch } from './managedMachineProjection';
 import { readOwedMachinePresetIdsInTx } from './machinePresetOwedQuery';
 import { readOwedPresetCustodyInTx, readPresetRecipientCustodianAccountIdInTx } from './machinePresetRecipientRepair';
 import { selectMachinePoolCandidate } from '@happier-dev/protocol/machines/pools';
@@ -122,7 +124,7 @@ function inheritPresetOwnerArchive<T extends { archivedAt: Date | null }>(row: T
 }
 
 function projectPreset(row: StoredPreset, lastUsedAt?: number): ManagedMachinePresetV1 {
-    const stored = readStoredOpaquePresetLaunch(row.launch);
+    const stored = readStoredPresetLaunch(row);
     return ManagedMachinePresetV1Schema.parse({
         id: row.id, homeId: row.homeId, revision: row.revision, configurationRevision: row.configurationRevision,
         setupRevision: row.setupRevision, owner: ownerOf(row),
@@ -436,6 +438,7 @@ async function resolvePresetControllerAuthorityInTx(tx: Tx, preset: Pick<PresetC
 
 function refusal(error: unknown): PresetRefusal {
     if (error instanceof ManagedMachineError) return { kind: "refused", code: error.code };
+    if (error instanceof HostedTermsOptInRequiredError) return { kind: 'refused', code: 'terms_acceptance_required' };
     throw error;
 }
 
@@ -444,8 +447,23 @@ function definition(preset: ManagedMachinePresetV1): ManagedMachinePresetCreateI
     return value;
 }
 
+function hostedProviderKey(preset: Pick<ManagedMachinePresetV1, 'content'>) {
+    return preset.content.t === 'plain' ? preset.content.v.hostedProviderSecretRef : undefined;
+}
+
+async function acceptHostedProviderKeyInTx(tx: Tx, context: PresetContext,
+    preset: Pick<ManagedMachinePresetV1, 'content'>, acceptance: HostedTermsAcceptance | undefined): Promise<void> {
+    if (!hostedProviderKey(preset)) return;
+    await acceptHostedTermsOptInInTx(tx, {
+        accountId: context.accountId,
+        context: 'provider_key_attachment',
+        acceptance: context.authentication?.authenticationAuthority === 'present_user' ? acceptance : undefined,
+        env: context.authentication?.env ?? process.env,
+    });
+}
+
 export async function createMachinePreset(params: PresetContext & Readonly<{ input: ManagedMachinePresetCreateInputV1 }>): Promise<PresetMutationResultV1> {
-    const input = ManagedMachinePresetCreateInputV1Schema.parse(params.input);
+    const { termsAcceptance, ...input } = ManagedMachinePresetCreateInputV1Schema.parse(params.input);
     input.configurationRevision ??= 0;
     input.setupRevision ??= 0;
     if (input.teamAcquireDelegated === false) delete input.teamAcquireDelegated;
@@ -459,12 +477,13 @@ export async function createMachinePreset(params: PresetContext & Readonly<{ inp
         if (existing) {
             if (!await resolvePresetAccessInTx(tx, params, ownerOf(existing), 'manage') || existing.homeId !== input.homeId) return { kind: "refused", code: "permission_denied" } as const;
             const current = projectPreset(existing);
-            return sameManagedInput(definition(current), input)
-                ? { kind: "saved", preset: projectPreset(existing) } as const
-                : { kind: "conflict", currentRevision: current.revision } as const;
+            if (!sameManagedInput(definition(current), input)) return { kind: "conflict", currentRevision: current.revision } as const;
+            await acceptHostedProviderKeyInTx(tx, params, current, termsAcceptance);
+            return { kind: "saved", preset: current } as const;
         }
         await authorizeMachinePresetCreationSaveInTx(tx, params, input);
         await validatePresetRecipientsInTx(tx, params, input, params.accountId);
+        await acceptHostedProviderKeyInTx(tx, params, input, termsAcceptance);
         const row = await tx.managedMachinePreset.create({ data: {
             id: input.id, homeId: input.homeId, name: '', configurationRevision: input.configurationRevision,
             setupRevision: input.setupRevision,
@@ -1210,6 +1229,7 @@ async function updatePreparedPresetContentInTx(tx: Tx, row: StoredPreset, curren
         || content !== undefined && content.t !== current.content.t) throw new ManagedMachineError('permission_denied');
     const next = ManagedMachinePresetV1Schema.parse({ ...current,
         ...(content === undefined ? {} : { content }), ...(recipients === undefined ? {} : { recipients }) });
+    if (!sameManagedInput(hostedProviderKey(next), hostedProviderKey(current))) throw new ManagedMachineError('permission_denied');
     const currentRecipients = new Map(current.recipients.map(recipient => [recipient.accountId, recipient.envelope.recipientContentPublicKeyFingerprint]));
     if (next.recipients.length !== current.recipients.length || next.recipients.some(recipient =>
         currentRecipients.get(recipient.accountId) !== recipient.envelope.recipientContentPublicKeyFingerprint)) {
@@ -1284,7 +1304,13 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         else if (delegatedControllerMachineId) await requireManagedLaunchManagerInTx(tx, params, delegatedControllerMachineId);
         await validatePresetRecipientsInTx(tx, params, next,
             input.patch.content !== undefined || input.patch.contentEncryptionMode !== undefined ? params.accountId : null);
-        if (sameManagedInput(next, current)) return { kind: "saved", preset: projectPreset(row) } as const;
+        const checkProviderKeyConsent = !sameManagedInput(hostedProviderKey(next), hostedProviderKey(current))
+            || input.termsAcceptance !== undefined
+            || (input.patch.content !== undefined && params.authentication?.authenticationAuthority === 'present_user');
+        if (sameManagedInput(next, current)) {
+            if (checkProviderKeyConsent) await acceptHostedProviderKeyInTx(tx, params, next, input.termsAcceptance);
+            return { kind: "saved", preset: current } as const;
+        }
         const result = await tx.managedMachinePreset.updateMany({ where: { id: row.id, revision: input.expectedRevision }, data: {
             // `name` is a legacy storage key only; private content remains in
             // the opaque envelope and is never projected or searched here.
@@ -1299,6 +1325,7 @@ export async function updateMachinePreset(params: PresetPreparationContext & Rea
         } });
         const stored = await tx.managedMachinePreset.findUniqueOrThrow({ where: { id: row.id } });
         if (!result.count) return { kind: "conflict", currentRevision: stored.revision } as const;
+        if (checkProviderKeyConsent) await acceptHostedProviderKeyInTx(tx, params, next, input.termsAcceptance);
         await invalidatePresetInTx(tx, stored);
         return { kind: "saved", preset: projectPreset(stored) } as const;
     }); } catch (error) { return refusal(error); }

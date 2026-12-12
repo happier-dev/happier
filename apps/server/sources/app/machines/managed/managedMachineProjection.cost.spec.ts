@@ -6,7 +6,7 @@ import { ManagedOpaquePresetObservationV1Schema } from '@happier-dev/protocol/ma
 import { expect, it, vi } from 'vitest';
 
 import { serializeManagedInputRuntime } from '../machineSerialization';
-import { projectManagedMachine, projectManagedMachineFull, storeOpaquePresetLaunch } from './managedMachineProjection';
+import { projectManagedMachine, projectManagedMachineFull, readStoredPresetLaunch, storeOpaquePresetLaunch } from './managedMachineProjection';
 import type { StoredManagedMachine } from './managedRows';
 
 function managedRow(index: number) {
@@ -144,4 +144,28 @@ it('projects legacy raw preset rows as plain full machines while failing closed 
         launch: { content: { t: 'plain', v: { v: 1, name: 'Malformed', launch: managedRow(1).launch } }, recipients: [] },
     } satisfies StoredManagedMachine;
     expect(() => projectManagedMachine(malformedOpaqueRow)).toThrow('Expected persisted opaque preset content mode');
+});
+
+it('readStoredPresetLaunch projects legacy raw preset rows as plain while failing closed on malformed opaque envelopes', () => {
+    const rawLaunch = managedRow(1).launch;
+    const projected = readStoredPresetLaunch({ name: 'Legacy raw preset', launch: rawLaunch });
+    expect(projected).toEqual({
+        contentEncryptionMode: 'plain',
+        content: { t: 'plain', v: { v: 1, name: 'Legacy raw preset', launch: rawLaunch } },
+        recipients: [],
+    });
+
+    const fallbackName = readStoredPresetLaunch({ name: '', launch: rawLaunch });
+    expect(fallbackName).toEqual({
+        contentEncryptionMode: 'plain',
+        content: { t: 'plain', v: { v: 1, name: 'Guest', launch: rawLaunch } },
+        recipients: [],
+    });
+
+    expect(() => readStoredPresetLaunch({
+        name: 'Malformed',
+        launch: { content: { t: 'plain', v: { v: 1, name: 'Malformed', launch: rawLaunch } }, recipients: [] },
+    })).toThrow('Expected persisted opaque preset content mode');
+
+    expect(() => readStoredPresetLaunch({ name: 'Broken', launch: null })).toThrow('Expected stored opaque preset launch');
 });
