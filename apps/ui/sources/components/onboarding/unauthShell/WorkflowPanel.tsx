@@ -12,7 +12,7 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { useModalCardDimensions } from '@/modal/components/card/useModalCardDimensions';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 
-import { useHomeArrival } from '@/components/hub/homeArrival';
+import { HOME_ARRIVAL_WORDS_LEAVE, useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
 import { useArrivalFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
@@ -23,8 +23,6 @@ import { RELAY_RETENTION_LINE_PX, RelayRetentionDisclosure } from './RelayRetent
 import { ShellCornerContext, ShellCornerNoteContext, ShellHeaderClearanceContext, ShellWelcomeOverflowContext, type ShellCornerDoor, type ShellCornerNote } from './shellCorner';
 import { WelcomeHomeDoor } from '@/components/onboarding/preAuth/WelcomeActionCard';
 
-/** Home is ready: the words go first, over the page that dissolves after them (`WelcomeHost`). */
-const WORDS_LEAVE = { delayMs: 0, durationMs: 180 } as const;
 /** The wordmark's corner (lab direction A): 24 px tall, 24 px in from a phone's side and 20 px down. */
 const MOBILE_WORDMARK_INSET_PX = 24;
 const MOBILE_WORDMARK_TOP_PX = 20;
@@ -162,7 +160,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const noteOverflow = props.isWelcomeStep && cornerNote && noteBelowFooter ? noteHeight + noteGap : 0;
     const pane = React.useRef<View>(null);
     const arrival = useHomeArrival();
-    const wordsOpacity = useArrivalFade(arrival.phase === 'moving' && arrival.epoch !== null && !arrival.reduced ? WORDS_LEAVE : null);
+    const wordsOpacity = useArrivalFade(arrival.phase === 'moving' && arrival.epoch !== null && !arrival.reduced ? HOME_ARRIVAL_WORDS_LEAVE : null);
     const readWebChrome = React.useCallback((scope?: 'shell') => {
         const root = pane.current;
         if (typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return [];

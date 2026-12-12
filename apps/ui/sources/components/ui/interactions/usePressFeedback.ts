@@ -22,6 +22,8 @@ export type PressFeedbackOptions = Readonly<{
      * already folds in the OS preference). When omitted, the OS reduced-motion preference applies.
      */
     reduced?: boolean;
+    /** The work the press started is under way and the control has not said so yet: it stays pressed until then. */
+    held?: boolean;
 }>;
 
 /**
@@ -56,7 +58,8 @@ export function usePressFeedback(options?: PressFeedbackOptions) {
                 easing: reanimatedMotionTokens.easing.standard,
             });
     }, [progress, reducedMotion]);
-    const onPressOut = React.useCallback(() => {
+    const held = options?.held === true;
+    const release = React.useCallback(() => {
         progress.value = reducedMotion
             ? 0
             : withTiming(0, {
@@ -64,6 +67,15 @@ export function usePressFeedback(options?: PressFeedbackOptions) {
                 easing: reanimatedMotionTokens.easing.standard,
             });
     }, [progress, reducedMotion]);
+    const onPressOut = React.useCallback(() => {
+        if (!held) release();
+    }, [held, release]);
+    const wasHeld = React.useRef(false);
+    React.useLayoutEffect(() => {
+        if (held) onPressIn();
+        else if (wasHeld.current) release();
+        wasHeld.current = held;
+    }, [held, onPressIn, release]);
 
     return {
         animatedStyle,

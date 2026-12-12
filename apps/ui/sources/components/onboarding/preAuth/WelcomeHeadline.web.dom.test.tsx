@@ -14,6 +14,7 @@ vi.mock('react-native-unistyles', async () => {
   return createUnistylesMock();
 });
 
+import { beginHomeArrival, cancelHomeArrival } from '@/components/hub/homeArrival';
 import { FirstOpenWelcomeEpoch } from '@/components/onboarding/firstOpen/FirstOpenWelcomeModelContext';
 import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 
@@ -105,6 +106,7 @@ afterEach(async () => {
   root = null;
   restoreLayout?.();
   setReducedMotionPreferenceOverride(null);
+  cancelHomeArrival();
   vi.useRealTimers();
 });
 
@@ -209,5 +211,28 @@ describe('the first Welcome headline', () => {
     });
     await wait(SETTLED_MS);
     expect(shownPhrase()).toBe('Run Codex.');
+  });
+
+  it('holds still from the press on, settling a swap under way on its new words', async () => {
+    await mount(
+      <WelcomeHeadline
+        headline={HEADLINE}
+        interactive
+        lineStyle={null}
+        line2Style={null}
+      />,
+    );
+    await wait(SETTLED_MS);
+    expect(shownPhrase()).toBe('Run Codex.');
+    // The next swap has begun: its letters are still resolving when the person presses.
+    await wait(2 * WELCOME_HEADLINE_SWAP_INTERVAL_MS - SETTLED_MS + 100);
+    expect(shownPhrase()).not.toBe('Run Codex.');
+    expect(shownPhrase()).not.toBe('Review every diff.');
+    await act(async () => {
+      beginHomeArrival({ onButton: true });
+    });
+    expect(shownPhrase()).toBe('Review every diff.');
+    await wait(SETTLED_MS * 2);
+    expect(shownPhrase()).toBe('Review every diff.');
   });
 });

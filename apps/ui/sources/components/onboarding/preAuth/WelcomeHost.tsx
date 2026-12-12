@@ -8,6 +8,7 @@ import {
     cancelHomeArrival,
     finishHomeArrival,
     HOME_ARRIVAL_MOVE_MS,
+    HOME_ARRIVAL_PAGE_DISSOLVE,
     HOME_ARRIVAL_STILL_MS,
     moveHomeArrival,
     setWelcomeInFront,
@@ -24,8 +25,6 @@ const LazyPreAuthOnboardingWizardEntry = retryableLazy<React.ComponentProps<type
     () => import('./PreAuthOnboardingWizardEntry').then((module) => ({ default: module.PreAuthOnboardingWizardEntry })),
 );
 
-/** Welcome's page leaves over Home: Home is already there before the last of Welcome's words are gone. */
-const PAGE_DISSOLVE = { delayMs: 20, durationMs: 280 } as const;
 const STILL_DISSOLVE = { delayMs: 0, durationMs: HOME_ARRIVAL_STILL_MS } as const;
 const HOME_PATHNAMES: ReadonlySet<string> = new Set(['/', '/home']);
 
@@ -104,7 +103,7 @@ export function WelcomeHost({ children }: React.PropsWithChildren) {
     const visible = arriving || page?.shown === true;
     // A phone slides the next screen in beneath: Welcome cross-fades into it instead of leaving a bare page there.
     const leavesUnderPush = Platform.OS !== 'web' && page !== null && !visible;
-    const opacity = useArrivalFade(moving ? moving.epoch === null ? null : (moving.reduced ? STILL_DISSOLVE : PAGE_DISSOLVE) : leavesUnderPush ? STILL_DISSOLVE : null);
+    const opacity = useArrivalFade(moving ? moving.epoch === null ? null : (moving.reduced ? STILL_DISSOLVE : HOME_ARRIVAL_PAGE_DISSOLVE) : leavesUnderPush ? STILL_DISSOLVE : null);
     const covered = arriving && !moving;
     const inert = moving !== null || !visible;
     return (

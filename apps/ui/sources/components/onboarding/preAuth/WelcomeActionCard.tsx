@@ -90,7 +90,8 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
     const subtitleId = web && props.subtitle && !row && props.presentation !== 'pill' ? descriptionId : undefined;
     const foreground = primary ? theme.colors.button.primary.tint : props.presentation === 'link' ? theme.colors.text.secondary : theme.colors.text.primary;
     const subtitleColor = primary ? theme.colors.button.primary.tint : theme.colors.text.secondary;
-    const pressFeedback = usePressFeedback();
+    // Pressed, and its work has begun before its words can say so: it stays pressed until they do.
+    const pressFeedback = usePressFeedback({ held: pending && !spinning && failure === null });
     const accentColor = props.accentColor?.trim();
     // A projected connect colour belongs to a door; a quiet way keeps the plain glyph every quiet way uses.
     const accent = !row && accentColor && accentColor !== 'transparent' && isValidThemeProfileColorValue(accentColor)

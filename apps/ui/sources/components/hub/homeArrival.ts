@@ -19,6 +19,12 @@ import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreferen
 export const HOME_ARRIVAL_MOVE_MS = 720;
 /** Reduced motion replaces the move with one cross-fade. */
 export const HOME_ARRIVAL_STILL_MS = 200;
+/**
+ * The move's shares, from its first frame. Welcome's words go first, so for a moment only the planet is on screen; then
+ * Welcome's page dissolves into Home, and what Home draws over Welcome (the phone's tab bar) comes in on the same clock.
+ */
+export const HOME_ARRIVAL_WORDS_LEAVE = { delayMs: 0, durationMs: 180 } as const;
+export const HOME_ARRIVAL_PAGE_DISSOLVE = { delayMs: 120, durationMs: 360 } as const;
 
 /** Home's planet in its own canvas, and where that canvas stands in the window. */
 export type HomePlanetPlace = Readonly<{ geometry: GlyphPlanetGeometry; x: number; y: number }>;

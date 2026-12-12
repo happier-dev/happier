@@ -109,6 +109,25 @@ describe('usePressFeedback', () => {
         await reduced.unmount();
     });
 
+    it('stays pressed while its work is held, through the release, and settles once the work answers', async () => {
+        const hook = await renderHook((held: boolean) => usePressFeedback({ held }), { initialProps: false });
+
+        // The release reaches the control before the work it started says it is held.
+        hook.getCurrent().onPressIn();
+        hook.getCurrent().onPressOut();
+        await hook.rerender(true);
+        expect(hook.getCurrent().progress.get()).toBe(1);
+        // A release that lands while the work is held does not let the control go.
+        hook.getCurrent().onPressOut();
+        expect((await hook.rerender(true)).animatedStyle).toEqual({ transform: [{ scale: motionTokens.press.scale }] });
+
+        await hook.rerender(false);
+        expect(hook.getCurrent().progress.get()).toBe(0);
+        expect(timingCalls.at(-1)).toEqual({ value: 0, duration: motionTokens.durationMs.release });
+
+        await hook.unmount();
+    });
+
     it('keeps an eased opacity response without movement for a static control', async () => {
         const hook = await renderHook(() => usePressFeedback({ static: true }));
 

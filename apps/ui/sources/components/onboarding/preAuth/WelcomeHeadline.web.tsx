@@ -7,6 +7,7 @@ import {
 } from 'react-native';
 
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
+import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
 import {
   FirstOpenOwnsWelcomePaint,
   FirstOpenWelcomeEpoch,
@@ -97,8 +98,11 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
   const openingPaints = React.useContext(FirstOpenOwnsWelcomePaint) !== null;
   const curtain = useLaunchCurtainState();
   const reducedMotion = useReducedMotionPreference();
+  // From the press on nothing on Welcome moves but its button and, at the end, the planet.
+  const signingIn = useHomeArrivalPhase((phase) => phase !== 'none');
   const rotates =
     interactive &&
+    !signingIn &&
     !openingPlays &&
     !openingPaints &&
     curtain === 'gone' &&
@@ -205,6 +209,18 @@ export const WelcomeHeadline = React.memo(function WelcomeHeadline({
     },
     [],
   );
+
+  // A swap under way when the headline stops rotating lands on its new words at once.
+  React.useLayoutEffect(() => {
+    if (rotates) return;
+    for (const frame of frames.current) cancelAnimationFrame(frame);
+    frames.current = [];
+    swapping.current = 0;
+    const lead = textNodeOf(leadRef.current);
+    const vary = textNodeOf(varyRef.current);
+    if (lead) lead.nodeValue = phrase.lead;
+    if (vary) vary.nodeValue = phrase.vary;
+  }, [phrase, rotates]);
 
   useHostActivelyViewedEffect(
     (viewed) => {

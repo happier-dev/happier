@@ -6,7 +6,7 @@ import { useGlobalSearchParams, useOpenAppSection, usePathname, useRouter } from
 import { useWorkspaceSectionPathname } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { readHomeArrival } from '@/components/hub/homeArrival';
+import { HOME_ARRIVAL_PAGE_DISSOLVE, readHomeArrival } from '@/components/hub/homeArrival';
 import { SessionSwitcherBand } from '@/components/navigation/mobile/chrome/lateralSwipe/SessionSwitcherBand';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -400,12 +400,13 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     // Once the bar has drawn, its drawn height is the room it holds, for every later reservation (a fold's hold, its
     // return): the estimate only stands in before it draws, so the two never disagree after a cycle.
     const drawnBarHeightRef = React.useRef<number | null>(null);
-    const playFoldIn = React.useCallback(() => {
+    const playFoldIn = React.useCallback((timing?: Readonly<{ delayMs: number; durationMs: number }>) => {
         chromeHeight.setValue(drawnBarHeightRef.current ?? knownBarHeight);
         foldIn.setValue(0);
         const enterAnimation = Animated.timing(foldIn, {
             toValue: 1,
-            duration: motionTokens.durationMs.base,
+            delay: timing?.delayMs ?? 0,
+            duration: timing?.durationMs ?? motionTokens.durationMs.base,
             easing: motionTokens.easing.standard,
             useNativeDriver: Platform.OS !== 'web',
         });
@@ -563,10 +564,10 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         });
     }, [pageBarFolds, playFoldIn, presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
 
-    // Held back while Welcome stands in front (the portal is above it), the bar comes in with the rest of Home.
+    // Held back while Welcome stands in front (the portal is above it), the bar comes in with Home's page.
     const wasHeldRef = React.useRef(contentHidden);
     React.useLayoutEffect(() => {
-        if (wasHeldRef.current && !contentHidden && !reduceMotion && readHomeArrival().phase === 'moving') playFoldIn();
+        if (wasHeldRef.current && !contentHidden && !reduceMotion && readHomeArrival().phase === 'moving') playFoldIn(HOME_ARRIVAL_PAGE_DISSOLVE);
         wasHeldRef.current = contentHidden;
     }, [contentHidden, playFoldIn, reduceMotion]);
 

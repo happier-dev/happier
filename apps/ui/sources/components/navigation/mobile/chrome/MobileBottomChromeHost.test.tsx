@@ -11,7 +11,7 @@ const route = vi.hoisted(() => ({ pathname: '/', params: {} as Record<string, st
 const native = vi.hoisted(() => ({
     os: 'web' as 'ios' | 'android' | 'web', width: 390, keyboardVisible: false,
     dimensionsListeners: new Set<() => void>(),
-    animations: [] as Array<{ finish: () => void; toValue: number }>,
+    animations: [] as Array<{ finish: () => void; toValue: number; delay?: number }>,
 }));
 vi.mock('expo-router', async () => {
     const router = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
@@ -42,9 +42,9 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
             interpolate(config: unknown) { return { value: this.value, config }; }
             stopAnimation() {}
         },
-        timing: (_value: unknown, config: { toValue: number }) => {
+        timing: (_value: unknown, config: { toValue: number; delay?: number }) => {
             let complete: ((result: { finished: boolean }) => void) | undefined;
-            native.animations.push({ toValue: config.toValue, finish: () => complete?.({ finished: true }) });
+            native.animations.push({ toValue: config.toValue, delay: config.delay, finish: () => complete?.({ finished: true }) });
             return { start: (callback?: typeof complete) => { complete = callback; }, stop() {} };
         },
         View: ({ children, ...props }: React.PropsWithChildren<Record<string, unknown>>) => React.createElement('AnimatedView', props, children),
@@ -263,8 +263,14 @@ describe('MobileBottomChromeHost mounted chrome', () => {
         await act(async () => arrival.beginHomeArrival({ onButton: true }));
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
         expect(screen.findHostByTestId('chrome-height')?.props.children).toBe(56);
+        // Ready: the move is poised, but Welcome is still whole in front. The bar waits for Home's page.
+        native.animations.length = 0;
         await act(async () => arrival.moveHomeArrival(null));
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
+        // The move's first frame: the bar slides in on the page's clock, not before Welcome's words have gone.
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(null))); });
         expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        expect(native.animations.map(animation => animation.delay)).toContain(arrival.HOME_ARRIVAL_PAGE_DISSOLVE.delayMs);
         await act(async () => arrival.finishHomeArrival());
         await finishAnimations();
         await screen.unmount();

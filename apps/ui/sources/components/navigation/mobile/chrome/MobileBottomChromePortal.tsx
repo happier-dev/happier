@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useLaunchCurtainState } from '@/boot/launchCurtain';
-import { useHomeArrivalPhase } from '@/components/hub/homeArrival';
+import { readHomeArrival, subscribeHomeArrival } from '@/components/hub/homeArrival';
 import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { tryRenderWebPortal } from '@/components/ui/popover/portal';
 import { MobileBottomChromeHost } from './MobileBottomChromeHost';
@@ -33,10 +33,16 @@ const FloatingVoicePresence = React.memo(function FloatingVoicePresence(): React
     return <WebFloatingVoicePresence />;
 });
 
+/** Home is still behind Welcome: it waits, or its move has not drawn its first frame. */
+function isBehindWelcome(): boolean {
+    const arrival = readHomeArrival();
+    return arrival.phase === 'waiting' || arrival.phase === 'failed' || (arrival.phase === 'moving' && arrival.epoch === null);
+}
+
 export function MobileBottomChromePortal(props: Readonly<{ site: MobileBottomChromeSite }>): React.ReactElement | null {
     // This web portal sits outside the stacking context of the curtain, and of Welcome while Home loads behind it.
     // Release it with the fade of the one, or the move of the other.
-    const behindWelcome = useHomeArrivalPhase(phase => phase === 'waiting' || phase === 'failed') && Platform.OS === 'web';
+    const behindWelcome = React.useSyncExternalStore(subscribeHomeArrival, isBehindWelcome, isBehindWelcome) && Platform.OS === 'web';
     const contentHidden = useLaunchCurtainState() === 'up' || behindWelcome;
     const shellHolds = useWorkspaceNavigationActive() && Platform.OS === 'web';
     if ((props.site === 'shell') !== shellHolds) return null;

@@ -74,6 +74,37 @@ describe('WelcomeActionCard', () => {
         expect(card()).toMatchObject({ transform: [{ scale: 1 }] });
     });
 
+    it('answers the press at once: a door whose work has begun stays pressed until it says what it is doing', async () => {
+        const { WelcomeActionCard } = await import('./WelcomeActionCard');
+        const { WelcomeActionAdmissionContext } = await import('./WelcomeActionList');
+        const flatten = (style: unknown): Record<string, unknown> => (Array.isArray(style)
+            ? style.reduce((acc: Record<string, unknown>, next) => ({ ...acc, ...(flatten(next)) }), {})
+            : ((style as Record<string, unknown> | null | undefined) ?? {}));
+        const scene = (pendingActionId: string | null) => (
+            <WelcomeActionAdmissionContext.Provider value={{ pendingActionId, run: async (_id, action) => { await action(); } }}>
+                <WelcomeActionCard testID="welcome-primary-start" primary presentation="button" title="First time here"
+                    pendingTitle="Making your key…" onPress={() => {}} />
+            </WelcomeActionAdmissionContext.Provider>
+        );
+        const screen = await renderScreen(scene(null));
+        const card = () => flatten(screen.findByTestId('welcome-primary-start')!
+            .findAll((node) => String(node.type) === 'Animated.View')[0]!.props.style);
+
+        await act(async () => {
+            screen.findByTestId('welcome-primary-start')!.props.onPressIn();
+            screen.findByTestId('welcome-primary-start')!.props.onPressOut();
+        });
+        await screen.update(scene('welcome-primary-start'));
+        // The Reanimated stub resolves animated styles on render: one more frame shows what the press left.
+        await screen.update(scene('welcome-primary-start'));
+        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe('First time here');
+        expect(card()).toMatchObject({ transform: [{ scale: motionTokens.press.scale }] });
+
+        await screen.update(scene(null));
+        await screen.update(scene(null));
+        expect(card()).toMatchObject({ transform: [{ scale: 1 }] });
+    });
+
     it('keeps an unavailable card explaining itself with its accessory as the only control', async () => {
         const onPress = vi.fn();
         const onRetry = vi.fn();
