@@ -13,6 +13,8 @@ export const AccountPlanSwitchEstimateV1Schema = lazyZodSchema(() => z.object({
   estimate: z.nullable(z.object({
     amountMinor: z.int().check(z.minimum(0)),
     currency: z.string().check(z.regex(/^[a-z]{3}$/)),
+    creditMinor: z.optional(z.int().check(z.positive())),
+    startsAt: z.optional(z.iso.datetime()),
   })),
 }));
 export type AccountPlanSwitchEstimateV1 = z.infer<typeof AccountPlanSwitchEstimateV1Schema>;
@@ -21,6 +23,7 @@ export const BILLING_PLAN_CHANGE_PATH_V1 = '/v1/billing/plan-switch';
 
 export const BillingPlanChangeInputV1Schema = lazyZodSchema(() => z.strictObject({
   offerId: z.string().check(z.trim(), z.minLength(1)),
+  interval: z.optional(z.enum(['month', 'year'])),
 }));
 export type BillingPlanChangeInputV1 = z.infer<typeof BillingPlanChangeInputV1Schema>;
 
@@ -505,6 +508,8 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     name: z.string(),
     via: AccountPlanViaV1Schema,
     source: z.nullable(z.string()),
+    interval: z.optional(z.enum(['month', 'year'])),
+    nextInterval: z.optional(z.enum(['month', 'year'])),
     /** Epoch ms of the paid period end; null = no end (manual grant). */
     endsAt: z.nullable(z.int()),
     renews: z.boolean(),

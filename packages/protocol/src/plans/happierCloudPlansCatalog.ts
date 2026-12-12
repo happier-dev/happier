@@ -1,4 +1,4 @@
-import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountLimitsV1, type PlansConfigV1 } from './accountPlanV1.js';
+import { PlansConfigV1Schema, SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountLimitsV1, type PlanPriceV1, type PlansConfigV1 } from './accountPlanV1.js';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '../sessions/organization/constants.js';
 
 const GB = 1_000_000_000;
@@ -6,6 +6,14 @@ const MB = 1_000_000;
 const CLOUD_PRO_PLAN_ID = 'pro';
 const CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH = 500_000;
 export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
+
+/** Projected only by Homes with a matching Polar product binding. */
+export const HAPPIER_CLOUD_YEARLY_PLUS_PRICE_V1 = Object.freeze({
+  planId: 'plus',
+  interval: 'year',
+  amountMinor: 6900,
+  currency: 'usd',
+} as const satisfies PlanPriceV1 & { planId: string });
 
 /** Guest places follow seated members. Billing quantity may differ during provider reconciliation. */
 export function paidTeamGuestCapacity(
