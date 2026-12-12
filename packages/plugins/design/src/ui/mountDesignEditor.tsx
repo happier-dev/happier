@@ -716,6 +716,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         input.onStatus('Approve the request to resolve this discussion.');
         return false;
       }
+      const discussion = discussions.get(discussionId);
       discussions.delete(discussionId);
       if (selectedThread?.discussion.discussionId === discussionId) {
         selectedThread = undefined;
@@ -723,6 +724,31 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       projected = undefined;
       render();
+      if (discussion) {
+        const undo = {
+          label: 'Undo',
+          async run() {
+            if (!root || input.signal.aborted || discussions.has(discussionId)) return;
+            try {
+              const restored = await input.executeAction('discussion.restore', { discussionId }, options);
+              if (!root || input.signal.aborted) return;
+              if (isPluginActionApprovalRequestCreated(restored)) {
+                input.onStatus('Approve the request to reopen this discussion.', undo);
+                return;
+              }
+              if (!discussions.has(discussionId)) {
+                discussions.set(discussionId, discussion);
+                projectDiscussion(discussion);
+              }
+              render();
+              input.onStatus('');
+            } catch (error) {
+              if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The discussion could not be reopened.'), undo);
+            }
+          },
+        };
+        input.onStatus('Discussion resolved.', undo);
+      }
       return true;
     } catch (error) {
       if (root && !input.signal.aborted) input.onStatus(errorMessage(error, 'The discussion could not be resolved.'));

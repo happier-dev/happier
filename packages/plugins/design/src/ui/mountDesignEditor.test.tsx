@@ -736,6 +736,8 @@ describe('hosted Design editor mounted observation', () => {
         const remoteOpen = { ...declined, docEditProposalDispositionV1: { state: 'open' } };
         const remote = message('remote', 6, { v: 1, parts: [{ t: 'text', text: 'An answer from the thread.' }] });
         let archiveRequiresApproval = true;
+        let restoreRequiresApproval = true;
+        const showStatus = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
         let pushDiscussion: (() => void) | undefined;
         const disposeDiscussion = vi.fn();
         const watchDiscussion = vi.fn<NonNullable<Parameters<typeof mountDesignEditor>[0]['watchDiscussion']>>(async (_id, listener) => {
@@ -773,6 +775,9 @@ describe('hosted Design editor mounted observation', () => {
             if (id === 'discussion.archive') return archiveRequiresApproval
                 ? { kind: 'approval_request_created', artifactId: 'archive-approval', actionId: id }
                 : { discussion: { id: discussionId, archivedAt: 20 } };
+            if (id === 'discussion.restore') return restoreRequiresApproval
+                ? { kind: 'approval_request_created', artifactId: 'restore-approval', actionId: id }
+                : { discussion: { id: discussionId, archivedAt: null } };
             throw new Error(id);
         });
         let detach: (() => void) | undefined;
@@ -786,7 +791,7 @@ describe('hosted Design editor mounted observation', () => {
             element: host, executeAction, signal: lifetime.signal, serverId: 'home', chrome: 'studio',
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
             watchDiscussion,
-            onStatus: message => { host.dataset.status = message; },
+            onStatus: showStatus,
         }); });
         expect(executeAction.mock.calls.map(([id]) => id)).toEqual([DESIGN_ACTION_IDS.commentsList]);
         const pin = host.querySelector<HTMLButtonElement>('.dce-pin');
@@ -852,6 +857,15 @@ describe('hosted Design editor mounted observation', () => {
         expect(host.querySelector('.dce-thread')).toBeNull();
         expect(host.querySelector('.dce-pin')).toBeNull();
         expect(disposeDiscussion).toHaveBeenCalledTimes(3);
+        const undo = showStatus.mock.lastCall?.[1];
+        expect(undo?.label).toBe('Undo');
+        await act(async () => undo!.run());
+        expect(host.querySelector('.dce-pin')).toBeNull();
+
+        restoreRequiresApproval = false;
+        await act(async () => undo!.run());
+        expect(executeAction).toHaveBeenLastCalledWith('discussion.restore', { discussionId }, expect.anything());
+        expect(host.querySelector('.dce-pin')).not.toBeNull();
     });
 
     it('adds and removes a reaction on an open Design comment without reloading the discussion history', async () => {
