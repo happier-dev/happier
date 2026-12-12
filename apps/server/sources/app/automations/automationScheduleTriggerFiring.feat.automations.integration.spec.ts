@@ -771,7 +771,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             expectedRevision: claim.run!.revision,
             accountEncryptionMode: "plain",
         }));
-        expect(cancelled.run).toMatchObject({ id: claim.run!.id, state: "cancelled" });
+        expect(cancelled.row).toMatchObject({ id: claim.run!.id, state: "cancelled" });
 
 
         // At the next joint due moment the terminal trigger admits its own
