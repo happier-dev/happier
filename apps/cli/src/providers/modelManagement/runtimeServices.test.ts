@@ -23,7 +23,6 @@ import {
   ProviderSettingsV1Schema,
   createProviderCatalogFingerprintV1,
   createProviderEndpointFingerprintV1,
-  createProviderObservationAuthorizationFingerprintV1,
   createProviderProbeRequestFingerprintV1,
   createEmptyProviderRuntimeStateFileV1,
   splitProviderSettingsV1,
@@ -46,7 +45,6 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.testkit';
-import { createSavedSecretMaterializerV1 } from '@/settings/secrets/savedSecretCatalog';
 import { commitActiveProviderConnectionsCatalog, getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { refreshActiveProviderConnectionsCatalog, refreshDemandedActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
@@ -193,13 +191,13 @@ it('returns a typed projection failure and content-free cause when the credentia
 it('settles steady source-any eligibility across three Agents without replaying catalog observation behind history', async () => {
   const credentials = { token: 'eligibility-steady-polling', encryption: null };
   const scopeKey = resolveAccountSettingsScopeKeyForToken(credentials.token);
+  const { catalog } = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1);
   setActiveAccountSettingsSnapshot({ ...providerSnapshot(DEFAULT_PROVIDER_SETTINGS_V1),
-    scopeKey, providerConnectionsCatalog: undefined });
+    scopeKey, providerConnectionsCatalog: { status: 'ready', revision: 1, catalog,
+      cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } } });
   vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
   // Observe the real withdrawal owner: polling has no Account-change input.
   const withdrawals = vi.spyOn(accountSnapshots, 'beginActiveProviderConnectionsCatalogRefresh');
-  const boundaryDelayMs = 20;
-  const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   let releaseHistory = () => {};
   let enterHistory = () => {};
   let historyCompleted = false;
@@ -214,13 +212,11 @@ it('settles steady source-any eligibility across three Agents without replaying 
       mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === '/v1/account/entity-rows/provider-connections') {
       rowReads++;
-      await delay(boundaryDelayMs);
       return { status: 200, data: { status: 'present', revision,
-        content: { t: 'plain', v: splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog } } };
+        content: { t: 'plain', v: catalog } } };
     }
     if (path === '/v2/account/settings') {
       sourceReads++;
-      await delay(boundaryDelayMs);
       return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
     }
     if (path === '/v2/account/settings/history') {
@@ -277,8 +273,11 @@ it('settles steady source-any eligibility across three Agents without replaying 
   const maintenance = refreshActiveProviderConnectionsCatalog({ credentials });
   try {
     poll();
-    await historyEntered;
-    for (let i = 0; i < 15; i++) { await delay(200); poll(); }
+    await expect(Promise.race([
+      historyEntered.then(() => 'history entered'),
+      maintenance.then(() => 'refresh settled'),
+    ])).resolves.toBe('history entered');
+    for (let i = 0; i < 15; i++) await poll();
     await Promise.all(calls);
     // Eligibility settles while history remains blocked, without spending a
     // second row/source observation on any of the post-publication arrivals.
@@ -1392,18 +1391,9 @@ describe('runtime provider model-management composition', () => {
       kind: 'apiKey' as const, encryptionMode: 'plain' as const, revision: 1, materialStatus: 'ready' as const,
       storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
         content: { v: 1, name: 'Gateway key', kind: 'apiKey', value: 'gateway-secret' } }) };
-    const secretInspection = createSavedSecretMaterializerV1({ resourceCatalogState: undefined, accountSettings: {}, settingsSecretsReadKeys: [],
-      resources: [savedSecretResource] }).inspect(formatSharedSavedSecretRefV1(resourceId));
-    if (secretInspection.status !== 'ready') throw new Error('Expected captured Provider resource');
-    const observationAuthorizationFingerprint = createProviderObservationAuthorizationFingerprintV1({
-      selectedSecretBindingId: formatSharedSavedSecretRefV1('secret-gateway'),
-      selectedSecretRecordFingerprint: secretInspection.fingerprint,
-      credential: {
-        selectedProtocol: 'openai-chat',
-        selectedUse: 'probe',
-        transport: definition.credential!.transports[0]!,
-      },
-    });
+    const token = 'provider-model-management-account';
+    const authorizedAccountSettings = { ...providerSnapshot(settings, [savedSecretResource]),
+      scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
     const probeRequestFingerprint = createProviderProbeRequestFingerprintV1({
       method: 'GET',
       endpointUrl: 'https://models.example/v1',
@@ -1411,6 +1401,19 @@ describe('runtime provider model-management composition', () => {
       parser: 'openai-models',
       publicHeaders: {},
     });
+    const probeAuthorization = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
+      request: { connectionId, machineId: 'machine-a', endpointTemplateId: 'chat',
+        endpointUrl: 'https://models.example/v1', protocol: 'openai-chat', path: '/models', parser: 'openai-models',
+        probeRequestFingerprint },
+      accountSettingsScopeKey: authorizedAccountSettings.scopeKey,
+      accountSettings: authorizedAccountSettings.settings,
+      savedSecretResources: authorizedAccountSettings.savedSecretResources,
+      providerSettings: settings,
+      registry,
+      dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]),
+    }));
+    if (!probeAuthorization.ok) throw new Error('Expected current probe authorization');
+    const { observationAuthorizationFingerprint } = probeAuthorization;
     const currentEndpointFingerprint = createProviderEndpointFingerprintV1({
       endpointTemplateId: 'chat',
       protocol: 'openai-chat',
@@ -1464,9 +1467,6 @@ describe('runtime provider model-management composition', () => {
       ],
     });
     const runtimeStore = await runtimeStoreWithState(state);
-    const token = 'provider-model-management-account';
-    const authorizedAccountSettings = { ...providerSnapshot(settings, [savedSecretResource]),
-      scopeKey: resolveAccountSettingsScopeKeyForToken(token) };
     vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue({ token, encryption: null });
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: { teams: { enabled: true } }, capabilities: {} }))));
     const materialResponse = { status: 200, data: { resources: [{
@@ -1913,35 +1913,9 @@ describe('runtime provider model-management composition', () => {
       lease,
       runtimeModelDescriptor: { id: modelId, name: modelId },
     }));
-    const currentProbeAuthorization = resolveProviderProbeAuthorization(withSavedSecretMaterializer({
-      request: {
-        connectionId,
-        machineId: 'machine-a',
-        endpointTemplateId: 'chat',
-        endpointUrl: 'https://models.example/v1',
-        protocol: 'openai-chat',
-        path: '/models',
-        parser: 'openai-models',
-        probeRequestFingerprint,
-      },
-      accountSettings: accountSettings.settings, savedSecretResources: accountSettings.savedSecretResources,
-      providerSettings: settings,
-      registry,
-      dnsEvidenceByEndpointUrl: new Map([['https://models.example/v1', ['1.1.1.1']]]),
-    }));
-    if (!currentProbeAuthorization.ok) {
-      throw new Error('Expected current probe authorization');
-    }
     await runtimeStore.update(current => (ProviderRuntimeStateFileV1Schema.parse({
       ...current,
-      catalogs: [{
-        ...currentCatalogRecord,
-        key: {
-          ...currentCatalogRecord.key,
-          observationAuthorizationFingerprint:
-            currentProbeAuthorization.observationAuthorizationFingerprint,
-        },
-      }],
+      catalogs: [currentCatalogRecord],
     })));
     const activeProbeAuthorization = authorizePreviouslyCurrentProbe('probe-current');
     const disappearedProbeAuthorization = authorizePreviouslyCurrentProbe('probe-disappeared');
