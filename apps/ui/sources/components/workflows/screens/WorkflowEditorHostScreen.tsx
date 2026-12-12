@@ -42,7 +42,6 @@ import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workf
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readDeviceTimeZone } from '../triggers/sessionTriggerForm';
 import { prepareWorkflowTriggerWhenAddition, projectWorkflowDraftIncompleteTriggers } from '../triggers/workflowTriggerStarts';
-import { evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1 } from '@happier-dev/protocol/registries';
 import type { WorkflowCompanionAddTrigger, WorkflowCompanionUndoTrigger } from '../events/WorkflowLiveEventsPane';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { WORKFLOW_STARTER_EXAMPLES_V1, type WorkflowStarterExampleSelection, type WorkflowStarterExampleV1 } from '@happier-dev/protocol/workflows/builtins/examples';
@@ -163,7 +162,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useWorkflowEditorAccountMemory } from './useWorkflowEditorAccountMemory';
 import { WorkflowAccountLifetimeProvider } from '../workflowAccountScope';
 import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
-import { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, type StoreCopyUpdateCheckResult } from '@/components/store/community/storeCopyUpdate';
+import { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, updateStoreCopyStatusForSavedWorkflow, type StoreCopyUpdateCheckResult } from '@/components/store/community/storeCopyUpdate';
 
 const styles = StyleSheet.create((theme) => ({
     // The page's paper, as the editor body paints it (its loading and missing states included).
@@ -1930,10 +1929,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     });
     const currentStoreCopyUpdate = React.useMemo(() => {
         const lineage = saved?.metadata.storeCopy?.lineage;
-        if (storeCopyUpdate === null || saved === null || lineage === undefined
-            || (storeCopyUpdate.state !== 'update_available' && storeCopyUpdate.state !== 'needs_choice')) return storeCopyUpdate;
-        return { ...evaluateStoreCopyUpdateV1({ lineage, currentContentHash: hashRegistryCopyContentV1(saved.definition),
-            upstream: { kind: 'available', latestVersion: storeCopyUpdate.latestVersion } }), latestTitle: storeCopyUpdate.latestTitle };
+        if (storeCopyUpdate === null || saved === null || lineage === undefined) return storeCopyUpdate;
+        return updateStoreCopyStatusForSavedWorkflow({ checked: storeCopyUpdate, lineage, definition: saved.definition });
     }, [saved, storeCopyUpdate]);
     useWorkflowDraftComparison({
         comparison: storeCopyComparison,
@@ -1951,7 +1948,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const sourceGeneration = sourceGenerationRef.current;
         const controller = new AbortController();
         void checkStoreCopyUpdate({ kind: 'workflow', lineage,
-            currentContentHash: hashRegistryCopyContentV1(opening.definition), scope: lifetime.scope, signal: controller.signal,
+            definition: opening.definition, recipient: lifetime, signal: controller.signal,
         }).then(result => {
             if (controller.signal.aborted || sourceGenerationRef.current !== sourceGeneration || !lifetime.isCurrent()) return;
             setStoreCopyUpdate(result);
@@ -1976,8 +1973,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         setStoreCopyUpdatePending(true);
         try {
             const applied = await applyStoreCopyWorkflowUpdate({ definitionId: saved.definitionId, expectedRevision: saved.revision,
-                metadata: saved.metadata, lineage, latestVersion: update.latestVersion, mode, recipient: lifetime });
+                metadata: saved.metadata, lineage, latestVersion: update.latestVersion, recipient: lifetime,
+                ...(mode === 'copy_separate' ? { mode } : update.state === 'needs_choice' ? { mode: 'replace_confirmed' }
+                    : { mode: 'replace_unedited', definition: saved.definition }),
+            });
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
+            if (applied.kind === 'needs_choice') {
+                setStoreCopyUpdate({ ...applied.update, latestTitle: update.latestTitle });
+                return;
+            }
             if (applied.kind === 'separate') {
                 router.push(createWorkflowDefinitionRoute(applied.definitionId, lifetime.scope.serverId) as never);
                 return;

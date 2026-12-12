@@ -66,8 +66,8 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
     const unedited = await checkStoreCopyUpdate({
       kind: 'workflow',
       lineage,
-      currentContentHash: v1Hash,
-      scope,
+      definition: v1Definition,
+      recipient,
     });
     expect(unedited).toEqual({
       state: 'update_available',
@@ -94,8 +94,8 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
     const edited = await checkStoreCopyUpdate({
       kind: 'workflow',
       lineage,
-      currentContentHash: hashRegistryCopyContentV1({ ...v1Definition, inputs: [{ name: 'branch', required: false }] }),
-      scope,
+      definition: { ...v1Definition, inputs: [{ name: 'branch', required: false }] },
+      recipient,
     });
     expect(edited).toEqual({
       state: 'needs_choice',
@@ -110,8 +110,8 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
     const restricted = await checkStoreCopyUpdate({
       kind: 'workflow',
       lineage,
-      currentContentHash: v1Hash,
-      scope,
+      definition: v1Definition,
+      recipient,
     });
     expect(restricted).toEqual({
       state: 'restricted',
@@ -145,7 +145,8 @@ describe('storeCopyUpdate (Plan B FB3)', () => {
       metadata: { title: 'My weekly review', description: 'Keep my local purpose' },
       lineage,
       latestVersion: '2',
-      mode: 'replace',
+      mode: 'replace_unedited',
+      definition: v1Definition,
       recipient,
     });
 

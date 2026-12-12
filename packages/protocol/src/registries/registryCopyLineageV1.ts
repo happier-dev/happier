@@ -64,10 +64,11 @@ export type StoreCopyUpdateStatusV1 =
 export function evaluateStoreCopyUpdateV1(input: Readonly<{
   lineage: RegistryCopyLineageV1;
   currentContentHash: string;
+  memberContentChanged?: boolean;
   upstream: StoreCopyUpdateUpstreamV1;
 }>): StoreCopyUpdateStatusV1 {
   const currentVersion = input.lineage.source.version;
-  const locallyModified = input.currentContentHash !== input.lineage.baseContentHash;
+  const locallyModified = input.memberContentChanged === true || input.currentContentHash !== input.lineage.baseContentHash;
   const { upstream } = input;
   if (upstream.kind === 'restricted') {
     return { state: 'restricted', currentVersion, ...(upstream.reason ? { reason: upstream.reason } : {}), locallyModified };
