@@ -34,31 +34,28 @@ describe('useActiveServerSnapshot', () => {
         expect(hook.getCurrent()).toEqual(currentSnapshot);
     });
 
-    it('updates when the runtime mutates the same snapshot object before notifying subscribers', async () => {
-        const currentSnapshot = { serverId: 'server-a', serverUrl: 'http://api.example.test', generation: 1 };
-        let activeServerListener: (() => void) | null = null;
+    it('returns the canonical stable snapshot object directly and updates when a new snapshot is published', async () => {
+        let currentSnapshot = { serverId: 'server-a', serverUrl: 'http://api.example.test', generation: 1 };
+        let activeServerListener: ((snapshot?: typeof currentSnapshot) => void) | null = null;
         getActiveServerSnapshotMock.mockImplementation(() => currentSnapshot);
-        subscribeActiveServerMock.mockImplementation((listener: () => void) => {
+        subscribeActiveServerMock.mockImplementation((listener: (snapshot?: typeof currentSnapshot) => void) => {
             activeServerListener = listener;
             return () => {};
         });
 
         const { useActiveServerSnapshot } = await import('./useActiveServerSnapshot');
-        const hook = await renderHook(() => {
-            const snapshot = useActiveServerSnapshot();
-            return { serverUrl: snapshot.serverUrl };
-        });
+        const hook = await renderHook(() => useActiveServerSnapshot());
 
-        expect(hook.getCurrent().serverUrl).toBe('http://api.example.test');
+        expect(hook.getCurrent()).toBe(currentSnapshot);
 
-        currentSnapshot.serverUrl = 'http://api.other.test';
-        currentSnapshot.generation = 2;
+        const nextSnapshot = { serverId: 'server-a', serverUrl: 'http://api.other.test', generation: 2 };
+        currentSnapshot = nextSnapshot;
         await act(async () => {
-            activeServerListener?.();
+            activeServerListener?.(nextSnapshot);
         });
         await flushHookEffects({ cycles: 2, turns: 2 });
 
-        expect(hook.getCurrent().serverUrl).toBe('http://api.other.test');
+        expect(hook.getCurrent()).toBe(nextSnapshot);
     });
 
     it('does not republish routine consumers when only diagnostic Iroh path facts change', async () => {

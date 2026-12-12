@@ -21,6 +21,7 @@ import { withHomeMutationAuthority, type HomeMutationAuthority } from './homeMut
 import { parseHomeAddressSelection, readHomeAddressSelection, resolveHomeConnectionAddress, type HomeAddressSelection } from './homeAddressSelection';
 import { readOrganizationPolicy, assertOrganizationHomeSelectionAllowed } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { assertOrganizationPolicyActionAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 
 export type ServerProfileSource =
     | 'manual' | 'qr' | 'account-directory' | 'desktop-personal-home' | 'legacy'
@@ -1153,7 +1154,7 @@ let persistedStateParseCache: {
 } | null = null;
 let homeViewStateProjectionCache: {
     storage: PersistedStateStorage;
-    serialized: string;
+    source: HomeViewStateV1 | null;
     value: HomeViewStateV1 | null;
 } | null = null;
 
@@ -1530,13 +1531,15 @@ function persistCanonicalStateAfterNoop(state: Required<PersistedServerState>): 
 export function loadHomeViewState(): HomeViewStateV1 | null {
     const storage = getPersistedStateStorage();
     const state = readPersistedState().homeViewState;
-    const serialized = JSON.stringify(state);
-    if (homeViewStateProjectionCache?.storage === storage
-        && homeViewStateProjectionCache.serialized === serialized) {
-        return homeViewStateProjectionCache.value;
+    const cached = homeViewStateProjectionCache;
+    if (cached?.storage === storage && cached.source === state) {
+        return cached.value;
     }
-    homeViewStateProjectionCache = { storage, serialized, value: state };
-    return state;
+    const value = cached?.storage === storage
+        ? retainIfEqual(cached.value, state)
+        : state;
+    homeViewStateProjectionCache = { storage, source: state, value };
+    return value;
 }
 
 /**

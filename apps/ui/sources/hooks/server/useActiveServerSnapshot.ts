@@ -6,48 +6,59 @@ import {
     type ActiveServerSnapshot,
 } from '@/sync/domains/server/serverRuntime';
 
-const emptyActiveServerSnapshot: ActiveServerSnapshot = {
+const emptyActiveServerSnapshot: ActiveServerSnapshot = Object.freeze({
     serverId: '',
     serverUrl: '',
     generation: 0,
-};
+});
 const noopSubscribe = () => () => {};
 const getEmptyActiveServerSnapshot = () => emptyActiveServerSnapshot;
 
-let lastActiveServerSnapshot: ActiveServerSnapshot | null = null;
+const listeners = new Set<() => void>();
+let currentSnapshot: ActiveServerSnapshot | null = null;
+let stopUpstream: (() => void) | null = null;
 
-function areActiveServerSnapshotsEqual(left: ActiveServerSnapshot, right: ActiveServerSnapshot): boolean {
-    return left.serverId === right.serverId
-        && left.serverUrl === right.serverUrl
-        && (left.activeShareableServerUrl ?? null) === (right.activeShareableServerUrl ?? null)
-        && (left.activeShareableServerUrlValidatedAgainstServerUrl ?? null) === (right.activeShareableServerUrlValidatedAgainstServerUrl ?? null)
-        && (left.activeLocalRelayUrl ?? null) === (right.activeLocalRelayUrl ?? null)
-        && (left.runtimeOrigin ?? null) === (right.runtimeOrigin ?? null)
-        && (left.carrier ?? null) === (right.carrier ?? null)
-        && (left.connectionDescriptorRevision ?? null) === (right.connectionDescriptorRevision ?? null)
-        && (left.isSelectionExplicit ?? null) === (right.isSelectionExplicit ?? null)
-        && left.generation === right.generation;
+function readActiveServerSnapshotSafe(): ActiveServerSnapshot {
+    try {
+        return getActiveServerSnapshot();
+    } catch {
+        return emptyActiveServerSnapshot;
+    }
 }
 
-function getActiveServerSnapshotSafe(): ActiveServerSnapshot {
-    let snapshot: ActiveServerSnapshot;
-    try {
-        snapshot = getActiveServerSnapshot();
-    } catch {
-        snapshot = emptyActiveServerSnapshot;
+function getActiveServerSnapshotForStore(): ActiveServerSnapshot {
+    if (stopUpstream !== null && currentSnapshot !== null) {
+        return currentSnapshot;
     }
-    const nextSnapshot = { ...snapshot };
-    if (lastActiveServerSnapshot && areActiveServerSnapshotsEqual(lastActiveServerSnapshot, nextSnapshot)) {
-        return lastActiveServerSnapshot;
+    return readActiveServerSnapshotSafe();
+}
+
+function subscribeSharedActiveServer(listener: () => void): () => void {
+    if (stopUpstream === null) {
+        stopUpstream = subscribeActiveServer((published?: ActiveServerSnapshot) => {
+            const next = published ?? readActiveServerSnapshotSafe();
+            if (Object.is(currentSnapshot, next)) return;
+            currentSnapshot = next;
+            for (const notify of [...listeners]) notify();
+        });
+        currentSnapshot = readActiveServerSnapshotSafe();
     }
-    lastActiveServerSnapshot = nextSnapshot;
-    return nextSnapshot;
+    listeners.add(listener);
+    return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0 && stopUpstream !== null) {
+            const stop = stopUpstream;
+            stopUpstream = null;
+            currentSnapshot = null;
+            stop();
+        }
+    };
 }
 
 export function useActiveServerSnapshot(enabled = true): ActiveServerSnapshot {
     return React.useSyncExternalStore(
-        enabled ? subscribeActiveServer : noopSubscribe,
-        enabled ? getActiveServerSnapshotSafe : getEmptyActiveServerSnapshot,
-        enabled ? getActiveServerSnapshotSafe : getEmptyActiveServerSnapshot,
+        enabled ? subscribeSharedActiveServer : noopSubscribe,
+        enabled ? getActiveServerSnapshotForStore : getEmptyActiveServerSnapshot,
+        enabled ? getActiveServerSnapshotForStore : getEmptyActiveServerSnapshot,
     );
 }

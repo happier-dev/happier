@@ -15,6 +15,7 @@ import {
     getEffectiveServerSelectionFromRawSettings,
     resolveActiveServerSelectionFromRawSettings,
 } from '@/sync/domains/server/selection/serverSelectionResolution';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type {
     EffectiveServerSelection,
     ResolvedActiveServerSelection,
@@ -74,23 +75,30 @@ type ServerSelectionSnapshot = Readonly<{
     activeServer: ActiveServerSelectionSource;
     usableServerIds: readonly string[] | null;
     effective: EffectiveServerSelection;
-    resolved: () => ResolvedActiveServerSelection;
+    resolved: ResolvedActiveServerSelection;
 }>;
 
 let lastServerSelection: ServerSelectionSnapshot | null = null;
+let currentSnapshot: ServerSelectionSnapshot | null = null;
+let stopUpstream: (() => void) | null = null;
+const effectiveListeners = new Set<() => void>();
+const resolvedListeners = new Set<() => void>();
 
 /**
  * The effective and resolved Home selection, derived once per change of its inputs (the Home-view
  * selection, the active server and its profiles, the usable Homes) and shared by every reader. A
- * Session screen mounts hundreds of feature decisions that each read this selection; each one used
- * to subscribe to every input and derive the same selection again.
+ * Session screen mounts hundreds of feature decisions that each read this selection; one shared
+ * upstream subscription recomputes it once per upstream event and notifies only the readers whose
+ * derived projection changed.
  */
-function readServerSelectionSnapshot(): ServerSelectionSnapshot {
+function computeEffectiveServerSelectionSnapshot(): ServerSelectionSnapshot {
     const settings = readHomeViewSelectionSettings();
     const activeServer = getActiveServerSelectionSourceSnapshot();
     const usableServerIds = readUsableHomeServerIds();
     const last = lastServerSelection;
-    if (last && last.settings === settings && last.activeServer === activeServer && last.usableServerIds === usableServerIds) return last;
+    if (last && last.settings === settings && last.activeServer === activeServer && last.usableServerIds === usableServerIds) {
+        return last;
+    }
     const normalized = normalizeServerSelectionSettingsForProfileScopeIds(settings, activeServer.serverProfiles);
     const inputs = {
         activeServerId: activeServer.activeServerId,
@@ -98,35 +106,105 @@ function readServerSelectionSnapshot(): ServerSelectionSnapshot {
         settings: normalized,
         usableServerIds,
     };
-    let resolved: ResolvedActiveServerSelection | null = null;
+    const effective = retainDeep(last?.effective, getEffectiveServerSelectionFromRawSettings(inputs));
+    const resolved = retainDeep(last?.resolved, resolveActiveServerSelectionFromRawSettings(inputs));
     lastServerSelection = {
         settings,
         activeServer,
         usableServerIds,
-        effective: getEffectiveServerSelectionFromRawSettings(inputs),
-        resolved: () => resolved ??= resolveActiveServerSelectionFromRawSettings(inputs),
+        effective,
+        resolved,
     };
     return lastServerSelection;
 }
 
-function subscribeServerSelection(listener: () => void): () => void {
-    const stops = [
-        subscribeHomeViewSelectionSettings(listener),
-        subscribeActiveServer(listener),
-        subscribeServerProfiles(listener),
-        subscribeUsableHomeServerIds(listener),
-    ];
-    return () => { for (const stop of stops) stop(); };
+function readServerSelectionSnapshot(): ServerSelectionSnapshot {
+    if (stopUpstream !== null && currentSnapshot !== null) {
+        return currentSnapshot;
+    }
+    return computeEffectiveServerSelectionSnapshot();
 }
 
-function useServerSelectionSnapshot(): ServerSelectionSnapshot {
-    return React.useSyncExternalStore(subscribeServerSelection, readServerSelectionSnapshot, readServerSelectionSnapshot);
+function handleUpstreamChange(): void {
+    const previous = currentSnapshot;
+    const next = computeEffectiveServerSelectionSnapshot();
+    currentSnapshot = next;
+    const effectiveChanged = !previous || previous.effective !== next.effective;
+    const resolvedChanged = !previous || previous.resolved !== next.resolved;
+    if (effectiveChanged) {
+        for (const listener of [...effectiveListeners]) listener();
+    }
+    if (resolvedChanged) {
+        for (const listener of [...resolvedListeners]) listener();
+    }
+}
+
+function ensureUpstreamSubscription(): void {
+    if (stopUpstream !== null) return;
+    const stops: Array<() => void> = [];
+    try {
+        stops.push(subscribeHomeViewSelectionSettings(handleUpstreamChange));
+        stops.push(subscribeActiveServer(handleUpstreamChange));
+        stops.push(subscribeServerProfiles(handleUpstreamChange));
+        stops.push(subscribeUsableHomeServerIds(handleUpstreamChange));
+    } catch (error) {
+        for (const stop of stops) stop();
+        throw error;
+    }
+    stopUpstream = () => {
+        for (const stop of stops) stop();
+    };
+    currentSnapshot = computeEffectiveServerSelectionSnapshot();
+}
+
+function releaseUpstreamSubscriptionIfUnused(): void {
+    if (effectiveListeners.size > 0 || resolvedListeners.size > 0) return;
+    if (stopUpstream !== null) {
+        const stop = stopUpstream;
+        stopUpstream = null;
+        currentSnapshot = null;
+        stop();
+    }
+}
+
+function subscribeEffectiveServerSelection(listener: () => void): () => void {
+    ensureUpstreamSubscription();
+    effectiveListeners.add(listener);
+    return () => {
+        effectiveListeners.delete(listener);
+        releaseUpstreamSubscriptionIfUnused();
+    };
+}
+
+function subscribeResolvedServerSelection(listener: () => void): () => void {
+    ensureUpstreamSubscription();
+    resolvedListeners.add(listener);
+    return () => {
+        resolvedListeners.delete(listener);
+        releaseUpstreamSubscriptionIfUnused();
+    };
+}
+
+function readEffectiveServerSelectionSnapshot(): EffectiveServerSelection {
+    return readServerSelectionSnapshot().effective;
+}
+
+function readResolvedServerSelectionSnapshot(): ResolvedActiveServerSelection {
+    return readServerSelectionSnapshot().resolved;
 }
 
 export function useResolvedActiveServerSelection(): ResolvedActiveServerSelection {
-    return useServerSelectionSnapshot().resolved();
+    return React.useSyncExternalStore(
+        subscribeResolvedServerSelection,
+        readResolvedServerSelectionSnapshot,
+        readResolvedServerSelectionSnapshot,
+    );
 }
 
 export function useEffectiveServerSelection(): EffectiveServerSelection {
-    return useServerSelectionSnapshot().effective;
+    return React.useSyncExternalStore(
+        subscribeEffectiveServerSelection,
+        readEffectiveServerSelectionSnapshot,
+        readEffectiveServerSelectionSnapshot,
+    );
 }
