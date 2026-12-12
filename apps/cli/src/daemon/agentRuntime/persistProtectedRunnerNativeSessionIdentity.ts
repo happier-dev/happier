@@ -3,7 +3,7 @@ import { projectRuntimeDescriptorForAgentSurface } from '@happier-dev/agents/run
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { getAgentResumeConfig } from '@happier-dev/agents/manifest';
 import { readProviderSessionIdSessionState, writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/resolveAgentIdFromSessionMetadata';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
