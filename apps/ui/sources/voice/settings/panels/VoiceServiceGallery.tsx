@@ -25,10 +25,12 @@ export const VOICE_SERVICE_OFF_ID = '__off__';
  * In the setup card a service tile keeps its name, what it uses and its readiness. Two tiles stand side by
  * side only where each keeps its description to a couple of lines (a wide setup panel, lab SB); a narrower
  * step column (the composer popover, a phone sheet) draws one line per service, its readiness at the end
- * of its name (lab TB), so every step and the footer stay in view.
+ * of its name (lab TB), so every step and the footer stay in view. Home's card on a phone is narrower than a
+ * name and its readiness together, so there the readiness stands under the name (lab SBp).
  */
 const SETUP_TILE_MIN_WIDTH_PX = 240;
 const SETUP_TWO_COLUMN_MIN_WIDTH_PX = 2 * SETUP_TILE_MIN_WIDTH_PX;
+const SETUP_ONE_LINE_MIN_WIDTH_PX = 340;
 
 /** One renderer for the public identity declaration, independent of plugin origin. */
 export function VoiceServiceMark(props: Readonly<{ identity: VoiceServiceMarkIdentity | undefined; size?: number }>): React.ReactElement | null {
@@ -90,6 +92,7 @@ export function VoiceServiceGallery(props: Readonly<{
   }, []);
   const narrow = (width ?? windowWidth) < PAGE_LIST_METRICS.rowStackBelowWidthPx;
   const setupRows = setup && (width ?? 0) < SETUP_TWO_COLUMN_MIN_WIDTH_PX;
+  const readinessBesideName = (width ?? 0) >= SETUP_ONE_LINE_MIN_WIDTH_PX;
   const options = React.useMemo((): Array<SelectionTile<string>> => [
     ...props.tiles.map((tile) => ({
       id: tile.id,
@@ -100,7 +103,8 @@ export function VoiceServiceGallery(props: Readonly<{
       mark: tile.mark,
       disabled: tile.disabled,
       badge: tile.badge,
-      note: setupRows ? tile.status?.text : undefined,
+      note: setupRows && readinessBesideName ? tile.status?.text : undefined,
+      status: setupRows && !readinessBesideName ? tile.status?.text : undefined,
       testID: tile.testID,
     })),
     ...(setup ? [] : [{
@@ -110,7 +114,7 @@ export function VoiceServiceGallery(props: Readonly<{
       mark: <Icon name="x" size={16} color={theme.colors.text.secondary} />,
       testID: 'settings.voice.provider.off',
     }]),
-  ], [props.tiles, setup, setupRows, theme.colors.text.secondary]);
+  ], [props.tiles, readinessBesideName, setup, setupRows, theme.colors.text.secondary]);
   const statusById = React.useMemo(
     () => new Map(props.tiles.map((tile) => [tile.id, tile.status])),
     [props.tiles],
@@ -147,7 +151,7 @@ export function VoiceServiceGallery(props: Readonly<{
       value={selectedId}
       density="compact"
       {...(setupRows
-        // One line per service: the chosen row is marked by its ink outline, its readiness ends the name's line.
+        // One row per service: the chosen row is marked by its ink outline.
         ? { subtitleLines: 0, maximumColumns: 1, selectionMark: 'outline' as const, tileGap: 'tight' as const }
         : setup
           ? { subtitleLines: 0, minimumColumns: 2, maximumColumns: 2, minimumTileWidth: SETUP_TILE_MIN_WIDTH_PX }
