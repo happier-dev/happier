@@ -832,6 +832,44 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         })).toEqual({ response: null, approvalTokenEpoch: null });
     });
 
+    it("refuses a token-only terminal approval response for an encrypted Account", async () => {
+        const account = await createE2eeAccountWithCurrentContentKey();
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: "new", signInMethod: "key_challenge", kind: "account", authority: "present_user",
+        });
+        const terminal = createTerminalKeypair();
+        const app = createTestApp();
+        authRoutes(app as any);
+        await app.ready();
+        try {
+            const request = await app.inject({
+                method: "POST", url: "/v1/auth/request",
+                payload: { publicKey: terminal.publicKeyBase64, supportsV2: true },
+            });
+            expect(request.statusCode, request.body).toBe(200);
+            const response = await app.inject({
+                method: "POST", url: "/v1/auth/response",
+                headers: { authorization: `Bearer ${token}` },
+                payload: {
+                    publicKey: terminal.publicKeyBase64,
+                    responseKind: "tokenOnly",
+                    response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: terminal.publicKeyRaw }),
+                },
+            });
+            expect(response.statusCode, response.body).toBe(409);
+            expect(response.json()).toEqual({ error: "provisioning_kind_mismatch" });
+            expect(await db.terminalAuthRequest.findUniqueOrThrow({
+                where: { publicKey: privacyKit.encodeHex(terminal.publicKeyRaw) },
+                select: { response: true, responseAccountId: true },
+            })).toEqual({ response: null, responseAccountId: null });
+            expect(await db.accountSignIn.count({
+                where: { accountId: account.id, kind: "terminal" },
+            })).toBe(0);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("applies the canonical account-mode policy to terminal-v3 approval responses", async () => {
         const account = await db.account.create({
             data: { publicKey: null, encryptionMode: "plain" },
