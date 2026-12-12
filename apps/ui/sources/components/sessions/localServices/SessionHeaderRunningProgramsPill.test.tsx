@@ -305,7 +305,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
                 status: 'running',
                 reasonCode: null,
                 primaryAction: null,
-                target: { id: 'svc-detected-1', source: 'inventory_entry', actions: ['open', 'terminate_detected'] },
+                target: { id: 'svc-detected-1', source: 'inventory_entry', actions: ['open', 'terminate_detected'],
+                    sourceClass: { kind: 'inventory_entry', inventoryEntryId: 'native-detected-1' } },
                 internal: false,
             },
         ]);
@@ -337,7 +338,9 @@ describe('SessionHeaderRunningProgramsPill', () => {
 
         // Both handlers must have been triggered concurrently without waiting for the first to settle.
         expect(onStopManagedServiceMock).toHaveBeenCalledTimes(1);
-        expect(onTerminateDetectedServiceMock).toHaveBeenCalledTimes(1);
+        expect(onTerminateDetectedServiceMock).toHaveBeenCalledExactlyOnceWith({
+            kind: 'background_program', id: 'native-detected-1', sessionId: 'sess-1',
+        });
 
         resolveManaged();
         resolveDetected();

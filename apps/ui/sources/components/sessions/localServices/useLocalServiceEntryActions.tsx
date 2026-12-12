@@ -52,8 +52,9 @@ export type LocalServiceEntryActionsInput = Readonly<{
 
 export type LocalServiceEntryActionsWiring = Readonly<{
   /** Every entry effect, bound to this surface's admission. The opener stays the surface's own. */
-  handlers: Omit<LocalServiceEntryHandlers, 'onOpenServiceInBrowser'> &
+  handlers: Omit<LocalServiceEntryHandlers, 'onOpenServiceInBrowser' | 'onTerminateDetectedService'> &
     Readonly<{
+      onTerminateDetectedService: ReturnType<typeof useDetectedLocalServiceTerminateAction>;
       onCopyServiceUrl: NonNullable<
         LocalServiceEntryHandlers['onCopyServiceUrl']
       >;
