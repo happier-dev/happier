@@ -255,6 +255,20 @@ describe('MobileBottomChromeHost mounted chrome', () => {
             vi.unstubAllGlobals();
         }
     });
+    it('keeps the portal bar off Welcome while Home loads behind it, and brings it in with Home', async () => {
+        route.pathname = '/';
+        const arrival = await import('@/components/hub/homeArrival');
+        const screen = await renderScreen(<Harness portal />);
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await act(async () => arrival.beginHomeArrival({ onButton: true }));
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
+        expect(screen.findHostByTestId('chrome-height')?.props.children).toBe(56);
+        await act(async () => arrival.moveHomeArrival(null));
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await act(async () => arrival.finishHomeArrival());
+        await finishAnimations();
+        await screen.unmount();
+    });
     it('mounts the one host with the web workspace shell, not behind the route layout that commits seconds later', async () => {
         // The production export loads routes as async chunks: the route layout (and a host mounted there) committed
         // seconds after the workspace painted the Session, so the composer drew without the bar's room and rose 56 px

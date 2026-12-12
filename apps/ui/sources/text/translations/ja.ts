@@ -5188,6 +5188,8 @@ localTailscale: {
       "アクションをグローバルに、サーフェス（UI/音声/MCP）別、配置（UI 内の表示場所）別に有効/無効にできます。無効化されたアクションは実行時に安全側（フェイルクローズ）でブロックされます。",
     whatsNew: "新機能",
     whatsNewSubtitle: "最新のアップデートと改善を確認",
+    takeTour: 'ツアーを見る',
+    takeTourSubtitle: 'Happier でできることを数枚のカードで紹介',
     reportIssue: "問題を報告",
     privacyPolicy: "プライバシーポリシー",
     termsOfService: "利用規約",
@@ -17590,6 +17592,9 @@ settingsSession: {
     welcomeReturningLoginButton: "ログイン — 続きから始めましょう",
     welcomeReturningStartFreshButton: "新しく始める — 新しいアカウントを作成",
     welcomeMakingKeyTitle: '鍵を作成しています…',
+    welcomeArrivalSlow: '通常より時間がかかっています。処理は続いています。',
+    welcomeArrivalRetry: 'もう一度試す',
+    welcomeArrivalFailed: 'この Home に接続できません。失われたものはありません。',
     welcomeReturningStartFreshSubtitle: "この端末で新しい鍵を生成します。",
 
     // Welcome step footer links

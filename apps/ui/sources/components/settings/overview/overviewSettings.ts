@@ -13,6 +13,7 @@ export const OVERVIEW_SETTINGS = defineSettingsPage({
                 // What's new (build policy), Rate us (store review available) and Support us
                 // (developer mode) are page state: search offers them and the About section answers.
                 whatsNew: {},
+                takeTour: {},
                 rateUs: {},
                 supportUs: {},
                 github: {},

@@ -214,6 +214,8 @@ export function createGlyphFrameSampler(): (scene: GlyphScene, motion?: Readonly
 export function glyphFrame(scene: GlyphScene, motion?: Readonly<{ time?: number }>): GlyphFrame;
 
 export const glyphFieldDurationS: number;
+/** A glyph cell in px, unless a scene brings its own. */
+export const glyphPitch: readonly [number, number];
 export const glyphDigitStepS: number;
 export const glyphFieldTrailCell: number;
 export const glyphFieldTrailLifeS: number;

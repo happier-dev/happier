@@ -1,11 +1,12 @@
 import {
   glyphFieldDurationS,
+  glyphPitch,
   homeFieldStrength,
   planetGlyphLayer,
   type GlyphLayer,
 } from '@happier-dev/brand/glyph-scene';
 import {
-  interpolateWelcomePlanetPose,
+  interpolatePlanetPose,
   welcomePlanetPose,
   type WelcomePlanetGeometry,
   type WelcomePlanetState,
@@ -20,6 +21,7 @@ import {
   type GlyphSurfaceReadiness,
 } from '@/components/atmosphere/glyph/GlyphSurface';
 import { useHomeGlyphField } from '@/components/atmosphere/glyph/useHomeGlyphField';
+import { HOME_ARRIVAL_MOVE_MS, homeArrivalPlanetPose, offsetPlanetGeometry, registerWelcomePlanet, useHomeArrival } from '@/components/hub/homeArrival';
 import { easeInOutCubic } from '@/components/ui/motion/stepMotion/stepMotionChoreography';
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -30,8 +32,10 @@ type WelcomePoseMove = Readonly<{ from: WelcomePlanetGeometry; startS: number }>
 
 function sampleWelcomePose(move: WelcomePoseMove, target: WelcomePlanetGeometry, seconds: number) {
   const progress = easeInOutCubic((seconds - move.startS) / stepMotionTiming.forwardS);
-  return interpolateWelcomePlanetPose(move.from, target, progress);
+  return interpolatePlanetPose(move.from, target, progress);
 }
+
+const cellOffset = (distance: number, cell: number) => ((distance % cell) + cell) % cell;
 
 /**
  * Direction A's background (owner 2026-11-19): the one glyph planet in the step's welcome pose (`welcomePlanetPose`)
@@ -58,8 +62,11 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
     width: number;
     height: number;
   }> | null>(null);
+  const root = React.useRef<View>(null);
+  const origin = React.useRef({ x: 0, y: 0 });
   const onLayout = React.useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
+    root.current?.measureInWindow((x, y) => { origin.current = { x, y }; });
     setPane((current) =>
       current && current.width === width && current.height === height
         ? current
@@ -118,6 +125,26 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
     poseMove.current = null;
     settle();
   }, [settle]);
+  // Home is ready: this planet goes on from where it stands to its place in Home (`homeArrival`), drawn by both pages.
+  const homeArrival = useHomeArrival();
+  const gliding = homeArrival.phase === 'moving' && homeArrival.planet ? homeArrival : null;
+  // The glide takes Home's glyph grid, so the one body has one rim while both pages show it.
+  const onHomeGrid = gliding?.planet ? {
+    x: cellOffset(gliding.planet.x - origin.current.x, glyphPitch[0]),
+    y: cellOffset(gliding.planet.y - origin.current.y, glyphPitch[1]),
+  } : null;
+  const shiftX = onHomeGrid?.x ?? 0, shiftY = onHomeGrid?.y ?? 0;
+  // A surface that only paints Still frames cannot glide; its planet leaves with the page.
+  const paintsStill = React.useRef(false);
+  React.useLayoutEffect(() => {
+    if (!geometry) return;
+    return registerWelcomePlanet(() => {
+      if (paintsStill.current) return null;
+      const pose = poseMove.current && epoch !== null
+        ? sampleWelcomePose(poseMove.current, geometry, (performance.now() - epoch) / 1000) : geometry;
+      return offsetPlanetGeometry(pose, origin.current.x, origin.current.y);
+    });
+  }, [epoch, geometry]);
   // In-app, the opening's planet falls here, beneath the Welcome's text, while the scene above draws its digits.
   const openingPlanet = React.useMemo(
     () => (pane && openingPaint?.planet ? openingPaint.planet.create(pane, props.state) : null),
@@ -137,6 +164,13 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
       soft: props.phone,
     });
     return (seconds: number, readiness?: GlyphSurfaceReadiness) => {
+      paintsStill.current = readiness === 'still';
+      if (gliding?.planet) {
+        const pose = offsetPlanetGeometry(homeArrivalPlanetPose(gliding.planet, gliding.epoch === null ? 0 : seconds), -origin.current.x - shiftX, -origin.current.y - shiftY);
+        const dots = fieldLayer(epoch === null || gliding.epoch === null ? 0 : (gliding.epoch - epoch) / 1000 + seconds, pose);
+        const glide = planetGlyphLayer({ ...planet, geometry: pose });
+        return dots ? [dots, glide] : [glide];
+      }
       const pose = poseMove.current && readiness !== 'still' ? sampleWelcomePose(poseMove.current, geometry, seconds) : geometry;
       const layers: GlyphLayer[] = [];
       const dots = fieldLayer(seconds, pose);
@@ -144,11 +178,13 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
       layers.push(pose === geometry ? planet : planetGlyphLayer({ ...planet, geometry: pose }));
       return layers;
     };
-  }, [fieldLayer, geometry, openingPlanet, props.phone]);
+  }, [epoch, fieldLayer, geometry, gliding, openingPlanet, props.phone, shiftX, shiftY]);
   const openingDurationS = openingPaint?.planet?.durationS;
   const motion = React.useMemo<GlyphMotion>(
     () =>
-      openingDurationS !== undefined && arrivalEpoch !== null
+      gliding
+        ? gliding.epoch === null ? null : { kind: 'transition', epoch: gliding.epoch, durationS: HOME_ARRIVAL_MOVE_MS / 1000 }
+        : openingDurationS !== undefined && arrivalEpoch !== null
         ? { kind: 'transition', epoch: arrivalEpoch, durationS: openingDurationS }
         : epoch === null || mode !== 'animated'
         ? null
@@ -159,10 +195,11 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
             readDurationS,
             onSettled: settlePoseAndField,
           },
-    [arrivalEpoch, epoch, mode, openingDurationS, readDurationS, settlePoseAndField],
+    [arrivalEpoch, epoch, gliding, mode, openingDurationS, readDurationS, settlePoseAndField],
   );
   return (
     <View
+      ref={root}
       testID="welcome-atmosphere"
       pointerEvents="none"
       style={StyleSheet.absoluteFill}
@@ -178,6 +215,7 @@ export const WelcomeAtmosphere = React.memo(function WelcomeAtmosphere(
           motion={motion}
           warmWhenHidden={arrivalEpoch !== null}
           onReady={openingPaint?.onPainted}
+          style={gliding ? { transform: [{ translateX: shiftX }, { translateY: shiftY }] } : undefined}
           testID="welcome-planet"
         />
       ) : null}

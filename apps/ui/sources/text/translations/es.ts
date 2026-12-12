@@ -4848,6 +4848,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       "Habilita o deshabilita acciones globalmente, por superficie (UI/voz/MCP) y por ubicación (dónde aparecen en la interfaz). Las acciones deshabilitadas se bloquean de forma segura en tiempo de ejecución.",
     whatsNew: "Novedades",
     whatsNewSubtitle: "Ve las últimas actualizaciones y mejoras",
+    takeTour: 'Hacer el recorrido',
+    takeTourSubtitle: 'Lo que Happier puede hacer, en unas tarjetas',
     reportIssue: "Reportar un problema",
     privacyPolicy: "Política de privacidad",
     termsOfService: "Términos de servicio",
@@ -17308,6 +17310,9 @@ settingsSession: {
     welcomeReturningLoginButton: "Iniciar sesión — sigamos donde lo dejamos",
     welcomeReturningStartFreshButton: "Empieza de nuevo — crea una cuenta nueva",
     welcomeMakingKeyTitle: 'Creando tu clave…',
+    welcomeArrivalSlow: 'Tarda más de lo habitual. Sigue en marcha.',
+    welcomeArrivalRetry: 'Intentar de nuevo',
+    welcomeArrivalFailed: 'No se puede conectar con este Home. No se perdió nada.',
     welcomeReturningStartFreshSubtitle: "Genera una clave nueva en este dispositivo.",
 
     // Welcome step footer links

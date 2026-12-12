@@ -26,6 +26,7 @@ import {
     resolveAgentInputPanelMaterial,
     resolveAgentInputPanelShadowStyle,
     resolveAgentInputPhonePanelLayoutStyle,
+    resolveNewSessionOutcomeSlotStyle,
 } from './agentInputChromeStyles';
 
 /** The New Session field and its resting chrome, without the full editor or live controls. */
@@ -42,7 +43,7 @@ export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.Re
         panel: { paddingTop: resolveAgentInputPanelPaddingTop(phone ? resolveAgentInputPhonePanelPaddingX(theme) : theme.space.s8, rhythm) },
         rails: { height: rhythm.chipRailGap + NEW_SESSION_RESTING_RAILS_HEIGHT_PX },
     }), [phone, rhythm, theme]);
-    return (
+    return (<>
         <View testID="new-session-composer-band" ref={boundary?.ref} onLayout={boundary?.onLayout} collapsable={false} style={styles.band}>
             <View style={[instrumentStripStyles.root, styles.fullWidth]} />
             <View style={[styles.fullWidth, glass ? styles.shadowGlass : styles.shadow]}>
@@ -63,11 +64,13 @@ export function AgentInputNewSessionRestingBox(props: Readonly<{ input: React.Re
                 </GlassSurface>
             </View>
         </View>
-    );
+        <View style={styles.outcome} />
+    </>);
 }
 
 const styles = StyleSheet.create((theme) => ({
     band: resolveAgentInputBandStyle(theme),
+    outcome: resolveNewSessionOutcomeSlotStyle(theme),
     fullWidth: { width: '100%' },
     shadow: resolveAgentInputPanelShadowStyle(theme, false),
     shadowGlass: resolveAgentInputPanelShadowStyle(theme, true),

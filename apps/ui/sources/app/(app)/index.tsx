@@ -10,7 +10,9 @@ import { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext }
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { HostedSignedOutRouteContext } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
+import { WelcomeRoute } from '@/components/onboarding/preAuth/WelcomeHost';
 
+// Personal Home setup signs in and continues on its own page; every other Welcome is drawn by `WelcomeHost`.
 const LazyPreAuthOnboardingWizardEntry = retryableLazy<React.ComponentProps<typeof import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry')['PreAuthOnboardingWizardEntry']>>(
     () => import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry').then((module) => ({ default: module.PreAuthOnboardingWizardEntry })),
 );
@@ -177,11 +179,7 @@ export function Home() {
         );
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
-        return !isAuthenticated || interactive.current ? (
-            <React.Suspense fallback={null}>
-                <LazyPreAuthOnboardingWizardEntry />
-            </React.Suspense>
-        ) : null;
+        return isAuthenticated ? null : <WelcomeRoute shown={focused} />;
     }
     // Expo keeps the public step long enough to capture it. The retained workspace owns the next Home.
     if (!keepBootstrapShell && workspaceWillHostHome && destinationInstance === null) return null;

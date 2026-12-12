@@ -13,5 +13,5 @@ export type WelcomePlanetGeometry = GlyphPlanetGeometry & Readonly<{ limb: numbe
 export function horizonPlanetGeometry(pane: HomePane, options?: Readonly<{ phone?: boolean; composerTop?: number; limb?: number; radius?: number }>): GlyphPlanetGeometry & { limb: number };
 export function projectPlanetGeometry(pane: HomePane, options?: Readonly<{ phone?: boolean }>): GlyphPlanetGeometry;
 export function welcomePlanetPose(state: WelcomePlanetState, pane: HomePane, options?: Readonly<{ phone?: boolean }>): WelcomePlanetGeometry;
-/** The two poses belong to the same pane. Progress is eased by the step timeline. */
-export function interpolateWelcomePlanetPose(from: WelcomePlanetGeometry, to: WelcomePlanetGeometry, progress: number): WelcomePlanetGeometry;
+/** The two poses share one coordinate space. Progress is eased by the caller's timeline. */
+export function interpolatePlanetPose<Pose extends GlyphPlanetGeometry>(from: GlyphPlanetGeometry, to: Pose, progress: number): Pose;

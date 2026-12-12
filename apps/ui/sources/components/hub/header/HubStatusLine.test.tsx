@@ -15,6 +15,18 @@ describe('Home status observation', () => {
         expect(screen.getTextContent()).toContain('Nothing running');
     });
 
+    it('offers the tour beside whatever else an empty Home says', async () => {
+        const home = () => <>{'Home A'}</>;
+        const takeTour = vi.fn();
+        const screen = await renderScreen(<HubStatusLineView working={0} inbox={0} isDataReady onTakeTour={takeTour} home={home} />);
+        await screen.pressByTestIdAsync('home-hub.status.tour');
+        expect(takeTour).toHaveBeenCalledTimes(1);
+        expect(screen.getTextContent()).not.toContain('Nothing running');
+        await screen.update(<HubStatusLineView working={0} inbox={1} isDataReady onOpenInbox={() => {}} onTakeTour={takeTour} home={home} />);
+        expect(screen.findByTestId('home-hub.status.tour')).not.toBeNull();
+        expect(screen.findByTestId('home-hub.status.inbox')).not.toBeNull();
+    });
+
     it('leaves Inbox to the attention section when Home already presents it', async () => {
         const screen = await renderScreen(<HubStatusLineView working={2} inbox={8} inboxPresented home={() => <>Home A</>} />);
         expect(screen.findByTestId('home-hub.status.inbox')).toBeNull();

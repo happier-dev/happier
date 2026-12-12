@@ -14,7 +14,9 @@ import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { isValidThemeProfileColorValue } from '@/theme/profiles/themeProfileColorValidation';
+import { t } from '@/text';
 import { WelcomeActionAdmissionContext } from './WelcomeActionList';
+import { useWelcomeWaitStage, WelcomeWaitText } from './welcomeWait';
 
 const CARD_INSET = 18;
 const CARD_BORDER = 1;
@@ -73,7 +75,15 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
     const escape = props.escape === true;
     const actionId = props.actionId ?? props.testID;
     const pending = props.busy === true || (!escape && admission.pendingActionId === actionId);
-    const title = pending ? props.pendingTitle ?? props.title : props.title;
+    const wait = admission.wait?.actionId === actionId ? admission.wait : null;
+    const stage = useWelcomeWaitStage(wait);
+    const failure = wait?.arrival.phase === 'failed' ? wait.arrival : null;
+    const title = failure ? t('welcome.welcomeArrivalRetry')
+        : stage !== 'own' ? props.pendingTitle ?? props.title : props.title;
+    const subtitle = failure ? failure.message ?? t('welcome.welcomeArrivalFailed')
+        : stage === 'slow' ? t('welcome.welcomeArrivalSlow') : props.subtitle;
+    // A door that says what it is doing keeps its own words and icon until that work has begun.
+    const spinning = pending && (stage !== 'own' || (wait === null && props.pendingTitle === undefined));
     const row = props.presentation === 'row';
     const web = Platform.OS === 'web';
     const descriptionId = React.useId();
@@ -116,11 +126,12 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
             controlRef={props.controlRef}
             accessibilityRole="button"
             accessibilityLabel={title}
-            accessibilityHint={props.subtitle}
+            accessibilityHint={subtitle}
             describedById={subtitleId}
             disabled={props.disabled || props.busy === true || (!escape && admission.pendingActionId !== null)}
             busy={pending}
-            onPress={escape ? onPress : () => admission.run(actionId, onPress)}
+            // The admission holds the run. A control waiting for it too would refuse the press that tries again.
+            onPress={escape ? onPress : () => { void admission.run(actionId, onPress); }}
             onPressIn={pressFeedback.onPressIn}
             onPressOut={pressFeedback.onPressOut}
             // The ring belongs to the card frame inside the hit area; a pill's hit area is its own width.
@@ -157,7 +168,7 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
                             radius={pill ? PILL_RADIUS : button ? theme.borderRadius.md : CARD_RADIUS}
                         />
                     )}
-                    {button && pending ? <ActivitySpinner color={foreground} /> : button && props.iconName ? (
+                    {button && spinning ? <ActivitySpinner color={foreground} /> : button && props.iconName ? (
                         <Icon testID={`${props.testID}-icon`} name={props.iconName} size={pill ? 16 : 20}
                             color={pill && !primary ? theme.colors.text.secondary : foreground} />
                     ) : null}
@@ -173,15 +184,22 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
                             // A pill is one line: a long title (a Home's address) gives up its middle, never wraps.
                             <MiddleEllipsisText testID={`${props.testID}-title`} value={title} style={[styles.pillTitle, { color: foreground }]} />
                         ) : (
-                            <Text testID={`${props.testID}-title`} style={[row ? styles.rowTitle : styles.title, { color: foreground }]}>{title}</Text>
+                            <WelcomeWaitText value={title} waiting={wait !== null}>{(text) => (
+                                <Text testID={`${props.testID}-title`} style={[row ? styles.rowTitle : styles.title, { color: foreground }]}>{text}</Text>
+                            )}</WelcomeWaitText>
                         )}
-                        {props.subtitle && !row && !pill ? <Text nativeID={subtitleId} testID={`${props.testID}-subtitle`} style={[styles.subtitle, { color: subtitleColor }]}>{props.subtitle}</Text> : null}
+                        {subtitle && !row && !pill ? (
+                            <WelcomeWaitText value={subtitle} waiting={wait !== null}>{(text) => (
+                                <Text nativeID={subtitleId} testID={`${props.testID}-subtitle`} role={wait ? 'status' : undefined}
+                                    style={[styles.subtitle, { color: subtitleColor }]}>{text}</Text>
+                            )}</WelcomeWaitText>
+                        ) : null}
                     </View>
                     )}
                     {pill && props.trailingIconName ? (
                         <Icon testID={`${props.testID}-trailing`} name={props.trailingIconName} size={14} color={theme.colors.text.secondary} />
                     ) : null}
-                    {!button && pending ? <ActivitySpinner color={foreground} /> : !button && !link && props.iconName ? (
+                    {!button && spinning ? <ActivitySpinner color={foreground} /> : !button && !link && props.iconName ? (
                         <View
                             testID={accent ? `${props.testID}-accent` : undefined}
                             accessibilityElementsHidden

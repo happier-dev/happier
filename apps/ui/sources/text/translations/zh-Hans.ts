@@ -4617,6 +4617,8 @@ export const zhHans: TranslationStructure = {
       "可全局、按界面（UI/语音/MCP）以及按展示位置（在界面中出现的位置）启用或禁用操作。被禁用的操作在运行时会以安全方式（fail-closed）被阻止。",
     whatsNew: "更新日志",
     whatsNewSubtitle: "查看最新更新和改进",
+    takeTour: '查看导览',
+    takeTourSubtitle: '用几张卡片了解 Happier 能做什么',
     reportIssue: "报告问题",
     privacyPolicy: "隐私政策",
     termsOfService: "服务条款",
@@ -16810,6 +16812,9 @@ settingsSession: {
     welcomeReturningLoginButton: "登录 — 继续上次的工作",
     welcomeReturningStartFreshButton: "重新开始 — 创建一个新账户",
     welcomeMakingKeyTitle: '正在生成你的密钥…',
+    welcomeArrivalSlow: '比平时久一些，仍在进行中。',
+    welcomeArrivalRetry: '重试',
+    welcomeArrivalFailed: '无法连接到此 Home。没有丢失任何内容。',
     welcomeReturningStartFreshSubtitle: "在本设备上生成一把新密钥。",
 
     // Welcome step footer links

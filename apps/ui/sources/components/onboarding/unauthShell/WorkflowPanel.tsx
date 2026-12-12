@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
+import { Animated, ScrollView, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { WelcomePlanetState } from '@happier-dev/brand/planet-placement';
@@ -12,7 +12,9 @@ import { ESCAPE_LAYER_PRIORITIES, useEscapeLayer } from '@/keyboard/escape';
 import { useModalCardDimensions } from '@/modal/components/card/useModalCardDimensions';
 import { useNativeBackLayerBackHandler } from '@/components/ui/overlays/NativeBackLayerBoundary';
 
+import { useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
+import { useArrivalFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
 import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
@@ -21,6 +23,8 @@ import { RELAY_RETENTION_LINE_PX, RelayRetentionDisclosure } from './RelayRetent
 import { ShellCornerContext, ShellCornerNoteContext, ShellHeaderClearanceContext, ShellWelcomeOverflowContext, type ShellCornerDoor, type ShellCornerNote } from './shellCorner';
 import { WelcomeHomeDoor } from '@/components/onboarding/preAuth/WelcomeActionCard';
 
+/** Home is ready: the words go first, over the page that dissolves after them (`WelcomeHost`). */
+const WORDS_LEAVE = { delayMs: 0, durationMs: 180 } as const;
 /** The wordmark's corner (lab direction A): 24 px tall, 24 px in from a phone's side and 20 px down. */
 const MOBILE_WORDMARK_INSET_PX = 24;
 const MOBILE_WORDMARK_TOP_PX = 20;
@@ -157,6 +161,8 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const noteBelowFooter = !noteInRow && trailHeight !== null && noteHeight + noteGap > trailHeight;
     const noteOverflow = props.isWelcomeStep && cornerNote && noteBelowFooter ? noteHeight + noteGap : 0;
     const pane = React.useRef<View>(null);
+    const arrival = useHomeArrival();
+    const wordsOpacity = useArrivalFade(arrival.phase === 'moving' && arrival.epoch !== null && !arrival.reduced ? WORDS_LEAVE : null);
     const readWebChrome = React.useCallback((scope?: 'shell') => {
         const root = pane.current;
         if (typeof HTMLElement === 'undefined' || !(root instanceof HTMLElement)) return [];
@@ -257,11 +263,11 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     ) : null;
 
     return (
-        <View
+        <Animated.View
             ref={pane}
             testID={props.testID ?? 'unauth-shell-workflow-pane'}
             // The pane is transparent: the shell's welcome atmosphere draws the page behind it.
-            style={styles.paneOuter}
+            style={[styles.paneOuter, { opacity: wordsOpacity }]}
             onLayout={onPaneLayout}
         >
             {showMobileWordmark ? (
@@ -454,7 +460,7 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
             </ShellHeaderClearanceContext.Provider>
             </ShellCornerNoteContext.Provider>
             </ShellCornerContext.Provider>
-        </View>
+        </Animated.View>
     );
 });
 

@@ -213,6 +213,8 @@ export function useHomeHeroFrame(
     suggestionsRef,
     nextRef,
     pane,
+    /** Where the pane stands in the window. */
+    rect: frame?.rect ?? null,
     scrollY,
     hero,
     keepOut,

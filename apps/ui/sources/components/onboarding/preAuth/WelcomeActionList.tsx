@@ -2,8 +2,12 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import type { WelcomeWait } from './welcomeWait';
+
 export type WelcomeActionAdmission = Readonly<{
     pendingActionId: string | null;
+    /** The door that carries the wait for Home, if one does (`homeArrival`). */
+    wait?: WelcomeWait | null;
     run: (actionId: string, action: () => Promise<void> | void) => Promise<void>;
 }>;
 

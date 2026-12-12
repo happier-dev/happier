@@ -59,6 +59,15 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     accountContinuation?: AccountHomeAuthenticationContinuation;
     signal?: AbortSignal;
     retryServerCheck?: () => void;
+    /**
+     * A page that shows the generated-key wait and its failure itself. `failed` resolves once the person tries again
+     * (the same new key goes on from where it stopped) or leaves. Without it, failures open an alert.
+     */
+    progress?: Readonly<{
+        /** The work began, after any question the person had to answer. */
+        started: () => void;
+        failed: (message: string | null) => Promise<boolean>;
+    }>;
     onAuthenticated?: (authenticatedHome: Readonly<{
         homeServerIdentityId: string;
         credentials: AuthCredentials;
@@ -257,96 +266,109 @@ async function runExecutableHomeAuthentication(options: ExecuteHomeAuthenticatio
     };
 
     if (request.execution.kind === 'generated_key') {
+        const { progress } = options;
         let secret: Uint8Array | undefined;
+        let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
+        let mode: 'plain' | 'e2ee' | undefined;
+        let signedIn = false;
         try {
             const hostedTermsRequired = isHappierCloudServerUrl(resolvedTarget.canonicalServerUrl);
             if (hostedTermsRequired && !await requestHostedTermsAcceptance(options.signal)) return;
-            let mayStart = false;
-            await presentFirstKeyCredentialLifecycle({
-                run: async () => {
-                    const guarded = await guardAccountEncryptionFirstKeyCredentialMutation(persistenceTarget);
-                    return guarded.kind === 'allowed' ? { kind: 'completed' } : guarded;
-                },
-                onCompleted: () => { mayStart = true; },
-            });
-            if (!mayStart) return;
-            secret = await getRandomBytesAsync(32);
-            const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
-                verified: options.verifiedServerFeatures,
-                endpointUrl: resolvedTarget.endpointUrl,
-                ...transportFields(options.transport),
-                serverId: resolvedTarget.serverId,
-                serverIdentityId: resolvedTarget.serverIdentityId,
-            });
-            const credentials = await authGetTokenAtEndpoint({
-                ...resolvedTarget,
-                ...transportFields(options.transport),
-                signal: options.signal,
-                secret,
-                ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
-                requireKeyChallengeV2: options.keyChallengeV2Available === true,
-                ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
-                ...(options.teamAdmission?.invitationToken
-                    ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
-                    : {}),
-            });
-            const requestAtTarget = createServerFetchAtEndpoint({
-                endpointUrl: resolvedTarget.endpointUrl,
-                serverId: resolvedTarget.serverId,
-                ...transportFields(options.transport),
-                credentials,
-                signal: options.signal,
-            });
-            let mode: 'plain' | 'e2ee';
+            progress?.started();
             for (;;) {
                 try {
-                    ({ mode } = await fetchAccountEncryptionMode(credentials, {
-                        request: (path, init) => requestAtTarget(path, init, { includeAuth: false, retry: 'none' }),
-                    }));
-                    break;
-                } catch {
-                    if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(options.signal)) return;
+                    let mayStart = false;
+                    await presentFirstKeyCredentialLifecycle({
+                        run: async () => {
+                            const guarded = await guardAccountEncryptionFirstKeyCredentialMutation(persistenceTarget);
+                            return guarded.kind === 'allowed' ? { kind: 'completed' } : guarded;
+                        },
+                        onCompleted: () => { mayStart = true; },
+                    });
+                    if (!mayStart) return;
+                    secret ??= await getRandomBytesAsync(32);
+                    const verifiedServerFeaturesSnapshot = resolveCurrentVerifiedServerFeaturesSnapshotForTarget({
+                        verified: options.verifiedServerFeatures,
+                        endpointUrl: resolvedTarget.endpointUrl,
+                        ...transportFields(options.transport),
+                        serverId: resolvedTarget.serverId,
+                        serverIdentityId: resolvedTarget.serverIdentityId,
+                    });
+                    credentials ??= await authGetTokenAtEndpoint({
+                        ...resolvedTarget,
+                        ...transportFields(options.transport),
+                        signal: options.signal,
+                        secret,
+                        ...(hostedTermsRequired ? { termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } } : {}),
+                        requireKeyChallengeV2: options.keyChallengeV2Available === true,
+                        ...(verifiedServerFeaturesSnapshot ? { verifiedServerFeaturesSnapshot } : {}),
+                        ...(options.teamAdmission?.invitationToken
+                            ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
+                            : {}),
+                    });
+                    const created = credentials;
+                    const requestAtTarget = createServerFetchAtEndpoint({
+                        endpointUrl: resolvedTarget.endpointUrl,
+                        serverId: resolvedTarget.serverId,
+                        ...transportFields(options.transport),
+                        credentials: created,
+                        signal: options.signal,
+                    });
+                    while (mode === undefined) {
+                        try {
+                            ({ mode } = await fetchAccountEncryptionMode(created, {
+                                request: (path, init) => requestAtTarget(path, init, { includeAuth: false, retry: 'none' }),
+                            }));
+                        } catch (error) {
+                            if (progress) throw error;
+                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(options.signal)) return;
+                        }
+                    }
+                    const accountMode = mode;
+                    // The Home registered this key's signing and content bindings for the new
+                    // Account. A Plain Account keeps it as historical custody: it never becomes
+                    // active on a Plain path, and it is the only material that can later prove
+                    // those bindings when this device converts the Account to E2EE.
+                    const generatedSecret = encodeBase64(secret, 'base64url');
+                    const committedCredentials: AuthCredentials = accountMode === 'plain'
+                        ? { token: created.token, secret: generatedSecret, custody: 'historical' }
+                        : { token: created.token, secret: generatedSecret };
+                    if (options.signal?.aborted) return;
+                    await presentFirstKeyCredentialLifecycle({
+                        // A generated key is how this device signs in from now on.
+                        run: () => options.loginWithCredentials(committedCredentials, { target: persistenceTarget, signInMethodId: request.method.id }),
+                        onCompleted: async () => {
+                            signedIn = true;
+                            if (accountMode === 'e2ee') {
+                                scheduleCreatedAccountPqEnrollment({ ...resolvedTarget, ...transportFields(options.transport) }, committedCredentials.token);
+                            }
+                            await options.onProvisioned?.();
+                            await authenticated(committedCredentials, options.teamAdmission?.teamId);
+                        },
+                    });
+                    return;
+                } catch (error) {
+                    if (options.signal?.aborted) return;
+                    const signupDisabled = error instanceof HappyError && error.code === 'signup-disabled';
+                    if (signupDisabled) options.retryServerCheck?.();
+                    const typed = authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome });
+                    // Once signed in there is nothing left to try again: what follows reports like any other failure.
+                    if (progress && !signedIn) {
+                        if (await progress.failed(typed) && !options.signal?.aborted) continue;
+                        return;
+                    }
+                    const message = typed ?? (signupDisabled
+                        ? t('errors.signupDisabled')
+                        : process.env.EXPO_PUBLIC_DEBUG
+                            ? formatOperationFailedDebugMessage(t('errors.operationFailed'), error)
+                            : t('errors.operationFailed'));
+                    await Modal.alert(t('common.error'), message);
+                    return;
                 }
             }
-            // The Home registered this key's signing and content bindings for the new
-            // Account. A Plain Account keeps it as historical custody: it never becomes
-            // active on a Plain path, and it is the only material that can later prove
-            // those bindings when this device converts the Account to E2EE.
-            const generatedSecret = encodeBase64(secret, 'base64url');
-            const committedCredentials: AuthCredentials = mode === 'plain'
-                ? { token: credentials.token, secret: generatedSecret, custody: 'historical' }
-                : { token: credentials.token, secret: generatedSecret };
-            if (options.signal?.aborted) return;
-            await presentFirstKeyCredentialLifecycle({
-                // A generated key is how this device signs in from now on.
-                run: () => options.loginWithCredentials(committedCredentials, { target: persistenceTarget, signInMethodId: request.method.id }),
-                onCompleted: async () => {
-                    if (mode === 'e2ee') {
-                        scheduleCreatedAccountPqEnrollment({ ...resolvedTarget, ...transportFields(options.transport) }, committedCredentials.token);
-                    }
-                    await options.onProvisioned?.();
-                    await authenticated(committedCredentials, options.teamAdmission?.teamId);
-                },
-            });
-        } catch (error) {
-            if (options.signal?.aborted) return;
-            if (error instanceof HappyError && error.code === 'signup-disabled') {
-                options.retryServerCheck?.();
-                await Modal.alert(
-                    t('common.error'),
-                    authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome })
-                        ?? t('errors.signupDisabled'),
-                );
-                return;
-            }
-            const message = authenticationErrorMessage(error, resolvedTarget.canonicalServerUrl, { isPersonalHome }) ?? (process.env.EXPO_PUBLIC_DEBUG
-                ? formatOperationFailedDebugMessage(t('errors.operationFailed'), error)
-                : t('errors.operationFailed'));
-            await Modal.alert(t('common.error'), message);
         } finally {
             secret?.fill(0);
         }
-        return;
     }
 
     const callbackTarget = {

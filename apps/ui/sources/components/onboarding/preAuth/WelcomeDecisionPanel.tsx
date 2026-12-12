@@ -17,7 +17,9 @@ import { usePublishFirstOpenWelcomeModel } from '@/components/onboarding/firstOp
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { readOrganizationPolicyFieldState } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { getOrganizationPolicyFieldLock, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { readHomeArrival, useHomeArrival } from '@/components/hub/homeArrival';
 import { useReturningGreeting } from './useReturningGreeting';
+import type { WelcomeWait } from './welcomeWait';
 import type { WelcomeActionAdmission } from './WelcomeActionList';
 import { WelcomeEntryView } from './WelcomeEntryView';
 import { CHOOSE_ANOTHER_SERVICE_TEST_ID, projectWelcomeEntryViewModel, type WelcomeEntryViewModel } from './welcomeEntryViewModel';
@@ -76,25 +78,42 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     // long as that link can still be approved. The pairing's own expiry decides, not a second clock.
     const pendingTerminal = usePendingTerminalConnect(props.showGreeting !== false);
     const terminalWaiting = pendingTerminal !== null;
-    const activeActionIdRef = React.useRef<string | null>(null);
+    const activeRun = React.useRef<Readonly<{ actionId: string; ended: Promise<void> }> | null>(null);
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const runAction = React.useCallback(async (actionId: string, action: () => Promise<void> | void) => {
-        if (activeActionIdRef.current !== null) return;
-        activeActionIdRef.current = actionId;
+        const current = activeRun.current;
+        if (current) {
+            // A failed sign-in is still this run: its own door tries again, any other one leaves it first.
+            const arrival = readHomeArrival();
+            if (arrival.phase !== 'failed') return;
+            if (current.actionId === actionId) return arrival.retry();
+            arrival.abandon();
+            await current.ended;
+            if (activeRun.current) return;
+        }
+        let end = () => {};
+        activeRun.current = { actionId, ended: new Promise<void>((resolve) => { end = resolve; }) };
         setPendingActionId(actionId);
         try {
             await action();
         } finally {
-            if (activeActionIdRef.current === actionId) {
-                activeActionIdRef.current = null;
-                setPendingActionId(null);
-            }
+            activeRun.current = null;
+            setPendingActionId(null);
+            end();
         }
     }, []);
+    const arrival = useHomeArrival();
+    const carried = React.useRef<WelcomeWait['arrival'] | null>(null);
+    if (arrival.phase === 'none') carried.current = null;
+    else if (arrival.phase === 'failed' || (arrival.phase === 'waiting' && arrival.onButton)) carried.current = arrival;
+    const waitArrival = carried.current;
     const actionAdmission = React.useMemo<WelcomeActionAdmission>(() => ({
-        pendingActionId,
+        // After a failure every door is free again.
+        pendingActionId: arrival.phase === 'failed' ? null : pendingActionId,
+        wait: waitArrival && pendingActionId !== null
+            ? { actionId: pendingActionId, arrival: waitArrival, leaving: arrival.phase === 'moving' } : null,
         run: runAction,
-    }), [pendingActionId, runAction]);
+    }), [arrival.phase, pendingActionId, runAction, waitArrival]);
     const accountServiceEntry = props.accountServiceEntry;
     const requestedHomeTarget = options.requestedHomeTarget;
     const homeTarget = options.homeTarget;
@@ -149,7 +168,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const heldRestoreView = React.useRef<WelcomeEntryViewModel | null>(null);
     const approving = props.restoreWays === true && props.restoreApprovalVisible === true;
     const frozenView = approving ? heldRestoreView.current : null;
-    const model = frozenView ? null : composeWelcomeEntryModel({
+    const composedModel = frozenView ? null : composeWelcomeEntryModel({
         target: accountServiceEntry?.selectedInWelcome
             ? { kind: 'selected_service', label: serviceName ?? t('welcome.yourSignInService') }
             : requestedHomeTarget
@@ -191,7 +210,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         },
         lastSignInMethodId,
     });
-    const returningGreeting = useReturningGreeting({ besideLogin: model?.hasLoginDoor ?? false });
+    const returningGreeting = useReturningGreeting({ besideLogin: composedModel?.hasLoginDoor ?? false });
     const policyField = homePolicy.lock ? 'home' : servicePolicy.lock ? 'accountService' : 'personalHome';
     const policyLock = homePolicy.lock ?? servicePolicy.lock ?? getOrganizationPolicyFieldLock('personalHome');
     // A Retry re-reads the Home it could not use; until that read settles the page keeps saying what it last knew
@@ -203,7 +222,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         blockedVerdict.current = null;
     }
     const retrying = options.serverAvailability === 'loading' && blockedVerdict.current !== null;
-    const viewModel = model ? projectWelcomeEntryViewModel(model, {
+    const composedView = composedModel ? projectWelcomeEntryViewModel(composedModel, {
         options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
         retrying,
         ...(hasHome && shownHomeAddress ? { homeAddress: shownHomeAddress } : {}),
@@ -221,6 +240,10 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         } : readOrganizationPolicy().status === 'invalid' ? { kind: 'invalid' } : undefined,
         canChooseService: props.onChooseAccountService != null && (props.restoreWays === true || !servicePolicy.disabled),
     }) : frozenView;
+    // While Home arrives the page stays what was pressed: signing in changes what a new Welcome would offer.
+    const pressed = React.useRef({ model: composedModel, viewModel: composedView });
+    if (arrival.phase === 'none') pressed.current = { model: composedModel, viewModel: composedView };
+    const { model, viewModel } = pressed.current;
     React.useLayoutEffect(() => {
         if (props.restoreWays && !approving) heldRestoreView.current = viewModel;
     }, [approving, props.restoreWays, viewModel]);

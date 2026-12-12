@@ -20,7 +20,7 @@ export function homeFieldStrength(intensity, { phone = false } = {}) {
     return homeFieldLook[intensity] * (phone ? 0.5 : 0.6);
 }
 const restLight = lightForReveal(1);
-const glyphPitch = [8, 16];
+export const glyphPitch = [8, 16];
 const HALF_PITCH_DIAG = Math.hypot(glyphPitch[0], glyphPitch[1]) / 2;
 export const glyphDigitStepS = 2;
 

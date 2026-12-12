@@ -350,7 +350,7 @@ describe('SettingsView', () => {
         expect(githubItem?.props.detail).toBeUndefined();
     });
 
-    it('shows Rate us right below What’s New and triggers store review only when pressed', async () => {
+    it('shows Take the tour, then Rate us, right below What’s New and triggers store review only when pressed', async () => {
         shared.canRequestReviewSpy.mockResolvedValue(true);
         const screen = await renderSettledSettingsView();
 
@@ -364,7 +364,8 @@ describe('SettingsView', () => {
 
         expect(screen.findRowByTitle('settings.rateUs')).toBeTruthy();
         expect(whatsNewIndex).toBeGreaterThanOrEqual(0);
-        expect(rateUsIndex).toBe(whatsNewIndex + 1);
+        expect(items.findIndex((item: any) => item?.props?.title === 'settings.takeTour')).toBe(whatsNewIndex + 1);
+        expect(rateUsIndex).toBe(whatsNewIndex + 2);
         expect(shared.requestReviewSpy).not.toHaveBeenCalled();
 
         await act(async () => {

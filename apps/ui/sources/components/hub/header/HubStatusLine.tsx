@@ -8,7 +8,12 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
 import { Text } from '@/components/ui/text/Text';
 import { useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
+import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
+import { useOnboardingShowcaseState } from '@/onboarding/showcase/useOnboardingShowcaseState';
 import { t } from '@/text';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+const takeTour = () => fireAndForget(openOnboardingTour(), { tag: 'HubStatusLine.takeTour' });
 
 /**
  * Home's one line about the present, under the greeting: "◌ 2 sessions working · ● 8 in your Inbox",
@@ -20,12 +25,15 @@ import { t } from '@/text';
 export const HubStatusLine = React.memo(function HubStatusLine(props: Readonly<{
     home: (detail: 'full' | 'name') => React.ReactNode;
     inboxPresented?: boolean;
+    /** Home holds no session yet, so it offers the tour until that was opened. */
+    empty?: boolean;
 }>) {
+    const tourUnread = useOnboardingShowcaseState().hasUnread;
     const summary = useActivityOverviewSummary();
     const inbox = useSharedInboxSummary(true, { exactArtifactCounts: !props.inboxPresented });
     const router = useRouter();
     const openInbox = React.useCallback(() => router.push('/inbox'), [router]);
-    return <HubStatusLineView working={summary.workingCount} inbox={inbox.count} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} isDataReady={summary.isDataReady} home={props.home} />;
+    return <HubStatusLineView working={summary.workingCount} inbox={inbox.count} inboxPresented={props.inboxPresented} onOpenInbox={openInbox} onTakeTour={props.empty && tourUnread ? takeTour : undefined} isDataReady={summary.isDataReady} home={props.home} />;
 });
 
 /**
@@ -40,6 +48,8 @@ export function HubStatusLineView(props: Readonly<{
     /** The attention section or open brief already presents the Inbox count. */
     inboxPresented?: boolean;
     onOpenInbox?: () => void;
+    /** Offered while Home is empty, beside anything else the line says. */
+    onTakeTour?: () => void;
     isDataReady?: boolean;
     home: (detail: 'full' | 'name') => React.ReactNode;
 }>) {
@@ -49,7 +59,11 @@ export function HubStatusLineView(props: Readonly<{
     const inboxLabel = t('homeIndex.inboxWaiting', { count: inbox });
     return (
         <View testID="home-hub.status" style={styles.line}>
-            {idle && props.isDataReady !== false ? <Text style={styles.text} numberOfLines={1}>{t('homeIndex.nothingRunning')}</Text> : null}
+            {props.onTakeTour ? (
+                <HappierPressable testID="home-hub.status.tour" accessibilityRole="button" onPress={props.onTakeTour} style={styles.fact}>
+                    <Text style={styles.link}>{t('settings.takeTour')}</Text>
+                </HappierPressable>
+            ) : idle && props.isDataReady !== false ? <Text style={styles.text} numberOfLines={1}>{t('homeIndex.nothingRunning')}</Text> : null}
             {working > 0 ? (
                 <View testID="home-hub.status.working" style={styles.fact}>
                     <WorkStatusGlyph

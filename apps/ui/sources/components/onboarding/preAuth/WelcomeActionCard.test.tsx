@@ -58,7 +58,6 @@ describe('WelcomeActionCard', () => {
         const screen = await renderScreen(scene());
         const card = () => {
             const frames = screen.findByTestId('welcome-action')!.findAll((node) => String(node.type) === 'Animated.View');
-            expect(frames).toHaveLength(1);
             return flatten(frames[0]!.props.style);
         };
 

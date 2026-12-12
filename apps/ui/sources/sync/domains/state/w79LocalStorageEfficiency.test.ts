@@ -161,11 +161,6 @@ describe("W79-STORAGE-PG-SQLITE-MMKV-EFFICIENCY-P2: UI local storage efficiency"
         const notifications = vi.fn();
         const unsub = mod.subscribeShowcaseSeenVersion(notifications);
         try {
-            mod.markShowcaseAwaitingSignIn();
-            mmkvSetSpy.mockClear();
-            mod.markShowcaseAwaitingSignIn();
-            expect(mmkvSetSpy).toHaveBeenCalledTimes(0);
-
             mod.setShowcaseSeenVersion("v1");
             mmkvSetSpy.mockClear();
             mmkvDeleteSpy.mockClear();

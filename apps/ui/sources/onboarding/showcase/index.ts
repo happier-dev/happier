@@ -7,4 +7,4 @@ export {
     subscribeShowcaseSeenVersion,
 } from './storage';
 export { useOnboardingShowcaseState, type UseOnboardingShowcaseStateResult } from './useOnboardingShowcaseState';
-export { OnboardingShowcaseAutoShowMount } from './OnboardingShowcaseAutoShowMount';
+export { openOnboardingTour } from './openOnboardingTour';

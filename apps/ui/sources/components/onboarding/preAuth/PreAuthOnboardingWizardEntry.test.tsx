@@ -150,14 +150,20 @@ vi.mock('@/components/account/auth/useAuthEntryOptions', async () => {
 
 
 const tauriDesktopState = vi.hoisted(() => ({ value: false }));
-vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
-    ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
-    isDesktopHost: () => tauriDesktopState.value,
-}));
+vi.mock('@/utils/platform/desktopHost', async importOriginal => {
+    const host = await importOriginal<typeof import('@/utils/platform/desktopHost')>();
+    return {
+        ...host,
+        isDesktopHost: () => tauriDesktopState.value,
+        invokeDesktopHost: (command: string, args?: Parameters<typeof host.invokeDesktopHost>[1]) =>
+            command === 'desktop_get_window_chrome_policy'
+                ? desktopWindowBridgeState.getDesktopWindowChromePolicy()
+                : host.invokeDesktopHost(command, args),
+    };
+});
 
 vi.mock('@/utils/platform/desktopWindowBridge', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopWindowBridge')>(),
-    getDesktopWindowChromePolicy: () => desktopWindowBridgeState.getDesktopWindowChromePolicy(),
     getDesktopWindowState: () => desktopWindowBridgeState.getDesktopWindowState(),
     listenDesktopWindowState: (handler: (state: { isMaximized: boolean }) => void) =>
         desktopWindowBridgeState.listenDesktopWindowState(handler),
@@ -295,6 +301,33 @@ describe('PreAuthOnboardingWizardEntry', () => {
         const wizard = screen.findByType('OnboardingWizardSurfacePresentation' as never);
         expect(wizard.props.wizardChromeMode).toBe('bare');
         expect(wizard.props.wizardLayoutPresentation).toBeUndefined();
+    });
+
+    it('stays the same mounted Welcome in front of the app from sign-in until Home is ready, then leaves once', async () => {
+        const { WelcomeHost, WelcomeRoute } = await import('./WelcomeHost');
+        const { finishHomeArrival, presentReadyHome, readHomeArrival } = await import('@/components/hub/homeArrival');
+        const app = (signedIn: boolean) => <WelcomeHost>{signedIn ? <>{'Home'}</> : <WelcomeRoute />}</WelcomeHost>;
+        const screen = await renderScreen(app(false));
+        await vi.waitFor(() => expect(screen.findByType('UnauthenticatedSplitShell' as never)).toBeTruthy());
+        const mounted = screen.findByType('UnauthenticatedSplitShell' as never);
+        const welcome = screen.findByTestId('welcome-host');
+
+        // Signing in replaces the route with Home, behind Welcome.
+        authState.isAuthenticated = true;
+        await screen.update(app(true));
+        expect(readHomeArrival()).toMatchObject({ phase: 'waiting', onButton: false });
+        expect(screen.getTextContent()).toContain('Home');
+        expect(screen.findByTestId('welcome-host') === welcome).toBe(true);
+        expect(screen.findByType('UnauthenticatedSplitShell' as never) === mounted).toBe(true);
+
+        let withdraw = () => {};
+        await act(async () => { withdraw = presentReadyHome(); });
+        expect(readHomeArrival().phase).toBe('moving');
+        // Home takes presses from the first moment it is ready.
+        expect(screen.findByTestId('welcome-host')?.props.pointerEvents).toBe('none');
+        await act(async () => finishHomeArrival());
+        expect(screen.findByTestId('welcome-host')).toBeNull();
+        withdraw();
     });
 
     it('preserves the debug query initial step override for the wizard controller', async () => {

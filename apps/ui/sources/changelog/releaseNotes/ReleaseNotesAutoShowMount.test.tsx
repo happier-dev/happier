@@ -7,6 +7,9 @@ import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { ONBOARDING_SHOWCASE_MANIFEST } from '@/onboarding/showcase/manifest';
 import { clearShowcaseSeenVersion, setShowcaseSeenVersion } from '@/onboarding/showcase/storage';
 
+import { getCurrentReleaseId } from './manifestRuntime';
+import { clearLastSeenReleaseId, getLastSeenReleaseId, setLastSeenReleaseId } from './storage';
+
 const authState = vi.hoisted(() => ({
     credentials: { token: 'token', secret: 'secret' } as unknown,
 }));
@@ -96,15 +99,22 @@ describe('ReleaseNotesAutoShowMount', () => {
         expect(commits).not.toHaveBeenCalled();
     });
 
-    it('waits until the first-open onboarding showcase has been resolved', async () => {
+    it('counts the installed release as seen on a device new to Happier', async () => {
         clearShowcaseSeenVersion();
+        clearLastSeenReleaseId();
         const { ReleaseNotesAutoShowMount } = await import('./ReleaseNotesAutoShowMount');
         await renderScreen(<ReleaseNotesAutoShowMount />);
         await vi.advanceTimersByTimeAsync(800);
 
         expect(releaseNotesLauncherState.open).not.toHaveBeenCalled();
+        expect(getLastSeenReleaseId()).toBe(getCurrentReleaseId());
+    });
 
-        await act(async () => setShowcaseSeenVersion(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion));
+    it('opens an unseen release on a used device whose tour was never taken', async () => {
+        clearShowcaseSeenVersion();
+        setLastSeenReleaseId('an-earlier-release');
+        const { ReleaseNotesAutoShowMount } = await import('./ReleaseNotesAutoShowMount');
+        await renderScreen(<ReleaseNotesAutoShowMount />);
         await act(async () => vi.advanceTimersByTimeAsync(800));
 
         expect(releaseNotesLauncherState.open).toHaveBeenCalledTimes(1);

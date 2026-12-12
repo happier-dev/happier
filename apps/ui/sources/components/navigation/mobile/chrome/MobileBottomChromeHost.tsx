@@ -6,6 +6,7 @@ import { useGlobalSearchParams, useOpenAppSection, usePathname, useRouter } from
 import { useWorkspaceSectionPathname } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { readHomeArrival } from '@/components/hub/homeArrival';
 import { SessionSwitcherBand } from '@/components/navigation/mobile/chrome/lateralSwipe/SessionSwitcherBand';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -399,6 +400,21 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
     // Once the bar has drawn, its drawn height is the room it holds, for every later reservation (a fold's hold, its
     // return): the estimate only stands in before it draws, so the two never disagree after a cycle.
     const drawnBarHeightRef = React.useRef<number | null>(null);
+    const playFoldIn = React.useCallback(() => {
+        chromeHeight.setValue(drawnBarHeightRef.current ?? knownBarHeight);
+        foldIn.setValue(0);
+        const enterAnimation = Animated.timing(foldIn, {
+            toValue: 1,
+            duration: motionTokens.durationMs.base,
+            easing: motionTokens.easing.standard,
+            useNativeDriver: Platform.OS !== 'web',
+        });
+        activeChromeAnimationRef.current = enterAnimation;
+        enterAnimation.start(({ finished }) => {
+            if (activeChromeAnimationRef.current === enterAnimation) activeChromeAnimationRef.current = null;
+            if (finished) foldIn.setValue(1);
+        });
+    }, [chromeHeight, foldIn, knownBarHeight]);
     // Latest desired chrome, tracked so the cross-fade completion always settles on
     // the freshest node even if the signature changed mid-transition.
     const latestResolvedChromeRef = React.useRef(resolvedChrome);
@@ -499,18 +515,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             setRenderedChromeState({ current: resolvedChrome, previous: null });
             if (foldChanged && !pageBarFolds) {
                 // The folded bar comes back the way it left.
-                foldIn.setValue(0);
-                const enterAnimation = Animated.timing(foldIn, {
-                    toValue: 1,
-                    duration: motionTokens.durationMs.base,
-                    easing: motionTokens.easing.standard,
-                    useNativeDriver: Platform.OS !== 'web',
-                });
-                activeChromeAnimationRef.current = enterAnimation;
-                enterAnimation.start(({ finished }) => {
-                    if (activeChromeAnimationRef.current === enterAnimation) activeChromeAnimationRef.current = null;
-                    if (finished) foldIn.setValue(1);
-                });
+                playFoldIn();
             }
             return;
         }
@@ -556,7 +561,14 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
             progress.setValue(1);
             setRenderedChromeState({ current: latestResolvedChromeRef.current ?? resolvedChrome, previous: null });
         });
-    }, [foldIn, pageBarFolds, presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
+    }, [pageBarFolds, playFoldIn, presenter, progress, reduceMotion, resolvedChrome, setRenderedChromeState, stopChromeAnimation]);
+
+    // Held back while Welcome stands in front (the portal is above it), the bar comes in with the rest of Home.
+    const wasHeldRef = React.useRef(contentHidden);
+    React.useLayoutEffect(() => {
+        if (wasHeldRef.current && !contentHidden && !reduceMotion && readHomeArrival().phase === 'moving') playFoldIn();
+        wasHeldRef.current = contentHidden;
+    }, [contentHidden, playFoldIn, reduceMotion]);
 
     React.useLayoutEffect(() => () => {
         stopChromeAnimation();
@@ -592,7 +604,7 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         }
     }, [contentHidden, renderedChromeKey, setBottomChromeHeight]);
 
-    // The launch curtain hides portal content, not its route-owned geometry publisher.
+    // The launch curtain and Welcome hide portal content, not its route-owned geometry publisher.
     if (contentHidden) return null;
 
     if (presenter === 'system') {
@@ -628,7 +640,8 @@ export const MobileBottomChromeHost = React.memo(function MobileBottomChromeHost
         ...(foldMotionRef.current ? { transform: [{ translateY: Animated.multiply(progress, chromeHeight) }] } : null),
     } as const;
     const foldInStyle = {
-        opacity: foldIn,
+        // Chromium keeps blurring only the faded group once an ancestor of the bar's glass has faded in, so the web bar slides.
+        opacity: Platform.OS === 'web' ? 1 : foldIn,
         transform: [{ translateY: Animated.multiply(Animated.subtract(1, foldIn), chromeHeight) }],
     } as const;
 

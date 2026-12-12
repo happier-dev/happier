@@ -2,11 +2,16 @@ import type { Href } from 'expo-router';
 
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { cancelFirstArrivalStep, runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
-import { setHomeArrivalMotionPending } from '@/components/hub/homeArrival';
+import { readHomeArrival, setHomeArrivalMotionPending } from '@/components/hub/homeArrival';
 import { getDeviceType } from '@/utils/platform/responsive';
 import { tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 
+/** A sign-in route that Home replaces hands over through the step stage. Welcome stays in front instead (`homeArrival`). */
 export function revealFirstArrivalHome(layer: string, commit: () => void): void {
+    if (readHomeArrival().phase !== 'none') {
+        commit();
+        return;
+    }
     setHomeArrivalMotionPending(true);
     runStepMove({
         kind: 'home', layer, commit,

@@ -106,6 +106,11 @@ export function resolveAgentInputBandStyle(theme: Theme) {
     return { alignItems: 'center' as const, width: '100%' as const, paddingTop: theme.space.s8, paddingBottom: theme.space.s8 };
 }
 
+/** The one meta line a New Session composer keeps under its band for where the session runs, spoken or not. */
+export function resolveNewSessionOutcomeSlotStyle(theme: Theme) {
+    return { minHeight: Typography.variant('meta').lineHeight + theme.space.s8 };
+}
+
 /** The resting card starts below the band's top padding and its single instrument line. */
 export function resolveAgentInputRestingCardTopInset(theme: Theme) {
     return resolveAgentInputBandStyle(theme).paddingTop + INSTRUMENT_STRIP_LINE_HEIGHT_PX;

@@ -8,9 +8,11 @@ import { settingRendersOnHost } from '@/components/settings/catalog/settingDecla
 import { APPLE_STANDARD_EULA_URL, HAPPIER_PRIVACY_POLICY_URL, HAPPIER_TERMS_URL } from '@/constants/legalUrls';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { openOnboardingTour } from '@/onboarding/showcase/openOnboardingTour';
 import { t } from '@/text';
 import { trackWhatsNewClicked } from '@/track';
 import { useReleaseNotesLauncher } from '@/changelog/releaseNotes';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { canRequestReview, requestReview } from '@/utils/system/requestReview';
 
 type SettingsAboutSectionProps = Readonly<Pick<SettingsBelowFoldSectionsProps,
@@ -69,6 +71,11 @@ export const SettingsAboutSection = React.memo(function SettingsAboutSection({
                     }}
                 />
             ) : null}
+            <SettingRow
+                setting={ABOUT.takeTour}
+                icon={<Icon name="book-open" />}
+                onPress={() => fireAndForget(openOnboardingTour(), { tag: 'SettingsAbout.takeTour' })}
+            />
             {showRateUs ? (
                 <SettingRow
                     setting={ABOUT.rateUs}

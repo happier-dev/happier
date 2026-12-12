@@ -4724,6 +4724,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
         actionsSettingsAboutSubtitle: 'Aktionen global aktivieren oder deaktivieren, pro Oberfläche (UI/Voice/MCP) und pro Platzierung (wo sie in der UI erscheinen). Deaktivierte Aktionen sind zur Laufzeit fail-closed.',
         whatsNew: 'Neuigkeiten',
         whatsNewSubtitle: 'Die neuesten Updates und Verbesserungen ansehen',
+        takeTour: 'Rundgang starten',
+        takeTourSubtitle: 'Was Happier kann, auf ein paar Karten',
         reportIssue: 'Problem melden',
         privacyPolicy: 'Datenschutzerklärung',
         termsOfService: 'Nutzungsbedingungen',
@@ -17381,6 +17383,9 @@ settingsSession: {
         welcomeReturningLoginButton: 'Anmelden – machen wir weiter',
         welcomeReturningStartFreshButton: 'Neu anfangen – ein neues Konto anlegen',
         welcomeMakingKeyTitle: 'Dein Schlüssel wird erstellt…',
+        welcomeArrivalSlow: 'Dauert länger als sonst. Läuft noch.',
+        welcomeArrivalRetry: 'Erneut versuchen',
+        welcomeArrivalFailed: 'Dieses Home ist nicht erreichbar. Nichts ging verloren.',
         welcomeReturningStartFreshSubtitle: 'Einen neuen Schlüssel auf diesem Gerät erzeugen.',
 
         // Welcome step footer links

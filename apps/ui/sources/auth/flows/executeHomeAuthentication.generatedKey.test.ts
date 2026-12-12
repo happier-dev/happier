@@ -212,6 +212,42 @@ describe('generated-key provisioning on a Plain Home', () => {
     expect(prepared.requiresExternalAuthProof).toBe(false);
   });
 
+  it('lets the page that shows the wait try again with the same key, and never registers it twice', async () => {
+    const home = installHome('plain');
+    const working = boundary.request.getMockImplementation()!;
+    const failures = new Set(['/v1/auth/challenge', '/v1/account/encryption']);
+    boundary.request.mockImplementation(async (input, init) => {
+      if (failures.delete(new URL(String(input)).pathname)) throw new TypeError('Failed to fetch');
+      return await working(input, init);
+    });
+    const loginWithCredentials = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.alert).mockClear();
+    const seen: Array<string | null> = [];
+    await executeHomeAuthentication({
+      request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', keyChallengeV2Available: true,
+      progress: { started: () => seen.push('started'), failed: async (message) => { seen.push(message); return true; } },
+    });
+    expect(seen).toEqual(['started', null, null]);
+    expect(Modal.alert).not.toHaveBeenCalled();
+    expect(loginWithCredentials).toHaveBeenCalledTimes(1);
+    expect(boundary.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/auth')).toHaveLength(1);
+    expect(home.registered().publicKey).toEqual(expect.any(String));
+  });
+
+  it('signs nobody in when the person leaves a failed wait', async () => {
+    installHome('plain');
+    boundary.request.mockImplementation(async () => { throw new TypeError('Failed to fetch'); });
+    const loginWithCredentials = vi.fn();
+    const failed = vi.fn(async () => false);
+    await executeHomeAuthentication({
+      request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', keyChallengeV2Available: true,
+      progress: { started: () => {}, failed },
+    });
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(loginWithCredentials).not.toHaveBeenCalled();
+  });
+
   it('still fails closed with restore_required on a device that lacks the registered material', async () => {
     const { registered } = await provisionAccount('plain');
 

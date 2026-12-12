@@ -4675,6 +4675,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       "Active ou désactive les actions globalement, par surface (UI/voix/MCP) et par emplacement (là où elles apparaissent dans l’UI). Les actions désactivées sont fail-closed au runtime.",
     whatsNew: "Nouveautés",
     whatsNewSubtitle: "Découvre les dernières mises à jour et améliorations",
+    takeTour: 'Faire la visite',
+    takeTourSubtitle: 'Ce que Happier sait faire, en quelques cartes',
     reportIssue: "Signaler un problème",
     privacyPolicy: "Politique de confidentialité",
     termsOfService: "Conditions d’utilisation",
@@ -17183,6 +17185,9 @@ settingsSession: {
     welcomeReturningLoginButton: "Connexion — on s’y remet",
     welcomeReturningStartFreshButton: "Repartir de zéro — créer un compte",
     welcomeMakingKeyTitle: 'Création de votre clé…',
+    welcomeArrivalSlow: 'C\'est plus long que d\'habitude. Toujours en cours.',
+    welcomeArrivalRetry: 'Réessayer',
+    welcomeArrivalFailed: 'Impossible de joindre ce Home. Rien n\'est perdu.',
     welcomeReturningStartFreshSubtitle: "Génère une nouvelle clé sur cet appareil.",
 
     // Welcome step footer links

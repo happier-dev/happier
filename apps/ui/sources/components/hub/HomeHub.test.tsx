@@ -706,6 +706,22 @@ describe('HomeHub', () => {
         expect(stopped.getTextContent()).toContain('guidance');
     });
 
+    it('is ready for the arrival from Welcome with its own layout, whatever the Machines say later', async () => {
+        const { beginHomeArrival, finishHomeArrival, readHomeArrival } = await import('./homeArrival');
+        settings.guidanceKind = 'loading';
+        beginHomeArrival({ onButton: true });
+        try {
+            const screen = await renderHome();
+            await vi.waitFor(() => expect(readHomeArrival().phase).toBe('moving'));
+            expect(screen.findByTestId('home-hub')).toBeTruthy();
+            expect(screen.findByTestId('home-hub.loading')).toBeNull();
+            await act(async () => finishHomeArrival());
+            expect(screen.findByTestId('home-hub')).toBeTruthy();
+        } finally {
+            finishHomeArrival();
+        }
+    });
+
     it('opens a Home with no machine yet as Home itself (58d AF1), with zero machine RPC', async () => {
         settings.guidanceKind = 'connect_machine';
         const rpc = vi.spyOn(apiSocket, 'machineRPC');

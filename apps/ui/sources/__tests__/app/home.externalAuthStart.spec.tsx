@@ -189,6 +189,7 @@ const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { AuthProvider, setCurrentAuth } = await import('@/auth/context/AuthContext');
 const { PreAuthOnboardingWizardEntry } = await import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry');
+const { WelcomeHost } = await import('@/components/onboarding/preAuth/WelcomeHost');
 const pendingSetupIntent = await import('@/sync/domains/pending/pendingSetupIntent');
 const setPendingSetupIntentSpy = vi.spyOn(pendingSetupIntent, 'setPendingSetupIntent');
 const HOME_IDENTITY_A = 'srv_external_auth_a';
@@ -213,7 +214,7 @@ beforeEach(async () => {
 });
 
 function SignedOutAuthProvider({ children }: React.PropsWithChildren) {
-    return <AuthProvider initialCredentials={null}>{children}</AuthProvider>;
+    return <AuthProvider initialCredentials={null}><WelcomeHost>{children}</WelcomeHost></AuthProvider>;
 }
 
 async function renderHome(Home: React.ComponentType) {

@@ -4578,6 +4578,8 @@ export const ru: TranslationStructure = {
       "Включайте или отключайте действия глобально, по поверхности (UI/голос/MCP) и по размещению (где они отображаются в интерфейсе). Отключённые действия блокируются по принципу fail‑closed во время выполнения.",
     whatsNew: "Что нового",
     whatsNewSubtitle: "Посмотреть последние обновления и улучшения",
+    takeTour: 'Пройти обзор',
+    takeTourSubtitle: 'Что умеет Happier, на нескольких карточках',
     reportIssue: "Сообщить о проблеме",
     privacyPolicy: "Политика конфиденциальности",
     termsOfService: "Условия использования",
@@ -17136,6 +17138,9 @@ settingsSession: {
     welcomeReturningLoginButton: "Войти — продолжим с того же места",
     welcomeReturningStartFreshButton: "Начать заново — создать новый аккаунт",
     welcomeMakingKeyTitle: 'Создаём ваш ключ…',
+    welcomeArrivalSlow: 'Дольше обычного. Всё ещё работаем.',
+    welcomeArrivalRetry: 'Повторить попытку',
+    welcomeArrivalFailed: 'Не удаётся подключиться к этому Home. Ничего не потеряно.',
     welcomeReturningStartFreshSubtitle: "Сгенерируйте новый ключ на этом устройстве.",
 
     // Welcome step footer links

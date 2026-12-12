@@ -46,6 +46,7 @@ import { CommandPaletteProvider } from '@/components/appShell/commandPalette/Com
 import { NewSessionShellHostProvider } from '@/components/sessions/new/navigation/newSessionEntry';
 import { SideChatHost } from '@/components/sessions/sideChat/SideChatHost';
 import { WorkspaceAppShellProvider } from '@/components/appShell/workspace/WorkspaceAppShellProvider';
+import { WelcomeHost } from '@/components/onboarding/preAuth/WelcomeHost';
 import { AuthenticatedTeamSetupPlanProvider } from '@/components/teams/setup/TeamSetupPlanProvider';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useWorkspaceNavigationActive } from '@/components/appShell/workspace/WorkspaceNavigationContext';
@@ -1107,6 +1108,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                                 <ConcurrentSessionCacheRuntime>
                                 <SessionCockpitChromeRegistryProvider>
                                 <AuthenticatedTeamSetupPlanProvider>
+                                <WelcomeHost>
                                 <WorkspaceAppShellProvider browserWindow={browserAppWindow}>
                                 {primaryRealm ? <RestartBugReportNavigation pending={restartBugReportPending} onDispatched={onRestartBugReportDispatched} /> : null}
                                 <NewSessionShellHostProvider>
@@ -1122,6 +1124,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                                 </NewSessionShellHostProvider>
                                 {!embedWindowContext ? <DeferredThemeTryBarHost /> : null}
                                 </WorkspaceAppShellProvider>
+                                </WelcomeHost>
                                 </AuthenticatedTeamSetupPlanProvider>
                                 </SessionCockpitChromeRegistryProvider>
                                 </ConcurrentSessionCacheRuntime>

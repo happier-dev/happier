@@ -157,7 +157,6 @@ vi.mock('@expo/vector-icons', () => {
 });
 
 vi.mock('@/onboarding/showcase', () => ({
-    OnboardingShowcaseAutoShowMount: () => null,
     useOnboardingShowcaseState: () => ({
         manifest: { showcaseVersion: 1, cards: [] },
         hasUnread: false,

@@ -5041,6 +5041,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       "Abilita o disabilita le azioni globalmente, per superficie (UI/voce/MCP) e per posizionamento (dove compaiono nell’interfaccia). Le azioni disabilitate vengono bloccate in modo sicuro a runtime.",
     whatsNew: "Novità",
     whatsNewSubtitle: "Scopri gli ultimi aggiornamenti e miglioramenti",
+    takeTour: 'Fai il tour',
+    takeTourSubtitle: 'Cosa può fare Happier, in poche schede',
     reportIssue: "Segnala un problema",
     privacyPolicy: "Informativa sulla privacy",
     termsOfService: "Termini di servizio",
@@ -17527,6 +17529,9 @@ settingsSession: {
     welcomeReturningLoginButton: "Accedi — riprendiamo da dove eravamo",
     welcomeReturningStartFreshButton: "Ricomincia da capo — crea un nuovo account",
     welcomeMakingKeyTitle: 'Creazione della chiave…',
+    welcomeArrivalSlow: 'Ci vuole più del solito. Ancora in corso.',
+    welcomeArrivalRetry: 'Riprova',
+    welcomeArrivalFailed: 'Impossibile raggiungere questo Home. Non si è perso nulla.',
     welcomeReturningStartFreshSubtitle: "Genera una nuova chiave su questo dispositivo.",
 
     // Welcome step footer links

@@ -4,6 +4,7 @@ import normalizeColor from '@react-native/normalize-colors';
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { GlyphSurfaceProps, GlyphSurfaceReadiness } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
+import { isWelcomeInFront, moveHomeArrival } from '@/components/hub/homeArrival';
 import { readReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { readHostActivelyFocused, subscribeToHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
@@ -878,12 +879,15 @@ export function StepMotionStage({ children }: React.PropsWithChildren) {
     </StageContext.Provider>;
 }
 
+/** The Home did not answer: what stands in front of it leaves for the Home's own Retry. */
 export function revealHomeRetryAfterPaint() {
+    moveHomeArrival(null);
     rootStage?.revealHomeRetry();
 }
 
+/** A sign-in route keeps its own step on screen through adoption. Welcome needs no copy: it stays (`homeArrival`). */
 export function holdFirstArrivalStep(): (() => void) | undefined {
-    return rootStage?.holdHomeArrival();
+    return isWelcomeInFront() ? undefined : rootStage?.holdHomeArrival();
 }
 
 export function cancelFirstArrivalStep(): void {

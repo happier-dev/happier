@@ -8,6 +8,7 @@ import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthenticatio
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { useAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
+import { cancelHomeArrival } from '@/components/hub/homeArrival';
 import { PreAuthOnboardingWizardEntry } from '@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -336,16 +337,20 @@ describe('FO-2a: Welcome verified /v1/features reuse (same Home and while curren
         expect(projected).toBeTruthy();
 
         const callsBeforeClick = network.mock.calls.length;
+        // The press stays the one at work until Home is there, and no Home mounts in this fixture.
+        let pressed: Promise<unknown> | undefined;
         await act(async () => {
-            await panel!.props.onContinueWithHomeAuthentication({
+            pressed = panel!.props.onContinueWithHomeAuthentication({
                 ...projected,
                 authority: { purpose: 'home', target: panel!.props.authEntryOptions.homeTarget },
                 intendedHome: panel!.props.authEntryOptions.homeTarget,
             }, { signal: new AbortController().signal });
         });
-        await flushHookEffects({ cycles: 2, turns: 2 });
-
-        expect(authMock.loginWithCredentials).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(authMock.loginWithCredentials).toHaveBeenCalledTimes(1));
+        await act(async () => {
+            cancelHomeArrival();
+            await pressed;
+        });
         // Cost contract: 1 GET /v1/features on Welcome, 0 redundant re-probes on click.
         expect(featureCalls()).toHaveLength(1);
         const clickPaths = network.mock.calls

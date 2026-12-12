@@ -4698,6 +4698,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       "Włączaj lub wyłączaj akcje globalnie, dla powierzchni (UI/głos/MCP) oraz dla miejsc umieszczenia (gdzie pojawiają się w interfejsie). Wyłączone akcje są blokowane w trybie fail-closed w czasie działania.",
     whatsNew: "Co nowego",
     whatsNewSubtitle: "Zobacz najnowsze aktualizacje i ulepszenia",
+    takeTour: 'Zobacz przewodnik',
+    takeTourSubtitle: 'Co potrafi Happier, na kilku kartach',
     reportIssue: "Zgłoś problem",
     privacyPolicy: "Polityka prywatności",
     termsOfService: "Warunki użytkowania",
@@ -17141,6 +17143,9 @@ settingsSession: {
     welcomeReturningLoginButton: "Zaloguj się — wróćmy do pracy",
     welcomeReturningStartFreshButton: "Zacznij od nowa — utwórz nowe konto",
     welcomeMakingKeyTitle: 'Tworzenie klucza…',
+    welcomeArrivalSlow: 'Trwa dłużej niż zwykle. Nadal pracujemy.',
+    welcomeArrivalRetry: 'Spróbuj ponownie',
+    welcomeArrivalFailed: 'Nie można połączyć się z tym Home. Nic nie utracono.',
     welcomeReturningStartFreshSubtitle: "Wygeneruj nowy klucz na tym urządzeniu.",
 
     // Welcome step footer links

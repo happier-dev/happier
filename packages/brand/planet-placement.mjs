@@ -1,5 +1,7 @@
 import { PLANET_SAMPLER } from './planet.mjs';
 
+const { REST_SPIN } = PLANET_SAMPLER;
+
 // The pane height where Home's hero stops growing.
 export const HOME_HERO_FULL_PANE_HEIGHT = 1000;
 
@@ -54,17 +56,25 @@ export function welcomePlanetPose(state, pane, { phone = false } = {}) {
   };
 }
 
-// Sample two poses of the same pane. The step timeline supplies its eased progress.
-export function interpolateWelcomePlanetPose(from, to, progress) {
+// Sample the one planet on its way between two poses in the same coordinates. The caller's timeline supplies the eased
+// progress.
+export function interpolatePlanetPose(from, to, progress) {
   if (progress <= 0) return from;
   if (progress >= 1) return to;
   const mix = (a, b) => a + (b - a) * progress;
-  const limb = mix(from.limb, to.limb);
+  const R = mix(from.R, to.R);
+  const limb = mix(from.cy - from.R, to.cy - to.R);
   const pose = {
     ...to,
-    cy: limb + to.R,
+    R,
+    cx: mix(from.cx, to.cx),
+    cy: limb + R,
     limb,
-    spin: mix(from.spin, to.spin),
+    halo: {
+      top: mix(from.halo.top, to.halo.top), left: mix(from.halo.left, to.halo.left),
+      right: mix(from.halo.right, to.halo.right), bottom: mix(from.halo.bottom, to.halo.bottom),
+    },
+    spin: mix(from.spin ?? REST_SPIN, to.spin ?? REST_SPIN),
     reveal: mix(from.reveal ?? 1, to.reveal ?? 1),
     dim: mix(from.dim ?? 1, to.dim ?? 1),
     glow: mix(from.glow ?? 1, to.glow ?? 1),

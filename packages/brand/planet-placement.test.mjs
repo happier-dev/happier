@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { horizonPlanetGeometry, interpolateWelcomePlanetPose, welcomePlanetPose } from './planet-placement.mjs';
+import { horizonPlanetGeometry, interpolatePlanetPose, welcomePlanetPose } from './planet-placement.mjs';
 
 test('Horizon follows the composer in a tall pane without enlarging the desktop planet', () => {
   for (const height of [900, 1400, 2400]) {
@@ -22,13 +22,29 @@ test('the Welcome pose samples continuously and lands on the exact step pose', (
   const pane = { width: 1440, height: 900 };
   const welcome = welcomePlanetPose('welcome', pane);
   const night = welcomePlanetPose('night', pane);
-  assert.deepEqual(interpolateWelcomePlanetPose(welcome, night, 0), welcome);
-  assert.deepEqual(interpolateWelcomePlanetPose(welcome, night, 1), night);
-  const early = interpolateWelcomePlanetPose(welcome, night, 0.25);
+  assert.deepEqual(interpolatePlanetPose(welcome, night, 0), welcome);
+  assert.deepEqual(interpolatePlanetPose(welcome, night, 1), night);
+  const early = interpolatePlanetPose(welcome, night, 0.25);
   assert.equal(early.limb, welcome.limb + (night.limb - welcome.limb) * 0.25);
   assert.equal(early.cy - early.R, early.limb);
   assert.ok(early.reveal > night.reveal && early.reveal < 1);
   assert.ok(early.spin > welcome.spin && early.spin < night.spin);
+});
+
+test('the pose travels from Welcome to Home without leaving its start or overshooting its place', () => {
+  const from = welcomePlanetPose('welcome', { width: 1440, height: 900 });
+  const to = horizonPlanetGeometry({ width: 1180, height: 860 }, { composerTop: 420 });
+  assert.equal(interpolatePlanetPose(from, to, 0), from);
+  assert.equal(interpolatePlanetPose(from, to, 1), to);
+  let previous = from.cy - from.R;
+  const down = to.cy - to.R > previous;
+  for (let progress = 0.1; progress < 1; progress += 0.1) {
+    const pose = interpolatePlanetPose(from, to, progress);
+    assert.ok(Math.abs(pose.cx - (from.cx + (to.cx - from.cx) * progress)) < 1e-9);
+    assert.ok(Math.abs(pose.R - (from.R + (to.R - from.R) * progress)) < 1e-9);
+    assert.ok(down ? pose.limb > previous : pose.limb < previous);
+    previous = pose.limb;
+  }
 });
 
 test('the signed-out step limb clears the Approve ways at the first-launch desktop size', () => {

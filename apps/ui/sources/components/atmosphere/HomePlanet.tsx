@@ -5,6 +5,7 @@ import { useSessionFinishedRipple } from './homeAtmosphereMoments';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useHomeGlyphArrival } from '@/components/ui/motion/stepMotion/StepMotionStage';
+import { HOME_ARRIVAL_MOVE_MS, homeArrivalPlanetPose, offsetPlanetGeometry, useHomeArrival } from '@/components/hub/homeArrival';
 import { stepMotionTiming } from '@/components/ui/motion/stepMotion/stepMotionTiming';
 import type { NearViewportTracker } from '@/components/widgets/nearViewport';
 import { sessionRippleLayer } from './sessionRipple';
@@ -95,8 +96,11 @@ export const HomePlanet = React.memo(function HomePlanet(
   const fade = homePlanetFootFade(props);
   const homeArrival = useHomeGlyphArrival();
   const arrival = planet && !reducedMotion ? homeArrival : null;
+  // Welcome's planet glides to this place: both canvases draw the one body until Welcome's page is gone.
+  const welcomeArrival = useHomeArrival();
+  const glide = planet && welcomeArrival.phase === 'moving' && welcomeArrival.planet ? welcomeArrival : null;
   const [preference, setPreference] = React.useState<GlyphFieldMode>('off');
-  const mode = !fieldAllowed || !pane.width ? 'off' : reducedMotion || hidden || focused === false || arrival?.building ?
+  const mode = !fieldAllowed || !pane.width ? 'off' : reducedMotion || hidden || focused === false || arrival?.building || glide ?
     preference === 'off' ? 'off' : 'still' : preference;
   const height = homePlanetDrawnHeight(pane.height, fade);
   const planetBottom = fade?.to ?? height;
@@ -148,8 +152,9 @@ export const HomePlanet = React.memo(function HomePlanet(
     if (presentation.get() && (!viewport || viewport.get() === 'all')) setAnswerEpoch(performance.now());
   }, [presentation, viewport]);
   const finishAnswer = React.useCallback(() => setAnswerEpoch(null), []);
-  const answer = !planet || hidden || focused === false || writing || arrival?.building ? null : answerEpoch;
-  const arrivalEpoch = arrival?.building ? null : arrival?.settleEpoch ?? null;
+  const answer = !planet || hidden || focused === false || writing || arrival?.building || glide ? null : answerEpoch;
+  const arrivalEpoch = glide?.epoch ?? (arrival?.building ? null : arrival?.settleEpoch ?? null);
+  const arrivalDurationS = glide ? HOME_ARRIVAL_MOVE_MS / 1000 : stepMotionTiming.homeSettleS;
   const starts = [fieldEpoch, answer, arrivalEpoch].filter(start => start !== null);
   const epoch = starts.length ? Math.min(...starts) : null;
   const ringDuration = FURTHER_PLANET_MOMENT_TIMINGS.RIP.DUR;
@@ -159,8 +164,8 @@ export const HomePlanet = React.memo(function HomePlanet(
   const end = React.useCallback(() => Math.max(
     fieldEpoch === null ? 0 : fromField + readDurationS(),
     answer === null ? 0 : fromAnswer + ringDuration,
-    arrivalEpoch === null ? 0 : settleStart + stepMotionTiming.homeSettleS,
-  ), [answer, arrivalEpoch, fieldEpoch, fromAnswer, fromField, readDurationS, ringDuration, settleStart]);
+    arrivalEpoch === null ? 0 : settleStart + arrivalDurationS,
+  ), [answer, arrivalDurationS, arrivalEpoch, fieldEpoch, fromAnswer, fromField, readDurationS, ringDuration, settleStart]);
   const settle = React.useCallback(() => {
     settleField();
     finishAnswer();
@@ -170,13 +175,15 @@ export const HomePlanet = React.memo(function HomePlanet(
   const scene = React.useMemo(() => {
     if (!geometry) return [];
     const fade = fadeFrom !== undefined && fadeTo !== undefined ? { from: fadeFrom, to: fadeTo } : undefined;
-    const settle = arrivalEpoch === null ? undefined : { startS: settleStart, durationS: stepMotionTiming.homeSettleS };
+    const settle = arrivalEpoch === null ? undefined : { startS: settleStart, durationS: arrivalDurationS };
     return (seconds: number, _readiness?: GlyphSurfaceReadiness, digitTimeS = 0) => {
       const layers: GlyphLayer[] = [];
       const field = fieldLayer(Math.max(0, seconds - fromField));
       if (field) layers.push(field);
       if (!planet) return layers;
-      const options = { geometry, intensity: arrival?.building ? 'full' as const : intensity, digits, fade, soft: props.phone, settle, digitTimeS };
+      const pose = glide?.planet ? offsetPlanetGeometry(homeArrivalPlanetPose(glide.planet, glide.epoch === null ? 0 : seconds - settleStart),
+        -glide.planet.x, -glide.planet.y) : geometry;
+      const options = { geometry: pose, intensity: arrival?.building ? 'full' as const : intensity, digits, fade, soft: props.phone, settle, digitTimeS };
       if (answer === null || seconds < fromAnswer) {
         layers.push(planetGlyphLayer(options));
         return layers;
@@ -184,12 +191,12 @@ export const HomePlanet = React.memo(function HomePlanet(
       layers.push(sessionRippleLayer(options, (seconds - fromAnswer) * 1000, { width: pane.width, theme, reducedMotion }));
       return layers;
     };
-  }, [answer, arrival?.building, arrivalEpoch, digits, fadeFrom, fadeTo, fieldLayer, fromAnswer, fromField, geometry,
-    intensity, pane.width, planet, props.phone, reducedMotion, settleStart, theme]);
+  }, [answer, arrival?.building, arrivalDurationS, arrivalEpoch, digits, fadeFrom, fadeTo, fieldLayer, fromAnswer, fromField, geometry,
+    glide, intensity, pane.width, planet, props.phone, reducedMotion, settleStart, theme]);
   const motion = React.useMemo<GlyphMotion>(() => epoch === null ? null : (
     { kind: 'field-calm', epoch, durationS: glyphFieldDurationS, readDurationS: end, onSettled: settle }
   ), [end, epoch, settle]);
-  const digitCadence = planet && digits && !reducedMotion && !hidden && !writing && !arrival?.building && focused === true;
+  const digitCadence = planet && digits && !reducedMotion && !hidden && !writing && !arrival?.building && !glide && focused === true;
   React.useEffect(() => { if (answerEpoch !== null && answer === null) finishAnswer(); }, [answer, answerEpoch, finishAnswer]);
   return <>
     {fieldAllowed ? <HomeFieldPreference onMode={setPreference} /> : null}

@@ -83,7 +83,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useAtmosphere } from '@/components/atmosphere/useAtmosphere';
 import { atmosphereStageStore, useAtmospherePictureShown, useAtmosphereSending, useAtmosphereSendDissolving } from '@/components/atmosphere/atmosphereStage';
 import { HomePlanet, homePlanetFootFade, useHomePlanetGeometry } from '@/components/atmosphere/HomePlanet';
-import { isHomeArrivalMotionPending, isHomeArrivalSettled, presentReadyHome, subscribeHomeArrival } from './homeArrival';
+import { isHomeArrivalMotionPending, isHomeArrivalSettled, moveHomeArrival, presentReadyHome, retargetHomeArrival, subscribeHomeArrival, useHomeArrivalPhase, type HomePlanetPlace } from './homeArrival';
 import { useHomeGlyphArrival } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { usePersonalHomeBootstrapCovered } from '@/components/personalHome/bootstrap/PersonalHomeBootstrapGate';
@@ -468,7 +468,16 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     const observedGuidance = useSessionGettingStartedGuidanceBaseModel();
     const homeUnavailable = useActiveHomeUnavailable();
     const columnSaysHome = useAppShellColumn().columnVisible;
-    const guidance = { ...observedGuidance, kind: useHomeHubGuidanceKind(observedGuidance.kind, homeUnavailable, machineSetupOpen) };
+    // Coming from Welcome, Home is ready with its own layout: it never waits for Machine facts, and guidance that
+    // arrives later fills the page in instead of taking it away again.
+    const arriving = useHomeArrivalPhase(phase => phase !== 'none');
+    const guidanceKind = useHomeHubGuidanceKind(observedGuidance.kind, homeUnavailable, machineSetupOpen);
+    const [aheadOfGuidance, setAheadOfGuidance] = React.useState(arriving);
+    const shownAhead = React.useRef(false);
+    if (arriving && !aheadOfGuidance) setAheadOfGuidance(true);
+    if (!arriving && aheadOfGuidance && guidanceKind !== 'loading' && guidanceKind !== 'start_daemon') setAheadOfGuidance(false);
+    const hubLeads = aheadOfGuidance && (guidanceKind === 'loading' || (guidanceKind === 'start_daemon' && shownAhead.current));
+    const guidance = { ...observedGuidance, kind: hubLeads ? 'connect_machine' as const : guidanceKind };
     const greeting = useReturningGreeting();
     const title = useHomeGreeting();
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
@@ -574,38 +583,56 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
             ? { to: planetFadeTo } : undefined) }), [heroFrame.pane.height, heroFrame.pane.width, planetFadeTo]);
     const homeLoading = (!warmFrame && guidancePending) || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
     const homeCovered = usePersonalHomeBootstrapCovered();
+    const [homePlanetDrawn, setHomePlanetDrawn] = React.useState(false);
+    const onHomePlanetDrawn = React.useCallback(() => setHomePlanetDrawn(true), []);
+    // The still boot mark covers startup. Home draws its live planet once the curtain has finished fading.
+    const launchCurtain = useLaunchCurtainState() !== 'gone';
+    // Only the acknowledged Account layout can place the composer in the hero.
+    const heroComposer = heroActive && layout.sections.find(section => !section.hidden)?.id === HOME_HUB_COMPOSER_SECTION_ID;
+    // Home's planet in the window: where the one on Welcome is going. The move starts once the hero is measured there.
+    const arrivalPlanet = React.useRef<HomePlanetPlace | null>(null);
+    const heroRect = heroFrame.rect;
+    const placesHero = heroActive && !guidanceIsHome;
+    arrivalPlanet.current = placesHero && planetSource && planetGeometry && heroRect
+        ? { geometry: planetGeometry, x: heroRect.x, y: heroRect.y } : null;
+    React.useLayoutEffect(() => retargetHomeArrival(arrivalPlanet.current), [heroRect, planetGeometry]);
+    const heroPlaced = !placesHero || (heroFrame.hero !== null && (!heroComposer || heroFrame.hero.composerTop !== null)
+        && (!planetSource || launchCurtain || homePlanetDrawn));
     const firstArrival = useHomeGlyphArrival();
     const arrivalMotionPending = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalMotionPending, isHomeArrivalMotionPending);
     const arrivalPresented = focused && presented && !homeCovered;
     const readyForArrival = !layoutPending && arrivalPresented && !arrivalMotionPending && firstArrival === null && !homeUnavailable && !homeLoading
-        && (guidanceIsHome || layout.hasSnapshot);
+        && (guidanceIsHome || layout.hasSnapshot) && (!arriving || heroPlaced);
+    // A Home that cannot be reached, or cannot open its layout, says so on its own page with Retry.
+    const arrivalStopped = arriving && arrivalPresented && (homeUnavailable || (!homeLoading && !guidanceIsHome && !layout.hasSnapshot));
+    React.useEffect(() => { if (arrivalStopped) moveHomeArrival(null); }, [arrivalStopped]);
+    const hubShownNow = React.useRef(hubShown);
+    hubShownNow.current = hubShown;
+    const present = React.useCallback(() => {
+        shownAhead.current = hubShownNow.current;
+        return presentReadyHome(arrivalPlanet.current);
+    }, []);
     React.useLayoutEffect(() => {
         if (!readyForArrival) return;
-        if (Platform.OS !== 'web') return presentReadyHome();
+        if (Platform.OS !== 'web') return present();
         let withdraw: (() => void) | undefined;
         // The compact tour sheet blurs Home immediately. Let Home paint after
         // the outgoing layer clears, including after the Still crossfade.
         let frame = requestAnimationFrame(() => {
-            frame = requestAnimationFrame(() => { withdraw = presentReadyHome(); });
+            frame = requestAnimationFrame(() => { withdraw = present(); });
         });
         return () => {
             cancelAnimationFrame(frame);
             withdraw?.();
         };
-    }, [readyForArrival]);
+    }, [present, readyForArrival]);
     const momentTarget = React.useMemo(() => resolveHomeMomentTarget({
         guidanceKind: guidance.kind, heroActive, planetSource, pane: planetPane,
         layer: planetGeometry ? planetGlyphLayer({ geometry: planetGeometry, intensity: planetIntensity, digits: planetDigits, soft: phone,
             fade: planetFadeFrom !== undefined && planetFadeTo !== undefined ? { from: planetFadeFrom, to: planetFadeTo } : undefined }) : null,
     }), [guidance.kind, heroActive, phone, planetDigits, planetFadeFrom, planetFadeTo, planetGeometry, planetIntensity, planetPane, planetSource]);
-    const [homePlanetDrawn, setHomePlanetDrawn] = React.useState(false);
-    const onHomePlanetDrawn = React.useCallback(() => setHomePlanetDrawn(true), []);
-    // The still boot mark covers startup. Home draws its live planet once the curtain has finished fading.
-    const launchCurtain = useLaunchCurtainState() !== 'gone';
     // The presented Home holds the curtain until it arrives or reports it cannot be reached.
     const homeArrived = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalSettled, isHomeArrivalSettled);
-    // Only the acknowledged Account layout can place the composer in the hero.
-    const heroComposer = heroActive && layout.sections.find(section => !section.hidden)?.id === HOME_HUB_COMPOSER_SECTION_ID;
     const belowHeroTop = heroFrame.hero?.nextTop;
     const readBelowHeroVisible = React.useCallback(() => belowHeroTop != null
         && belowHeroTop < (visibleWindow.getVisibleWindow()?.bottom ?? heroFrame.pane.height),
@@ -619,12 +646,12 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     React.useLayoutEffect(() => {
         if (hubShown && layout.hasSnapshot && showBelowHeroSections) setBelowHeroSectionsAdmitted(true);
     }, [hubShown, layout.hasSnapshot, showBelowHeroSections]);
-    useLaunchCurtainHold(arrivalPresented && !homeUnavailable && !homeArrived && !warmFrame);
-    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || homeUnavailable || homeArrived || warmFrame), launchPathname);
+    useLaunchCurtainHold(arrivalPresented && !arriving && !homeUnavailable && !homeArrived && !warmFrame);
+    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || arriving || homeUnavailable || homeArrived || warmFrame), launchPathname);
     const homeReport = React.useMemo(() => ({ waiting: homeLoading, target: momentTarget, drawn: homePlanetDrawn }),
         [homeLoading, homePlanetDrawn, momentTarget]);
     const loadingMoment = useHomeLoadingMoment({
-        waiting: homeLoading && isAtmosphereMomentOn(atmosphere.moments, 'loading'), start: 'mount', abort: homeUnavailable || firstArrival !== null || launchCurtain, paused: false,
+        waiting: homeLoading && isAtmosphereMomentOn(atmosphere.moments, 'loading'), start: 'mount', abort: homeUnavailable || firstArrival !== null || arriving || launchCurtain, paused: false,
         reducedMotion: atmosphere.reducedMotion, theme: homeTheme, pane: hubPane,
         home: homeReport, cover: <ItemList testID="home-hub.loading-cover">{null}</ItemList>,
     });
@@ -706,6 +733,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     // With no machine yet no suggestion could run, so the composer stands alone until the first one joins (58d AF1).
     const firstRun = guidance.kind === 'connect_machine';
     const firstRunLeadId = firstRun ? resolveHomeHubFirstRunLeadId(layout.sections) : null;
+    const homeEmpty = observedGuidance.kind !== 'loading' && observedGuidance.kind !== 'select_session';
     const inboxPresented = briefOpen || layout.sections.some(section => section.id === HOME_HUB_ATTENTION_SECTION_ID && !section.hidden);
     const wallpaper = atmosphere.source === 'picture' && atmosphere.picture.layout === 'wallpaper';
     const atmosphereSuggestions = firstRun ? 'none' as const : wallpaper || planetSource ? 'pills' as const : 'links' as const;
@@ -845,7 +873,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
                         <HomeHubReadingColumn>
                             <ItemGroup surface="none">
                                 <View style={styles.statusRow}>
-                                    <View style={styles.statusLine}><HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} /></View>
+                                    <View style={styles.statusLine}><HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} empty={homeEmpty} /></View>
                                     {headerActions}
                                 </View>
                             </ItemGroup>
@@ -862,7 +890,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
                                 <PageHeader
                                     title={title}
                                     alwaysShowTitle
-                                    details={<HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} />}
+                                    details={<HubStatusLine home={renderHomeLine} inboxPresented={inboxPresented} empty={homeEmpty} />}
                                     actions={headerActions}
                                 />
                             </NavigationLargeTitleProvider>

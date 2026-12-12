@@ -44,7 +44,7 @@ import {
 } from '@/components/settings/account/openAccountSecurityForHome';
 import { readWebServerEntry } from '@/sync/domains/server/serverProfiles';
 import { consumeWebServerUrlOverrideFromLocation } from '@/sync/domains/server/url/bootstrapActiveServerFromWebLocation';
-import { holdFirstArrivalStep } from '@/components/ui/motion/stepMotion/StepMotionStage';
+import { beginHomeArrival, cancelHomeArrival, failHomeArrival, whenHomeArrivalEnds } from '@/components/hub/homeArrival';
 
 export type PreAuthOnboardingWizardEntryProps = Readonly<{
     testID?: string;
@@ -153,21 +153,25 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
 
     const signInEntryReturn = React.useContext(WizardAuthReturnRouteContext);
     const continueWithHomeAuthentication = React.useCallback(async function continueWithHomeAuthentication(request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) {
+        // Creating an account with a new key waits on its own button, then Home takes Welcome's place.
+        const onButton = request.execution.kind === 'generated_key';
+        let signedIn = false;
         const outcome = await executeHomeAuthentication({
             request,
-            loginWithCredentials: request.execution.kind === 'generated_key'
-                ? async (credentials, options) => {
-                    const release = holdFirstArrivalStep();
-                    try {
-                        const result = await auth.loginWithCredentials(credentials, options);
-                        if (result.kind !== 'completed') release?.();
-                        return result;
-                    } catch (error) {
-                        release?.();
-                        throw error;
-                    }
-                }
-                : auth.loginWithCredentials,
+            loginWithCredentials: async (credentials, options) => {
+                const result = await auth.loginWithCredentials(credentials, options);
+                signedIn = result.kind === 'completed';
+                return result;
+            },
+            ...(onButton ? { progress: {
+                started: () => beginHomeArrival({ onButton: true }),
+                failed: async (message) => {
+                    context.signal.addEventListener('abort', cancelHomeArrival, { once: true });
+                    const again = await failHomeArrival(message);
+                    context.signal.removeEventListener('abort', cancelHomeArrival);
+                    return again;
+                },
+            } } : {}),
             returnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
             ...(authEntryOptions.homeTransport ? { transport: authEntryOptions.homeTransport } : {}),
             ...(authEntryOptions.verifiedServerFeatures ? { verifiedServerFeatures: authEntryOptions.verifiedServerFeatures } : {}),
@@ -180,6 +184,12 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
                 destination: { kind: 'home', label: authEntryOptions.homeLabel ?? undefined },
             }),
         });
+        if (onButton) {
+            if (!signedIn) cancelHomeArrival();
+            // The button stays the one at work until Home is there.
+            await whenHomeArrivalEnds();
+            return;
+        }
         if (outcome.kind === 'certificate_failed') {
             context.presentCertificateOutcome?.(outcome);
             return;

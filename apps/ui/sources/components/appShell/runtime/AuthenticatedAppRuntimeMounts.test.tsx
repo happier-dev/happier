@@ -196,7 +196,7 @@ afterEach(async () => {
 });
 
 async function loadOwners() {
-    const [runtime, auth, pane, tabs, currentUi, actionHost, attention, onboarding, release, desktop, ios, badge, notifications, commands] = await Promise.all([
+    const [runtime, auth, pane, tabs, currentUi, actionHost, attention, release, desktop, ios, badge, notifications, commands] = await Promise.all([
         import('./AuthenticatedAppRuntimeMounts'),
         import('@/auth/context/AuthContext'),
         import('@/components/appShell/providers/AppPaneModalProvider'),
@@ -204,7 +204,6 @@ async function loadOwners() {
         import('@/components/appShell/currentUiContext/CurrentUiContextProvider'),
         import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort'),
         import('@/activity/attention/runtime/SessionAttentionReminderRuntime'),
-        import('@/onboarding/showcase'),
         import('@/changelog/releaseNotes'),
         import('@/activity/adapters/desktop/runtime/DesktopActivityOverlayRuntime'),
         import('@/activity/adapters/ios/runtime/ActivitySurfacesRuntime'),
@@ -218,7 +217,6 @@ async function loadOwners() {
         CurrentUiContextActionHost: actionHost.CurrentUiContextActionHost,
         useCurrentUiContextLocalCommands: commands.useCurrentUiContextLocalCommands,
         SessionAttentionReminderRuntime: attention.SessionAttentionReminderRuntime,
-        OnboardingShowcaseAutoShowMount: onboarding.OnboardingShowcaseAutoShowMount,
         ReleaseNotesAutoShowMount: release.ReleaseNotesAutoShowMount,
         DesktopActivityOverlayRuntime: desktop.DesktopActivityOverlayRuntime,
         ActivitySurfacesRuntime: ios.ActivitySurfacesRuntime,
@@ -417,16 +415,15 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         expect(screen.findAllByType(owners.SessionAttentionReminderRuntime)).toHaveLength(1);
     });
 
-    it('mounts first-open onboarding before auth while keeping release notes authenticated-only', async () => {
+    it('keeps release notes authenticated-only', async () => {
         const screen = await mount({ isAuthenticated: false, isDesktopShell: false });
-        expect(screen.findAllByType(owners.OnboardingShowcaseAutoShowMount)).toHaveLength(1);
         expect(screen.findAllByType(owners.ReleaseNotesAutoShowMount)).toHaveLength(0);
     });
 
     it('keeps runtime mount components stable across equivalent parent updates', async () => {
         const screen = await mount({ isAuthenticated: true, isDesktopShell: false });
         const retainedTypes = [owners.ActivityBadgeRuntime, owners.SessionAttentionReminderRuntime,
-            owners.ActivityLocalNotificationRuntime, owners.OnboardingShowcaseAutoShowMount, owners.ReleaseNotesAutoShowMount];
+            owners.ActivityLocalNotificationRuntime, owners.ReleaseNotesAutoShowMount];
         const retained = retainedTypes.map(type => screen.findByType(renderedType(type)));
         await screen.update(<RuntimeComposition isAuthenticated isDesktopShell={false} />);
         retainedTypes.forEach((type, index) =>
@@ -680,7 +677,7 @@ describe('AuthenticatedAppRuntimeMounts', () => {
         const method = machineId + ':' + currentUiContextReadClientRpcMethod();
         const isDesktopShell = realm === 'electron';
         // This is a returning user's auth transition on the Sessions route.
-        // Keep first-open tours and release cards from stealing its current UI.
+        // Keep release cards from stealing its current UI.
         const { ONBOARDING_SHOWCASE_MANIFEST, setShowcaseSeenVersion } = await import('@/onboarding/showcase');
         const { getCurrentReleaseId } = await import('@/changelog/releaseNotes/manifestRuntime');
         const { setLastSeenReleaseId } = await import('@/changelog/releaseNotes/storage');

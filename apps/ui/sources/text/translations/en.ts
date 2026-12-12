@@ -4637,6 +4637,8 @@ const enSettings = {
     'Enable or disable actions globally, per surface (UI/voice/MCP), and per placement (where they appear in the UI). Disabled actions are fail-closed at runtime.',
   whatsNew: "What's new",
   whatsNewSubtitle: 'See the latest updates and improvements',
+  takeTour: 'Take the tour',
+  takeTourSubtitle: 'What Happier can do, in a few cards',
   reportIssue: 'Report an issue',
   privacyPolicy: 'Privacy policy',
   termsOfService: 'Terms of service',
@@ -19850,6 +19852,9 @@ const enWelcome = {
   welcomeReturningLoginButton: "Login — let's get back to it",
   welcomeReturningStartFreshButton: 'Start fresh — create a new account',
   welcomeMakingKeyTitle: 'Making your key…',
+  welcomeArrivalSlow: 'Taking longer than usual. Still working.',
+  welcomeArrivalRetry: 'Try again',
+  welcomeArrivalFailed: 'Can\'t reach this Home. Nothing was lost.',
   welcomeReturningStartFreshSubtitle: 'Generate a new key on this device.',
 
   // Welcome step footer links

@@ -4654,6 +4654,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         actionsSettingsAboutSubtitle: '可全域、依介面（UI/語音/MCP）以及依顯示位置（在介面中出現的位置）啟用或停用操作。停用的操作在執行時會以安全方式（fail-closed）被阻擋。',
         whatsNew: '更新日誌',
         whatsNewSubtitle: '查看最新更新和改進',
+        takeTour: '觀看導覽',
+        takeTourSubtitle: '用幾張卡片了解 Happier 能做什麼',
         reportIssue: '回報問題',
         privacyPolicy: '隱私權政策',
         termsOfService: '服務條款',
@@ -14239,6 +14241,9 @@ settingsSession: {
         welcomeReturningLoginButton: '登入 — 繼續上次的工作',
         welcomeReturningStartFreshButton: '重新開始 — 建立新帳戶',
         welcomeMakingKeyTitle: '正在產生你的金鑰…',
+        welcomeArrivalSlow: '比平常久一些，仍在進行中。',
+        welcomeArrivalRetry: '再試一次',
+        welcomeArrivalFailed: '無法連線到此 Home。沒有遺失任何內容。',
         welcomeReturningStartFreshSubtitle: '在本裝置上產生一把新金鑰。',
 
         // Welcome step footer links

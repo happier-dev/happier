@@ -1,6 +1,7 @@
 import * as React from 'react';
-import { Pressable, StyleSheet as NativeStyleSheet, TextInput as NativeTextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet as NativeStyleSheet, TextInput as NativeTextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
 import { useAtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
 import { AgentInputNewSessionRestingBox } from '@/components/sessions/agentInput/components/AgentInputNewSessionRestingBox';
@@ -23,6 +24,7 @@ import { t } from '@/text';
 import { useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 
+import { readHomeArrival, useHomeArrivalPhase, whenHomeArrivalEnds, type HomeArrival } from '../homeArrival';
 import { HubComposerSuggestions, type HomeComposerSuggestionFill } from './suggestions/HubComposerSuggestions';
 
 /**
@@ -141,6 +143,8 @@ function HubComposerHeld(props: HubComposerSectionProps & Readonly<{ height: num
     )} />;
 }
 
+const isMoving = (phase: HomeArrival['phase']) => phase === 'moving';
+
 function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () => void; onBlur: () => void }>) {
     const { theme } = useUnistyles();
     const lifetime = useActiveServerAccountScopeLifetime();
@@ -152,19 +156,24 @@ function HubComposerClosed(props: Readonly<{ draftId: string | null; onOpen: () 
     const focus = React.useCallback(() => input.current?.focus(), []);
     // The composer field's own size (the transcript's for this pointer), so the live field takes over without a jump.
     const fieldTextStyle = useComposerFieldTextStyle();
+    const touch = useHappierTouchPrimaryPointer(Platform.OS);
     const setText = React.useCallback((next: string) => {
         if (!draftId || !lifetime?.isCurrent()) return;
         writeNewSessionDraft({ scope: lifetime.scope, draftId, patch: { text: next }, materializationIntent: 'userEdit' });
         if (next.trim()) rememberOrdinaryNewSessionDraftId(lifetime.scope, draftId);
     }, [draftId, lifetime]);
     useKeyboardShortcutHandlers({ 'composer.focus': focus });
+    // Coming from Welcome, the field takes typing as Home appears. A touch keyboard waits for a tap.
+    const landing = useHomeArrivalPhase(isMoving) && !touch;
+    const editable = Boolean(lifetime && draftId);
+    React.useEffect(() => { if (landing && editable) focus(); }, [editable, focus, landing]);
     return (
         <Pressable accessible={false} focusable={false} onPress={focus}>
             <AgentInputNewSessionRestingBox input={(
                 <TextInput ref={input} testID="hub-composer.open" accessibilityLabel={label}
                     accessibilityValue={draftBadge ? { text: draftBadge } : undefined}
                     placeholder={label} placeholderTextColor={theme.colors.composer.chipTint}
-                    style={[styles.input, fieldTextStyle]} multiline numberOfLines={1} value={text ?? ''} editable={Boolean(lifetime && draftId)}
+                    style={[styles.input, fieldTextStyle]} multiline numberOfLines={1} value={text ?? ''} editable={editable}
                     onFocus={onOpen} onBlur={props.onBlur} onChangeText={setText} />
             )} trailing={draftBadge
                 ? <Text variant="meta" numberOfLines={1} style={{ color: theme.colors.text.secondary }}>{draftBadge}</Text>
@@ -180,7 +189,9 @@ function HubComposerSectionContent(props: HubComposerSectionProps & Readonly<{ c
     const focusedDraft = React.useRef<string | null>(null);
     const open = React.useCallback(() => {
         focusedDraft.current = draftId;
-        React.startTransition(markDemanded);
+        // The editor is heavy: focus taken as Home arrives waits for the move, and this field keeps the typing meanwhile.
+        if (readHomeArrival().phase === 'none') React.startTransition(markDemanded);
+        else void whenHomeArrivalEnds().then(() => React.startTransition(markDemanded));
     }, [draftId, markDemanded]);
     const blur = React.useCallback(() => { focusedDraft.current = null; }, []);
     const [presented, setPresented] = React.useState<Readonly<{ draftId: string; focus: boolean }> | null>(null);

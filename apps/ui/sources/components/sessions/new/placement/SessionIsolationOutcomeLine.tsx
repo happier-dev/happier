@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 
+import { resolveNewSessionOutcomeSlotStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
@@ -204,7 +205,7 @@ export function OutcomeRow(
 }
 
 const styles = StyleSheet.create((theme) => ({
-  slot: { minHeight: Typography.variant('meta').lineHeight + theme.space.s8 },
+  slot: resolveNewSessionOutcomeSlotStyle(theme),
   slotWithControl: { minHeight: COMPACT_SEGMENTED_TRACK_PX + theme.space.s8 },
   row: {
     flexDirection: 'row',

@@ -65,10 +65,6 @@ const DeferredClientActionReverseRuntime = createDeferredMount<Readonly<{ sideCh
     () => import('./ClientActionReverseRuntime').then((module) => module.ClientActionReverseRuntime),
 );
 
-const DeferredOnboardingShowcaseAutoShowMount = createDeferredMount(
-    () => import('@/onboarding/showcase').then((module) => module.OnboardingShowcaseAutoShowMount),
-);
-
 const DeferredReleaseNotesAutoShowMount = createDeferredMount(
     () => import('@/changelog/releaseNotes').then((module) => module.ReleaseNotesAutoShowMount),
 );
@@ -174,7 +170,6 @@ function AppWideRuntimeMounts(props: Readonly<{ isAuthenticated: boolean; isDesk
             <IosActivitySurfacesRuntimeMount />
             <NativeMemoryPressureRuntimeMount />
             <DeferredActivityLocalNotificationRuntime />
-            <DeferredOnboardingShowcaseAutoShowMount />
             {props.isAuthenticated ? <DeferredPushNotificationPermissionPrimingRuntime /> : null}
             <DeferredDesktopPetOverlayRuntimeMount />
             {/*

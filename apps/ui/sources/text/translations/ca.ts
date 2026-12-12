@@ -4808,6 +4808,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
         actionsSettingsAboutSubtitle: 'Activa o desactiva accions globalment, per superfície (UI/veu/MCP) i per ubicació (on apareixen a la interfície). Les accions desactivades queden bloquejades de manera segura en temps d’execució.',
         whatsNew: 'Novetats',
         whatsNewSubtitle: 'Mira les últimes actualitzacions i millores',
+        takeTour: 'Fes el recorregut',
+        takeTourSubtitle: 'Què pot fer Happier, en unes quantes targetes',
         reportIssue: 'Informa d\'un problema',
         privacyPolicy: 'Política de privadesa',
         termsOfService: 'Condicions del servei',
@@ -16353,6 +16355,9 @@ settingsSession: {
         welcomeReturningLoginButton: 'Inicia sessió — reprenem-ho',
         welcomeReturningStartFreshButton: 'Comença de nou — crea un compte nou',
         welcomeMakingKeyTitle: 'S’està generant la teva clau…',
+        welcomeArrivalSlow: 'Triga més del que és habitual. Encara hi treballem.',
+        welcomeArrivalRetry: 'Torna-ho a provar',
+        welcomeArrivalFailed: 'No es pot accedir a aquesta Home. No s’ha perdut res.',
         welcomeReturningStartFreshSubtitle: 'Genera una clau nova en aquest dispositiu.',
 
         // Welcome step footer links

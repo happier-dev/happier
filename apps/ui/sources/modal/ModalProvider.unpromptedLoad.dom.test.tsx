@@ -47,11 +47,7 @@ const download = vi.hoisted(() => {
     const arrived = new Promise<void>((resolve) => { arrive = resolve; });
     return { arrived, arrive: () => arrive() };
   };
-  return { tour: hold(), releaseNotes: hold() };
-});
-vi.mock('@/components/onboarding/showcase/OnboardingShowcaseStorySurface', async () => {
-  await download.tour.arrived;
-  return { OnboardingShowcaseStorySurface: () => <div data-testid="story">Tour</div> };
+  return { releaseNotes: hold() };
 });
 vi.mock('@/components/changelog/releaseNotes/ReleaseNotesStorySurface', async () => {
   await download.releaseNotes.arrived;
@@ -68,9 +64,8 @@ vi.mock('@/changelog/releaseNotes/featureGate', () => ({
 
 const { ModalProvider } = await import('./ModalProvider');
 const { presentReadyHome } = await import('@/components/hub/homeArrival');
-const { clearShowcaseSeenVersion, markShowcaseAwaitingSignIn, setShowcaseSeenVersion } = await import('@/onboarding/showcase/storage');
+const { setShowcaseSeenVersion } = await import('@/onboarding/showcase/storage');
 const { ONBOARDING_SHOWCASE_MANIFEST } = await import('@/onboarding/showcase/manifest');
-const { OnboardingShowcaseAutoShowMount } = await import('@/onboarding/showcase/OnboardingShowcaseAutoShowMount');
 const { ReleaseNotesAutoShowMount } = await import('@/changelog/releaseNotes/ReleaseNotesAutoShowMount');
 
 let withdrawHome: () => void;
@@ -78,15 +73,11 @@ beforeEach(() => { withdrawHome = presentReadyHome(); });
 afterEach(() => withdrawHome());
 
 /**
- * These two dialogs open by themselves over a page the person is already using. While the story's code
+ * This dialog opens by itself over a page the person is already using. While the story's code
  * downloads, the dialog must not exist: its empty full-window layer swallowed the press on the retention
  * notice under it (OF-QA-LIVE 2026-12-12, fresh phone Account).
  */
 it.each([
-  ['the first-run tour', OnboardingShowcaseAutoShowMount, download.tour, () => {
-    clearShowcaseSeenVersion();
-    markShowcaseAwaitingSignIn();
-  }],
   ['the release notes', ReleaseNotesAutoShowMount, download.releaseNotes, () => {
     setShowcaseSeenVersion(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion);
   }],

@@ -886,12 +886,75 @@ describe('WelcomeDecisionPanel', () => {
         let pressPromise: Promise<void> | null = null;
         act(() => { pressPromise = screen.pressByTestIdAsync('welcome-primary-start'); });
         await vi.waitFor(() => expect(screen.findByTestId('welcome-primary-start')?.props.accessibilityState.busy).toBe(true));
-        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomeMakingKeyTitle'));
+        // Its words change with the wait (the next case), not with the press.
+        expect(screen.findByTestId('welcome-primary-start-title')?.props.children).toBe(t('welcome.welcomePrimaryButton'));
         expect(screen.findByTestId('welcome-scan-existing-home')?.props.accessibilityState.busy).toBe(false);
         await act(async () => {
             resolveAction?.();
             await pressPromise;
         });
+    });
+
+    it('carries the wait for Home on the pressed door: its own words, what it does, the slow line, then Try again in place', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'Date'] });
+        const { beginHomeArrival, cancelHomeArrival, failHomeArrival, readHomeArrival } = await import('@/components/hub/homeArrival');
+        const outcomes: boolean[] = [];
+        let fail: (message: string | null) => Promise<void> = async () => {};
+        const callbacks = {
+            onContinueWithHomeAuthentication: vi.fn(() => new Promise<void>((end) => {
+                beginHomeArrival({ onButton: true });
+                fail = async (message) => {
+                    const again = await failHomeArrival(message);
+                    outcomes.push(again);
+                    if (!again) end();
+                };
+            })),
+            onOpenRestore: vi.fn(),
+            onChangeRelay: vi.fn(),
+            onConnectHomeDirectly: vi.fn(),
+        };
+        try {
+            const screen = await renderScreen(<WelcomeDecisionPanel authEntryOptions={baseOptions} {...callbacks} canScanQr />);
+            const says = (part: 'title' | 'subtitle') => screen.findByTestId(`welcome-primary-start-${part}`)?.props.children;
+            const locked = (testID: string) => screen.findByTestId(testID)?.props.accessibilityState.disabled === true;
+            const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+            await act(async () => { screen.pressByTestId('welcome-primary-start'); });
+            await pass(300);
+            expect(says('title')).toBe(t('welcome.welcomePrimaryButton'));
+            expect(locked('welcome-scan-existing-home')).toBe(true);
+            await pass(400);
+            expect(says('title')).toBe(t('welcome.welcomeMakingKeyTitle'));
+            expect(says('subtitle')).toBe(t('welcome.welcomePrimarySubtitle'));
+            await pass(3600);
+            expect(says('subtitle')).toBe(t('welcome.welcomeArrivalSlow'));
+
+            await act(async () => { void fail(null); });
+            await pass(400);
+            expect(says('title')).toBe(t('welcome.welcomeArrivalRetry'));
+            expect(says('subtitle')).toBe(t('welcome.welcomeArrivalFailed'));
+            expect(locked('welcome-scan-existing-home')).toBe(false);
+
+            // Try again is the same run; its typed cause stands on the second line when there is one.
+            await act(async () => { screen.pressByTestId('welcome-primary-start'); });
+            await pass(400);
+            expect(outcomes).toEqual([true]);
+            expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledTimes(1);
+            expect(says('title')).toBe(t('welcome.welcomeMakingKeyTitle'));
+            await act(async () => { void fail('Closed here'); });
+            await pass(400);
+            expect(says('subtitle')).toBe('Closed here');
+
+            // The other door leaves the failed run first, then acts.
+            await act(async () => { screen.pressByTestId('welcome-scan-existing-home'); });
+            await pass(0);
+            expect(outcomes).toEqual([true, false]);
+            expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
+            expect(readHomeArrival().phase).toBe('none');
+            expect(says('title')).toBe(t('welcome.welcomePrimaryButton'));
+        } finally {
+            cancelHomeArrival();
+            vi.useRealTimers();
+        }
     });
 
     it('keeps the focused Login control on restore when the Home discovers account creation', async () => {
