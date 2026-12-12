@@ -2289,7 +2289,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'Review the diff and publish the preview',
-                detail: 'Read the changes in reading order with the agent’s findings beside them. Accept or reject each one, then publish the approved preview for the people who signed off on the design.',
+                detail: 'Read the changes in reading order with the agent’s findings beside them. Accept or reject each one, then publish the approved preview for the people who signed off on the design. In 0.3 development builds, save a copy of the Design Work in your connected Project checkout to review its frame changes in Git alongside the code.',
                 featureSlug: '/features/reviews',
                 featureLabel: 'Code reviews',
                 shot: {
