@@ -114,6 +114,11 @@ daemon key-value storage when it refuses observations for quota exhaustion.
 A restart recovers the checkpoint even if no subsequent batch succeeded.
 A successful Capture batch transfers the gap to the existing SQLite coverage marker,
 which remains visible until scoped Clear or storage retention expires it.
+Removing an Environment's collector assignment stops new Product Analytics
+ingestion. The collector deletes the Environment's Analytics partition when it
+reconciles the change. Active assignments use a separate retention window of 365
+days by default. See the [analytics client guide](../packages/analytics/README.md)
+for the collector's limits, privacy Actions, and ClickHouse configuration.
 Daemon storage owns quotas and row/byte
 limits; ingestion starts no retention or maintenance work. Repeated-query evidence does not prove an ORM
 association problem. General application log bodies are retained as supplied,
