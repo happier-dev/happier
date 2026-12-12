@@ -21,6 +21,8 @@ export type ArtifactsBrowserTranslations = Readonly<{
     }>;
     kindOne: Readonly<{
         document: string;
+        design: string;
+        designSystem: string;
         prompt: string;
         memory: string;
         board: string;

@@ -3502,6 +3502,7 @@ export const ja: TranslationStructure = {
         disclosureSocket: 'イベントはプロバイダー自身のライブ接続を通じて届きます。接続が途切れていた間のイベントは再配信されません。',
         disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
         sourceStatusUnreported: "最初の報告を待機中",
+        webhookRenewalMachineNeeded: "Webhook のサブスクリプションがまもなく期限切れになります。更新するには、そのマシンをオンラインにしてください。",
         sourceStatusUnavailable: "ソースの状態を取得できません",
         sourceCatalogStatusUnavailable: "ソースの最新性が不明です",
         watcherMachineUnknown: "このマシンはアカウントに存在しないため、この監視はイベントを監視できません。",

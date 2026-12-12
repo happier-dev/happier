@@ -3558,6 +3558,7 @@ export const pt: TranslationStructure = {
         disclosureCheckpointedPull: "The source is checked from its saved checkpoint. Delayed or unavailable sources may report gaps.",
         disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
         sourceStatusUnreported: "Aguardando o primeiro relatório",
+        webhookRenewalMachineNeeded: "A subscrição do webhook está prestes a expirar. Coloque a respetiva máquina online para a renovar.",
         sourceStatusUnavailable: "Estado da fonte indisponível",
         sourceCatalogStatusUnavailable: "Atualidade da fonte indisponível",
         watcherMachineUnknown: "Esta máquina já não está na sua conta, por isso este observador não consegue observar eventos.",

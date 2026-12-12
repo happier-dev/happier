@@ -3348,6 +3348,7 @@ export const ca: TranslationStructure = {
                 disclosureCheckpointedPull: "The source is checked from its saved checkpoint. Delayed or unavailable sources may report gaps.",
                 disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
                 sourceStatusUnreported: "A l'espera del primer informe",
+                webhookRenewalMachineNeeded: "La subscripció del webhook està a punt de caducar. Connecta’n la màquina per renovar-la.",
                 sourceStatusUnavailable: "Estat de la font no disponible",
                 sourceCatalogStatusUnavailable: 'Actualitat de la font no disponible',
                 watcherMachineUnknown: 'Aquesta màquina ja no és al teu compte, així que aquest observador no pot observar esdeveniments.',

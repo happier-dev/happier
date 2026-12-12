@@ -2747,8 +2747,8 @@ return { reviewKeyboardTranslations };
 
 const Domain_paneKeyboardTranslations = (() => {
 const paneArrangementTranslations = {
-  "ja": { paneArrangement: 'ペインの配置', paneArrangementDescription: 'セッションとエディターのどちらを中央に配置するか選択します。' , paneArrangementSession: 'セッション優先', paneArrangementEditor: 'エディター優先', paneArrangementSessionCaption: 'チャットを中央に', paneArrangementEditorCaption: 'コードを中央に', rightPanelPlacement: '右パネルの区切り', rightPanelPlacementDescription: '右パネルとページの区切り方を選択します。独立させるか、線またはやわらかい影でつなげます。', rightPanelPlacementSeparate: '独立', rightPanelPlacementLine: '線', rightPanelPlacementShadow: '影', rightPanelPlacementSeparateCaption: 'ページの横に独立したシート', rightPanelPlacementLineCaption: '細い線でつなぐ', rightPanelPlacementShadowCaption: 'やわらかい影でつなぐ' },
-} as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<{ paneArrangement: string; paneArrangementDescription: string; paneArrangementSession: string; paneArrangementEditor: string; paneArrangementSessionCaption: string; paneArrangementEditorCaption: string; rightPanelPlacement: string; rightPanelPlacementDescription: string; rightPanelPlacementSeparate: string; rightPanelPlacementLine: string; rightPanelPlacementShadow: string; rightPanelPlacementSeparateCaption: string; rightPanelPlacementLineCaption: string; rightPanelPlacementShadowCaption: string }>>, "ja">;
+  "ja": { paneArrangement: 'ペインの配置', paneArrangementDescription: 'セッションとエディターのどちらを中央に配置するか選択します。' , paneArrangementSession: 'セッション優先', paneArrangementEditor: 'エディター優先', paneArrangementSessionCaption: 'チャットを中央に', paneArrangementEditorCaption: 'コードを中央に', rightPanelPlacement: '右パネルの区切り', rightPanelPlacementDescription: '右パネルとページの区切り方を選択します。独立させるか、線またはやわらかい影でつなげます。', rightPanelPlacementSeparate: '独立', rightPanelPlacementLine: '線', rightPanelPlacementShadow: '影', rightPanelPlacementSeparateCaption: 'ページの横に独立したシート', rightPanelPlacementLineCaption: '細い線でつなぐ', rightPanelPlacementShadowCaption: 'やわらかい影でつなぐ', navigationPresentation: "ナビゲーション", navigationPresentationDescription: "アプリの移動先をどこに置くかを選びます。ウィンドウ端のレールか、サイドバーの中です。", navigationPresentationRail: "レール", navigationPresentationSidebarTop: "サイドバー上部", navigationPresentationSidebarBottom: "サイドバー下部", navigationPresentationRailCaption: "端に並ぶアイコン", navigationPresentationSidebarTopCaption: "リストの上の行", navigationPresentationSidebarBottomCaption: "リストの下のアイコン" },
+} as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<{ paneArrangement: string; paneArrangementDescription: string; paneArrangementSession: string; paneArrangementEditor: string; paneArrangementSessionCaption: string; paneArrangementEditorCaption: string; rightPanelPlacement: string; rightPanelPlacementDescription: string; rightPanelPlacementSeparate: string; rightPanelPlacementLine: string; rightPanelPlacementShadow: string; rightPanelPlacementSeparateCaption: string; rightPanelPlacementLineCaption: string; rightPanelPlacementShadowCaption: string; navigationPresentation: string; navigationPresentationDescription: string; navigationPresentationRail: string; navigationPresentationSidebarTop: string; navigationPresentationSidebarBottom: string; navigationPresentationRailCaption: string; navigationPresentationSidebarTopCaption: string; navigationPresentationSidebarBottomCaption: string }>>, "ja">;
 
 const paneRegionLabels = {
   "ja": { rail: 'アプリのナビゲーション', navigation: 'ナビゲーション列', right: 'サイドパネル', details: 'エディターと詳細', main: 'メイン列', bottom: '下部パネル' },
@@ -23813,6 +23813,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         workDepthExceeded: '委任の上限を超えます。このセッションで行うか、設定 › 委任で上限を引き上げてください。',
         definitionExceedsAuthority: 'エージェント自身が開始できる範囲を超えるワークフローは保存できません。',
         sourceUnavailable: 'このワークフローは利用できないため、トリガーを実行できません。',
+        placementRequiresSessionMachine: 'セッションの内容を読み取るステップには、そのセッションのマシンを選んでください。',
         legacyConversionUnsupported: 'このワークフローはまだここでは変更できません。現在のまま動作し続けます。',
         nativeGoalOwner: 'このセッションのエージェントは、すでに自律的に目標に向けて作業を続けています。',
         sessionAlreadyStarted: 'このセッションはすでに開始しています。開始時のトリガーは、セッションの作成時にのみ追加できます。',
@@ -23821,6 +23822,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         needsRepair: 'このワークフローには、実行する前に直す必要がある設定があります。',
         targetUnavailable: 'このワークフローに必要なマシンまたはエージェントが今は利用できません。',
         requesterCustodyUnavailable: 'このマシンでスケジュールを保存し直すか、もう一度開始してください。',
+        recipientKeyUnavailable: 'このオートメーションを実行するマシンでアカウントの暗号化を復元してから、新しい実行を開始してください。',
         notFound: 'この実行はもうありません。',
         notFoundTitle: '実行が見つかりません',
         accessDenied: 'これにはアクセスできません。',

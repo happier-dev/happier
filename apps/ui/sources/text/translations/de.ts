@@ -3197,6 +3197,7 @@ export const de: TranslationStructure = {
                 disclosureSocket: "Ereignisse kommen über die eigene Live-Verbindung des Anbieters. Lücken zwischen Sitzungen werden nicht nachgeliefert.",
                 disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
                 sourceStatusUnreported: 'Wartet auf die erste Meldung',
+                webhookRenewalMachineNeeded: 'Das Webhook-Abonnement läuft bald ab. Bring den zugehörigen Rechner online, um es zu erneuern.',
                 sourceStatusUnavailable: 'Quellenstatus nicht verfügbar',
                 sourceCatalogStatusUnavailable: 'Quellenaktualität nicht verfügbar',
                 watcherMachineUnknown: 'Dieser Rechner gehört nicht mehr zu deinem Konto, daher kann dieser Watcher keine Ereignisse beobachten.',

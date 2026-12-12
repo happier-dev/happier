@@ -2716,8 +2716,8 @@ return { reviewKeyboardTranslations };
 
 const Domain_paneKeyboardTranslations = (() => {
 const paneArrangementTranslations = {
-  "zh-Hant": { paneArrangement: '面板配置', paneArrangementDescription: '選擇將工作階段或編輯器放在中央。' , paneArrangementSession: '工作階段優先', paneArrangementEditor: '編輯器優先', paneArrangementSessionCaption: '聊天置中', paneArrangementEditorCaption: '程式碼置中', rightPanelPlacement: '右側面板分隔', rightPanelPlacementDescription: '選擇右側面板與頁面的關係：獨立顯示，或以線條或柔和陰影相連。', rightPanelPlacementSeparate: '獨立', rightPanelPlacementLine: '線條', rightPanelPlacementShadow: '陰影', rightPanelPlacementSeparateCaption: '頁面旁獨立的面板', rightPanelPlacementLineCaption: '以細線相連', rightPanelPlacementShadowCaption: '以柔和陰影相連' },
-} as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<{ paneArrangement: string; paneArrangementDescription: string; paneArrangementSession: string; paneArrangementEditor: string; paneArrangementSessionCaption: string; paneArrangementEditorCaption: string; rightPanelPlacement: string; rightPanelPlacementDescription: string; rightPanelPlacementSeparate: string; rightPanelPlacementLine: string; rightPanelPlacementShadow: string; rightPanelPlacementSeparateCaption: string; rightPanelPlacementLineCaption: string; rightPanelPlacementShadowCaption: string }>>, "zh-Hant">;
+  "zh-Hant": { paneArrangement: '面板配置', paneArrangementDescription: '選擇將工作階段或編輯器放在中央。' , paneArrangementSession: '工作階段優先', paneArrangementEditor: '編輯器優先', paneArrangementSessionCaption: '聊天置中', paneArrangementEditorCaption: '程式碼置中', rightPanelPlacement: '右側面板分隔', rightPanelPlacementDescription: '選擇右側面板與頁面的關係：獨立顯示，或以線條或柔和陰影相連。', rightPanelPlacementSeparate: '獨立', rightPanelPlacementLine: '線條', rightPanelPlacementShadow: '陰影', rightPanelPlacementSeparateCaption: '頁面旁獨立的面板', rightPanelPlacementLineCaption: '以細線相連', rightPanelPlacementShadowCaption: '以柔和陰影相連', navigationPresentation: "導覽", navigationPresentationDescription: "選擇應用程式目的地的位置：視窗邊緣的導覽列，或側邊欄中。", navigationPresentationRail: "導覽列", navigationPresentationSidebarTop: "側邊欄頂部", navigationPresentationSidebarBottom: "側邊欄底部", navigationPresentationRailCaption: "邊緣的圖示", navigationPresentationSidebarTopCaption: "清單上方的列", navigationPresentationSidebarBottomCaption: "清單下方的圖示" },
+} as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<{ paneArrangement: string; paneArrangementDescription: string; paneArrangementSession: string; paneArrangementEditor: string; paneArrangementSessionCaption: string; paneArrangementEditorCaption: string; rightPanelPlacement: string; rightPanelPlacementDescription: string; rightPanelPlacementSeparate: string; rightPanelPlacementLine: string; rightPanelPlacementShadow: string; rightPanelPlacementSeparateCaption: string; rightPanelPlacementLineCaption: string; rightPanelPlacementShadowCaption: string; navigationPresentation: string; navigationPresentationDescription: string; navigationPresentationRail: string; navigationPresentationSidebarTop: string; navigationPresentationSidebarBottom: string; navigationPresentationRailCaption: string; navigationPresentationSidebarTopCaption: string; navigationPresentationSidebarBottomCaption: string }>>, "zh-Hant">;
 
 const paneRegionLabels = {
   "zh-Hant": { rail: '應用程式導覽', navigation: '導覽欄', right: '側面板', details: '編輯器與詳細資訊', main: '主欄', bottom: '底部面板' },
@@ -23773,6 +23773,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         workDepthExceeded: '這會超過你的委派深度上限。請在此工作階段中完成，或前往設定 › 委派提高上限。',
         definitionExceedsAuthority: '代理無法儲存能力超出其自身可啟動範圍的工作流程。',
         sourceUnavailable: '此工作流程無法使用，因此其觸發器無法執行。',
+        placementRequiresSessionMachine: '請為讀取工作階段內容的步驟選擇該工作階段所在的機器。',
         legacyConversionUnsupported: '暫時無法在這裡變更此工作流程。它會繼續按原樣執行。',
         nativeGoalOwner: '此工作階段中的代理已經在自主推進目標。',
         sessionAlreadyStarted: '此工作階段已經開始。工作階段開始觸發器只能在建立工作階段時新增。',
@@ -23781,6 +23782,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         needsRepair: '這個工作流程有一些設定需要先修正才能執行。',
         targetUnavailable: '這個工作流程需要的機器或代理目前無法使用。',
         requesterCustodyUnavailable: '請在此機器上重新儲存排程，或重新啟動。',
+        recipientKeyUnavailable: '請在執行此自動化的機器上還原帳戶加密，然後開始新的執行。',
         notFound: '該執行已不存在。',
         notFoundTitle: '找不到此執行',
         accessDenied: '你沒有存取權限。',

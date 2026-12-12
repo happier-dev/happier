@@ -2695,8 +2695,8 @@ return { reviewKeyboardTranslations };
 
 const Domain_paneKeyboardTranslations = (() => {
 const paneArrangementTranslations = {
-  "zh-Hans": { paneArrangement: '面板布局', paneArrangementDescription: '选择将会话还是编辑器放在中间。' , paneArrangementSession: '会话优先', paneArrangementEditor: '编辑器优先', paneArrangementSessionCaption: '聊天居中', paneArrangementEditorCaption: '代码居中', rightPanelPlacement: '右侧面板分隔', rightPanelPlacementDescription: '选择右侧面板与页面的关系：独立显示，或以线条或柔和阴影相连。', rightPanelPlacementSeparate: '独立', rightPanelPlacementLine: '线条', rightPanelPlacementShadow: '阴影', rightPanelPlacementSeparateCaption: '页面旁独立的面板', rightPanelPlacementLineCaption: '以细线相连', rightPanelPlacementShadowCaption: '以柔和阴影相连' },
-} as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<{ paneArrangement: string; paneArrangementDescription: string; paneArrangementSession: string; paneArrangementEditor: string; paneArrangementSessionCaption: string; paneArrangementEditorCaption: string; rightPanelPlacement: string; rightPanelPlacementDescription: string; rightPanelPlacementSeparate: string; rightPanelPlacementLine: string; rightPanelPlacementShadow: string; rightPanelPlacementSeparateCaption: string; rightPanelPlacementLineCaption: string; rightPanelPlacementShadowCaption: string }>>, "zh-Hans">;
+  "zh-Hans": { paneArrangement: '面板布局', paneArrangementDescription: '选择将会话还是编辑器放在中间。' , paneArrangementSession: '会话优先', paneArrangementEditor: '编辑器优先', paneArrangementSessionCaption: '聊天居中', paneArrangementEditorCaption: '代码居中', rightPanelPlacement: '右侧面板分隔', rightPanelPlacementDescription: '选择右侧面板与页面的关系：独立显示，或以线条或柔和阴影相连。', rightPanelPlacementSeparate: '独立', rightPanelPlacementLine: '线条', rightPanelPlacementShadow: '阴影', rightPanelPlacementSeparateCaption: '页面旁独立的面板', rightPanelPlacementLineCaption: '以细线相连', rightPanelPlacementShadowCaption: '以柔和阴影相连', navigationPresentation: "导航", navigationPresentationDescription: "选择应用目的地的位置：窗口边缘的导航栏，或侧边栏中。", navigationPresentationRail: "导航栏", navigationPresentationSidebarTop: "侧边栏顶部", navigationPresentationSidebarBottom: "侧边栏底部", navigationPresentationRailCaption: "边缘的图标", navigationPresentationSidebarTopCaption: "列表上方的行", navigationPresentationSidebarBottomCaption: "列表下方的图标" },
+} as const satisfies Pick<Record<paneKeyboardTranslations__SupportedLanguage, Readonly<{ paneArrangement: string; paneArrangementDescription: string; paneArrangementSession: string; paneArrangementEditor: string; paneArrangementSessionCaption: string; paneArrangementEditorCaption: string; rightPanelPlacement: string; rightPanelPlacementDescription: string; rightPanelPlacementSeparate: string; rightPanelPlacementLine: string; rightPanelPlacementShadow: string; rightPanelPlacementSeparateCaption: string; rightPanelPlacementLineCaption: string; rightPanelPlacementShadowCaption: string; navigationPresentation: string; navigationPresentationDescription: string; navigationPresentationRail: string; navigationPresentationSidebarTop: string; navigationPresentationSidebarBottom: string; navigationPresentationRailCaption: string; navigationPresentationSidebarTopCaption: string; navigationPresentationSidebarBottomCaption: string }>>, "zh-Hans">;
 
 const paneRegionLabels = {
   "zh-Hans": { rail: '应用导航', navigation: '导航列', right: '侧面板', details: '编辑器与详情', main: '主列', bottom: '底部面板' },
@@ -23753,6 +23753,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         workDepthExceeded: '这会超过你的委派深度上限。请在此会话中完成，或前往设置 › 委派提高上限。',
         definitionExceedsAuthority: '代理无法保存能力超出其自身可启动范围的工作流。',
         sourceUnavailable: '此工作流不可用，因此其触发器无法运行。',
+        placementRequiresSessionMachine: '请为读取会话内容的步骤选择该会话所在的机器。',
         legacyConversionUnsupported: '暂时无法在这里更改此工作流。它会继续按原样运行。',
         nativeGoalOwner: '此会话中的代理已经在自主推进目标。',
         sessionAlreadyStarted: '此会话已经开始。会话开始触发器只能在创建会话时添加。',
@@ -23761,6 +23762,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         needsRepair: '这个工作流有一些设置需要先修复才能运行。',
         targetUnavailable: '这个工作流需要的机器或智能体目前不可用。',
         requesterCustodyUnavailable: '请在此机器上重新保存计划，或重新启动。',
+        recipientKeyUnavailable: '请在运行此自动化的机器上恢复账户加密，然后开始新的运行。',
         notFound: '该运行已不存在。',
         notFoundTitle: '未找到该运行',
         accessDenied: '你没有访问权限。',

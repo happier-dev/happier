@@ -3350,6 +3350,7 @@ export const fr: TranslationStructure = {
         disclosureDurablePush: "Webhook delivery is best effort before the provider durably commits the event. Use polling when gap detection matters.",
         disclosureSocket: 'Les événements arrivent par la connexion en direct du fournisseur. Les périodes sans connexion ne sont pas rejouées.',
         sourceStatusUnreported: "En attente du premier rapport",
+        webhookRenewalMachineNeeded: "L’abonnement au webhook arrive à expiration. Remets sa machine en ligne pour le renouveler.",
         sourceStatusUnavailable: "État de la source indisponible",
         sourceCatalogStatusUnavailable: "Actualité de la source indisponible",
         watcherMachineUnknown: "Cette machine n'est plus dans ton compte, donc cet observateur ne peut pas observer d'événements.",
