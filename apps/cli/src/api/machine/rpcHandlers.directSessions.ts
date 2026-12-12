@@ -673,7 +673,7 @@ export function registerMachineDirectSessionsRpcHandlers(params: Readonly<{
       markers: await listSessionMarkers().catch(() => []),
       providerId: linked.providerId, remoteSessionId: linked.remoteSessionId, isPidAlive,
     });
-    if (transcriptStorage === 'direct' && trustedOwner?.happySessionId === request.sessionId) {
+    if (transcriptStorage === 'direct' && trustedOwner?.happySessionId === request.sessionId && !request.workspaceDirectory) {
       return { ok: true as const, alreadyRunning: true as const };
     }
     if (trustedOwner && trustedOwner.happySessionId !== request.sessionId && request.forceStop !== true) {

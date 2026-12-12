@@ -18,12 +18,12 @@ const fetchSessionByIdMock = vi.fn();
 const commitSessionStoredMessageMock = vi.fn();
 const updateSessionMetadataWithRetryMock = vi.fn();
 
-const historyState = vi.hoisted(() => ({ serverDir: '/tmp/happier-test-active-server' }));
+const historyState = vi.hoisted(() => ({ serverDir: '/tmp/happier-test-active-server', homeDir: '/tmp/happier-test-home' }));
 
 vi.mock('@/configuration', () => ({
   configuration: {
     get activeServerDir() { return historyState.serverDir; },
-    happyHomeDir: '/tmp/happier-test-home',
+    get happyHomeDir() { return historyState.homeDir; },
     daemonStateFile: '/tmp/happier-test-home/daemon.state.json',
     logsDir: '/tmp',
     isDaemonProcess: false,
@@ -66,6 +66,7 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllEnvs();
+    historyState.homeDir = '/tmp/happier-test-home';
   });
 
   it('previews shortening, rejects a stale approval and snoozes local logs without deleting them', () =>
@@ -323,6 +324,30 @@ describe('registerMachineDirectSessionsRpcHandlers', () => {
         resume: 'sess-claude-direct',
         attachMetadataIdentityPolicy: 'replace_with_runtime_identity',
       }));
+
+      historyState.homeDir = directory;
+      const markerDir = join(directory, 'tmp', 'daemon-sessions');
+      await mkdir(markerDir, { recursive: true });
+      await writeFile(join(markerDir, `pid-${process.pid}.json`), JSON.stringify({
+        pid: process.pid,
+        happySessionId: request.sessionId,
+        happyHomeDir: directory,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        flavor: 'claude',
+        metadata: { flavor: 'claude', claudeSessionId: 'sess-claude-direct' },
+      }));
+      spawnSession.mockClear();
+      expect(await takeover(request)).toEqual({ ok: true });
+      expect(spawnSession).not.toHaveBeenCalled();
+
+      // The daemon, which knows the live runner's workspace, refused adoption.
+      spawnSession.mockResolvedValueOnce({ type: 'error', errorCode: 'INVALID_REQUEST', errorMessage: 'Runner uses a different workspace' });
+      expect(await takeover({ ...request, workspaceDirectory: directory })).toMatchObject({ ok: false });
+      expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+        directory, existingSessionId: request.sessionId, approvedNewDirectoryCreation: false,
+      }));
+      expect(stopSession).not.toHaveBeenCalled();
     });
   });
 
