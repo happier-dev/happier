@@ -1225,11 +1225,14 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
             ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
         });
         if (result?.kind === 'invalid_request' && result.errorCode === 'invalid_encrypted_envelope') {
+            // The unknown cause carries `kind` and no reason; only a known cause names the daemon's closed reason.
+            const refusalReason = result.failureCause && !('kind' in result.failureCause)
+                ? result.failureCause.nativeErrorReason : undefined;
             emitDispatchPhaseWitness({ phase: 'daemon_envelope_admission',
                 errorClass: 'DaemonAdmissionError', message: 'invalid_encrypted_envelope' }, machineId, {
                 refusalBranch: 'daemon_envelope_rejected',
                 ...(request.envelope.requestId === undefined ? {} : { requestId: request.envelope.requestId }),
-                ...(result.failureCause?.nativeErrorReason === undefined ? {} : { relayCode: result.failureCause.nativeErrorReason }),
+                ...(refusalReason === undefined ? {} : { relayCode: refusalReason }),
             });
         }
         const rpcRefusal = !result && forwarded.value.result && typeof forwarded.value.result === 'object'
