@@ -5,6 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
+import { metroFileChangeEvent } from './metroFileChanges.testkit.mjs';
 
 test('source inventory discovers every watched input with one compiler graph in flight', async t => {
   const { mock } = await import('node:test');
@@ -208,7 +209,7 @@ test('artifact requests reuse publication admission and admit changed files befo
   indexed.add(missing);
   await owner.ready();
   await rm(missing);
-  watcher.emit('change', { eventsQueue: [{ filePath: missing, type: 'delete' }] });
+  watcher.emit('change', metroFileChangeEvent(fixture.root, { removed: [missing] }));
   await assert.rejects(owner.ready(), { code: 'plugin_ui_inventory_unindexable' },
     'removing an admitted asset invalidates readiness through the existing watcher');
   await writeFile(missing, 'repaired again');

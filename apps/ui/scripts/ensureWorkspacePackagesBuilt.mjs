@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { WORKSPACE_BUILD_MODE_ENV, resolveWorkspaceBuildMode } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { prepareUiBrowserBundles } from './prepareUiBrowserBundles.mjs';
+import { readMetroFileChanges } from './metroFileChanges.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
 
 import {
@@ -224,19 +225,19 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
     const paths = new Set([...pluginPaths, ...sourceInputs, ...sourceInputs.map(path => dirname(path))].map(path => resolve(repoRoot, path)));
     return { paths, pluginPaths };
   })().catch(error => { inputsPromise = null; throw error; });
-  const onChange = ({ eventsQueue = [] } = {}) => {
+  const onChange = event => {
+    const changedFiles = readMetroFileChanges(event);
+    if (changedFiles.length === 0) return;
     // Publication changes and removal/repair of admitted files invalidate at
     // the existing watcher boundary, before asynchronous compiler discovery.
-    if (eventsQueue.some(({ filePath, type }) => {
-      const path = resolve(filePath);
-      return path === inventoryPath || path === sourceAssetsRecordPath
-        || (type !== 'change' && admission?.paths.has(path));
-    })) admission = undefined;
+    if (changedFiles.some(({ filePath, type }) =>
+      filePath === inventoryPath || filePath === sourceAssetsRecordPath
+        || (type !== 'change' && admission?.paths.has(filePath)))) admission = undefined;
     const previous = pending;
     const refresh = inputs().then(async ({ paths, pluginPaths }) => {
       const { isWorkspaceBuildInputIgnoredPath } = await import('../../stack/scripts/utils/fs/workspaceBuildInputs.mjs');
-      const changed = eventsQueue.find(({ filePath, type }) => {
-        let path = resolve(filePath);
+      const changed = changedFiles.find(({ filePath, type }) => {
+        let path = filePath;
         if (paths.has(path)) return true;
         if (isWorkspaceBuildInputIgnoredPath(relative(repoRoot, path))) return false;
         // Directory membership matters for additions/removals and repairing
@@ -249,11 +250,9 @@ export function watchUiSourcePluginInventory({ metroServer, metroConfig, uiPacka
         return false;
       });
       if (closed || !changed) return;
-      pluginsQueued ||= eventsQueue.some(({ filePath, type }) => {
-        const path = resolve(filePath);
-        return pluginPaths.has(path) || (type !== 'change' && pluginPaths.has(dirname(path))
-          && !isWorkspaceBuildInputIgnoredPath(relative(repoRoot, path)));
-      });
+      pluginsQueued ||= changedFiles.some(({ filePath, type }) =>
+        pluginPaths.has(filePath) || (type !== 'change' && pluginPaths.has(dirname(filePath))
+          && !isWorkspaceBuildInputIgnoredPath(relative(repoRoot, filePath))));
       if (queued) return;
       queued = true;
       await previous;

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
+import { readMetroFileChanges } from './metroFileChanges.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const require = createRequire(path.join(root, 'package.json'));
@@ -88,7 +89,7 @@ try {
             const watcher = server.getBundler().getBundler().getWatcher();
             const changed = new Promise(resolve => {
                 const onChange = event => {
-                    if (!event.eventsQueue.some(change => change.filePath === rebuildEntry)) return;
+                    if (!readMetroFileChanges(event).some(change => change.filePath === rebuildEntry)) return;
                     watcher.removeListener('change', onChange);
                     resolve();
                 };

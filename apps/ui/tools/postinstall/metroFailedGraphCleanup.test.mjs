@@ -7,10 +7,12 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { applyPatch, parsePatch, reversePatch } from 'diff';
+import { readMetroFileChanges } from '../../scripts/metroFileChanges.mjs';
 
 const uiDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const requireFromUi = createRequire(path.join(uiDir, 'package.json'));
-const patchPath = path.resolve(uiDir, '../../patches/metro@0.83.5.patch');
+const metroVersion = requireFromUi('metro/package.json').version;
+const patchPath = path.resolve(uiDir, `../../patches/metro@${metroVersion}.patch`);
 
 function createMetroFixture() {
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'happier-metro-failure-cleanup-')));
@@ -69,8 +71,8 @@ async function startMetro(fixture) {
 async function writeObservedModule(projectRoot, watcher, contents = 'module.exports = "RECOVERED";\n') {
     const filename = path.join(projectRoot, 'missing.js');
     const changed = new Promise(resolve => {
-        const onChange = ({ eventsQueue }) => {
-            if (!eventsQueue.some(event => event.filePath === filename)) return;
+        const onChange = event => {
+            if (!readMetroFileChanges(event).some(change => change.filePath === filename)) return;
             watcher.off('change', onChange);
             resolve();
         };

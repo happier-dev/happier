@@ -6,6 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
+import { metroFileChangeEvent } from '../../../../ui/scripts/metroFileChanges.testkit.mjs';
 import { captureSourceWebBuildInputs } from '../../build/build_source_runtime.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolveDependencyRefreshLockPath } from '../proc/dependency_refresh.mjs';
@@ -85,7 +86,7 @@ test('Plugin UI dependency-change refresh waits for install release and coalesce
     logger: { error: (...args) => failures.push(args) } });
   t.after(async () => { state.release(); await state.writer; await owner.close(); await state.fixture.cleanup(); });
   for (let arrival = 0; arrival < 20; arrival++) {
-    events.emit('change', { eventsQueue: [{ filePath: join(state.uiPackageDir, 'package.json') }] });
+    events.emit('change', metroFileChangeEvent(state.repoRoot, { modified: [join(state.uiPackageDir, 'package.json')] }));
   }
   await t.waitFor(() => assert.ok(state.counts().waits || state.counts().inputReads || failures.length));
   assert.equal(state.counts().inputReads, 0, 'no inventory input census may read during the active install');

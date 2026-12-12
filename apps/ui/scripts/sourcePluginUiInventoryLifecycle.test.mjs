@@ -1,4 +1,4 @@
-// @happier-test-preparation source
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
 import { watchUiSourcePluginInventory } from './ensureWorkspacePackagesBuilt.mjs';
+import { metroFileChangeEvent } from './metroFileChanges.testkit.mjs';
 
 async function inventoryFixture(t) {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-inventory-lifecycle-' });
@@ -44,8 +45,8 @@ async function inventoryFixture(t) {
   return { assetPath, fixture, open };
 }
 
-test('bundle readiness waits for a source refresh already preparing its successor inventory', async t => {
-  const { fixture, open } = await inventoryFixture(t);
+test('bundle readiness serves last-green while a source refresh is preparing its successor inventory', async t => {
+  const { assetPath, fixture, open } = await inventoryFixture(t);
   let began;
   const preparing = new Promise(resolve => { began = resolve; });
   let release;
@@ -57,25 +58,28 @@ test('bundle readiness waits for a source refresh already preparing its successo
     if (++graphReads === 1) { began(); return graphReady; }
     return Promise.resolve({ doesFileExist: () => true });
   });
-  owner.watcher.emit('change', { eventsQueue: [{ type: 'change',
-    filePath: fixture.path('source/apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs') }] });
+  owner.watcher.emit('change', metroFileChangeEvent(fixture.root, {
+    modified: [fixture.path('source/apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs')],
+  }));
   await preparing;
   const readiness = owner.ready();
   readiness.catch(() => {});
   try {
-    // This is a test observation window, not a product timeout. Serving here
-    // gives a freshly reloaded HMR-disabled tab the previous immutable graph.
-    assert.equal(await Promise.race([readiness.then(() => 'served'), delay(100, 'pending')]), 'pending');
+    // p359 / fe6a6fcac65: requests consume last-green until the successor is
+    // admitted and published. This observation window is not a product timeout.
+    assert.equal(await Promise.race([readiness.then(() => 'served'), delay(1000, 'pending')]), 'served',
+      'last-green must serve before successor preparation is released');
+    assert.equal(await fs.promises.readFile(assetPath, 'utf8'), 'module.exports = {};',
+      'the admitted last-green artifact remains readable during preparation');
   } finally {
     const closing = owner.close();
     release({ doesFileExist: () => true });
     await closing;
   }
-  await assert.rejects(readiness, { name: 'AbortError' });
 });
 
-test('bundle readiness includes source changes still discovering their compiler inputs', async t => {
-  const { fixture, open } = await inventoryFixture(t);
+test('bundle readiness serves last-green while source changes are still discovering their compiler inputs', async t => {
+  const { assetPath, fixture, open } = await inventoryFixture(t);
   const cliPath = fixture.path('source/apps/cli/package.json');
   let began;
   const discovering = new Promise(resolve => { began = resolve; });
@@ -90,18 +94,21 @@ test('bundle readiness includes source changes still discovering their compiler 
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const owner = open(async () => ({ doesFileExist: () => true }));
   await discovering;
-  owner.watcher.emit('change', { eventsQueue: [{ type: 'change',
-    filePath: fixture.path('source/apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs') }] });
+  owner.watcher.emit('change', metroFileChangeEvent(fixture.root, {
+    modified: [fixture.path('source/apps/ui/scripts/prepareSourcePluginUiArtifacts.mjs')],
+  }));
   const readiness = owner.ready();
   readiness.catch(() => {});
   try {
-    assert.equal(await Promise.race([readiness.then(() => 'served'), delay(100, 'pending')]), 'pending');
+    assert.equal(await Promise.race([readiness.then(() => 'served'), delay(1000, 'pending')]), 'served',
+      'last-green must serve before refresh input discovery is released');
+    assert.equal(await fs.promises.readFile(assetPath, 'utf8'), 'module.exports = {};',
+      'the admitted last-green artifact remains readable during input discovery');
   } finally {
     const closing = owner.close();
     release();
     await closing;
   }
-  await assert.rejects(readiness, { name: 'AbortError' });
 });
 
 test('retiring an unrelated watch folder does not block valid inventory assets', async t => {

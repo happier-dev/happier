@@ -8,6 +8,7 @@ import fs, { existsSync, readFileSync, watch } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { createHash } from 'node:crypto';
 import { withPatchedProcessEnv } from '../testkit/core/env_scope.mjs';
+import { metroFileChangeEvent } from '../../../ui/scripts/metroFileChanges.testkit.mjs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
@@ -1058,7 +1059,7 @@ for (const lifecycle of ['startup', 'refresh', 'finite']) test(lifecycle === 'fi
   const owner = watchUiSourcePluginInventory({ uiPackageDir, env, metroServer,
     logger: { error: (_message, error) => resolveRefresh(error) } });
   t.after(() => owner.close());
-  events.emit('change', { eventsQueue: [{ filePath: join(repoDir, 'apps/cli/package.json'), type: 'change' }] });
+  events.emit('change', metroFileChangeEvent(repoDir, { modified: [join(repoDir, 'apps/cli/package.json')] }));
   assert.equal(await refreshed, boundaryStop);
 });
 
@@ -1139,8 +1140,9 @@ test('source edits refresh the inventory module consumed by a running Metro', as
   const heldAssets = [];
   let sawCandidate = false;
   let explicitPublication = false;
-  t.mock.method(Watcher.prototype, 'watch', function(onChange) {
+  t.mock.method(Watcher.prototype, 'watch', function(onChange, clocks) {
     return watchChanges.call(this, change => {
+      if (change.event === 'recrawl') return onChange(change);
       const path = resolve(change.root, change.relativePath);
       const consumer = path.startsWith(`${dirname(inventoryPath)}${sep}`);
       if (holdingAssets && consumer && /\.(bundle|map)$/.test(path)) {
@@ -1148,7 +1150,7 @@ test('source edits refresh the inventory module consumed by a running Metro', as
         return;
       }
       onChange(change);
-    });
+    }, clocks);
   });
   metro = await require('metro').createConnectMiddleware(config, { watch: true, waitForBundler: true });
   const graph = await metro.metroServer.getBundler().getBundler().getDependencyGraph();

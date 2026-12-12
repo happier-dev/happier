@@ -11,6 +11,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { runInNewContext } from 'node:vm';
+import { metroFileChangeEvent } from './metroFileChanges.testkit.mjs';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -281,17 +282,20 @@ test('Metro bundle admission serves last-good during source preparation and igno
   assert.deepEqual(await request(), { status: 200, body: incumbent });
   const repoRoot = resolve(uiRoot, '../..');
   // Prime the actual watcher input census and reach a held preparation first.
-  watcher.emit('change', { eventsQueue: [{ filePath: join(uiRoot, 'scripts/prepareSourcePluginUiArtifacts.mjs'), type: 'change' }] });
+  watcher.emit('change', metroFileChangeEvent(repoRoot, {
+    modified: [join(uiRoot, 'scripts/prepareSourcePluginUiArtifacts.mjs')],
+  }));
   await started;
   assert.equal(children.length, 1);
   assert.deepEqual(await request(), { status: 200, body: incumbent }, 'a pending compiler cannot replace last-good request readiness');
-  for (let revision = 0; revision < 76; revision++) watcher.emit('change', { eventsQueue: [
-    { filePath: join(uiRoot, 'sources/app/unrelated.tsx'), type: 'change' },
-    { filePath: join(repoRoot, 'apps/stack/scripts/utils/dev/expo_dev.mjs'), type: 'change' },
-    { filePath: join(repoRoot, '.project/notes.md'), type: 'change' },
-    { filePath: join(repoRoot, 'packages/cli-common/src/machines/managed/provisioners.ts'), type: 'change' },
-    { filePath: inventoryPath, type: 'change' },
+  const unrelated = metroFileChangeEvent(repoRoot, { modified: [
+    join(uiRoot, 'sources/app/unrelated.tsx'),
+    join(repoRoot, 'apps/stack/scripts/utils/dev/expo_dev.mjs'),
+    join(repoRoot, '.project/notes.md'),
+    join(repoRoot, 'packages/cli-common/src/machines/managed/provisioners.ts'),
+    inventoryPath,
   ] });
+  for (let revision = 0; revision < 76; revision++) watcher.emit('change', unrelated);
   // The request's real filesystem admission is also an asynchronous boundary
   // after the queued change handlers; no debounce clock decides the assertion.
   assert.deepEqual(await request(), { status: 200, body: incumbent });

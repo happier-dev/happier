@@ -14,6 +14,7 @@ import { captureSourceWebBuildInputs } from '../../stack/scripts/build/build_sou
 import { createTempFixture } from '../../stack/scripts/testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../../stack/scripts/testkit/core/run_node_capture.mjs';
 import { sourceBuildNodeArgs } from '../../stack/scripts/utils/proc/runSourceBuildCommand.mjs';
+import { metroFileChangeEvent } from './metroFileChanges.testkit.mjs';
 
 test('a failed dependency publication does not strand later source inventory refreshes', async t => {
   const fixture = await createTempFixture(t, { prefix: 'happier-ui-refresh-recovery-' });
@@ -54,12 +55,12 @@ test('a failed dependency publication does not strand later source inventory ref
   } });
   t.after(() => subscription.close());
   for (let edit = 0; edit < 10; edit += 1) {
-    watcher.emit('change', { eventsQueue: [{ filePath: cliManifestPath, type: 'change' }] });
+    watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [cliManifestPath] }));
   }
   assert.equal((await failed).code, 'HAPPIER_DEPENDENCY_REFRESH_FAILED');
   assert.equal(refreshes, 1, 'edits waiting for dependency admission share one refresh');
   await writeFile(generationPath, JSON.stringify({ generation: 'repaired', completedGeneration: 'repaired' }));
-  watcher.emit('change', { eventsQueue: [{ filePath: cliManifestPath, type: 'change' }] });
+  watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [cliManifestPath] }));
   let deadline;
   try {
     await Promise.race([recovered, new Promise((_resolve, reject) => {
@@ -441,7 +442,7 @@ test('live UI failure publication uses scoped target-owned artifacts on executio
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('source inventory refreshes compile only when their observed inputs changed', async t => {
+test('Metro file-map changes republish source inventory only when observed inputs changed', { timeout: 10_000 }, async t => {
   const { default: childProcess } = await import('node:child_process');
   const { syncBuiltinESMExports } = await import('node:module');
   const { basename, dirname } = await import('node:path');
@@ -506,34 +507,34 @@ test('source inventory refreshes compile only when their observed inputs changed
   const owner = watchUiSourcePluginInventory({ uiPackageDir, env, metroServer, metroConfig,
     logger: { info(line) { if (line === '[source-ui] phase=plugin-ui-published') published?.(); }, error: (_message, error) => failures.push(error) } });
   t.after(() => owner.close());
-  const observe = async (path, type, prepares = false) => {
+  const observe = async (path, change, prepares = false) => {
     const publication = prepares ? new Promise(resolve => { published = resolve; }) : null;
-    watcher.emit('change', { eventsQueue: [{ filePath: path, type }] });
+    watcher.emit('change', metroFileChangeEvent(repoRoot, { [change]: [path] }));
     await owner.ready();
     if (publication) await publication;
     assert.deepEqual(failures, []);
     return compilations;
   };
-  assert.equal(await observe(cliManifestPath, 'change', true), 1, 'the first observed input event prepares');
+  assert.equal(await observe(cliManifestPath, 'modified', true), 1, 'the first observed input event prepares');
   // Events that leave every observed input unchanged: a generated locale
   // bundle, an unrelated file beneath an input directory's subtree, and a
   // same-bytes rewrite of an input.
   const localeBundle = join(uiPackageDir, '.expo/hstack/locales/0123.locale.bundle');
   await write(localeBundle, 'bundle');
-  assert.equal(await observe(localeBundle, 'add'), 1, 'a published locale bundle is not a Plugin UI input');
+  assert.equal(await observe(localeBundle, 'added'), 1, 'a published locale bundle is not a Plugin UI input');
   const unrelated = join(repoRoot, 'apps/server/sources/changes/page.ts');
   await write(unrelated, 'export {};\n');
-  assert.equal(await observe(unrelated, 'add'), 1, 'an addition outside every input directory is not an input change');
+  assert.equal(await observe(unrelated, 'added'), 1, 'an addition outside every input directory is not an input change');
   await write(localeSource, 'export const en = 1;\n');
-  assert.equal(await observe(localeSource, 'change'), 1, 'a same-bytes rewrite is not an input change');
+  assert.equal(await observe(localeSource, 'modified'), 1, 'a same-bytes rewrite is not an input change');
   // Asset inputs refresh without compiling Plugin UI.
   const beforeLocaleEdit = pluginCompilations;
   await write(localeSource, 'export const en = 2;\n');
-  assert.equal(await observe(localeSource, 'change', true), 2, 'an edited input prepares');
+  assert.equal(await observe(localeSource, 'modified', true), 2, 'an edited input prepares');
   assert.equal(pluginCompilations, beforeLocaleEdit, 'translation changes must not compile Plugin UI');
   const added = join(uiPackageDir, 'sources/text/es.ts');
   await write(added, 'export const es = 1;\n');
-  assert.equal(await observe(added, 'add', true), 3, 'a new member of an input directory prepares');
+  assert.equal(await observe(added, 'added', true), 3, 'a new member of an input directory prepares');
   assert.equal(pluginCompilations, beforeLocaleEdit, 'translation additions must not compile Plugin UI');
   await owner.close();
   assert.equal(compilations, 3, 'unrelated arrivals and same-byte rewrites add no preparation');
@@ -572,7 +573,7 @@ test('bundle admission serves the last-green inventory while refresh waits for d
     logger: { info(line) { if (line.includes('phase=plugin-ui-refresh')) { graphHeld = true; started(); } }, error() {} } });
   t.after(async () => { releaseGraph(); await owner.close(); });
   await owner.ready(); // The same last-green publication is already admitted.
-  watcher.emit('change', { eventsQueue: [{ filePath: manifest, type: 'change' }] });
+  watcher.emit('change', metroFileChangeEvent(repoRoot, { modified: [manifest] }));
   await refreshing;
   let deadline;
   try {

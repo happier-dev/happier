@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { readMetroFileChanges } from './metroFileChanges.mjs';
 const require = createRequire(import.meta.url);
 const assert = require('node:assert/strict');
 const { mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
@@ -76,7 +77,7 @@ test('Metro watcher and HTTP/HMR readers consume completed installs and stop on 
   };
   const changed = (file, type) => new Promise(resolve => {
     const listener = event => {
-      if (event.eventsQueue.some(entry => entry.filePath === file && (!type || entry.type === type))) { watcher.off('change', listener); resolve(); }
+      if (readMetroFileChanges(event).some(entry => entry.filePath === file && (!type || entry.type === type))) { watcher.off('change', listener); resolve(); }
     }; watcher.on('change', listener);
   });
   const { readdir } = require('node:fs/promises');

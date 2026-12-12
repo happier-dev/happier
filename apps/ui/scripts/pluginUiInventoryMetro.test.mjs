@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createServer, get } from 'node:http';
+import { readMetroFileChanges } from './metroFileChanges.mjs';
 import { retainBundledPluginUiArtifactsInventory } from './generateBundledPluginUiArtifacts.mjs';
 
 const uiRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -73,8 +74,8 @@ test('an atomic private inventory publication reaches the next bundle of a runni
         t.signal.removeEventListener('abort', onAbort);
       };
       const onAbort = () => { cleanup(); reject(t.signal.reason); };
-      const onChange = ({ eventsQueue }) => {
-        if (eventsQueue.some(({ filePath }) => filePath === inventory)) { cleanup(); resolve(); }
+      const onChange = event => {
+        if (readMetroFileChanges(event).some(({ filePath }) => filePath === inventory)) { cleanup(); resolve(); }
       };
       watcher.on('change', onChange);
       t.signal.addEventListener('abort', onAbort, { once: true });
@@ -189,9 +190,10 @@ test('Metro crawl and watch exclude installer and QA scratch without invalidatin
     let scratchInvalidations = 0;
     const sourceChanged = new Promise((resolve, reject) => {
       t.signal.addEventListener('abort', () => reject(t.signal.reason), { once: true });
-      fileMap.on('change', ({ eventsQueue }) => {
-        scratchInvalidations += eventsQueue.filter(({ filePath }) => excluded.includes(filePath)).length;
-        if (eventsQueue.some(({ filePath }) => filePath === source)) resolve();
+      fileMap.on('change', event => {
+        const changedFiles = readMetroFileChanges(event);
+        scratchInvalidations += changedFiles.filter(({ filePath }) => excluded.includes(filePath)).length;
+        if (changedFiles.some(({ filePath }) => filePath === source)) resolve();
       });
     });
     // A scale-shaped burst in watched roots must produce no scratch-driven
