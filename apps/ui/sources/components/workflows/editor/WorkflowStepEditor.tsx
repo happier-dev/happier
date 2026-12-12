@@ -70,6 +70,8 @@ type WorkflowStepPromptFieldProps = Readonly<{
     onCommitDocument?: () => void;
     onFocusPrompt: () => void;
     agentInputContext?: React.ComponentProps<typeof ScopedAuthoringComposer>['agentInputContext'];
+    /** `embedded` (default) inside a step's card, whose edge it uses; `document` where nothing around it draws one. */
+    panelPresentation?: React.ComponentProps<typeof ScopedAuthoringComposer>['panelPresentation'];
     /** `false` shows the prompt's static picture until the author activates it (the host's editing demand). */
     editing: boolean;
     onRequestEdit?: () => void;
@@ -117,7 +119,7 @@ const WorkflowStepPromptField = React.memo(React.forwardRef<
             <ScopedAuthoringComposer
                 inputAccessibilityLabel={props.accessibilityLabel}
                 // The step's card is the edge (owner 2026-11-15: one card anatomy, no grey composer fill).
-                panelPresentation="embedded"
+                panelPresentation={props.panelPresentation ?? 'embedded'}
                 // A step card is narrower than its window: its chips wrap rather than clip on a rail (M5).
                 hostActionBarLayout="wrap"
                 inputExpansion={inputExpansion}
@@ -165,6 +167,7 @@ export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle
     onFocusPrompt: () => void;
     onRequestEdit?: () => void;
     agentInputContext?: WorkflowStepPromptFieldProps['agentInputContext'];
+    panelPresentation?: WorkflowStepPromptFieldProps['panelPresentation'];
 }>>(function WorkflowStepPrompt(props, ref) {
     // The prompt's handlers close over the current document through a ref, so
     // they stay referentially stable while the whole draft changes underneath.
@@ -211,6 +214,7 @@ export const WorkflowStepPrompt = React.forwardRef<ScopedAuthoringComposerHandle
             onCommitDocument={props.onCommitDocument}
             onFocusPrompt={handleFocusPrompt}
             agentInputContext={props.agentInputContext}
+            panelPresentation={props.panelPresentation}
             editing={props.editing}
             {...(props.onRequestEdit === undefined ? {} : { onRequestEdit: handleRequestEdit })}
         />

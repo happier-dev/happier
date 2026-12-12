@@ -241,7 +241,7 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 <Icon name={glyph} size={compact ? ICON_SIZE.xs : ICON_SIZE.sm} color={theme.colors.text.secondary} />
                             </View>
                             : node.kind === 'wait' ? null
-                                : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} size={markSize} />}
+                                : props.agentMarkForNode?.(node) ?? <ExecutionRunAgentMark agentId={null} iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={markSize} />}
                     </View>
                 );
             }

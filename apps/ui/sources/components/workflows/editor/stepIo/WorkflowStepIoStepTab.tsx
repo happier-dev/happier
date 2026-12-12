@@ -139,6 +139,8 @@ function StepTabBody(
           accessibilityLabel={`${t('workflows.run.stepIo.prompt')} · ${workflowBlockReferenceLabel(step)}`}
           editable={props.editable}
           editing
+          // The column draws no card around the prompt, so the composer brings its own edge (lab io-inspector).
+          panelPresentation="document"
           onChangeDocument={(document) =>
             writeStep(
               (current) => ({ ...current, document }),
