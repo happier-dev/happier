@@ -791,7 +791,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
       />
       {captureTab === 'logs' ? <SelectionListFilterChips placement="inline"
         filters={logFilters.filtersFor(data?.list === 'logs' ? data.items : [])} /> : null}
-      {endpoint ? <TextLinkButton testID="telemetry.capture.endpoint.back"
+      {endpoint ? <TextLinkButton testID="telemetry.capture.endpoint.back" icon="caret-left"
         label={t('deploymentTelemetry.tabs.endpoints')} tone="quiet" size="meta"
         onPress={() => { closeEndpoint(); setOpenTraceId(null); }} /> : null}
       {active && endpoint && reads && lifetime && capabilities.metrics ? (
@@ -1056,7 +1056,7 @@ export function TelemetryRequestDetail(props: Readonly<{
     <View style={[styles.detail, { paddingHorizontal: detailInsetPx }]} testID="project-deployments.telemetry.request">
       <View style={styles.detailHeader}>
         {props.onBack ? (
-          <TextLinkButton testID="project-deployments.telemetry.request.back" label={props.backLabel ?? t('deploymentTelemetry.request.back')}
+          <TextLinkButton testID="project-deployments.telemetry.request.back" icon="caret-left" label={props.backLabel ?? t('deploymentTelemetry.request.back')}
             onPress={props.onBack} tone="quiet" size="meta" />
         ) : null}
         {/* The request's identity (title step, its facts under it) leads; its actions stand at the line's end and, where
