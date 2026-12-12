@@ -233,17 +233,20 @@ async function createReconcileAuthorityHarness(options: HarnessOptions = {}) {
                 : {}),
         },
     });
+    const isCurrent = async () => true;
     const requesterAccountProjection = {
         accountId: requesterAccountId,
         serverId: 'managed-home',
         accountEncryptionMode: 'plain' as const,
         projectAccountRowCipher: createProjectAccountRowReaderV1({ mode: 'plain' }),
+        isCurrent,
+        readArtifact: async () => null,
         [requesterActionContext]: {
             authorization: baseAuthorization,
             credentials: { token: requesterToken, encryption: null },
             savedSecretOperationContext: undefined,
             serverHttpBaseUrl: target.applicationUrl,
-            isCurrent: async () => true,
+            isCurrent,
             resolveEncryption: async () => ({ mode: 'plain' as const }),
         },
     };
