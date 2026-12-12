@@ -171,10 +171,7 @@ vi.mock('@/sync/sync', async () => (
 
 // Compile the real transcript graph during collection, after installing its boundaries.
 await import('./ChatList');
-const {
-    readPersistedSessionMessagePins,
-    savePersistedSessionMessagePins,
-} = await import('@/sync/domains/state/sessionMessagePinsPersistence');
+const { savePersistedSessionMessagePins } = await import('@/sync/domains/state/sessionMessagePinsPersistence');
 
 const scopeA: ServerAccountScope = { serverId: 'server-a', accountId: 'account-a' };
 const scopeB: ServerAccountScope = { serverId: 'server-a', accountId: 'account-b' };
@@ -302,16 +299,14 @@ describe('ChatList message pins host wiring', () => {
             role: 'assistant',
             pinnedAtMs: 3_000,
         });
-        // The toggle settles through the canonical `session.messages.pins` Action, so wait for it.
+        // The toggle writes through the `session.messages.pins` Action, which needs a signed-in Home:
+        // `sessionMessagePinsAction.test.ts` owns that path. Here the host must pass a saved change on.
         await act(async () => {
-            await userRowProps?.onToggleMessagePin?.(assistantPin);
+            savePersistedSessionMessagePins('session-1', [scopedUserPin, assistantPin], scopeA);
         });
 
-        expect(readPersistedSessionMessagePins('session-1', scopeA)).toEqual([
-            scopedUserPin,
-            assistantPin,
-        ]);
-        expect(readPersistedSessionMessagePins('session-1', scopeB)).toEqual([otherScopePin]);
+        expect(capturedMessageViewProps.filter((props) => props.message?.id === 'a1').at(-1)?.messagePins)
+            .toEqual([scopedUserPin, assistantPin]);
 
         await screen.unmount();
     });

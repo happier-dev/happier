@@ -293,8 +293,8 @@ describe('PetAppShellCompanionMount.native', () => {
 
         expect(screen.findByTestId('pet-app-shell-companion-root')).not.toBeNull();
         expect(screen.findByTestId('pet-app-shell-companion-sprite')?.props['data-pet-state']).toBe('idle');
-        expect(screen.root.findAllByType('SkiaImage')[0]?.props.image).toBe(
-            `skia-image:${String(resolveBuiltInPetPackage('milo').spritesheetSource)}`,
+        expect(screen.root.findAllByType('SkiaImage')[0]?.props.image.data.uri).toBe(
+            String(resolveBuiltInPetPackage('milo').spritesheetSource),
         );
         const rootStyle = StyleSheet.flatten(screen.findByTestId('pet-app-shell-companion-root')?.props.style);
         expect(rootStyle).toEqual(expect.objectContaining({

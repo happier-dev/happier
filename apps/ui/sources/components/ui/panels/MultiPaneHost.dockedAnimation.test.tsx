@@ -35,7 +35,7 @@ installPanelCommonModuleMocks({
                 },
                 timing: (_value: any, config: any) => {
                     capturedTimingConfigs.push(config);
-                    return { start: () => undefined };
+                    return { start: () => undefined, stop: () => undefined };
                 },
             },
             View: (props: any) => React.createElement('View', props, props.children),

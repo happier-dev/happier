@@ -324,8 +324,14 @@ describe('PetAppShellCompanionMount', () => {
         expect(sprite?.props['data-pet-state']).toBe('idle');
     });
 
-    it('renders pet-attached activity bubbles in the ordinary web app shell', async () => {
+    it.each([
+        { preview: 'status_only', namesSession: false },
+        { preview: 'title_only', namesSession: true },
+    ] as const)('renders pet-attached activity bubbles with the $preview details the Home allows', async ({ preview, namesSession }) => {
         enableAccountPetsForTest();
+        saveAccountSettings({ serverId: homeA, accountId: 'owner-a' }, settingsParse({
+            attentionDeliveryPolicyV1: { privacy: { defaultPreviewBehavior: preview } },
+        }), 2);
         vi.spyOn(Date, 'now').mockReturnValue(3_000);
         activityState.sessions = [
             createSessionFixture({
@@ -350,10 +356,9 @@ describe('PetAppShellCompanionMount', () => {
 
         expect(screen.findByTestId('desktop-pet-overlay-tray')).toBeTruthy();
         expect(screen.findByTestId('desktop-pet-overlay-tray-item-session-needs-user')).toBeTruthy();
-        expect(collectHostText(screen.tree)).toEqual(expect.arrayContaining([
-            'project',
-            expect.stringContaining('Home A'),
-        ]));
+        const bubbleText = collectHostText(screen.tree);
+        expect(bubbleText).toContainEqual(expect.stringContaining('Home A'));
+        expect(bubbleText.includes('project')).toBe(namesSession);
     });
 
     it('persists dismissed web app-shell activity bubbles by dismiss key', async () => {
