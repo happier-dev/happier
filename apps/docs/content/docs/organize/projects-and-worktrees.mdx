@@ -43,6 +43,33 @@ opens so you can choose a script.
 Phones open those destinations as pages rather than squeezing the desktop
 columns together. The same Project and exact checkout remain selected.
 
+## Design Works in a checkout
+
+Repo-backed Design Works are unreleased 0.3 development behavior. Select the
+Project checkout and open **Design** to see its repository Works alongside
+your Account Works. You can also open a Work directly from **Files** by
+selecting its `work.json` in `.happier/designs/`. The selected Machine needs
+to be online for Studio to read and save those files.
+
+Use **Save copy to repo** from an Account Work to put an independent copy in
+the selected checkout. From a repository Work, **Commit…** opens **Source
+control** for that checkout so you can review and commit its changes.
+You can also copy the design to Happier Home or publish a frozen preview.
+The person who publishes owns the preview Artifact. The shared
+preview contains the design and its media without exposing checkout paths.
+
+If Git or another editor changes a file while you are working, Studio keeps
+your draft and Undo history. Save a copy to keep the draft, or choose
+**Refresh** to load the checkout version. A markup warning lists affected
+files and lines. You can edit other frames while the warning is present.
+Repair the source or choose **Edit stripped preview** for each file you want
+Studio to rewrite.
+
+When editing through Actions, pass the repository save basis returned by
+`happier design work read`. Set `includeAssets` on that read if the edit
+changes an image binding that uses an existing asset or removes an asset, so the save can
+also check the affected asset bytes.
+
 ## Sources and Open
 
 A Source remembers repository metadata for reuse or sharing. It is separate
