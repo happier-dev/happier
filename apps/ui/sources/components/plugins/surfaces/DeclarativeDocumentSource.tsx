@@ -71,6 +71,8 @@ type DeclarativeDocumentSourceState = Readonly<{
  */
 export type DeclarativeDocumentSourcePresentation =
     | 'initialLoading'
+    /** The host holds this surface's reads (no Machine can answer), so no first document is on its way. */
+    | 'inactive'
     | 'fresh'
     | 'refreshingLkg'
     | 'staleReconnectingLkg'
@@ -84,6 +86,11 @@ export type DeclarativeDocumentSourceInput = Readonly<{
     documentSource: unknown;
     /** Host-private mounted Resource currentness; absent callers use host identity as a safe fallback. */
     mountScope?: DeclarativeDocumentSourceMountScope | null;
+    /**
+     * Whether the host lets this mount's Resource reads run (the one fact it also hands the Resource store as
+     * its activity). Absent callers read live.
+     */
+    readsActive?: boolean;
     /**
      * The exact host-private mounts from the same target-scoped daemon response
      * as this parent surface. Protocol remains the sole normalizer and rejects
@@ -121,13 +128,15 @@ export type DeclarativeDocumentSourceResult = Readonly<{
 function resolveDeclarativeDocumentSourcePresentation(input: Readonly<{
     hasDynamicLkg: boolean;
     invalidDocument: boolean;
+    readsActive: boolean;
     resource: PluginUiResourceSnapshot;
 }>): DeclarativeDocumentSourcePresentation {
     if (input.invalidDocument) return 'invalidDocument';
     if (!input.hasDynamicLkg) {
-        return input.resource.error !== undefined || input.resource.subscription === 'ended'
-            ? 'terminalUnavailable'
-            : 'initialLoading';
+        if (input.resource.error !== undefined || input.resource.subscription === 'ended') return 'terminalUnavailable';
+        // The Resource store reports `pending: 'initial'` before its first read starts. While the host holds
+        // reads nothing will start, so that fact is not "loading".
+        return input.readsActive ? 'initialLoading' : 'inactive';
     }
     if (input.resource.pending === 'refresh') return 'refreshingLkg';
     if (
@@ -569,6 +578,7 @@ export function useDeclarativeDocumentSource(input: DeclarativeDocumentSourceInp
     const presentation = resolveDeclarativeDocumentSourcePresentation({
         hasDynamicLkg: currentState.digest !== undefined,
         invalidDocument: currentState.invalidDocument,
+        readsActive: input.readsActive !== false,
         resource,
     });
     return React.useMemo(() => Object.freeze({

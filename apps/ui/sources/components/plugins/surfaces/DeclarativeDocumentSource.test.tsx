@@ -337,6 +337,7 @@ type PluginHostApiProviderPrivateResourceProps = React.ComponentProps<typeof Plu
     accountLifetime?: DocumentAccountLifetime | null;
     resourceStoreGeneration?: string;
     mountedPluginId?: string;
+    surfaceActivity?: Readonly<{ active: boolean }>;
 }>;
 
 const PluginHostApiProviderWithPrivateResourceBinding = PluginHostApiProvider as unknown as React.ComponentType<
@@ -414,8 +415,10 @@ function Probe(props: Readonly<{
     onCommit?: (value: string | null) => void;
     retireBeforePassiveAdoption?: () => void;
     preparedTargetedSurfaces?: readonly PluginDeclarativePreparedTargetedSurfaceInventoryEntryV1[];
+    readsActive?: boolean;
 }>) {
     const source = useDeclarativeDocumentSource({
+        ...(props.readsActive === undefined ? {} : { readsActive: props.readsActive }),
         pluginId: 'acme.dashboard',
         staticModel: props.staticModel ?? staticModel,
         documentSource: { kind: 'resource', resourceId: 'live-dashboard' },
@@ -1480,5 +1483,43 @@ describe('useDeclarativeDocumentSource', () => {
             invalidDocument: true,
             documentPresentation: 'invalidDocument',
         });
+    });
+});
+
+describe('useDeclarativeDocumentSource while its reads are held', () => {
+    const renderHeld = (hostApi: PluginUiHostApi, active: boolean) => (
+        <PluginHostApiProviderWithPrivateResourceBinding hostApi={hostApi} surfaceActivity={{ active }}>
+            <Probe readsActive={active} />
+        </PluginHostApiProviderWithPrivateResourceBinding>
+    );
+
+    it('says nothing is loading while a first document cannot be read, then loads it once reads resume', async () => {
+        const pendingRead = deferred<ResourceContent>();
+        const readResource = vi.fn(() => pendingRead.promise);
+        const hostApi = createDocumentHost({ readResource });
+        let tree!: ReturnType<typeof create>;
+
+        // No Machine to read from: the host holds the surface's reads, so no read is in flight.
+        await act(async () => { tree = create(renderHeld(hostApi, false)); await flushMicrotasks(); });
+        expect(readResource).not.toHaveBeenCalled();
+        expect(tree.root.findByType('output').props).toMatchObject({
+            value: 'Static dashboard',
+            documentPresentation: 'inactive',
+            sourceError: false,
+        });
+
+        // A Machine is added while the widget stays open: the same mount starts the first read without a reload.
+        await act(async () => { tree.update(renderHeld(hostApi, true)); await flushMicrotasks(); });
+        expect(readResource).toHaveBeenCalledTimes(1);
+        expect(tree.root.findByType('output').props.documentPresentation).toBe('initialLoading');
+        await act(async () => {
+            pendingRead.resolve(resourceRead({ version: 1, root: { kind: 'text', text: 'Live dashboard' } }));
+            await flushMicrotasks();
+        });
+        expect(tree.root.findByType('output').props).toMatchObject({ value: 'Live dashboard', documentPresentation: 'fresh' });
+
+        // The Machine goes offline after the content loaded: the loaded document stays, with nothing said about loading.
+        await act(async () => { tree.update(renderHeld(hostApi, false)); await flushMicrotasks(); });
+        expect(tree.root.findByType('output').props).toMatchObject({ value: 'Live dashboard', documentPresentation: 'fresh' });
     });
 });

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateCardSize } from '@/components/ui/surfaces/surfaceStateSize';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -1564,14 +1565,17 @@ export function DeclarativePluginSurface(props: Readonly<{
             ) : null}
             {documentSourceNotice ? (
                 <View testID={`plugin-declarative-document-source-status:${documentSourceState}`}>
-                    <HappierValidationMessage
-                        testID={documentSourceFailed
-                            ? 'plugin-declarative-document-source-error'
-                            : undefined}
-                        message={`${documentSourceNotice.title}. ${documentSourceNotice.reason}`}
-                        accessibilityLiveRegion="polite"
-                        theme={presentationTheme}
-                    />
+                    {documentSourceFailed ? (
+                        <HappierValidationMessage
+                            testID="plugin-declarative-document-source-error"
+                            message={`${documentSourceNotice.title}. ${documentSourceNotice.reason}`}
+                            accessibilityLiveRegion="polite"
+                            theme={presentationTheme}
+                        />
+                    ) : (
+                        // Loading is not a failure: the shared retained-content line says it, in the layout and quiet.
+                        <SurfaceFreshnessLine reason={documentSourceNotice.reason} busy />
+                    )}
                     {documentSourceAction ? (
                         <HappierPressable
                             testID="plugin-declarative-document-source-retry"

@@ -129,7 +129,7 @@ import { useLivePluginResource, type PluginUiResourceSnapshot } from '@happier-d
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { completePresentationPluginUiDataClient } from '@/dev/testkit/pluginUiDataClient';
-import { createPluginUiResourceStore } from '@happier-dev/plugin-ui/advanced';
+import { createPluginUiResourceStore, PluginUiSurfaceNoticeContext, type PluginUiSurfaceNotice } from '@happier-dev/plugin-ui/advanced';
 import {
     type HappierUiEnvironment,
 } from '@happier-dev/plugin-ui/environment';
@@ -5537,6 +5537,52 @@ describe('PluginSurfacePlacementHost', () => {
             expect(screen.findByTestId('plugin-declarative-document-source-status:loading')).toBeNull();
             expect(screen.findByTestId('plugin-declarative-document-source-status:refreshing')).toBeNull();
             await act(async () => { releaseRefresh?.(); });
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('says only that a Machine is needed while a first document cannot be read: no loading notice and no placeholder beside the card', async () => {
+        declarativeSettingsGetMock.mockResolvedValue({ supported: false, reason: 'error' });
+        const resourceRequests: string[] = [];
+        realResourceTransport.request = async (method) => {
+            resourceRequests.push(method);
+            throw new Error(`Unexpected Resource daemon method: ${method}`);
+        };
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+        // The Machine this widget runs on is known and does not answer: its reads are held until it does.
+        pluginSurfaceConnectivity.machineOnlineById.set('machine-1', false);
+        applyPluginSurfaceConnectivity();
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        // What a widget frame offers its body once no Machine can run it (WidgetMachineNoticeBoundary): the host's
+        // sentence and a replacement card the body says in its own place. A stable object, as the frame's own is.
+        const claims: string[] = [];
+        const frameNotice: PluginUiSurfaceNotice = {
+            sentence: 'Needs a machine',
+            replacement: React.createElement('View', { testID: 'board-widget-machine-required' }),
+            claim: (id) => { claims.push(id); return () => {}; },
+        };
+        const projection = declarativeDocumentProjection();
+        const screen = await renderScreen(
+            <PluginUiSurfaceNoticeContext.Provider value={frameNotice}>
+                <PluginSurfacePlacementHost
+                    placement={declarativeDocumentPlacement()}
+                    machineId="machine-1"
+                    serverId="server-a"
+                    sessionId="session-live-dashboard"
+                    pluginUiProjection={projection}
+                    platform="web"
+                />
+            </PluginUiSurfaceNoticeContext.Provider>,
+        );
+        try {
+            await flushHookEffects({ cycles: 2 });
+            expect(screen.findByTestId('board-widget-machine-required')).not.toBeNull();
+            expect(claims).toHaveLength(1);
+            expect(screen.findByTestId('plugin-declarative-document-source-status:loading')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.state.loading.title'));
+            expect(screen.getTextContent()).not.toContain('Static dashboard');
+            expect(resourceRequests).toEqual([]);
         } finally {
             await screen.unmount();
         }

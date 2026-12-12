@@ -96,7 +96,8 @@ import type {
 } from '@happier-dev/plugin-sdk/ui';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { usePluginUiMediaStage } from './usePluginUiMediaStage';
-import { PluginHostApiProvider } from '@happier-dev/plugin-ui/advanced';
+import { PluginHostApiProvider, PluginUiSurfaceNoticeContext } from '@happier-dev/plugin-ui/advanced';
+import { useClaimedHostFailureNotice } from '@/components/ui/surfaces/claimableSurfaceNotice';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 
 import { resolveNegotiatedPluginSurfaceHostApiMethods } from '@/components/plugins/hostApi/negotiatedMethods';
@@ -646,6 +647,7 @@ function resolveDeclarativeDocumentPluginSurfaceState(
     switch (presentation) {
         case 'initialLoading':
             return 'loading';
+        case 'inactive':
         case 'fresh':
             return 'available';
         case 'refreshingLkg':
@@ -662,6 +664,8 @@ function resolveDeclarativeDocumentPluginSurfaceState(
 function DeclarativePluginSurfaceDocumentContent(
     props: DeclarativePluginSurfaceWithDocumentSourceProps & Readonly<{
         documentMountScope: DeclarativeDocumentSourceMountScope;
+        /** The same activity fact the mounted Resource store reads under (`PluginHostApiProvider`). */
+        readsActive: boolean;
         contrast: SurfaceContext['contrast'];
         presentationEnvironment: ReturnType<typeof projectHappierUiEnvironment>;
     }>,
@@ -671,10 +675,18 @@ function DeclarativePluginSurfaceDocumentContent(
         staticModel: props.staticModel,
         documentSource: props.documentSource,
         mountScope: props.documentMountScope,
+        readsActive: props.readsActive,
         ...(props.preparedTargetedSurfaces === undefined
             ? {}
             : { preparedTargetedSurfaces: props.preparedTargetedSurfaces }),
     });
+    // Nothing can load while the host holds this surface's reads for a Machine it does not have. The widget frame's
+    // missing-Machine card then is the body's one state: claim it and draw it here, as every plugin body does, so the
+    // placeholder model is not drawn beside it.
+    const hostNotice = React.useContext(PluginUiSurfaceNoticeContext);
+    const claimedMissingMachine = useClaimedHostFailureNotice(
+        document.presentation === 'inactive' && hostNotice?.replacement != null, false,
+    );
     const documentSurfacePresentation = resolvePluginSurfaceStatePresentation({
         state: resolveDeclarativeDocumentPluginSurfaceState(document.presentation),
         reasonCode: document.invalidDocument
@@ -685,6 +697,7 @@ function DeclarativePluginSurfaceDocumentContent(
         // LKG until a complete dynamic document is atomically adopted.
         hasRetainedContent: true,
     });
+    if (claimedMissingMachine?.replacement) return <>{claimedMissingMachine.replacement}</>;
     return (
         <DeclarativePluginSurface
             environment={props.presentationEnvironment}
@@ -867,24 +880,24 @@ function DeclarativePluginSurfaceWithDocumentSource(
             />
         );
     }
+    const readsActive = props.controller.isCurrent()
+        && props.interactionEnabled
+        && props.daemonInteractionEnabled
+        && presented;
     return (
         <PluginHostApiProviderWithPrivateResourceBinding
             hostApi={hostApiAdapter.api}
             accountLifetime={documentMountScope.accountLifetime}
             resourceStoreGeneration={documentMountScope.occurrenceId}
             mountedPluginId={documentMountScope.pluginId}
-            surfaceActivity={{
-                active: props.controller.isCurrent()
-                    && props.interactionEnabled
-                    && props.daemonInteractionEnabled
-                    && presented,
-            }}
+            surfaceActivity={{ active: readsActive }}
             {...(props.composerRef === undefined ? {} : { composerRef: props.composerRef })}
         >
             <DeclarativePluginSurfaceDocumentContent
                 presentationEnvironment={presentationEnvironment}
                 {...props}
                 documentMountScope={documentMountScope}
+                readsActive={readsActive}
                 contrast={environment.contrast}
             />
         </PluginHostApiProviderWithPrivateResourceBinding>
