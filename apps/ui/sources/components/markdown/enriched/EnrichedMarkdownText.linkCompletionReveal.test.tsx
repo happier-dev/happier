@@ -89,7 +89,7 @@ describe('EnrichedMarkdownText — inline links', () => {
             'Open **http://example.test:8766**.',
             'Open (*https://devbox:8443/path?q=1#tab*).',
             'Open www.example.com:8080/path.',
-            'Keep `http://localhost:8766`, www.localhost, and http://localhost:invalid literal.',
+            'Keep `curl http://localhost:8766`, www.localhost, and http://localhost:invalid literal.',
         ].join('\n\n');
 
         try {
@@ -107,7 +107,42 @@ describe('EnrichedMarkdownText — inline links', () => {
                 { href: 'https://devbox:8443/path?q=1#tab', text: 'https://devbox:8443/path?q=1#tab', parentTag: 'EM' },
                 { href: 'http://www.example.com:8080/path', text: 'www.example.com:8080/path', parentTag: 'P' },
             ]);
-            expect(container.querySelector('code')?.textContent).toBe('http://localhost:8766');
+            expect(container.querySelector('code')?.textContent).toBe('curl http://localhost:8766');
+        } finally {
+            await act(async () => { root.unmount(); });
+        }
+    });
+
+    it('links only whole inline code URLs and preserves explicit link destinations', async () => {
+        const parser = await loadPatchedWebParseMarkdown();
+        await parser.preloadMarkdownRuntime();
+        const { EnrichedMarkdownText } = await loadPatchedWebEnrichedMarkdownText();
+        (globalThis as typeof globalThis & { React?: typeof React }).React = React;
+        const container = document.createElement('div');
+        const root = createRoot(container);
+        const markdown = [
+            'Open `http://localhost:5173`, **``www.example.com/report.,``**, or `mailto:dev@example.com`.',
+            '`https://example.com/a_(b)?items[0]=1&copy;=2` and [`https://example.com`](https://happier.dev).',
+            'Keep `curl https://example.com`, `javascript:alert(1)`, and `ftp://example.com` literal.',
+            '> ~~~text\n> `https://example.com`\n> ~~~',
+        ].join('\n\n');
+
+        try {
+            await act(async () => {
+                root.render(<EnrichedMarkdownText markdown={renderedMarkdownFor(markdown)} />);
+            });
+            expect(Array.from(container.querySelectorAll('a > code'), (code) => [
+                code.textContent, code.parentElement?.getAttribute('href'),
+            ])).toEqual([
+                ['http://localhost:5173', 'http://localhost:5173'],
+                ['www.example.com/report.,', 'https://www.example.com/report'],
+                ['mailto:dev@example.com', 'mailto:dev@example.com'],
+                ['https://example.com/a_(b)?items[0]=1&copy;=2', 'https://example.com/a_(b)?items[0]=1&copy;=2'],
+                ['https://example.com', 'https://happier.dev'],
+            ]);
+            expect(Array.from(container.querySelectorAll('code:not(a > code)'), (code) => code.textContent)).toEqual([
+                'curl https://example.com', 'javascript:alert(1)', 'ftp://example.com', '`https://example.com`\n',
+            ]);
         } finally {
             await act(async () => { root.unmount(); });
         }

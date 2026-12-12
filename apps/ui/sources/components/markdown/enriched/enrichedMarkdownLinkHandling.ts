@@ -1,57 +1,12 @@
+import { isExternallyOpenableMarkdownLink, normalizeMarkdownLinkUrl, readInlineCodeExternalUrl } from '../markdownLinkPolicy';
+import { readMarkdownInlineCode } from '../markdownSyntax';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import {
     isStreamingIncompleteLinkHref,
     STREAMING_INCOMPLETE_LINK_HREF,
 } from '../streaming/streamingMarkdownRepairConfig';
 
-function stripTerminalLineAnchor(value: string): string {
-    return value.replace(/:\d+(?::\d+)?$/, '');
-}
-
-function isLocalPathLikeMarkdownTarget(value: string): boolean {
-    const pathCandidate = stripTerminalLineAnchor(value);
-    if (!pathCandidate) return false;
-
-    return (
-        pathCandidate.startsWith('/') ||
-        pathCandidate.startsWith('./') ||
-        pathCandidate.startsWith('../') ||
-        pathCandidate.startsWith('\\\\') ||
-        /^[A-Za-z]:[\\/]/.test(pathCandidate) ||
-        /[\\/]/.test(pathCandidate)
-    );
-}
-
-function isExternallyOpenableMarkdownLink(value: string): boolean {
-    const lower = value.toLowerCase();
-    return (
-        lower.startsWith('http://') ||
-        lower.startsWith('https://') ||
-        lower.startsWith('mailto:')
-    );
-}
-
-export function normalizeMarkdownLinkUrl(raw: string): string | null {
-    const trimmed = String(raw ?? '').trim();
-    if (!trimmed) return null;
-
-    const lowerTrimmed = trimmed.toLowerCase();
-    const candidate = lowerTrimmed.startsWith('www.') ? `https://${trimmed}` : trimmed;
-    const lower = candidate.toLowerCase();
-
-    if (lower.startsWith('javascript:') || lower.startsWith('data:')) return null;
-    if (/\s|[\u0000-\u001F\u007F]/.test(candidate)) return null;
-
-    if (isExternallyOpenableMarkdownLink(candidate) || lower.startsWith('file://')) {
-        return candidate;
-    }
-
-    if (isLocalPathLikeMarkdownTarget(candidate)) {
-        return candidate;
-    }
-
-    return null;
-}
+export { normalizeMarkdownLinkUrl } from '../markdownLinkPolicy';
 
 const autolinkTargetPattern = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|www\.)/;
 
@@ -136,8 +91,16 @@ function extractMarkdownLinkDestination(raw: string): Readonly<{
 function normalizeExplicitMarkdownLinks(markdown: string): string {
     let out = '';
     const closingDelimiters = indexClosingMarkdownDelimiters(markdown);
-
+    const codeByStart = new Map(readMarkdownInlineCode(markdown).map((code) => [code.from, code]));
     for (let index = 0; index < markdown.length; index += 1) {
+        const code = codeByStart.get(index);
+        if (code) {
+            const rawCode = markdown.slice(code.from, code.to);
+            const url = code.explicitLink ? null : readInlineCodeExternalUrl(code.text);
+            out += url ? `[${rawCode}](<${url.replace(/&/g, '\\$&')}>)` : rawCode;
+            index = code.to - 1;
+            continue;
+        }
         const char = markdown[index];
         if (char !== '[' || markdown[index - 1] === '!') {
             out += char;

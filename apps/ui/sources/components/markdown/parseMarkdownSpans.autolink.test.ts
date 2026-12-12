@@ -46,10 +46,10 @@ describe('parseMarkdownSpans (auto-link)', () => {
     }
   });
 
-  it('does not auto-link inside inline code spans', () => {
+  it('links a whole inline code URL and keeps its code style', () => {
     const spans = plainSpanTexts(parseMarkdownSpans('`https://example.com`', false));
     expect(spans).toEqual([
-      { text: 'https://example.com', url: null, styles: ['code'] },
+      { text: 'https://example.com', url: 'https://example.com', styles: ['code'] },
     ]);
   });
 
@@ -84,7 +84,8 @@ describe('parseMarkdownSpans (auto-link)', () => {
     expect(parseMarkdownSpans(input, false)).toEqual([
       { text: url, url, styles: ['bold'] },
       { text: 'doc', url: 'https://happier.dev', styles: ['bold'] },
-      { text: ' \`https://example.test\`', url: null, styles: ['bold'] },
+      { text: ' ', url: null, styles: ['bold'] },
+      { text: 'https://example.test', url: 'https://example.test', styles: ['bold', 'code'] },
     ]);
   });
 
@@ -101,9 +102,19 @@ describe('parseMarkdownSpans (auto-link)', () => {
     ]);
   });
 
-  it('does not auto-link URLs inside inline code wrapped in bold', () => {
-    expect(plainSpanTexts(parseMarkdownSpans('**`https://example.com`**', false))).toEqual([
-      { text: '`https://example.com`', url: null, styles: ['bold'] },
+  it('normalizes code-span destinations without consuming visible punctuation', () => {
+    expect(plainSpanTexts(parseMarkdownSpans('**``www.example.com/a_(b)?items[0]=1.,``**', false))).toEqual([
+      { text: 'www.example.com/a_(b)?items[0]=1.,', url: 'https://www.example.com/a_(b)?items[0]=1', styles: ['bold', 'code'] },
+    ]);
+  });
+
+  it('keeps commands and unsupported schemes literal and preserves explicit destinations', () => {
+    expect(plainSpanTexts(parseMarkdownSpans('`curl https://example.com` `ftp://example.com` [`https://example.com`](mailto:test@example.com)', false))).toEqual([
+      { text: 'curl https://example.com', url: null, styles: ['code'] },
+      { text: ' ', url: null, styles: [] },
+      { text: 'ftp://example.com', url: null, styles: ['code'] },
+      { text: ' ', url: null, styles: [] },
+      { text: 'https://example.com', url: 'mailto:test@example.com', styles: ['code'] },
     ]);
   });
 });
