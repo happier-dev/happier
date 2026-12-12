@@ -20,7 +20,8 @@ vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () =>
   (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('expo-router', async () => await vi.importActual('expo-router/build/index'));
+vi.mock('expo-router', async () =>
+  (await import('@/dev/testkit/mocks/router')).loadActualExpoRouterModule('expo-router/build/index'));
 vi.mock('expo-router/build/react-navigation/native/index', async () =>
   await vi.importActual('expo-router/build/react-navigation/native/index'));
 // Native screens are the platform boundary; Expo's route, params and history owners stay real.
@@ -92,7 +93,7 @@ it.each(callbacks)('keeps $path query-free through lazy route hydration and Copy
   await vi.waitFor(() => expect(screen.findAllByType('CallbackLoading' as never)).toHaveLength(1));
   const initialKey = keys[0];
   await act(async () => { resolveRoute({ default: Route }); });
-  await vi.waitFor(() => expect(screen.findAllByTestId(`${prefix}:paste`)).toHaveLength(1));
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId(`${prefix}:paste`)).toHaveLength(1));
   await screen.pressByTestIdAsync(`${prefix}:copy`);
   expect(clipboard).toHaveBeenCalledWith(original);
   expect(new Set(keys)).toEqual(new Set([initialKey]));
@@ -130,7 +131,7 @@ it.each(callbacks)('clears $path response params while its real root registers a
   const screen = await renderScreen(<App />);
   expect(screen.findAllByType('RetainedCredentialsSurface' as never)).toHaveLength(1);
   await act(async () => { arrive(); });
-  await vi.waitFor(() => expect(screen.findAllByTestId(`${prefix}:paste`)).toHaveLength(1));
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId(`${prefix}:paste`)).toHaveLength(1));
   expect(readiness).toContain(false);
   expect(root!.isReady()).toBe(true);
   expect(currentParams.code).toBeUndefined();
@@ -140,5 +141,11 @@ it.each(callbacks)('clears $path response params while its real root registers a
   expect(clipboard).toHaveBeenCalledWith(`${canonical}${query}`);
   await vi.waitFor(() => expect(window.location.pathname).toBe(path));
   expect(window.location.search).toBe('');
-  expect([...replace.mock.calls, ...push.mock.calls].every(([, , href]) => new URL(String(href), window.location.origin).search === '')).toBe(true);
+  // Expo registers the URL it was handed (replaceState with the query), then the page clears it; the
+  // response params never gain a history entry and the last write is the cleared URL.
+  const hasQuery = ([, , href]: readonly unknown[]) => new URL(String(href), window.location.origin).search !== '';
+  expect(push.mock.calls.some(hasQuery)).toBe(false);
+  const lastReplace = replace.mock.calls.at(-1);
+  expect(lastReplace).toBeDefined();
+  expect(hasQuery(lastReplace!)).toBe(false);
 });
