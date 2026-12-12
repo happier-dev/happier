@@ -2359,7 +2359,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_CHECKS_SETUP_ACTION_ID]: {
       title: 'Set up GitHub pull request checks',
       description: 'Binds checks observation to the chosen pull request head and all or required checks.',
-      surfaces: ['plugin'],
+      surfaces: ['plugin', 'ui'],
       inputSchema: {
         type: 'object', additionalProperties: false,
         properties: { credentialRef: GITHUB_CREDENTIAL_SELECTION_SCHEMA, repository: GITHUB_REPOSITORY_INPUT_SCHEMA, checks: GITHUB_CHECKS_SOURCE_SCHEMA },

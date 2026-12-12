@@ -68,6 +68,14 @@ function automationContext(params: Readonly<{
 }
 
 describe('GitHub Automation Event source setup', () => {
+  it('lets the Workflow editor invoke the completed-check Event’s declared setup Action', () => {
+    const event = PLUGIN_MANIFEST.contributes.events?.find(({ id }) => id === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted);
+    const setup = event?.automation?.source.setupActionRef;
+    expect(setup?.pluginId).toBe(PLUGIN_MANIFEST.id);
+    const action = PLUGIN_MANIFEST.contributes.actions?.find(({ id }) => id === setup?.localId);
+    expect(action?.surfaces).toContain('ui');
+  });
+
   it('admits exact Team and personal refs in the repository setup declaration', () => {
     const action = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID);
     if (!action?.inputSchema) throw new Error('GitHub repository setup has no input schema');
