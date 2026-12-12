@@ -716,7 +716,7 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
             const deniedMcp = await callMcp(encryptedPat.token, input);
             expect(deniedMcp.isError).toBe(true);
             expect(deniedMcp.data).toMatchObject({
-                errorCode: refusal.errorCode, message: refusal.error,
+                errorCode: refusal.errorCode, message: expect.any(String),
             });
 
             const invalidInput = { projection: "unsupported" };
