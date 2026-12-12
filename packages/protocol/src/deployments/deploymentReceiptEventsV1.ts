@@ -189,11 +189,11 @@ export function isSuccessfulDeploymentReceiptEventV1(source: Pick<AutomationPlug
 
 export function isCloudDeploymentReceiptTriggerV1(
   trigger: Pick<AutomationPluginEventDefinitionTrigger, 'eventRef' | 'sourceContractVersion' | 'sourceConfig' | 'filter' |
-    'maximumObservationAgeMs' | 'preflightFilter' | 'overlapPolicy'>
+    'maximumObservationAgeMs' | 'overlapPolicy'>
     | Pick<AutomationPluginEventEncryptedDefinitionTrigger, 'eventRef' | 'sourceContractVersion' | 'triggerDefinitionEnvelope'>,
   environment: { serverId: string; environmentId: string },
 ): boolean {
-  if (!('sourceConfig' in trigger) || !isSuccessfulDeploymentReceiptEventV1(trigger) || trigger.filter !== null || trigger.preflightFilter != null
+  if (!('sourceConfig' in trigger) || !isSuccessfulDeploymentReceiptEventV1(trigger) || trigger.filter !== null
     || trigger.maximumObservationAgeMs !== null || trigger.overlapPolicy != null) return false;
   const source = DeploymentReceiptEventSourceConfigV1Schema.safeParse(trigger.sourceConfig);
   return source.success && source.data.serverId === environment.serverId
