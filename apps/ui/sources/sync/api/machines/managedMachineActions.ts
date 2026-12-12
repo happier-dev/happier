@@ -1,7 +1,6 @@
 import {
     ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema, type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1,
-    isCurrentManagedSandboxOnControllerV1, ManagedErrorV1Schema, ManagedListOutputV1Schema, ManagedMachineActionInputSchemasV1,
-    ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1,
+    ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1,
     managedMachineActionEndpointPathV1, type ManagedMachineActionInputV1, type ManagedMachineActionOutputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ServerFetch } from '@/sync/http/client';
@@ -65,20 +64,7 @@ export function createManagedMachineActionClient(params: Readonly<{ request: Ser
         },
         async execute<T extends ManagedMachineHttpActionId>(actionId: T, input: ManagedMachineActionInputV1<T>, options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedMachineActionOutputV1<T>> {
             const inputBody = ManagedMachineActionInputSchemasV1[actionId].parse(input);
-            let { response, payload } = await send(actionId, inputBody, options?.signal);
-            if (actionId === 'machines.managed.list' && 'sandboxController' in inputBody && inputBody.sandboxController
-                && response.status === 400 && typeof payload === 'object' && payload !== null
-                && (Reflect.get(payload, 'error') === 'invalid-params' || Reflect.get(payload, 'code') === 'FST_ERR_VALIDATION')) {
-                // Retry the existing Account read only for an older Home's schema refusal.
-                const { sandboxController, ...legacyInput } = inputBody;
-                ({ response, payload } = await send(actionId, { ...legacyInput, archived: false }, options?.signal));
-                if (response.ok) {
-                    const legacy = ManagedListOutputV1Schema.safeParse(payload);
-                    if (!legacy.success) throw new ManagedMachineActionError(response.status, 'managed_response_invalid');
-                    return { machines: legacy.data.machines.filter(row =>
-                        isCurrentManagedSandboxOnControllerV1(unwrapManagedMachineReadV1(row), sandboxController)) } as ManagedMachineActionOutputV1<T>;
-                }
-            }
+            const { response, payload } = await send(actionId, inputBody, options?.signal);
             requireSuccess(response, payload);
             const result = ManagedMachineActionOutputSchemasV1[actionId].safeParse(payload);
             if (!result.success) throw new ManagedMachineActionError(response.status, 'managed_response_invalid');

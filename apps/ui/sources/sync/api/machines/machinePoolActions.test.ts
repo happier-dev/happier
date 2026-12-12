@@ -18,15 +18,15 @@ describe('machinePoolActions', () => {
         }), { includeAuth: true, recoveryRead: 'unbounded' });
     });
 
-    it('recovers eligibility on an older Home with the existing combined request', async () => {
+    it('preserves the eligibility refusal after one scoped request', async () => {
         const request = vi.fn<ServerFetch>()
             .mockResolvedValueOnce(Response.json({ code: 'invalid_request', message: 'Invalid Machine Pool request.' }, { status: 400 }))
             .mockResolvedValueOnce(Response.json({ pools: [], memberEligibility: [{ machineId: 'machine', eligible: true }] }));
         const client = createMachinePoolActionClient({ request });
         await expect(client.execute('machines.pools.list', { memberMachineIds: ['machine'], projection: 'eligibility' },
-            { serverId: 'home-a' })).resolves.toEqual({ pools: [], memberEligibility: [{ machineId: 'machine', eligible: true }] });
+            { serverId: 'home-a' })).rejects.toMatchObject({ status: 400, detail: { code: 'invalid_request' } });
         expect(request.mock.calls.map(([, init]) => typeof init?.body === 'string' ? JSON.parse(init.body) : undefined)).toEqual([
-            { memberMachineIds: ['machine'], projection: 'eligibility' }, { memberMachineIds: ['machine'] },
+            { memberMachineIds: ['machine'], projection: 'eligibility' },
         ]);
     });
 

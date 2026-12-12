@@ -6063,11 +6063,11 @@ native identity or handle. Raw snapshots remain unchanged, and controller
 reassignment retains its destination validation. This corrects the 0.3 reader
 without changing persisted formats or admission authority.
 
-On an older development Home that rejects the new `sandboxController` field
-during request validation, the UI retries the existing current-only List using
-the same Account transport, then selects the matching rows before opening their
-private content. Other refusals propagate. Existing `presetId` and
-`enrolledMachineId` selectors still require a matching development Home.
+The UI sends the exact Managed Machine selectors in one request. Machine Pool
+eligibility reads likewise use the current `projection: 'eligibility'` request.
+Validation refusals surface through the existing typed errors. Intermediate
+0.3 development Homes follow the November 20, 2026 compatibility ruling and
+must use matching query schemas.
 The inspected immutable `server-v0.2.17` and
 `server-v0.2.17-preview.1` trees have no managed query owner; the clean scoped
 moving `../0.2` frontier at `c1e74e521fa2e725702ae21b472afe46a9d2d6c6`
