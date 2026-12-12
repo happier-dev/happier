@@ -12,6 +12,10 @@ import { WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedOriginV1 } from 
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import { resolveApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
@@ -57,23 +61,29 @@ async function pausedWorkflow(encrypted = false, dispatch = false, originalAutho
       ? { kind: 'api', accountId, principalId: originalAuthorization.binding.principalId,
         credentialId: originalAuthorization.binding.credentialId } : { kind: 'host' },
       ...(originalAuthorization ? { externalActionExecutionAuthorization: originalAuthorization } : {}) } });
+  const secret = new Uint8Array(32).fill(7);
+  const contentRoot = deriveAccountContentRootV2(secret);
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-    material: { type: 'legacy', secret: new Uint8Array(32).fill(7) } });
+    material: { type: 'legacy', secret, contentRoot } });
   const accountEncryption = { kind: 'available' as const, witness: { mode: 'e2ee' as const, version: 1,
     contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) }, material };
+  const keyCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
+  const recipientPublicKey = encrypted ? await deriveAccountXWingDraft11PublicKey(contentRoot) : null;
+  const ownerCensus = recipientPublicKey ? { ...keyCensus, encryptionMode: 'e2ee' as const,
+    ownerAccountCurrentness: accountEncryption.witness,
+    ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(recipientPublicKey),
+      bindingFingerprint: computeContentPublicKeyFingerprint(recipientPublicKey) } } : keyCensus;
   const preparedKey = encrypted ? await prepareWorkflowRunDataKeyV1({ accountId, encryption: accountEncryption,
-    randomBytes: length => new Uint8Array(length).fill(3) }) : null;
+    census: ownerCensus, randomBytes: length => new Uint8Array(length).fill(3) }) : null;
   const mode = preparedKey ? { ...preparedKey.runCrypto, randomBytes } : { mode: 'plain' as const };
   const encryption: WorkflowRunReadEncryptionV1 = encrypted ? accountEncryption : { witness: { mode: 'plain' } };
-  const keyCensus = createPlainWorkflowRunKeyCensusFixture({ runId, accountId });
   const keyEnvelope = preparedKey?.recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
   const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
     ...mode,
     binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted }));
   const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'host', accountId,
     state: 'running', origin: runOrigin ?? { kind: 'direct' }, acceptedEnvelope,
-    keyCensus: encrypted ? { ...keyCensus, encryptionMode: 'e2ee', ownerAccountCurrentness: accountEncryption.witness,
-      dataEncryptionKey: keyEnvelope, callerDataEncryptionKey: keyEnvelope } : keyCensus });
+    keyCensus: { ...ownerCensus, dataEncryptionKey: keyEnvelope, callerDataEncryptionKey: keyEnvelope } });
   if (dispatch) {
     const rootEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ ...mode,
       binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'root', sequence: '0',
