@@ -538,6 +538,7 @@ export function DesignProposalReview(props: {
     const after = useMemo(() => designProposedFrame(props.work, proposal), [props.work, proposal]);
     const stale = proposal.baseRevision !== proposal.currentRevision;
     const [split, setSplit] = useState(50);
+    const [selectedChange, setSelectedChange] = useState<number>();
     const sliderRef = useRef<HTMLDivElement>(null);
     const { start, cancel } = useDesignPointerDrag();
     useLayoutEffect(() => {
@@ -554,7 +555,9 @@ export function DesignProposalReview(props: {
         start(event.pointerId, (moveEvent) => move(moveEvent.clientX), () => {});
     };
     // Each change is numbered on the After frame, matching the change list beside it.
-    const marks = useMemo(() => proposal.changes.map((change, index) => ({ nodeId: change.nodeId, label: String(index + 1) })), [proposal.changes]);
+    const marks = useMemo(() => proposal.changes.flatMap((change, index) =>
+        selectedChange === undefined || selectedChange === index ? [{ nodeId: change.nodeId, label: String(index + 1) }] : []
+    ), [proposal.changes, selectedChange]);
     const frameBox = (work: DesignWorkV1, label: React.ReactNode, marked: boolean) => (
         <figure className="dce-propfig" style={{ width }}>
             <figcaption>{label}</figcaption>
@@ -585,7 +588,10 @@ export function DesignProposalReview(props: {
                 <aside className="dce-propchanges">
                     <div className="h">{proposal.changes.length === 1 ? '1 change' : `${proposal.changes.length} changes`}</div>
                     {proposal.changes.map((change, index) => (
-                        <div key={`${change.nodeId}-${index}`} className="chg"><span className="num">{index + 1}</span><span><b>{change.label}</b><em>{change.detail}</em></span></div>
+                        <button key={`${change.nodeId}-${index}`} type="button" className="chg"
+                            aria-pressed={selectedChange === index} onClick={() => setSelectedChange(index)}>
+                            <span className="num">{index + 1}</span><span><b>{change.label}</b><em>{change.detail}</em></span>
+                        </button>
                     ))}
                     {proposal.why ? <p className="why"><b>Why</b> · {proposal.why}</p> : null}
                 </aside>
@@ -690,7 +696,8 @@ export const DESIGN_COLLABORATION_CSS = `
 .dpc-mark b{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:9px;display:grid;place-items:center;background:var(--dce-sel);color:var(--dce-on-accent,#fff);font-size:var(--dce-micro-size);font-weight:var(--dce-semi)}
 .dce-propchanges{width:280px;flex:none;display:flex;flex-direction:column;padding-top:28px}
 .dce-propchanges .h{font-size:var(--dce-body-size);color:var(--dce-text2);padding-bottom:8px;border-bottom:1px solid var(--dce-divider)}
-.dce-propchanges .chg{display:flex;gap:10px;padding:10px 0;border-bottom:1px solid var(--dce-divider)}
+.dce-propchanges .chg{display:flex;gap:10px;width:100%;padding:10px 0;color:inherit;font:inherit;text-align:start;background:none;border:0;border-bottom:1px solid var(--dce-divider);cursor:pointer}
+.dce-propchanges .chg[aria-pressed=true]{background:var(--dce-row-sel)}
 .dce-propchanges .num{width:18px;height:18px;border-radius:9px;flex:none;display:grid;place-items:center;background:var(--dce-sel);color:#fff;font-size:var(--dce-micro-size);font-weight:var(--dce-semi);margin-top:1px}
 .dce-propchanges .chg > span:last-child{display:flex;flex-direction:column}
 .dce-propchanges .chg b{font-size:var(--dce-label-size);font-weight:var(--dce-medium)}

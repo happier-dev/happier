@@ -250,6 +250,13 @@ describe('Design collaboration', () => {
         const [before, after] = [...editor.container.querySelectorAll('.dce-propfig')];
         expect(before!.querySelectorAll('.dpc-mark')).toHaveLength(0);
         expect([...after!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent)).toEqual(['1', '2']);
+        const change = editor.button('Headline');
+        expect(change).toBeDefined();
+        await act(async () => change!.click());
+        expect(change!.getAttribute('aria-pressed')).toBe('true');
+        expect([...after!.querySelectorAll('.dpc-mark')].map((mark) => mark.textContent)).toEqual(['2']);
+        await act(async () => editor.button('Slider')!.click());
+        expect(editor.container.querySelector('.after .dpc-mark')?.textContent).toBe('2');
         await editor.unmount();
     });
 
