@@ -1241,12 +1241,6 @@ function actionDtoInputRoots(git, tree) {
 
 const ROOT_RESOLUTION_PATHS = [':(top,glob)*.json', ':(top,glob)*.d.ts', ':(top,glob)*.d.cts', ':(top,glob)*.d.mts'];
 
-export function actionDtoInputsChanged({ repo, base, head, tree }) {
-  const git = gitAt(repo);
-  return git(['diff', '--name-only', '--no-renames', '-z', base, head, '--',
-    ...actionDtoInputRoots(git, tree), ...ROOT_RESOLUTION_PATHS]).length > 0;
-}
-
 function firstGeneratorInputChange(git, base, head, inputs) {
   const paths = [...new Set([...inputs(git, base), ...inputs(git, head)])];
   // A package can enter the closure only by changing an already-reachable manifest.

@@ -194,10 +194,6 @@ export async function finalizeFrozenCommit({
         if (error.status !== 1) throw error;
         return stale(`Packet base ${base} is no longer an ancestor of ${head}.`);
       }
-      const { actionDtoInputsChanged } = await import('./commitTreeEntryLoads.mjs');
-      if (actionDtoInputsChanged({ repo, base, head, tree: originalTree })) {
-        return stale('HEAD changed Action DTO inputs or outputs. Resubmit against the new HEAD.');
-      }
       const env = { ...process.env, GIT_INDEX_FILE: join(scratch, 'index') };
       git(['read-tree', head], { env });
       try {
@@ -211,6 +207,8 @@ export async function finalizeFrozenCommit({
       }
       tree = git(['write-tree'], { env }).trim();
       if (tree === git(['rev-parse', `${head}^{tree}`]).trim()) return stale('Patch is already present in HEAD.');
+      // Action DTO generation preflights the frozen candidate outside the
+      // writer lock. Rolling verification checks the published merge tree.
       const replayGate = await runCommitGate({ repo, base: head, tree, checkActionDtos: false });
       if (replayGate.verdict !== 'pass') return { gate: replayGate };
       const [name, email, date] = git(['show', '-s', '--format=%an%x00%ae%x00%aI', candidate]).trimEnd().split('\0');

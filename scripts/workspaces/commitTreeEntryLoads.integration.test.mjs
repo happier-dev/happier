@@ -927,20 +927,10 @@ test('rolling Action DTO drift is attributed to the introducing commit, reused a
   const unrelated = 'apps/ui/sources/fixture.ts';
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p03-action-dto-verdict-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const probe = new URL('../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs', import.meta.url).href;
   const { repo, tree: base, write } = miniatureRevision(t, {
     'apps/stack/scripts/perf/entry-graphs.mjs': `export const ENTRY_GRAPHS = [
-      { id: '${graph}', entry: '${producer}', args: ['--check'], postCommitPaths: /^packages.protocol.src.actions./u }
+      { id: '${graph}', entry: '${producer}', cwd: 'packages/plugin-sdk', args: ['--check'] }
     ];`,
-    'apps/stack/scripts/perf/entry-load.mjs': `
-      import { resolve } from 'node:path';
-      import { probeRuntimeImport } from ${JSON.stringify(probe)};
-      export { ENTRY_GRAPHS } from './entry-graphs.mjs';
-      export async function loadEntryGraph(graph, { env = process.env } = {}) {
-        return { graph: graph.id, entry: graph.entry,
-          ...await probeRuntimeImport({ entrypoint: resolve(graph.entry), args: graph.args, env }) };
-      }
-    `,
     'apps/stack/scripts/build/source_revision.mjs': 'export function deriveRevisionGeneratedInputs() {}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
     'packages/protocol/package.json': '{"name":"@fixture/protocol"}',
@@ -948,9 +938,9 @@ test('rolling Action DTO drift is attributed to the introducing commit, reused a
     [producer]: `
       import { appendFileSync, readFileSync } from 'node:fs';
       appendFileSync(process.env.ACTION_DTO_TEST_RUNS, 'projected\\n');
-      const schema = readFileSync('${schema}', 'utf8');
+      const schema = readFileSync('../../${schema}', 'utf8');
       if (schema.includes('CRASH')) process.kill(process.pid, 'SIGTERM');
-      if (schema !== readFileSync('${generated}', 'utf8')) {
+      if (schema !== readFileSync('../../${generated}', 'utf8')) {
         if (process.env.HAPPIER_ACTION_DTO_PROBE !== '1') throw new Error('missing Action DTO probe mode');
         console.error('ActionDtoDriftError: is stale ' + Buffer.from('${generated}').toString('hex'));
         process.exitCode = 1;

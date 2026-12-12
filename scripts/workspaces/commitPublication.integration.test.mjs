@@ -7,6 +7,7 @@ import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { renderIndexedBundledDeclaration } from '../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
+import { finalizeFrozenCommit, runCommitGate } from './commitGate.mjs';
 
 const gate = fileURLToPath(new URL('./commitGate.mjs', import.meta.url));
 const privateIndex = fileURLToPath(new URL('../git/commitFromPrivateIndex.mjs', import.meta.url));
@@ -107,25 +108,60 @@ test('a queued candidate replays from Git objects onto a new parent and conflict
   const invalid = publish(stale);
   assert.equal(invalid.status, 10, invalid.stdout + invalid.stderr);
   assert.match(invalid.stderr, /stale_base/);
+  assert.match(invalid.stderr, /shared\.txt/u);
   assert.equal(git('rev-parse', 'HEAD'), head);
 });
 
-test('a queued candidate is refused when the new parent changed Action DTO inputs or outputs', async t => {
-  for (const path of [
-    'packages/protocol/src/execution/runs/responseSchemas.ts',
-    'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts',
-  ]) {
-    await t.test(path, t => {
-      const { git, base, commit, publish } = fixture(t, { [path]: 'export type Value = string;\n' });
-      const queued = commit('disjoint.txt', 'queued\n');
+test('Action DTO input movement during publication', async t => {
+  const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
+  const companion = 'packages/protocol/src/execution/runs/requestSchemas.ts';
+  const output = 'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts';
+  const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
+  const off = 'export const enabled = false;\n';
+  const on = 'export const enabled = true;\n';
+  for (const drift of [false, true]) {
+    await t.test(drift ? 'rolling freshness names the output stale only on the merged tree' : 'a disjoint packet publishes', async t => {
+      const { repo, git, base, commit } = fixture(t, {
+        'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
+        'packages/cli-common/registerSourceRuntime.mjs': '',
+        'packages/protocol/package.json': '{"name":"@happier-dev/protocol"}',
+        'packages/protocol/scripts/generate-embedded-feature-policies.mjs': 'export function writeEmbeddedFeaturePolicies() {}',
+        'packages/plugin-sdk/package.json': '{"name":"@happier-dev/plugin-sdk","dependencies":{"@happier-dev/protocol":"workspace:*"}}',
+        [schema]: off,
+        [companion]: off,
+        [output]: off,
+        [producer]: `
+          import { readFileSync } from 'node:fs';
+          const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').includes('true');
+          const enabled = read('../../protocol/src/execution/runs/responseSchemas.ts') &&
+            read('../../protocol/src/execution/runs/requestSchemas.ts');
+          if (enabled !== read('../src/actions/dtos/executionRunControlActionDtos.generated.ts')) {
+            console.error('ActionDtoDriftError: is stale ' + Buffer.from('${output}').toString('hex'));
+            process.exitCode = 1;
+          }
+        `,
+      });
+      const queued = drift ? commit(companion, on) : commit('disjoint.txt', 'queued\n');
       git('read-tree', base);
-      const winner = commit(path, 'export type Value = number;\n');
-      git('update-ref', 'HEAD', winner, base);
+      const winner = commit(schema, on);
+      assert.equal((await runCommitGate({ repo, base, tree: winner })).verdict, 'pass');
+      const result = await finalizeFrozenCommit({ repo, candidate: queued }, undefined, async (_, publish) => {
+        git('update-ref', 'HEAD', winner, base);
+        return await publish();
+      });
 
-      const result = publish(queued);
-      assert.equal(result.status, 10, result.stdout + result.stderr);
-      assert.match(result.stderr, /stale_base.*\n.*Action DTO inputs or outputs/u);
-      assert.equal(git('rev-parse', 'HEAD'), winner);
+      assert.ok(result.commit, JSON.stringify(result));
+      assert.equal(git('rev-parse', 'HEAD^'), winner);
+      assert.equal(git('show', `HEAD:${schema}`), on.trim());
+      assert.equal(git('show', `HEAD:${drift ? companion : 'disjoint.txt'}`), drift ? on.trim() : 'queued');
+      const rolling = await runCommitGate({ repo, base: winner, tree: result.tree, phase: 'post-commit' });
+      if (drift) {
+        assert.equal(rolling.verdict, 'refused', JSON.stringify(rolling));
+        assert.equal(rolling.check, 'generated output freshness');
+        assert.deepEqual(rolling.findings, [output]);
+      } else {
+        assert.equal(rolling.verdict, 'pass', JSON.stringify(rolling));
+      }
     });
   }
 });
