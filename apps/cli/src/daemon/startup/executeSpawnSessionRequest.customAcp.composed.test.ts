@@ -3216,6 +3216,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
   it.each(['internal-stop', 'previous-stop', 'late-stop', 'topology-repair', 'topology-repair-stop', 'post-stop-resume', 'retained-authority-unavailable'] as const)('admits stopped Sessions and fences retired replacements through the real spawn owner (%s)', async (retirement) => {
     const originalCredentials = storage.credentials;
+    onTestFinished(() => {
+      storage.ordinaryStoredCredentials = false;
+      storage.credentials = originalCredentials;
+      storage.persistedToken = originalCredentials.token;
+      vi.unstubAllEnvs();
+    });
     storage.credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'df38-owner', session: 'retained-owner-terminal' })).toString('base64url')}.fixture`, encryption: null };
     storage.persistedToken = storage.credentials.token;
     storage.ordinaryStoredCredentials = true;
@@ -3240,17 +3246,19 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const sessionId = 'cpr536restart0000000000001';
     const originalFetch = globalThis.fetch;
     const spies: Array<{ mockRestore(): void }> = [{ mockRestore: installAxiosRequestMethodAdapter() }];
+    onTestFinished(() => { for (const spy of spies.reverse()) spy.mockRestore(); });
+    installPlainLaunchHomeBoundary();
     const target = AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'alpha' });
     const base = params('alpha', async () => false);
     let producedDescriptor: ReturnType<typeof RuntimeDescriptorV1Schema.parse> | undefined;
-    await executeSpawnSessionRequest(params('alpha', async () => {
+    const descriptorPreparation = await executeSpawnSessionRequest(params('alpha', async () => {
       const bootstrapDir = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
       const [file] = await readdir(bootstrapDir);
       const bootstrap = AgentRuntimeRunnerBootstrapV1Schema.parse(JSON.parse(await readFile(join(bootstrapDir, file!), 'utf8')));
       producedDescriptor = bootstrap.launch?.runtimeDescriptorV1;
       return false;
     }));
-    if (!producedDescriptor) throw new Error('Real spawn preparation did not publish the retained descriptor');
+    if (!producedDescriptor) throw new Error(`Real spawn preparation did not publish the retained descriptor: ${JSON.stringify(descriptorPreparation)}`);
     storage.runnerWrapperPid = process.pid + 1_000_000;
     storage.runnerCommand = `${process.execPath} /tmp/versions/0.2.10/package-dist/index.mjs custom-acp --happy-starting-mode remote --started-by daemon`;
     storage.runnerExited = false;
@@ -3365,7 +3373,6 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const cleanup = () => cleanupCompletion ??= (async () => {
       await daemon?.stopControlServer();
       await daemonMutationCustody.close();
-      for (const spy of spies.reverse()) spy.mockRestore();
       if (previousSocketBoundary) storage.io.mockImplementation(previousSocketBoundary);
       else storage.io.mockReset();
       vi.stubGlobal('fetch', originalFetch);
@@ -3373,16 +3380,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
       storage.runnerWrapperStartTimeMs = 2; storage.procfsRoot = '';
       storage.runnerSpawn = null; storage.runnerBootstrapPath = '';
       storage.sourceChecks = null;
-      vi.unstubAllEnvs();
       storage.beforeTerminalAttachmentRead = null;
-      storage.ordinaryStoredCredentials = false;
-      storage.credentials = originalCredentials;
-      storage.persistedToken = originalCredentials.token;
     })();
     onTestFinished(cleanup);
     try {
       const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
-        capabilities: { serverIdentity: { serverIdentityId: 'srv_df38_owner' } } });
+        capabilities: { serverIdentity: { serverIdentityId: 'srv_df38_owner' },
+          encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'plain' } } });
       vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
         return url.pathname.startsWith('/v1/features') ? Response.json(features) : await originalFetch(input, init);
@@ -3712,6 +3716,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
   it.each(['requester_machine_admission_unavailable', 'requester_home_unavailable', 'session_handoff_launch_custody_unavailable'] as const)(
     'identifies the start admission and handoff refusal cause (%s)', async (cause) => {
       const diagnostic = vi.spyOn(logger, 'infoFile');
+      onTestFinished(() => diagnostic.mockRestore());
+      if (cause === 'session_handoff_launch_custody_unavailable') installPlainLaunchHomeBoundary();
       const input = params('alpha', async () => cause !== 'session_handoff_launch_custody_unavailable');
       // Requester authority is checked at admission; the independent handoff
       // custody boundary remains immediately before the physical launch.
