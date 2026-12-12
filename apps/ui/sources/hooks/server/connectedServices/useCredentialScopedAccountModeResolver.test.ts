@@ -117,6 +117,9 @@ describe('useCredentialScopedAccountModeResolver', () => {
         let activeCredentials = { token: createAccountTokenForTests('mode-account') };
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const target = getActiveServerSnapshot();
+        // The socket renews its bearer from the Home's stored credentials on every dial, so the Account is signed in on this Home.
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.serverId }, activeCredentials);
         const runtime = await loadSyncSingletonForTests();
         const { apiSocket } = await import('@/sync/api/session/apiSocket');
         apiSocket.initialize({ endpoint: target.serverUrl, token: activeCredentials.token, credentials: activeCredentials,
