@@ -176,14 +176,10 @@ export async function dispatchCli(params: Readonly<{
       // Let the child resolve implicit profiles before it sets daemon policy.
       if (commandHandler) applySessionInvocationEnvironment(agent, optionArgs);
       const { startHappyHeadlessInTmux } = await import('@/terminal/tmux/startHappyHeadlessInTmux');
-      const positionalIndices = parsed?.providerPositionalIndices
-        ?? (optionValueCount ? partitionProviderSessionArgs({
-          args: inputArgs,
-          providerSubcommand: command,
-          providerOptionValueCount: optionValueCount,
-          omittedArgIndices,
-        }).providerPositionalIndices : []);
-      await startHappyHeadlessInTmux(argvForHeadlessTmuxChild(inputArgs, tmux, positionalIndices), agent ?? defaultEntry);
+      const childArgs = initialPrompt !== undefined && parsed
+        ? argvForHeadlessTmuxChild(inputArgs, tmux, parsed.providerPositionalIndices)
+        : tmux.args;
+      await startHappyHeadlessInTmux(childArgs, agent ?? defaultEntry);
     } catch (error) {
       console.error(fail(error instanceof Error ? error.message : 'Unknown error'));
       if (process.env.DEBUG) {
