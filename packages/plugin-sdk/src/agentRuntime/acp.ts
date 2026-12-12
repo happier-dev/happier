@@ -123,6 +123,11 @@ export type AgentAcpRuntimeExtensions = Readonly<{
 
 export type AgentAcpRuntimeOptions = Readonly<{
   transport: PluginAgentAcpTransport;
+  /** Project the native transcript address from the exact process launch, before publishing its native ID. */
+  prepareExternalTranscriptSource?: (launch: Readonly<{
+    cwd: string;
+    environment: Readonly<Record<string, string | undefined>>;
+  }>) => AgentSessionRuntime['describeExternalTranscriptSource'];
   /** Files required by this native launch; checked by the exec materialization owner. */
   requiredFiles?: readonly string[];
   definition?: AgentAcpRuntimeDefinition;

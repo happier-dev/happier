@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +10,7 @@ import { COPILOT_PLUGIN } from '../../manifest.js';
 const directories: string[] = [];
 afterEach(async () => { vi.restoreAllMocks(); await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
 async function fixture(fileName = 'copilot-v1-events.jsonl', nativeId = 'native') {
-  const directory = await mkdtemp(join(tmpdir(), 'happier-copilot-reader-'));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), 'happier-copilot-reader-')));
   directories.push(directory);
   const homeDir = join(directory, '.copilot');
   const file = join(homeDir, 'session-state', nativeId, 'events.jsonl');

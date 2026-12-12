@@ -678,6 +678,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       logger.warn('[ACP] Session startup cleanup failed', { stage });
     }
   };
+  let describeExternalTranscriptSource: AgentSessionRuntime['describeExternalTranscriptSource'];
   let launch: PublicAcpResolvedTransport & Readonly<{ cwd?: string; launcherCwd?: string; hostFinalizedLaunch?: true;
     windowsVerbatimArguments?: boolean; stdinPreamble?: HostAuthorizedPluginExecLaunch['stdinPreamble'] }> = resolvedLaunch;
   try {
@@ -759,6 +760,14 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         stdinPreamble: finalized.stdinPreamble,
         unsetEnv: Object.freeze([]), hostFinalizedLaunch: true,
         windowsVerbatimArguments: finalized.windowsVerbatimArguments,
+      });
+    }
+    if (launch.kind === 'stdio' && options.prepareExternalTranscriptSource) {
+      describeExternalTranscriptSource = options.prepareExternalTranscriptSource({
+        cwd: launch.cwd ?? request.cwd,
+        environment: launch.hostFinalizedLaunch ? launch.env : buildScopedProcessEnv({
+          baseEnv: processEnv, explicitEnv: launch.env, unsetEnvKeys: launch.unsetEnv,
+        }),
       });
     }
   } catch (error) {
@@ -2583,6 +2592,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     return { status: 'applied', changed: Object.freeze(changed) };
   };
   const session: PublicAcpSessionRuntime = Object.freeze({
+    ...(describeExternalTranscriptSource ? { describeExternalTranscriptSource } : {}),
     get inFlightSteerSupported() {
       return inFlightSteerSupported;
     },

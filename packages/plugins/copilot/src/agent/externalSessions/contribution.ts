@@ -28,13 +28,15 @@ function bounded<T>(value: T, request: AgentExternalSessionsInvocation): AgentEx
   return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
     ? result : createAgentExternalSessionsProducerOverflowFailure('Copilot history exceeds the requested result byte budget.');
 }
-function failure(error: unknown, request: AgentExternalSessionsInvocation): AgentExternalSessionsResult<never> {
+function failure(error: unknown, request: AgentExternalSessionsInvocation, missingCandidate = false): AgentExternalSessionsResult<never> {
   const stopped = getAgentExternalSessionsInvocationFailure(request);
   if (stopped) return stopped;
   if (isPluginError(error) && error.code === 'JSONL_RECORD_TOO_LARGE') return { ok: false, code: error.code, message: error.message, retryable: error.retryable };
   const token = error instanceof Error ? error.message : '';
   if (isAgentExternalSessionsFailureCode(token)) return { ok: false, code: token };
-  if (isRecord(error) && error.code === 'ENOENT') return { ok: false, code: 'unavailable', retryable: true };
+  if (isRecord(error) && error.code === 'ENOENT') return missingCandidate
+    ? { ok: false, code: 'candidate_not_found' }
+    : { ok: false, code: 'unavailable', retryable: true };
   if (isRecord(error) && (error.code === 'EACCES' || error.code === 'EPERM')) return { ok: false, code: 'not_authorized' };
   return { ok: false, code: 'agent_error', message: 'Copilot native history could not be read.' };
 }
@@ -75,7 +77,7 @@ export function createCopilotExternalSessionsContribution(options: { env?: NodeJ
       if (!header.supported) return { ok: false, code: 'unsupported' };
       return bounded({ source: resolved.source, remoteSessionId: request.remoteSessionId,
         linkData: { copilotSessionId: request.remoteSessionId } }, request);
-    } catch (error) { return failure(error, request); }
+    } catch (error) { return failure(error, request, true); }
   };
   return {
     async resolveSource(request) {

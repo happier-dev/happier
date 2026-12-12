@@ -2,7 +2,7 @@ import { mapWithConcurrency } from '@happier-dev/plugin-sdk/async';
 import { join } from 'node:path';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
 
-import { canonicalizePath, isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
+import { canonicalizePath, canonicalizePathSync, isCanonicalAbsolutePathInsideRoot, resolveConfiguredNativeHomePath, resolveConfiguredPath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { COPILOT_NATIVE_HOME } from '../auth/services/copilotAuth.js';
 import type { AgentExternalSessionSource } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -16,6 +16,11 @@ export type CopilotDiscoveredSession = Readonly<{
   mtimeMs: number;
   birthtimeMs: number;
 }>;
+
+export function prepareOpenedCopilotTranscriptSource(env: NodeJS.ProcessEnv) {
+  const homeDir = resolveConfiguredNativeHomePath(COPILOT_NATIVE_HOME, env);
+  return () => ({ kind: 'copilotHome', homeDir: canonicalizePathSync(homeDir) });
+}
 
 export async function resolveCopilotSource(source: AgentExternalSessionSource, env: NodeJS.ProcessEnv) {
   if (source.kind !== 'copilotHome') throw new Error('source_invalid');

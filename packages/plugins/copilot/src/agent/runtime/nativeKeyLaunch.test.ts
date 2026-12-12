@@ -6,7 +6,9 @@ import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime
 import { createAcpMcpPolicyFixture } from '@/agent/acp/testkit/mcpToolPolicyHarness';
 import { projectAgentConnectedAccountLaunchCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { activate } from '../../activate.js';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
+import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentAcpRuntimeOptions, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountRuntime, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -15,6 +17,8 @@ import { createXaiConnectedAccountRuntime } from '../../../../grok/src/connected
 import { anthropicConnectedAccountRuntime } from '../../../../claude/src/connectedAccounts/anthropicRuntime.js';
 import { openAiConnectedAccountRuntime } from '../../../../openai/src/auth/connectedAccountRuntime.js';
 import { createCopilotAgentRuntime } from './factory.js';
+import { createCopilotExternalSessionsContribution } from '../externalSessions/contribution.js';
+import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { COPILOT_PLUGIN } from '../../manifest.js';
 
 const configuration = { mode: { value: null, updatedAtMs: 1 }, model: { value: 'selected-model', updatedAtMs: 1 }, permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
@@ -34,7 +38,8 @@ describe('Copilot selected native key launch', () => {
       credentials: { async get(key: string) { return row.credentials[key as keyof typeof row.credentials] ?? null; } },
     } as Parameters<ConnectedAccountRuntime['materialize']>[1];
     const activation = await createPluginTestkit({ manifest: COPILOT_PLUGIN.manifest, module: { activate } });
-    const cwd = await mkdtemp(join(tmpdir(), 'happier-copilot-composed-key-'));
+    const cwd = await realpath(await mkdtemp(join(tmpdir(), 'happier-copilot-composed-key-')));
+    const home = join(cwd, 'isolated-copilot-home');
     let fixture: ReturnType<typeof createAcpMcpPolicyFixture> | undefined;
     let session: AgentSessionRuntime | undefined;
     try {
@@ -55,7 +60,7 @@ describe('Copilot selected native key launch', () => {
             // serialization, public ACP composition and the child process all stay real.
             return sessions.open({ ...request, launchEnvironment: {
               values: { ...request.launchEnvironment?.values, FACTORY_API_KEY: 'ambient',
-                COPILOT_GITHUB_TOKEN: 'ambient', COPILOT_PROVIDERS_CONFIG: '/ambient/providers.json' },
+                COPILOT_GITHUB_TOKEN: 'ambient', COPILOT_PROVIDERS_CONFIG: '/ambient/providers.json', COPILOT_HOME: home },
               unset: request.launchEnvironment?.unset ?? [],
             } }, { ...host, services: { ...host.services, connectedAccounts: { ...host.services.connectedAccounts,
               materialize: (_purpose, request, options) => row.runtime.materialize(request, materializationContext, options),
@@ -74,6 +79,44 @@ describe('Copilot selected native key launch', () => {
       expect(launch.env.COPILOT_PROVIDERS_CONFIG).toBeTruthy();
       expect(launch.env.COPILOT_PROVIDERS_CONFIG).not.toBe('/ambient/providers.json');
       expect(JSON.parse(await readFile(launch.env.COPILOT_PROVIDERS_CONFIG!, 'utf8'))).toEqual({ providers: [], models: [] });
+      expect(launch.env.COPILOT_HOME).toBe(home);
+      const providerSessionId = session.getProviderSessionId?.();
+      if (!providerSessionId) throw new Error('Native fixture did not open a Session');
+      const nativeFixture = await readFile(new URL('../externalSessions/__fixtures__/copilot-1.0.123-initial.jsonl', import.meta.url), 'utf8');
+      const nativeDirectory = join(home, 'session-state', providerSessionId);
+      const nativeFile = join(nativeDirectory, 'events.jsonl');
+      await mkdir(nativeDirectory, { recursive: true });
+      await writeFile(nativeFile, nativeFixture.replaceAll('38c772d9-22be-4e69-b733-2e7f9595662f', providerSessionId));
+      const start = createSessionMetadata({
+        flavor: 'copilot', machineId: 'owner', directory: cwd,
+        launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }),
+        runtimeDescriptorV1: session.runtimeDescriptorV1 ?? { v: 1, agentId: 'copilot', agent: {} },
+      }).metadata;
+      const metadata = writeProviderSessionIdSessionState(start, {
+        metadataKey: 'copilotSessionId', value: providerSessionId,
+        nativeExternalTranscriptSource: session.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath: null }),
+      });
+      const exact = deriveLinkFromHostedMetadata(metadata, { requireExactSource: true });
+      expect(exact?.source).toEqual({ kind: 'copilotHome', homeDir: home });
+      if (!exact) throw new Error('The retained metadata did not carry its native address');
+      const reader = createCopilotExternalSessionsContribution({ env: { COPILOT_HOME: '/ambient/copilot' } });
+      const request = { source: exact.source, remoteSessionId: exact.remoteSessionId,
+        signal: new AbortController().signal, maxSerializedBytes: 65_536,
+        exec: {} as never, managedEndpointRead: async () => { throw new Error('The reader is file-backed'); },
+        ripgrep: { run: async () => { throw new Error('A retained Session must never require search'); } },
+      };
+      await expect(reader.resolveLinkIdentity(request)).resolves.toMatchObject({
+        ok: true, value: { source: exact.source, remoteSessionId: providerSessionId },
+      });
+      await expect(reader.pageTranscript({ ...request, direction: 'older', maxItems: 10 })).resolves.toMatchObject({
+        ok: true,
+        value: { items: [
+          { raw: { role: 'user', content: { text: expect.stringContaining('Happier history fixture') } } },
+          { raw: { role: 'agent', content: { data: { message: 'Happier history fixture' } } } },
+        ] },
+      });
+      await unlink(nativeFile);
+      await expect(reader.resolveLinkIdentity(request)).resolves.toMatchObject({ ok: false, code: 'candidate_not_found' });
     } finally {
       try { await session?.dispose(); } finally {
         try { await fixture?.fixtureServer.dispose(); } finally {

@@ -20,6 +20,7 @@ import { COPILOT_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
 import { COPILOT_ACP_COMMAND } from '../acp/preflight.js';
 import { prepareCopilotConnectedAccount } from './connectedAccount.js';
 import { createCopilotSessionQuotaReader } from './sessionQuota.js';
+import { prepareOpenedCopilotTranscriptSource } from '../externalSessions/source.js';
 
 export { copilotExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -45,6 +46,9 @@ export const createCopilotAgentRuntime: AgentRuntimeFactory = () => ({
       return openCopilot(request, context, (prepared, options) => context.protocols.acp.open(prepared, {
         ...options,
         refreshSessionAccountUsage: createCopilotSessionQuotaReader(prepared, context),
+        prepareExternalTranscriptSource({ environment }) {
+          return prepareOpenedCopilotTranscriptSource(environment);
+        },
       }));
     },
     executionRunContextV1: {
