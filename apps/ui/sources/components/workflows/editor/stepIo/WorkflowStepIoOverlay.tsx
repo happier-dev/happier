@@ -455,7 +455,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
       : typeof props.settings === 'function' ? props.settings(navigation) : props.settings;
 
   const header = (
-    <View style={styles.header}>
+    <View style={[styles.header, props.compact ? styles.headerCompact : null]}>
       {props.header ?? <Text style={[styles.title, styles.titleText]}>{label}</Text>}
       {tabs ? null : (
         <IconButton
@@ -664,6 +664,7 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
+  headerCompact: { paddingHorizontal: theme.space.s12 },
   title: { flex: 1, minWidth: 0 },
   titleText: {
     ...Typography.variant('heading', 'semiBold'),
