@@ -901,11 +901,11 @@ test('route composition subsumes standalone server startup and defers preparatio
   assert.deepEqual((await selectCommitTreeEntryGraphs({ repo, base, tree, phase: 'deferred' })).selected, ['prepare-fixture']);
 });
 
-test('commit phase refuses stale Action DTOs and skips unrelated paths', async t => {
+test('Action DTO freshness runs only after publication and skips unrelated paths', async t => {
   const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
   const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
   const output = 'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts';
-  const unrelated = 'apps/ui/sources/fixture.ts';
+  const unrelated = 'unrelated.txt';
   const { repo, tree: base, write } = miniatureRevision(t, {
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
     'packages/cli-common/registerSourceRuntime.mjs': '',
@@ -928,24 +928,24 @@ test('commit phase refuses stale Action DTOs and skips unrelated paths', async t
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const runs = path.join(repo, 'runs');
   const env = { ...process.env, ACTION_DTO_TEST_RUNS: runs };
-  const gate = async (...paths) => {
+  const gate = async (phase, ...paths) => {
     git('add', '--', ...paths);
-    return await runCommitGate({ repo, base, tree: git('write-tree'), env });
+    return await runCommitGate({ repo, base, tree: git('write-tree'), phase, env });
   };
 
   write(unrelated, 'export const other = 2;');
-  assert.equal((await gate(unrelated)).verdict, 'pass');
+  assert.equal((await gate('post-commit', unrelated)).verdict, 'pass');
   assert.equal(fs.existsSync(runs), false);
 
   write(schema, 'export type Value = number;');
-  const stale = await gate(schema);
+  assert.equal((await gate('commit', schema)).verdict, 'pass');
+  assert.equal(fs.existsSync(runs), false);
+  const stale = await gate('post-commit', schema);
   assert.equal(stale.verdict, 'refused');
-  assert.equal(stale.check, 'Plugin SDK Action DTOs');
+  assert.equal(stale.check, 'generated output freshness');
   assert.ok(stale.findings.includes(output), JSON.stringify(stale));
 
-  write(output, 'export type Value = number;');
-  assert.equal((await gate(output)).verdict, 'pass');
-  assert.equal(fs.readFileSync(runs, 'utf8'), 'checked\nchecked\n');
+  assert.equal(fs.readFileSync(runs, 'utf8'), 'checked\n');
 });
 
 test('rolling Action DTO drift is attributed to the introducing commit, reused across roots, and incomplete on a crash', {
@@ -987,7 +987,7 @@ test('rolling Action DTO drift is attributed to the introducing commit, reused a
   const git = gitAt(repo);
   const commit = (file, value) => {
     write(file, value);
-    git('commit', '-qam', file);
+    git('commit', '-qam', file, '-m', 'Lane: ACTION-DTO-FIXTURE');
     return git('rev-parse', 'HEAD');
   };
   const entryLoads = fileURLToPath(new URL('./commitTreeEntryLoads.mjs', import.meta.url));
@@ -1011,6 +1011,7 @@ test('rolling Action DTO drift is attributed to the introducing commit, reused a
   assert.equal(await rollingBroadReport({ repo, env, recorded: base, head, post }), 10);
   assert.equal(posts.length, 1);
   assert.match(posts[0], new RegExp(`exact commit ${drift} adds.*parent ${green}`));
+  assert.match(posts[0], /P03-COMMIT-CHECKS → ACTION-DTO-FIXTURE, P03 ORCH/u);
   assert.ok(posts[0].includes(generated));
   assert.equal(fs.readFileSync(runs, 'utf8'), 'projected\n'.repeat(2));
 

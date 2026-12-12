@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { commitLane } from '../board/postBoardEntry.mjs';
-import { actionDtoPathsTouched, sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
+import { sdkApiPathsTouched, SDK_API_CENSUS, SDK_ROOT } from './actionDtoCommitInputs.mjs';
 import { commitLockfile, DEPENDENCY_INPUT } from './commitLockfile.mjs';
 import { changedBundledManifestFindings, commitPluginManifests } from './commitPluginManifests.mjs';
 import { COMMIT_SOURCE_PATH, commitChangedPaths, commitLocalImportClosure,
@@ -110,7 +110,7 @@ async function postCommitChecks({ repo, base, tree, paths, env, cacheDir, onChec
 }
 
 export async function runCommitGate({ repo, base, tree, env = process.env, phase = 'commit',
-  cacheDir = env.P03_GATE_CACHE, onCheck, checkActionDtos = true }) {
+  cacheDir = env.P03_GATE_CACHE, onCheck }) {
   const git = gitIn(repo);
   const paths = commitChangedPaths({ repo, base, tree });
   if (phase === 'post-commit') return await postCommitChecks({ repo, base, tree, paths, env, cacheDir, onCheck });
@@ -140,17 +140,6 @@ export async function runCommitGate({ repo, base, tree, env = process.env, phase
     if (findings.length) return refusal('Protocol exports', [
       ...findings,
       'Regenerate with pnpm --filter @happier-dev/protocol generate:exports and include the generated files in the packet.',
-    ]);
-  }
-  const dtoPaths = checkActionDtos ? paths.map(row => row.path) : [];
-  if (actionDtoPathsTouched(dtoPaths)) {
-    const { checkCommitGeneratedOutputFreshness } = await import('./commitTreeEntryLoads.mjs');
-    const findings = await checkCommitGeneratedOutputFreshness({
-      repo, tree, dtoOnly: true, paths: dtoPaths, env,
-    });
-    if (findings.length) return refusal('Plugin SDK Action DTOs', [
-      ...findings,
-      'Regenerate with pnpm --filter @happier-dev/plugin-sdk generate:action-type-map and include the generated files in the packet.',
     ]);
   }
   return pass;
@@ -228,9 +217,7 @@ export async function finalizeFrozenCommit({
         return stale(conflicts.length ? `Patch conflicts with HEAD in: ${conflicts.join(', ')}.` : 'Patch could not be applied to HEAD.');
       }
       tree = git(['write-tree'], { env }).trim();
-      // Action DTO generation preflights the frozen candidate outside the
-      // writer lock. Rolling verification checks the published merge tree.
-      const replayGate = await runCommitGate({ repo, base: head, tree, checkActionDtos: false });
+      const replayGate = await runCommitGate({ repo, base: head, tree });
       if (replayGate.verdict !== 'pass') return { gate: replayGate };
     }
     if (regenerateSdkApi) {

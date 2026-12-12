@@ -1028,9 +1028,9 @@ export async function checkCommitGeneratedOutputFreshness(options) {
 }
 
 export async function prepareCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, dtoOnly = false }) {
+  protocolParity, protocolOnly = false }) {
   const prepared = await prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-    protocolParity, protocolOnly, dtoOnly });
+    protocolParity, protocolOnly });
   return prepared ? () => withMountedCommitTree(prepared.context, async ({ dir }) => {
     await prepareGeneratedOutputInputs(dir, env);
     return await prepared.run(dir);
@@ -1044,14 +1044,13 @@ async function prepareGeneratedOutputInputs(dir, env) {
 }
 
 async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInputs, recordGeneratorVerdict,
-  protocolParity, protocolOnly = false, dtoOnly = false }) {
+  protocolParity, protocolOnly = false }) {
   const git = gitAt(repo);
   const hasWorkspace = path => {
     recordInputs?.([path]);
     return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
   };
-  const selected = dtoOnly ? { dto: actionDtoPathsTouched(paths) && hasWorkspace(`${SDK_ROOT}/package.json`) }
-    : selectGeneratedOutputChecks(paths, hasWorkspace);
+  const selected = selectGeneratedOutputChecks(paths, hasWorkspace);
   const { website, api, toolchain, dto, protocolExports, workflowStarters } = protocolOnly
     ? { protocolExports: selected.protocolExports } : selected;
   if (!website && !api && !toolchain && !dto && !protocolExports && !workflowStarters) return;
@@ -1123,7 +1122,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
         return { failures: failure ? [failure] : [], results: [{ graph: graph.id, status: result.status,
           elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
       };
-      const checked = dtoOnly ? await checkDto() : await loadWithActionDtoVerdict(context, [graph.id], checkDto);
+      const checked = await loadWithActionDtoVerdict(context, [graph.id], checkDto);
       drift('Plugin SDK Action DTOs', checked.failures.map(failure => failure.key));
     }
     if (pendingProtocolDrift) {
