@@ -7,3 +7,37 @@ diff --git a/dist/index.d.ts b/dist/index.d.ts
  export type { AssertType, BrowserUI, ExternalResult, TestRunnerConfig, TransformResultWithSource, VitestUtils, WebSocketEvents, WebSocketHandlers, WebSocketRPC };
 +
 +export type { Procedure };
+diff --git a/dist/module-evaluator.js b/dist/module-evaluator.js
+--- a/dist/module-evaluator.js
++++ b/dist/module-evaluator.js
+@@ -1,6 +1,7 @@
+ import { isBuiltin, createRequire } from 'node:module';
+ import { pathToFileURL, fileURLToPath } from 'node:url';
+ import vm from 'node:vm';
++import { isAbsolute } from 'node:path';
+ import { ssrModuleExportsKey, ssrImportMetaKey, ssrImportKey, ssrDynamicImportKey, ssrExportAllKey } from 'vite/module-runner';
+ import { Traces } from './traces.js';
+ 
+@@ -216,11 +217,21 @@
+ 			ssrExportAllKey,
+ 			"__vite_ssr_exportName__"
+ 		];
++		const dynamicImport = context[ssrDynamicImportKey];
++		const importFromModule = (specifier) => {
++			const id = String(specifier);
++			// A Vitest project can import files above its Vite root. Resolve computed
++			// relative imports from the physical importer before Vite treats them as root URLs.
++			if (module.file && isAbsolute(module.file) && (id.startsWith("./") || id.startsWith("../"))) {
++				return dynamicImport(new URL(id, meta.url).href);
++			}
++			return dynamicImport(id);
++		};
+ 		const argumentsValues = [
+ 			context[ssrModuleExportsKey],
+ 			context[ssrImportMetaKey],
+ 			context[ssrImportKey],
+-			context[ssrDynamicImportKey],
++			importFromModule,
+ 			context[ssrExportAllKey],
+ 			__vite_track_exportName__ || __vite_ssr_exportName__
+ 		];
