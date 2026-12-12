@@ -6,15 +6,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { showDeploymentSheet } from '../deploymentSheet';
+import { ProductFunnelEditor } from './ProductFunnelEditor';
 import {
   formatProductCount,
   formatProductMedian,
@@ -22,7 +21,6 @@ import {
   formatProductShare,
   formatProductValue,
 } from './productAnalyticsFormat';
-import { getProductFunnelStepPath } from './productAnalyticsModel';
 import type {
   ProductDeployImpact,
   ProductFilter,
@@ -30,11 +28,9 @@ import type {
   ProductFunnelEdit,
   ProductFunnelOption,
   ProductFunnelStep,
-  ProductFunnelStepDraft,
 } from './productAnalyticsModel';
 
 const PAGEVIEW = '$pageview';
-const NO_EVENT_NAMES: readonly string[] = Object.freeze([]);
 /** The step name column and the figures column; the drop ribbon between two steps spans exactly their track. */
 const STEP_NAME_WIDTH_PX = 220;
 const FIGURES_WIDTH_PX = 184;
@@ -103,7 +99,8 @@ export function ProductFunnelCard(
           title: target
             ? t('deploymentTelemetry.product.funnel.editorTitle')
             : t('deploymentTelemetry.product.funnel.newFunnel'),
-          testID: `${props.testID}.editor`,
+          subtitle: t('deploymentTelemetry.product.funnel.editorDescription'),
+          testID: `${props.testID}.editor.sheet`,
         })
     : undefined;
   const funnelTabs = React.useMemo(
@@ -163,13 +160,16 @@ export function ProductFunnelCard(
         ) : null}
         {openEditor && funnel ? (
           <>
-            <TextLinkButton
-              testID={`${props.testID}.new`}
-              label={t('deploymentTelemetry.product.funnel.newFunnel')}
-              tone="quiet"
-              size="meta"
-              onPress={() => openEditor(null)}
-            />
+            {/* A link starts its own line (`alignSelf`), so a box lets the row centre it beside the button. */}
+            <View>
+              <TextLinkButton
+                testID={`${props.testID}.new`}
+                label={t('deploymentTelemetry.product.funnel.newFunnel')}
+                tone="quiet"
+                size="meta"
+                onPress={() => openEditor(null)}
+              />
+            </View>
             <RoundButton
               size="small"
               display="secondary"
@@ -514,260 +514,6 @@ function DropRibbon(props: Readonly<{ from: number; to: number }>) {
   );
 }
 
-/**
- * Edit one named funnel (BRIEF §4): its name, then its steps (reorder, remove, add); Save stays off below two steps and
- * says why. No invented maximum. A blank name keeps the funnel's current one (a new funnel's numbered default).
- */
-function ProductFunnelEditor(
-  props: Readonly<{
-    /** Null adds a funnel. */
-    funnelId: string | null;
-    initialName: string;
-    fallbackName: string;
-    initial: readonly ProductFunnelStepDraft[];
-    onSave: (edit: ProductFunnelEdit) => Promise<void>;
-    /** Absent for a new funnel and for the Environment's last one. */
-    onDelete: (() => Promise<void>) | null;
-    readEventNames?: (signal: AbortSignal) => Promise<readonly string[]>;
-    testID: string;
-    onClose: () => void;
-  }>,
-) {
-  const initialSteps = React.useMemo<readonly ProductFunnelStepDraft[]>(
-    () =>
-      props.initial.length > 0
-        ? props.initial
-        : [
-            { event: PAGEVIEW },
-            { event: '' },
-          ],
-    [props.initial],
-  );
-  const [name, setName] = React.useState(props.initialName);
-  const [steps, setSteps] = React.useState<readonly ProductFunnelStepDraft[]>(initialSteps);
-  const [activeStepIndex, setActiveStepIndex] = React.useState(() => {
-    const empty = initialSteps.findIndex((step) => step.event.trim() === '');
-    return empty >= 0 ? empty : 0;
-  });
-  const [eventNames, setEventNames] = React.useState<readonly string[]>(NO_EVENT_NAMES);
-  const [saving, setSaving] = React.useState(false);
-  const { readEventNames } = props;
-  React.useEffect(() => {
-    if (!readEventNames) return;
-    const controller = new AbortController();
-    readEventNames(controller.signal).then(
-      (names) => {
-        if (!controller.signal.aborted) setEventNames(names);
-      },
-      () => {
-        // Catalog suggestions are best-effort; free-typed event names remain available on error.
-      },
-    );
-    return () => controller.abort();
-  }, [readEventNames]);
-  const complete = steps.filter((step) => step.event.trim() !== '');
-  const canSave = complete.length >= 2 && !saving;
-  const { onDelete, onClose } = props;
-  const confirmDelete = onDelete
-    ? () => {
-        void Modal.confirm(
-          t('deploymentTelemetry.product.funnel.deleteConfirm', { name: props.fallbackName }),
-          undefined,
-          { destructive: true, confirmText: t('common.delete') },
-        ).then((confirmed) => {
-          if (!confirmed) return;
-          setSaving(true);
-          onDelete().then(onClose, () => setSaving(false));
-        });
-      }
-    : null;
-  const update = (index: number, patch: Partial<ProductFunnelStepDraft>) =>
-    setSteps((current) =>
-      current.map((step, at) => {
-        if (at !== index) return step;
-        if (patch.event !== undefined && patch.event.trim() !== step.event.trim()) return { event: patch.event };
-        return { ...step, ...patch };
-      }),
-    );
-  const move = (index: number, by: -1 | 1) =>
-    setSteps((current) => {
-      const target = index + by;
-      if (target < 0 || target >= current.length) return current;
-      const next = [...current];
-      [next[index], next[target]] = [next[target]!, next[index]!];
-      return next;
-    });
-  return (
-    <View style={styles.editor} testID={props.testID}>
-      <FieldTextInput
-        value={name}
-        accessibilityLabel={t('common.name')}
-        placeholder={props.fallbackName}
-        onChangeText={setName}
-        testID={`${props.testID}.name`}
-      />
-      <Text variant="meta" style={styles.quiet}>
-        {t('deploymentTelemetry.product.funnel.editorDescription')}
-      </Text>
-      {steps.map((step, index) => (
-        <View
-          key={index}
-          style={styles.editorStep}
-          testID={`${props.testID}.step.${index}`}
-        >
-          <Text variant="micro" style={[styles.quiet, styles.index]}>
-            {index + 1}
-          </Text>
-          <View style={styles.editorFields}>
-            <FieldTextInput
-              value={step.event}
-              testID={`${props.testID}.event.${index}`}
-              monospace
-              accessibilityLabel={t(
-                'deploymentTelemetry.product.funnel.stepEvent',
-              )}
-              placeholder={t('deploymentTelemetry.product.funnel.stepEvent')}
-              onFocus={() => setActiveStepIndex(index)}
-              onChangeText={(event) => update(index, { event })}
-            />
-            {step.event === PAGEVIEW ? (
-              <FieldTextInput
-                value={getProductFunnelStepPath(step) ?? ''}
-                monospace
-                accessibilityLabel={t(
-                  'deploymentTelemetry.product.funnel.stepPath',
-                )}
-                placeholder="/pricing"
-                onChangeText={(path) => update(index, { propertyFilter: { key: 'path', value: path } })}
-              />
-            ) : null}
-          </View>
-          <IconButton
-            iconName="arrow-up"
-            variant="plain"
-            accessibilityLabel={t('deploymentTelemetry.product.funnel.moveUp')}
-            disabled={index === 0}
-            onPress={() => move(index, -1)}
-          />
-          <IconButton
-            iconName="arrow-down"
-            variant="plain"
-            accessibilityLabel={t(
-              'deploymentTelemetry.product.funnel.moveDown',
-            )}
-            disabled={index === steps.length - 1}
-            onPress={() => move(index, 1)}
-          />
-          <IconButton
-            iconName="trash"
-            variant="plain"
-            tone="danger"
-            testID={`${props.testID}.remove.${index}`}
-            accessibilityLabel={t(
-              'deploymentTelemetry.product.funnel.removeStep',
-            )}
-            onPress={() =>
-              setSteps((current) => current.filter((_, at) => at !== index))
-            }
-          />
-        </View>
-      ))}
-      {eventNames.length > 0 ? (
-        <View style={styles.eventNameChips} testID={`${props.testID}.eventNames`}>
-          {eventNames.map((eventName) => {
-            const targetIndex = Math.min(activeStepIndex, Math.max(0, steps.length - 1));
-            const selected = steps[targetIndex]?.event === eventName;
-            return (
-              <Pressable
-                key={eventName}
-                testID={`${props.testID}.eventName.${eventName}`}
-                accessibilityRole="button"
-                accessibilityLabel={eventName}
-                onPress={() => {
-                  if (steps.length > 0) update(targetIndex, { event: eventName });
-                }}
-                style={(state) => {
-                  const hovered = 'hovered' in state && Boolean(state.hovered);
-                  return [
-                    styles.eventNameChip,
-                    selected ? styles.eventNameChipSelected : null,
-                    hovered ? styles.eventNameChipHover : null,
-                  ];
-                }}
-              >
-                <Text variant="micro" numberOfLines={1} style={styles.mono}>
-                  {eventName}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-      ) : null}
-      <View style={styles.editorActions}>
-        <RoundButton
-          size="small"
-          display="secondary"
-          testID={`${props.testID}.add`}
-          title={t('deploymentTelemetry.product.funnel.addStep')}
-          onPress={() => {
-            setActiveStepIndex(steps.length);
-            setSteps((current) => [...current, { event: '' }]);
-          }}
-        />
-        <View style={styles.saveLine}>
-          {complete.length < 2 ? (
-            <Text
-              variant="meta"
-              style={styles.quiet}
-              testID={`${props.testID}.reason`}
-            >
-              {t('deploymentTelemetry.product.funnel.minimumSteps')}
-            </Text>
-          ) : null}
-          <RoundButton
-            size="small"
-            testID={`${props.testID}.save`}
-            title={t('deploymentTelemetry.product.funnel.save')}
-            disabled={!canSave}
-            loading={saving}
-            onPress={() => {
-              setSaving(true);
-              void props
-                .onSave({
-                  funnelId: props.funnelId,
-                  name: name.trim() || props.fallbackName,
-                  steps: complete.map((entry) => {
-                    if (initialSteps.includes(entry)) return entry;
-                    const event = entry.event.trim();
-                    const path = getProductFunnelStepPath(entry)?.trim();
-                    if (path !== undefined) return path ? { event, propertyFilter: { key: 'path', value: path } } : { event };
-                    return { ...entry, event };
-                  }),
-                })
-                .then(
-                  () => props.onClose(),
-                  () => setSaving(false),
-                );
-            }}
-          />
-        </View>
-      </View>
-      {confirmDelete ? (
-        <View style={styles.editorDanger}>
-          <RoundButton
-            size="small"
-            display="destructive"
-            testID={`${props.testID}.delete`}
-            title={t('deploymentTelemetry.product.funnel.deleteFunnel')}
-            disabled={saving}
-            onPress={confirmDelete}
-          />
-        </View>
-      ) : null}
-    </View>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
   card: { gap: theme.space.s12, paddingTop: theme.space.s8 },
   header: {
@@ -880,50 +626,5 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: theme.colors.border.divider,
   },
-  footerFacts: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s24 },
-  editor: { gap: theme.space.s12 },
-  editorStep: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: theme.space.s8,
-  },
-  editorFields: { flexGrow: 1, flexShrink: 1, gap: theme.space.s6 },
-  eventNameChips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: theme.space.s6,
-  },
-  eventNameChip: {
-    paddingHorizontal: theme.space.s8,
-    paddingVertical: theme.space.s4,
-    borderRadius: theme.borderRadius.sm,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: theme.colors.border.divider,
-    backgroundColor: theme.colors.surface.base,
-  },
-  eventNameChipSelected: {
-    borderColor: theme.colors.text.link,
-  },
-  eventNameChipHover: {
-    backgroundColor: theme.colors.surface.hover,
-  },
-  editorActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.space.s12,
-    flexWrap: 'wrap',
-  },
-  // Deleting sits last, apart from the steps and Save (destructive actions last).
-  editorDanger: {
-    flexDirection: 'row',
-    paddingTop: theme.space.s12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.divider,
-  },
-  saveLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s12,
-  },
+  footerFacts: { flexDirection: 'row', flexWrap: 'wrap', flexShrink: 1, columnGap: theme.space.s24, rowGap: theme.space.s4 },
 }));

@@ -512,7 +512,6 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
       eachWindow: ({ window }) => `各期間 ${window}`,
       beforeAverage: ({ value }) => `前 ${value}`,
       afterAverage: ({ value }) => `後 ${value}`,
-      deploy: 'デプロイ',
       now: '今',
       compare: ({ version }) => `${version} を直前のリリースと比較`,
       olderRelease: 'デプロイの影響は、公開中のリリースを直前のリリースと比較します。',

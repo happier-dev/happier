@@ -536,7 +536,6 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
       eachWindow: ({ window }) => `每個時間範圍 ${window}`,
       beforeAverage: ({ value }) => `之前 ${value}`,
       afterAverage: ({ value }) => `之後 ${value}`,
-      deploy: '部署',
       now: '現在',
       compare: ({ version }) => `將 ${version} 與前一個版本比較`,
       olderRelease: '部署影響會將目前上線的版本與前一個版本比較。',

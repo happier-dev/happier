@@ -16,6 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import {
   formatProductChange,
@@ -47,11 +48,35 @@ const NO_TAG_WIDTHS: Readonly<Record<string, number>> = Object.freeze({});
 /** Press reach around a hairline (BRIEF §4 "≤ 10 px"). */
 const HAIRLINE_REACH_PX = 10;
 const READOUT_WIDTH_PX = 188;
+/** The room the compared release's chip may take in the rail; the chip hugs its own words inside it. */
+const ANCHOR_SLOT_PX = 280;
+/** A line of `micro` above an average's dashes. */
+const AVERAGE_LABEL_PX = 16;
 export const PRODUCT_PLOT_HEIGHT_PX = 236;
 export const PRODUCT_PLOT_HEIGHT_PHONE_PX = 196;
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
+
+type ValueDomain = Readonly<{ min: number; max: number }>;
+
+/**
+ * The comparison zooms to the range the two windows actually cover, in round steps (lab `native-analytics-1202`: 4 to
+ * 5.6 %, not 0 to 10 %), so a drop of a point is visible. A window that touched zero keeps zero.
+ */
+function impactDomain(impact: Extract<ProductDeployImpact, { kind: 'compared' }>): ValueDomain | undefined {
+  const conversion = impact.metrics.find((entry) => entry.id === 'conversionRate');
+  const values = [...impact.trend.map((point) => point.value), conversion?.before ?? null, conversion?.after ?? null]
+    .filter((value): value is number => value !== null && Number.isFinite(value));
+  if (values.length === 0) return undefined;
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  if (high <= 0) return undefined;
+  const step = resolveRateCeiling((high > low ? high - low : high) / 2);
+  const min = Math.max(0, Math.floor(low / step) * step);
+  const max = Math.ceil(high / step) * step;
+  return { min, max: max > min ? max : min + step };
+}
 
 /** Where a time falls on the plot, between the bucket centres around it. */
 function xAtTime(
@@ -136,6 +161,7 @@ export function ProductTrendChart(
     onCloseImpact: () => void;
     /** The trend stops at the collector's last event; the rest of the window is a hatched gap, never zero. */
     offlineSince: number | null;
+    now: number;
     locale: string;
     phone: boolean;
     testID: string;
@@ -217,12 +243,13 @@ export function ProductTrendChart(
   // A round ceiling above the peak: the scale reads in whole steps (0 · 5,000 · 10,000) and the line's peak keeps
   // headroom under the deploy rail (BRIEF §12 chart). An all-zero window keeps the owner's baseline only.
   const domain = React.useMemo(() => {
+    if (impact) return impactDomain(impact);
     let peak = 0;
     for (const entry of series)
       for (const point of entry.points)
         if (point.y !== null && point.y > peak) peak = point.y;
     return peak > 0 ? { min: 0, max: resolveRateCeiling(peak) } : undefined;
-  }, [series]);
+  }, [impact, series]);
   const format = React.useCallback(
     (value: number) =>
       formatProductValue(impact ? 'conversionRate' : metric, value, locale),
@@ -243,7 +270,8 @@ export function ProductTrendChart(
         ? [
             {
               bucket: boundary,
-              label: `${clock(impact.after.at)} · ${t('deploymentTelemetry.product.impact.deploy')}`,
+              // The hairline and its chip already say this is the deploy; the tick adds only its time.
+              label: clock(impact.after.at),
             },
           ]
         : []),
@@ -279,6 +307,8 @@ export function ProductTrendChart(
           plot={plot}
           ats={ats}
           impact={impact}
+          domain={domain}
+          now={props.now}
           locale={locale}
           onClose={props.onCloseImpact}
           testID={`${props.testID}.impact`}
@@ -299,6 +329,8 @@ export function ProductTrendChart(
       ),
     [
       impact,
+      domain,
+      props.now,
       ats,
       trend,
       props.markers,
@@ -328,10 +360,13 @@ export function ProductTrendChart(
           </Text>
           {impact ? (
             <>
-              <View style={[styles.swatch, styles.swatchDashed]} />
-              <Text variant="meta" style={styles.quiet}>
-                {t('deploymentTelemetry.product.impact.windowAverage')}
-              </Text>
+              {/* The key and its words wrap together. */}
+              <View style={styles.legendKey}>
+                <View style={[styles.swatch, styles.swatchDashed]} />
+                <Text variant="meta" style={styles.quiet} numberOfLines={1}>
+                  {t('deploymentTelemetry.product.impact.windowAverage')}
+                </Text>
+              </View>
             </>
           ) : props.markers.length > 0 ? (
             <>
@@ -342,8 +377,9 @@ export function ProductTrendChart(
             </>
           ) : null}
         </View>
-        {/* Both controls hold their slot in compare mode so nothing reflows (BRIEF §12 chart header). */}
-        <View
+        {/* Both controls hold their slot in compare mode so nothing reflows (BRIEF §12 chart header). A phone gives them
+            a line of their own, which would stand empty above the comparison, so there they leave. */}
+        {impact && props.phone ? null : <View
           style={[styles.controls, impact ? styles.hidden : null]}
           pointerEvents={impact ? 'none' : 'auto'}
           aria-hidden={impact ? true : undefined}
@@ -375,7 +411,7 @@ export function ProductTrendChart(
             tabs={formTabs}
             onSelectTab={props.onFormChange}
           />
-        </View>
+        </View>}
       </View>
       <View style={styles.plot}>
         <StackedSeriesChart
@@ -641,6 +677,9 @@ function ImpactOverlay(
     plot: Plot;
     ats: readonly number[];
     impact: Extract<ProductDeployImpact, { kind: 'compared' }>;
+    /** The chart's own value scale, so an average stands where the line would. */
+    domain: ValueDomain | undefined;
+    now: number;
     locale: string;
     onClose: () => void;
     testID: string;
@@ -651,17 +690,14 @@ function ImpactOverlay(
   const conversion = impact.metrics.find(
     (entry) => entry.id === 'conversionRate',
   );
-  const values = impact.trend
-    .map((point) => point.value)
-    .filter((value): value is number => value !== null);
-  const max = Math.max(
-    ...values,
-    conversion?.before ?? 0,
-    conversion?.after ?? 0,
-  );
-  const min = Math.min(0, ...values);
+  const { min, max } = props.domain ?? { min: 0, max: 1 };
   const yOf = (value: number) =>
     plot.height - ((value - min) / Math.max(1e-9, max - min)) * plot.height;
+  // An average near the plot's top reads beneath its line, clear of the chip in the rail.
+  const labelTop = (value: number) => {
+    const y = yOf(value);
+    return y < AVERAGE_LABEL_PX ? y + 2 : y - AVERAGE_LABEL_PX;
+  };
   const regressed =
     conversion !== undefined && conversion.after < conversion.before;
   const clock = (at: number) =>
@@ -704,6 +740,7 @@ function ImpactOverlay(
         <>
           <View
             pointerEvents="none"
+            testID={`${props.testID}.average.before`}
             style={[
               styles.average,
               { left: 0, width: boundaryX, top: yOf(conversion.before) },
@@ -715,7 +752,7 @@ function ImpactOverlay(
               styles.averageLabel,
               {
                 right: plot.width - boundaryX + 4,
-                top: yOf(conversion.before) - 16,
+                top: labelTop(conversion.before),
               },
             ]}
           >
@@ -729,6 +766,7 @@ function ImpactOverlay(
           </Text>
           <View
             pointerEvents="none"
+            testID={`${props.testID}.average.after`}
             style={[
               styles.average,
               regressed ? styles.averageRegressed : null,
@@ -744,7 +782,7 @@ function ImpactOverlay(
             style={[
               styles.averageLabel,
               regressed ? styles.warning : null,
-              { right: 4, top: yOf(conversion.after) - 16 },
+              { right: 4, top: labelTop(conversion.after) },
             ]}
           >
             {t('deploymentTelemetry.product.impact.afterAverage', {
@@ -776,17 +814,24 @@ function ImpactOverlay(
       </Text>
       {/* The anchor chip rides the hairline; × (or Esc, or pressing it again) reverses the comparison. */}
       <View
+        pointerEvents="box-none"
         style={[
-          styles.anchor,
-          { left: Math.max(0, Math.min(plot.width - 236, boundaryX - 118)) },
+          styles.anchorSlot,
+          {
+            left: Math.max(0, Math.min(plot.width - ANCHOR_SLOT_PX, boundaryX - ANCHOR_SLOT_PX / 2)),
+            width: Math.min(plot.width, ANCHOR_SLOT_PX),
+          },
         ]}
-        testID={`${props.testID}.anchor`}
       >
+      <View style={styles.anchor} testID={`${props.testID}.anchor`}>
         <View style={styles.liveDot} />
         <Text variant="micro" style={styles.mono} numberOfLines={1}>
           {impact.after.commit
             ? `${impact.after.version} · ${impact.after.commit.slice(0, 6)}`
             : impact.after.version}
+        </Text>
+        <Text variant="micro" style={styles.anchorAge} numberOfLines={1}>
+          {formatRelativeTimeShort(impact.after.at, props.now)}
         </Text>
         <IconButton
           testID={`${props.testID}.close`}
@@ -798,6 +843,7 @@ function ImpactOverlay(
           )}
           onPress={props.onClose}
         />
+      </View>
       </View>
     </View>
   );
@@ -815,10 +861,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   legend: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: theme.space.s8,
+    columnGap: theme.space.s8,
+    rowGap: theme.space.s2,
     flexShrink: 1,
   },
+  legendKey: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   swatch: { width: 12, height: 2, borderRadius: 1 },
   swatchDashed: {
     borderTopWidth: 1,
@@ -922,7 +971,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   windowRegressed: {
     backgroundColor: theme.colors.state.warning.foreground,
-    opacity: 0.06,
+    opacity: 0.1,
   },
   average: {
     position: 'absolute',
@@ -932,21 +981,34 @@ const styles = StyleSheet.create((theme) => ({
     borderColor: theme.colors.text.secondary,
   },
   averageRegressed: { borderColor: theme.colors.state.warning.foreground },
-  averageLabel: { position: 'absolute', color: theme.colors.text.secondary },
+  // The label clears the line it sits on, so a busy series never runs through its figure.
+  averageLabel: {
+    position: 'absolute',
+    color: theme.colors.text.secondary,
+    paddingHorizontal: theme.space.s4,
+    borderRadius: theme.borderRadius.sm,
+    backgroundColor: theme.colors.surface.base,
+  },
   windowLabel: {
     position: 'absolute',
     bottom: theme.space.s6,
     color: theme.colors.text.secondary,
   },
-  anchor: {
+  anchorSlot: {
     position: 'absolute',
     top: -RAIL_PX,
-    width: 236,
+    height: RAIL_PX - 2,
+    alignItems: 'center',
+  },
+  anchorAge: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'], flexShrink: 0 },
+  anchor: {
+    maxWidth: '100%',
     height: RAIL_PX - 2,
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
     gap: theme.space.s6,
+    paddingLeft: theme.space.s10,
+    paddingRight: theme.space.s4,
     borderRadius: theme.borderRadius.xl,
     backgroundColor: theme.colors.surface.elevated,
     borderWidth: StyleSheet.hairlineWidth,

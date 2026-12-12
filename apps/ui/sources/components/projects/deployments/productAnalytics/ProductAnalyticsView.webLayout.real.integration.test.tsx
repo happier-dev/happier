@@ -9,6 +9,12 @@ import {
 } from '@/dev/testkit/render/measureWebLayout';
 
 vi.mock('react-native', async () => vi.importActual('react-native-web'));
+// Animated hosts are the same react-native-web hosts the page draws, so a style list reaches them already resolved.
+vi.mock('react-native-reanimated', async () => {
+  const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+  const { View, ScrollView, Text } = await vi.importActual<typeof import('react-native-web')>('react-native-web');
+  return createReanimatedModuleMock({ hostComponents: { View, ScrollView, Text } });
+});
 // `PRODUCT_ANALYTICS_THEME=dark` renders the same page on the dark theme for the side-by-side with the lab.
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(
@@ -79,6 +85,10 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     const phonePages = phone.rect(`${id}.card.pages`)!;
     const phoneSources = phone.rect(`${id}.card.sources`)!;
     expect(phoneSources.top).toBeGreaterThan(phonePages.bottom - 2);
+    // A long source name gives way; its share stays in the card's last column with the rows above it.
+    const longRow = phone.rect(`${id}.sources.row.news.ycombinator.com.share`);
+    expect(longRow.width).toBeGreaterThan(0);
+    expect(longRow.right).toBeCloseTo(phone.rect(`${id}.sources.row.x.com.share`).right, 0);
     // Two by two, then Conversion rate across the strip (BRIEF §12 phone).
     const visitors = phone.rect(`${id}.kpi.visitors`)!;
     expect(
@@ -96,6 +106,32 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     expect(d30.width).toBeGreaterThan(0);
     expect(d30.right).toBeLessThanOrEqual(phoneRetention.right);
     expect(phone.rect(`${id}.retention.stickiness`)!.right).toBeLessThanOrEqual(phoneRetention.right);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+it('puts only the code on a card while the tab waits for its first event', async () => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product.onboarding';
+  try {
+    for (const phone of [false, true]) {
+      await act(async () =>
+        root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen key={String(phone)} state="onboarding" phone={phone} /></ModalProvider></AppPresentationPlatformProvider>),
+      );
+      const layout = await measureWebLayout(host, {
+        viewport: { width: phone ? 390 : 1440, height: 900 },
+        settle: (replay) => act(replay),
+        ...shot(phone ? 'onboarding-phone' : 'onboarding-desk'),
+      });
+      const code = layout.rect(`${id}.code`);
+      expect(layout.rect(`${id}.snippet`).left).toBeGreaterThan(code.left);
+      expect(layout.rect(`${id}.listening`).top).toBeGreaterThanOrEqual(code.bottom);
+      expect(code.right).toBeLessThanOrEqual(phone ? 390 : 1440);
+    }
   } finally {
     await act(async () => root.unmount());
     host.remove();
@@ -242,5 +278,97 @@ it('keeps each deploy comparison window label inside its own window on a 390 px 
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+// The release comparison at the width the Environment page gives it inside the shell (about 820 px) and on a phone.
+it.each([
+  ['column', 880, false],
+  ['phone', 390, true],
+] as const)('reads the release comparison whole: one line per figure, averages on the line\'s own scale (%s)', async (name, width, phone) => {
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product';
+  const { HAPPIER_DATA_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+  try {
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="deploy" phone={phone} /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    const measure = () => measureWebLayout(host, {
+      viewport: { width, height: 3000 },
+      settle: (replay) => act(replay),
+      ...shot(`deploy-compare-${name}`),
+    });
+    await measure();
+    await act(async () => host.querySelector<HTMLElement>(`[data-testid="${id}.trend.tag.v1.4.2"]`)!.click());
+    await measure();
+    const layout = await measure();
+    for (const metric of ['conversionRate', 'visitors', 'bounceRate']) {
+      const figures = layout.rect(`${id}.kpi.impact.${metric}.figures`);
+      expect({ metric, height: figures.height, clipped: figures.clipped ?? false })
+        .toEqual({ metric, height: HAPPIER_DATA_METRICS.statValue.lineHeight, clipped: false });
+    }
+    // The fixture falls from 4.8 % to 3.9 %: on the chart's own zoomed scale the drop is a visible step, below the chip.
+    const anchor = layout.rect(`${id}.trend.impact.anchor`);
+    const before = layout.rect(`${id}.trend.impact.average.before`);
+    const after = layout.rect(`${id}.trend.impact.average.after`);
+    expect(before.top).toBeGreaterThanOrEqual(anchor.bottom);
+    expect(after.top - before.top).toBeGreaterThan(40);
+    // One gap between neighbouring cards, across and down.
+    if (!phone) {
+      const pages = layout.rect(`${id}.card.pages`);
+      const across = layout.rect(`${id}.card.sources`).left - pages.right;
+      const down = layout.rect(`${id}.card.events`).top - pages.bottom;
+      expect(Math.abs(across - down)).toBeLessThan(2);
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// The editor's fields and actions ran to the dialog's edge, with Save and Delete loose in its body.
+it.each([1440, 390])('keeps the funnel editor on the sheet\'s inset with its actions in the footer (%i px)', async (width) => {
+  const viewport = [
+    [document.documentElement, 'clientWidth', width], [document.documentElement, 'clientHeight', 900],
+    [window.screen, 'width', width], [window.screen, 'height', 900],
+  ] as const;
+  const previous = viewport.map(([target, key]) => Object.getOwnPropertyDescriptor(target, key));
+  viewport.forEach(([target, key, value]) => Object.defineProperty(target, key, { configurable: true, value }));
+  window.dispatchEvent(new Event('resize'));
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const id = 'project-deployments.telemetry.product.funnel';
+  try {
+    await act(async () =>
+      root.render(<AppPresentationPlatformProvider><ModalProvider><ProductAnalyticsSpecimen state="funnels" phone={width === 390} /></ModalProvider></AppPresentationPlatformProvider>),
+    );
+    await act(async () => host.querySelector<HTMLElement>(`[data-testid="${id}.edit"]`)!.click());
+    // The sheet portals outside the host, so the document itself is measured.
+    const measure = () => measureWebLayout(document.body, {
+      viewport: { width, height: 900 },
+      settle: (replay) => act(replay),
+      ...shot(`funnel-editor-${width === 390 ? 'phone' : 'desk'}`),
+    });
+    await measure();
+    const layout = await measure();
+    const body = layout.rect(`${id}.editor`);
+    const field = layout.rect(`${id}.editor.name`);
+    expect(field.left - body.left).toBeGreaterThanOrEqual(12);
+    expect(body.right - field.right).toBeGreaterThanOrEqual(12);
+    const save = layout.rect(`${id}.editor.save`);
+    expect(save.top).toBeGreaterThanOrEqual(body.bottom - 1);
+    expect(save.right).toBeLessThanOrEqual(body.right);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    viewport.forEach(([target, key], index) => {
+      const descriptor = previous[index];
+      if (descriptor) Object.defineProperty(target, key, descriptor);
+      else Reflect.deleteProperty(target, key);
+    });
+    window.dispatchEvent(new Event('resize'));
   }
 });

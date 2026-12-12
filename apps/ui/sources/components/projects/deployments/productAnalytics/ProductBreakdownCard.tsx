@@ -367,6 +367,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
           variant="body"
           numberOfLines={1}
           style={[
+            styles.rowKey,
             props.mono ? styles.mono : styles.ink,
             props.state === 'sibling' ? styles.quiet : null,
             props.state === 'excluded' ? styles.struck : null,
@@ -397,7 +398,7 @@ const BreakdownRow = React.memo(function BreakdownRow(
       >
         {row.value === null ? '—' : formatProductCount(row.value, locale)}
       </Text>
-      <Text variant="meta" style={[styles.quiet, styles.shareColumn]}>
+      <Text testID={`${props.testID}.share`} variant="meta" style={[styles.quiet, styles.shareColumn]}>
         {formatProductShare(
           props.showConversion ? (row.conversion ?? null) : row.share,
           locale,
@@ -462,7 +463,7 @@ function ImpactRow(
         <Text
           variant="body"
           numberOfLines={1}
-          style={props.mono ? styles.mono : styles.ink}
+          style={[styles.rowKey, props.mono ? styles.mono : styles.ink]}
         >
           {row.key}
         </Text>
@@ -500,6 +501,9 @@ const DEVICE_KINDS: readonly ProductDeviceKind[] = [
   'tablet',
 ];
 
+/** One share split three ways reads as steps of the chart's own accent, strongest first (lab `native-analytics-1202`). */
+const DEVICE_TONES = [0.85, 0.5, 0.24] as const;
+
 /** Devices' summary row: one segmented distribution bar, then its legend (`66% Desktop · 31% Mobile · 3% Tablet`). */
 function DeviceMix(
   props: Readonly<{
@@ -516,11 +520,6 @@ function DeviceMix(
   }>,
 ) {
   const { theme } = useUnistyles();
-  const ink = [
-    theme.colors.text.link,
-    theme.colors.text.secondary,
-    theme.colors.text.tertiary,
-  ];
   const shareOf = (id: ProductDeviceKind) =>
     props.impact?.find((entry) => entry.id === id)?.after ??
     props.kinds.find((entry) => entry.id === id)?.share ??
@@ -535,7 +534,8 @@ function DeviceMix(
               styles.mixSegment,
               {
                 flexGrow: Math.max(0.001, shareOf(id)),
-                backgroundColor: ink[index],
+                backgroundColor: theme.colors.text.link,
+                opacity: DEVICE_TONES[index],
               },
             ]}
           />
@@ -547,7 +547,7 @@ function DeviceMix(
           return (
             <View key={id} style={styles.mixKey}>
               <View
-                style={[styles.mixSwatch, { backgroundColor: ink[index] }]}
+                style={[styles.mixSwatch, { backgroundColor: theme.colors.text.link, opacity: DEVICE_TONES[index] }]}
               />
               <Text variant="micro" emphasis="semiBold" style={styles.ink}>
                 {impact
@@ -692,6 +692,8 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 28,
     position: 'relative',
   },
+  // A long page or source gives way, so the figures keep their columns on a phone.
+  rowKey: { flexShrink: 1, minWidth: 0 },
   whisper: {
     position: 'absolute',
     left: 0,
@@ -745,8 +747,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   pillRegressed: { backgroundColor: theme.colors.state.warning.background },
   footer: { minHeight: 24, justifyContent: 'center' },
-  // One row slot less the card's gap above it, so the mix and a row are interchangeable.
-  mix: { gap: theme.space.s6, height: ROW_HEIGHT_PX - theme.space.s8, justifyContent: 'center' },
+  // One row slot less the card's gap above it, so the mix and a row are interchangeable; a legend that wraps (a phone's
+  // before and after shares) takes the second line it needs.
+  mix: { gap: theme.space.s6, minHeight: ROW_HEIGHT_PX - theme.space.s8, justifyContent: 'center' },
   mixBar: {
     flexDirection: 'row',
     height: 6,
@@ -755,7 +758,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: 'hidden',
   },
   mixSegment: { height: 6 },
-  mixLegend: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12 },
+  mixLegend: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s12, rowGap: theme.space.s4 },
   mixKey: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   mixSwatch: { width: 8, height: 8, borderRadius: 2 },
   drawer: { gap: theme.space.s12, minHeight: 420, flexGrow: 1 },

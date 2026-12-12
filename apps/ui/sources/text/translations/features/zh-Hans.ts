@@ -511,7 +511,6 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
       eachWindow: ({ window }) => `每个时间范围${window}`,
       beforeAverage: ({ value }) => `之前 ${value}`,
       afterAverage: ({ value }) => `之后 ${value}`,
-      deploy: '部署',
       now: '现在',
       compare: ({ version }) => `将 ${version} 与上一个版本对比`,
       olderRelease: '部署影响会将线上版本与它的上一个版本进行对比。',

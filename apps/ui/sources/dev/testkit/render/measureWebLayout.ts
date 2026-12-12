@@ -164,6 +164,17 @@ function shippedLineHeights(container: HTMLElement): HTMLElement {
     return clone;
 }
 
+/**
+ * jsdom writes a `min-width` and `min-height` pair (and the `max-` pair) back as one `min-size` shorthand, which no
+ * browser knows: Chromium would drop both, and a cell meant to give way would not shrink as it does in the app.
+ */
+function expandSizeShorthands(markup: string): string {
+    return markup.replace(/(?<![\w-])(min|max)-size:\s*([^;"}]+)/gu, (_match, bound: string, value: string) => {
+        const [width, height = width] = value.trim().split(/\s+(?![^(]*\))/u);
+        return `${bound}-width: ${width}; ${bound}-height: ${height}`;
+    });
+}
+
 function serialize(container: HTMLElement, width: number): string {
     // react-native-web inserts its rules through the CSSOM (`insertRule`), so a style element's text
     // can be empty while its sheet holds every rule.
@@ -177,9 +188,9 @@ function serialize(container: HTMLElement, width: number): string {
     // root attributes through the browser boundary, using the DOM's serializer.
     const html = container.ownerDocument.documentElement.cloneNode(false) as HTMLElement;
     const openingHtml = html.outerHTML.replace(/<\/html>$/u, '');
-    return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${styles}</style>`
+    return `<!doctype html>${openingHtml}<head><meta charset="utf-8"><style>${expandSizeShorthands(styles)}</style>`
         + '<style>html,body{margin:0;font-family:Inter,Arial,sans-serif;-webkit-font-smoothing:antialiased}</style>'
-        + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${shippedLineHeights(container).innerHTML}</div></body></html>`;
+        + `</head><body><div id="root" style="display:flex;flex-direction:column;width:${width}px">${expandSizeShorthands(shippedLineHeights(container).innerHTML)}</div></body></html>`;
 }
 
 export async function measureWebLayout(container: HTMLElement, options: Readonly<{

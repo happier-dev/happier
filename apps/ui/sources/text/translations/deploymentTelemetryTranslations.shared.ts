@@ -142,7 +142,6 @@ type ProductCopy = Readonly<{
     eachWindow: (p: Window) => string;
     beforeAverage: (p: Readonly<{ value: string }>) => string;
     afterAverage: (p: Readonly<{ value: string }>) => string;
-    deploy: string;
     now: string;
     compare: (p: Readonly<{ version: string }>) => string;
     olderRelease: string;
@@ -626,7 +625,6 @@ const en: Copy = {
       eachWindow: ({ window }) => `each window ${window}`,
       beforeAverage: ({ value }) => `before ${value}`,
       afterAverage: ({ value }) => `after ${value}`,
-      deploy: 'deploy',
       now: 'now',
       compare: ({ version }) => `Compare ${version} with the release before`,
       olderRelease: 'Deploy impact compares the live release with the one before it.',

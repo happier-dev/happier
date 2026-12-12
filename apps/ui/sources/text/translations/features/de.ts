@@ -506,7 +506,6 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
       eachWindow: ({ window }) => `je Zeitraum ${window}`,
       beforeAverage: ({ value }) => `vorher ${value}`,
       afterAverage: ({ value }) => `nachher ${value}`,
-      deploy: 'Deployment',
       now: 'jetzt',
       compare: ({ version }) => `${version} mit dem vorherigen Release vergleichen`,
       olderRelease: 'Die Deployment-Wirkung vergleicht das Live-Release mit dem davor.',

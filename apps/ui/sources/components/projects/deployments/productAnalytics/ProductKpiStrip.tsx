@@ -71,6 +71,7 @@ export function ProductKpiStrip(
           impact={props.impact}
           locale={props.locale}
           grid={grid}
+          short={short}
           diffOpen={props.diffOpen}
           onToggleDiff={props.onToggleDiff}
           testID={`${props.testID}.impact`}
@@ -231,6 +232,7 @@ function ImpactSummary(
     impact: Extract<ProductDeployImpact, { kind: 'compared' }>;
     locale: string;
     grid: boolean;
+    short: boolean;
     diffOpen: boolean;
     onToggleDiff: (() => void) | null;
     testID: string;
@@ -269,7 +271,7 @@ function ImpactSummary(
             key={metric.id}
             style={[
               styles.tile,
-              props.grid ? styles.tileGrid : null,
+              props.grid ? styles.tileGrid : props.short ? styles.tileFigures : null,
               tileEdges(props.grid, index, count),
             ]}
             testID={`${props.testID}.${metric.id}`}
@@ -277,9 +279,8 @@ function ImpactSummary(
             <Text variant="meta" emphasis="medium" style={styles.label} numberOfLines={1}>
               {metric.id === 'events' ? t('deploymentTelemetry.product.cards.events') : t(`deploymentTelemetry.product.metrics.${metric.id}`)}
             </Text>
-            {/* "before → after" is a row of labelled facts, so it takes the stat numerals and keeps both figures whole. */}
-            {/* A figure never ellipsizes: on a narrow tile the release's own figure wraps under the earlier one. */}
-            <Text style={styles.stat}>
+            {/* "before → after" is one fact on one line, in the stat numerals; the earlier figure gives way first. */}
+            <Text testID={`${props.testID}.${metric.id}.figures`} style={styles.stat} numberOfLines={1}>
               {/* The earlier figure is context, set at label size, so the release's own figure keeps the width. */}
               <Text variant="label" style={styles.before}>
                 {`${formatProductValue(metric.id, metric.before, locale)} → `}
@@ -287,7 +288,8 @@ function ImpactSummary(
               {formatProductValue(metric.id, metric.after, locale)}
             </Text>
             <Text variant="meta" style={tone(hurts)} numberOfLines={1}>
-              {rate ? words : `${words} · ${eachSide}`}
+              {/* The line above the cards already names the window; a narrow tile says only its change. */}
+              {rate || props.short ? words : `${words} · ${eachSide}`}
             </Text>
           </View>
         );
@@ -389,6 +391,8 @@ const styles = StyleSheet.create((theme) => ({
   // The first and last tile of a row sit on the card's inset, so they add none of their own on that side.
   tileLeading: { paddingLeft: 0 },
   tileClosing: { borderRightWidth: 0, paddingRight: 0 },
+  // In a narrow strip a comparison takes the width its two figures need; the shifts and the release line share the rest.
+  tileFigures: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
   // Three mono event keys with their changes need more room than a release line.
   tileShifts: { flexGrow: 1.5 },
   tileWide: { flexBasis: '100%', borderRightWidth: 0 },

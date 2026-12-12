@@ -21,6 +21,23 @@ function createChangingLayout() {
 }
 
 describe('real browser layout convergence', () => {
+    it('lets a cell with both a least width and a least height give way to its neighbour, as the app does', async () => {
+        const { container, field } = createChangingLayout();
+        Object.assign(field.style, { display: 'flex', width: '200px' });
+        const name = document.createElement('div');
+        Object.assign(name.style, { flexShrink: '1', minWidth: '0px', minHeight: '28px', overflow: 'visible' });
+        const words = document.createElement('div');
+        words.style.width = '300px';
+        name.append(words);
+        const figure = document.createElement('div');
+        figure.dataset.testid = 'figure';
+        Object.assign(figure.style, { flexShrink: '0', width: '50px', height: '10px' });
+        field.append(name, figure);
+
+        const layout = await measureWebLayout(container, { viewport: { width: 390, height: 300 } });
+        expect(layout.rect('figure').right).toBe(200);
+    });
+
     it('distinguishes visible touch reach from an overflowing child cut by its host', async () => {
         const { container, field } = createChangingLayout();
         Object.assign(field.style, { position: 'relative', width: '80px', height: '32px' });

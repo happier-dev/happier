@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
@@ -26,56 +27,62 @@ export function ProductOnboarding(
 ) {
   const { theme } = useUnistyles();
   return (
-    <TelemetryCard testID={props.testID} title={null}>
-      <View style={styles.body}>
-        <Icon
-          name="chart-line"
-          size={ICON_SIZE.lg}
-          color={theme.colors.text.primary}
-        />
-        <Text variant="title" style={styles.ink}>
-          {t('deploymentTelemetry.product.onboarding.title')}
-        </Text>
-        <Text variant="reading" style={styles.quiet}>
-          {t('deploymentTelemetry.product.onboarding.promise', {
-            machine: props.machine,
-          })}
-        </Text>
-        <ProductEventsSnippet
-          endpoint={props.endpoint}
-          testID={`${props.testID}.snippet`}
-        />
-        <View style={styles.listening} testID={`${props.testID}.listening`}>
-          <View style={styles.dot} />
-          <Text variant="meta" style={styles.quiet}>
-            {props.redeployRequired
-              ? `${t('deploymentTelemetry.recording.waiting')} ${t('deploymentTelemetry.recording.nextDeploy')}`
-              : t('deploymentTelemetry.product.onboarding.listening', {
-                  machine: props.machine,
-                })}
-          </Text>
+    <View style={styles.body} testID={props.testID}>
+      <Icon
+        name="chart-line"
+        size={ICON_SIZE.lg}
+        color={theme.colors.text.primary}
+      />
+      <Text variant="title" style={styles.ink}>
+        {t('deploymentTelemetry.product.onboarding.title')}
+      </Text>
+      <Text variant="reading" style={styles.quiet}>
+        {t('deploymentTelemetry.product.onboarding.promise', {
+          machine: props.machine,
+        })}
+      </Text>
+      {/* The code is the one thing to take away, so it alone stands on a card (lab onboarding). */}
+      <TelemetryCard testID={`${props.testID}.code`} title={null} inGrid>
+        {/* A card without a title leaves its top inset to its body. */}
+        <View style={styles.code}>
+          <ProductEventsSnippet
+            endpoint={props.endpoint}
+            testID={`${props.testID}.snippet`}
+          />
         </View>
-        {/* Three short value lines in place of a tutorial, side by side under one hairline (lab onboarding). */}
-        <View style={styles.values}>
-          {(['deploys', 'private', 'agents'] as const).map((id) => (
-            <Text key={id} variant="meta" style={[styles.quiet, styles.value]}>
-              {t(`deploymentTelemetry.product.onboarding.values.${id}`)}
-            </Text>
-          ))}
-        </View>
+      </TelemetryCard>
+      <View style={styles.listening} testID={`${props.testID}.listening`}>
+        <View style={styles.dot} />
+        <Text variant="meta" style={styles.quiet}>
+          {props.redeployRequired
+            ? `${t('deploymentTelemetry.recording.waiting')} ${t('deploymentTelemetry.recording.nextDeploy')}`
+            : t('deploymentTelemetry.product.onboarding.listening', {
+                machine: props.machine,
+              })}
+        </Text>
       </View>
-    </TelemetryCard>
+      {/* Three short value lines in place of a tutorial, side by side under one hairline (lab onboarding). */}
+      <View style={styles.values}>
+        {(['deploys', 'private', 'agents'] as const).map((id) => (
+          <Text key={id} variant="meta" style={[styles.quiet, styles.value]}>
+            {t(`deploymentTelemetry.product.onboarding.values.${id}`)}
+          </Text>
+        ))}
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   body: {
-    gap: theme.space.s12,
-    paddingVertical: theme.space.s12,
+    gap: theme.space.s16,
+    paddingVertical: theme.space.s16,
+    marginHorizontal: PAGE_LIST_METRICS.sheetInsetPx,
     maxWidth: 720,
   },
   ink: { color: theme.colors.text.primary },
   quiet: { color: theme.colors.text.secondary },
+  code: { paddingTop: theme.space.s16 },
   listening: {
     flexDirection: 'row',
     alignItems: 'center',

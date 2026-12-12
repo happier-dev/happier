@@ -520,7 +520,6 @@ const ru: Shared_deploymentTelemetryTranslations.Copy = {
       eachWindow: ({ window }) => `каждый период ${window}`,
       beforeAverage: ({ value }) => `до: ${value}`,
       afterAverage: ({ value }) => `после: ${value}`,
-      deploy: 'развёртывание',
       now: 'сейчас',
       compare: ({ version }) => `Сравнить ${version} с предыдущим релизом`,
       olderRelease: 'Влияние развёртывания сравнивает текущий релиз с предыдущим.',

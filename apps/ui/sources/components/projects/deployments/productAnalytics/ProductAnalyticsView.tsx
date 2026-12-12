@@ -15,6 +15,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -667,6 +668,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               onPressCluster={onPressCluster}
               onCloseImpact={closeImpact}
               offlineSince={ready.offlineSince}
+              now={props.now}
               locale={locale}
               phone={phone}
               testID={`${testID}.trend`}
@@ -682,7 +684,7 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
       <View style={[styles.cards, twoUp ? styles.cardsTwoUp : null]}>
         {PRODUCT_BREAKDOWN_CARDS.map((card) => (
           <View key={card.id} style={twoUp ? styles.half : null}>
-            <TelemetryCard testID={`${testID}.card.${card.id}`} title={null}>
+            <TelemetryCard testID={`${testID}.card.${card.id}`} title={null} inGrid>
               <ProductBreakdownCard
                 card={card}
                 breakdowns={ready.breakdowns}
@@ -777,12 +779,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16,
   },
   hero: { gap: theme.space.s16 },
-  cards: { gap: theme.space.s12 },
+  // The grid holds the page inset once, so its gap is the same across and down.
+  cards: { gap: theme.space.s12, marginHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
   cardsTwoUp: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    rowGap: theme.space.s12,
-    columnGap: 0,
   },
-  half: { flexBasis: '50%', flexGrow: 0, minWidth: 0 },
+  // Under half, so two cards and the grid's one gap share a line; growing closes the rest.
+  half: { flexBasis: '45%', flexGrow: 1, minWidth: 0 },
 }));
