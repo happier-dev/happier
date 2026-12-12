@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { generateKeyPairSync, sign } from 'node:crypto';
 
 import * as privacyKit from 'privacy-kit';
@@ -132,12 +133,18 @@ function entraIdToken(input: {
   };
 }
 
+function validateConfiguration(provider: ReturnType<typeof createOidcOAuthProvider>) {
+  assert(provider.validateConfiguration);
+  return provider.validateConfiguration({ env: {} });
+}
+
 async function signIn(
   provider: ReturnType<typeof createOidcOAuthProvider>,
   nonce: string,
 ) {
   const authorizeUrl = new URL(
     await provider.resolveAuthorizeUrl({
+      env: {},
       state: 'state-1',
       scope: 'openid profile email',
       codeChallenge: 'E9Melhoe2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
@@ -146,6 +153,7 @@ async function signIn(
     }),
   );
   const exchange = await provider.exchangeCodeForAccessToken({
+    env: {},
     code: 'code-1',
     state: 'state-1',
     pkceCodeVerifier: 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk',
@@ -178,7 +186,7 @@ describe('Microsoft Entra ID through the generic OIDC owner', () => {
         `fp-${form}`,
       );
 
-      await expect(provider.validateConfiguration()).resolves.toBeUndefined();
+      await expect(validateConfiguration(provider)).resolves.toBeUndefined();
 
       idp.queueIdToken(
         entraIdToken({
@@ -282,7 +290,7 @@ describe('Microsoft Entra ID through the generic OIDC owner', () => {
       microsoftInstance(issuer),
       'fp-foreign',
     );
-    await expect(provider.validateConfiguration()).rejects.toThrow(
+    await expect(validateConfiguration(provider)).rejects.toThrow(
       'oidc_issuer_mismatch',
     );
   });
@@ -297,7 +305,7 @@ describe('Microsoft Entra ID through the generic OIDC owner', () => {
       microsoftInstance(issuer),
       'fp-plain',
     );
-    await expect(provider.validateConfiguration()).rejects.toThrow(
+    await expect(validateConfiguration(provider)).rejects.toThrow(
       'oidc_pkce_s256_unsupported',
     );
   });
@@ -321,7 +329,7 @@ describe('non-Entra issuers keep failing closed', () => {
       microsoftInstance(issuer),
       'fp-generic-mismatch',
     );
-    await expect(provider.validateConfiguration()).rejects.toThrow(
+    await expect(validateConfiguration(provider)).rejects.toThrow(
       'oidc_issuer_mismatch',
     );
   });
@@ -334,7 +342,7 @@ describe('non-Entra issuers keep failing closed', () => {
       microsoftInstance(issuer),
       'fp-generic-pkce',
     );
-    await expect(provider.validateConfiguration()).rejects.toThrow(
+    await expect(validateConfiguration(provider)).rejects.toThrow(
       'oidc_pkce_s256_unsupported',
     );
   });

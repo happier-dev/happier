@@ -1,3 +1,4 @@
+import { z } from 'zod/mini';
 import type { Fastify } from '@/app/api/types';
 import {
     PROJECT_ACCOUNT_ROWS_ROUTE_V1,
@@ -29,7 +30,7 @@ export function registerProjectAccountRowRoutes(app: Fastify): void {
     });
     app.post(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
         preHandler: app.authenticate, config,
-        schema: { body: asServerProtocolZod(ProjectAccountRowListRequestV1Schema), response: { 200: asServerProtocolZod(ProjectAccountRowListResponseV1Schema), ...errors } },
+        schema: { body: asServerProtocolZod(ProjectAccountRowListRequestV1Schema), response: { 200: asServerProtocolZod(ProjectAccountRowListResponseV1Schema), 204: z.undefined(), ...errors } },
     }, async (request, reply) => {
         try {
             const { validator, ...result } = await inReadSnapshot(tx => listProjectAccountRowsInTx(tx, {
