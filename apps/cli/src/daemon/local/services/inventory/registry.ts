@@ -28,7 +28,7 @@ import type {
     NormalizedLocalServiceInventoryEntry,
     NormalizedLocalServiceInventorySnapshot,
 } from './scanner';
-import type { TerminalProcessRegistration, TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
+import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
 
 export type LocalServiceInventorySubscriber = (event: LocalServiceInventoryRegistryEvent) => void;
 
@@ -459,13 +459,14 @@ export function projectSessionBackgroundPrograms(
         listenersByPid.set(pid, list);
     }
 
-    const retainedByPid = new Map<number, TerminalProcessRegistration & { sessionId: string }>();
+    type ProgramTerminal = Pick<TerminalSessionRecord, 'sessionId' | 'terminalId' | 'workspacePath' | 'restartTerminalKey'>;
+    const retainedByPid = new Map<number, ProgramTerminal>();
     for (const row of input.retainedOwnership ?? []) {
         const owner = row.owner;
         if (owner?.kind !== 'terminal' || owner.sessionId !== input.sessionId || !row.workspacePath) continue;
         retainedByPid.set(row.pid, { sessionId: owner.sessionId, terminalId: owner.terminalId, workspacePath: row.workspacePath });
     }
-    const matched: Array<{ proc: LocalServiceProcessFact; record: TerminalProcessRegistration & { sessionId: string }; isRoot: boolean }> = [];
+    const matched: Array<{ proc: LocalServiceProcessFact; record: ProgramTerminal; isRoot: boolean }> = [];
 
     for (const proc of input.processes.values()) {
         if (!Number.isInteger(proc.pid) || proc.pid <= 1) continue;

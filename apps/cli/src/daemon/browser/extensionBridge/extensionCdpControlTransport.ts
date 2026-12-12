@@ -138,12 +138,10 @@ type BridgeConnection = Readonly<{
   stream?: BridgeEventStream;
 }>;
 
-export type ExtensionCdpControlTransport = BrowserSidecarCdpEventCapableTransport & Readonly<{
+export type ExtensionCdpControlTransport = Omit<BrowserSidecarCdpEventCapableTransport, 'openPage'> & Readonly<{
   isConnected(): boolean;
   waitForConnection(timeoutMs?: number): Promise<void>;
-  openPage(input: BrowserSidecarCdpCommandScope & Readonly<{
-    url: string;
-    focus: boolean;
+  openPage(input: Parameters<BrowserSidecarCdpEventCapableTransport['openPage']>[0] & Readonly<{
     browserSessionId?: string;
     viewId?: string;
     sessionLabel?: string;
