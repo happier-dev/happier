@@ -196,43 +196,33 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
                 currentness, credentials: stored, signal: params.options.signal,
             }).catch(() => { throw new ManagedMachineControllerError('credential_unavailable'); });
         }
-        const cryptoSnapshot = null;
-        let resourceDataKey: Buffer | null = null;
-        let recipientMachineKey: Uint8Array | null = null;
-        try {
-            const bootstrapCredential = kind === 'native-token' ? createPrivateBearerCredential() : await new Promise<string>((resolve, reject) => {
-                generateKeyPair('rsa', { modulusLength: 3072,
-                    publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
-                }, (error, _publicKey, privateKey) => error ? reject(error) : resolve(privateKey));
+        const bootstrapCredential = kind === 'native-token' ? createPrivateBearerCredential() : await new Promise<string>((resolve, reject) => {
+            generateKeyPair('rsa', { modulusLength: 3072,
+                publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+            }, (error, _publicKey, privateKey) => error ? reject(error) : resolve(privateKey));
+        });
+        const value = kind === 'ssh' ? createManagedBootstrapSshCredential({ bootstrapPrivateKey: bootstrapCredential, randomBytes }) : bootstrapCredential;
+        const resourceId = randomUUID();
+        const content = { v: 1 as const, name: 'Managed machine bootstrap', kind: 'other' as const, value };
+        let credential: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
+        {
+            const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
+            credential = await prepareSavedSecretResourceCreateForOperation({
+                credentials: stored, accountId: machine.custodianAccountId, accountMode: currentness.mode,
+                serverHttpBaseUrl: params.input.serverUrl, signal: params.options.signal, randomBytes,
+                resourceId, displayName: content.name, kind: content.kind, content,
             });
-            const value = kind === 'ssh' ? createManagedBootstrapSshCredential({ bootstrapPrivateKey: bootstrapCredential, randomBytes }) : bootstrapCredential;
-            const resourceId = randomUUID();
-            const content = { v: 1 as const, name: 'Managed machine bootstrap', kind: 'other' as const, value };
-            let credential: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
-            {
-                const { prepareSavedSecretResourceCreateForOperation } = await import('@/settings/secrets/hydrateSavedSecretCatalog');
-                credential = await prepareSavedSecretResourceCreateForOperation({
-                    credentials: stored, accountId: machine.custodianAccountId, accountMode: currentness.mode,
-                    serverHttpBaseUrl: params.input.serverUrl, signal: params.options.signal, randomBytes,
-                    resourceId, displayName: content.name, kind: content.kind, content,
-                });
-            }
-            // The server invokes the canonical SavedSecret mutation and records
-            // its reference atomically. A retry may return the incumbent credential.
-            machine = await params.client.row('create-bootstrap-credential', { ...params.client.correlation(machine), credential });
-            // A replay can return the incumbent key. Only retain the material
-            // whose resource this mutation actually selected.
-            if (machine.bootstrapCredentialRef?.resourceId === resourceId) {
-                const generated = readManagedBootstrapCredential(value);
-                operation.retain({ value: generated.bootstrapPrivateKey,
-                    ...(generated.guestHostPrivateKey === undefined ? {} : { guestHostPrivateKey: generated.guestHostPrivateKey }),
-                    ...(generated.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: generated.guestHostPublicKey }) });
-            }
-        } finally {
-            resourceDataKey?.fill(0);
-            recipientMachineKey?.fill(0);
-            if (cryptoSnapshot?.material.type === 'dataKey') cryptoSnapshot.material.machineKey.fill(0);
-            else if (cryptoSnapshot?.material.type === 'legacy') cryptoSnapshot.material.secret.fill(0);
+        }
+        // The server invokes the canonical SavedSecret mutation and records
+        // its reference atomically. A retry may return the incumbent credential.
+        machine = await params.client.row('create-bootstrap-credential', { ...params.client.correlation(machine), credential });
+        // A replay can return the incumbent key. Only retain the material
+        // whose resource this mutation actually selected.
+        if (machine.bootstrapCredentialRef?.resourceId === resourceId) {
+            const generated = readManagedBootstrapCredential(value);
+            operation.retain({ value: generated.bootstrapPrivateKey,
+                ...(generated.guestHostPrivateKey === undefined ? {} : { guestHostPrivateKey: generated.guestHostPrivateKey }),
+                ...(generated.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: generated.guestHostPublicKey }) });
         }
     }
     const credential = await operation.read(machine);

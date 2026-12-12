@@ -108,7 +108,9 @@ export function registerDaemonMachineAdminAccessRpcHandlers(rpc: RpcHandlerRegis
           });
           const tasks = getLiveSystemTasksRunnerAdapter();
           let effect: MachineElevatedResultV1 | undefined;
-          const domainServerId = options.homeIdentity?.()?.trim() || operation?.serverIdentityId?.trim() || target.serverId;
+          const domainServerId = options.homeIdentity?.()?.trim()
+            || operation?.externalActionExecutionAuthorization?.binding.serverIdentityId?.trim()
+            || target.serverId;
           const publishTask = (task: Readonly<{ taskId: string }>, prompt?: import('@happier-dev/protocol').MachineSudoPasswordPromptV1) => {
             operation?.operationOwnerUpdate?.update({ domainRef: { kind: 'machineSetup', serverId: domainServerId,
               machineId: target.machineId, setupTask: { id: task.taskId, taskKind: 'machine.setup.apply.v1', ...(prompt ? { prompt } : {}) } } });
