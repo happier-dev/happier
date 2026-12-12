@@ -1230,13 +1230,14 @@ describe('one selected money basis across Usage bodies', () => {
         { workId: `work-${index}`, evidenceId: `turn-${index}`, agentId: null, machineId: null, kind: 'busy' as const, ...fact })) } }],
     }, bundledUsageModelPriceCatalog).results[0]!;
     const renderAgentTime = async (slice: ReturnType<typeof sliceOf>) => {
-      const numberFormats = vi.spyOn(Intl, 'NumberFormat');
+      const numberFormats = vi.spyOn(Intl.NumberFormat.prototype, 'format', 'get');
       try {
         const screen = await renderScreen(<UsagePeriodSummaryWidget {...props} query={query} slice={slice}
           id="usage_period_summary" testID="clock-summary" />);
         const metric = screen.findAllByType(HappierDataMetric).find(metric => metric.props.label === t('usage.board.page.agentTime'))!;
         const { value, caption } = metric.props;
-        const durationFormats = numberFormats.mock.calls.filter(([, options]) => options?.style === 'unit');
+        const durationFormats = numberFormats.mock.contexts.filter(formatter =>
+          formatter.resolvedOptions().style === 'unit');
         await screen.unmount();
         return { value, caption, formats: durationFormats.length };
       } finally {

@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it } from 'vitest';
-import { Heatmap } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, Heatmap } from '@happier-dev/plugin-ui/presentation';
 
 import { renderScreen } from '@/dev/testkit';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -66,11 +67,15 @@ describe('recap activity matrix facts', () => {
     });
 
     it('preserves exact measured zero, unavailable history and positive outlier tones', async () => {
-        const facts = usageActivityGridPresentation([0, 1, 2, 3, 4, 5, 1_000].map((tokens, index) => ({ timestamp: index + 1, active: true, tokens, cost: 0 })), '#ff8800', '#ffffff');
+        const facts = usageActivityGridPresentation([0, 1, 2, 3, 4, 5, 1_000].map((tokens, index) => ({ timestamp: index + 1, active: true, tokens, cost: 0 })), '#ff8800', '#ffffff', 8, 8);
         expect(new Set(facts.cells.filter(cell => cell.value !== null && cell.value > 0).map(cell => cell.color)).size).toBeGreaterThanOrEqual(3);
         const screen = await renderScreen(<Heatmap theme={projectPluginUiTheme(lightTheme)} {...facts} unknownLabel="Unavailable" testID="matrix" />);
-        expect(screen.findByTestId('matrix-cell-unavailable:0')?.props.accessibilityLabel).toContain('Unavailable');
-        expect(screen.findByTestId('matrix-cell-1')?.props.accessibilityLabel).toContain(': 0');
-        expect(screen.findByTestId('matrix-cell-7')?.props.accessibilityLabel).toContain('1,000');
+        const activeCell = (id: string) => screen.findAllByType(HappierPressable)
+            .find(node => node.props.testID === `matrix-cell-${id}`)!;
+        expect(activeCell('unavailable:0').props.accessibilityLabel).toContain('Unavailable');
+        await act(async () => { activeCell('unavailable:0').props.onKeyDown!('ArrowRight'); });
+        expect(activeCell('1').props.accessibilityLabel).toContain(': 0');
+        await act(async () => { activeCell('1').props.onKeyDown!('End'); });
+        expect(activeCell('7').props.accessibilityLabel).toContain('1,000');
     });
 });

@@ -24,6 +24,14 @@ installPopoverCommonModuleMocks({
     },
 });
 
+// The Reanimated test adapter must send native styles through RN Web before reaching React DOM.
+vi.mock('react-native-reanimated', async () => {
+    const { createReanimatedModuleMock } = await import('@/dev/testkit/mocks/reanimated');
+    const { View } = await import('react-native');
+    const mock = createReanimatedModuleMock();
+    return { ...mock, View, default: { ...mock.default, View } };
+});
+
 const { UsageFilterBar } = await import('./UsageFilterBar');
 const { Popover } = await import('@/components/ui/popover');
 const { USAGE_SCOPE_FILTER_ALL } = await import('./useUsageWidgetPageFilters');

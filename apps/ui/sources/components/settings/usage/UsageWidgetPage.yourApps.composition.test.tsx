@@ -282,7 +282,7 @@ async function mountUsagePageWithApps(
         createNodeMock: (node) =>
           node.props.testID === 'usage-page'
             ? { getInnerViewRef: () => visibleGeometry }
-            : visibleGeometry,
+            : { ...visibleGeometry, style: {} },
       },
     );
     await act(async () =>
