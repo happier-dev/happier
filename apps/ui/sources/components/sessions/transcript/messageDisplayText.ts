@@ -21,21 +21,19 @@ import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFa
 import {
     prepareUserTextMessageBody,
     readableMessageText,
+    type UserTextMessageDisplayOptions,
 } from './userMessageDisplayText';
 export {
     prepareUserTextMessageBody,
     readableMessageText,
     readableMessageTextWithReferences,
+    readSessionReactionWakeDisplayText,
     stripLegacyAttachmentsBlock,
 } from './userMessageDisplayText';
 
-export type TranscriptMessageDisplayOptions = Readonly<{
+export type TranscriptMessageDisplayOptions = UserTextMessageDisplayOptions & Readonly<{
     debugInformationEnabled?: boolean;
     thinkingDisplayMode?: Settings['sessionThinkingDisplayMode'];
-    /** Selection callers already know whether an attachment row replaced the legacy suffix. */
-    hasAttachmentBlockToStrip?: boolean;
-    /** Only the Markdown chip renderer consumes the token-bearing source. */
-    preserveInlineReferences?: boolean;
 }>;
 
 export type TranscriptMessageDisplayText = Readonly<{
@@ -78,7 +76,7 @@ function rowSaysOnlyTheCode(issue: SessionRuntimeIssueV1, text: string): boolean
 /** Body preprocessing is shared with copy selection, which has its own eligibility contract. */
 export function prepareTranscriptMessageBody(
     message: UserTextMessage | AgentTextMessage,
-    options: Pick<TranscriptMessageDisplayOptions, 'hasAttachmentBlockToStrip' | 'preserveInlineReferences'> = {},
+    options: UserTextMessageDisplayOptions = {},
 ): Pick<TranscriptMessageDisplayText, 'text' | 'isVoiceAgentTurn'> {
     if (message.kind === 'user-text') {
         return prepareUserTextMessageBody(message, options);

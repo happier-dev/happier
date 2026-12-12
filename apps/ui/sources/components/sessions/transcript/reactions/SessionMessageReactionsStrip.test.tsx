@@ -160,7 +160,9 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(quickThumb).not.toBeNull();
 
         await act(async () => {
-            await quickThumb!.props.onPress();
+            quickThumb!.props.onPress();
+            await vi.waitFor(() => expect(readSessionMessageReactions('sess-1', 'msg-1'),
+                JSON.stringify(readPresentationNotices())).toHaveLength(1));
         });
 
         expect(onCloseQuickReact).toHaveBeenCalledTimes(1);
@@ -173,16 +175,19 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
             encryptedPayload: { t: 'plain', v: reaction },
             wake: {
                 t: 'plain',
-                v: buildSessionReactionWakeMessageV1({ emoji: '👍', quote: 'Ship it?' }),
+                v: buildSessionReactionWakeMessageV1({
+                    emoji: '👍', quote: 'Ship it?', target: { messageId: 'msg-1', equalityToken: token },
+                }),
             },
         });
-        expect(readSessionMessageReactions('sess-1', 'msg-1')).toHaveLength(1);
         const pill = openScreen.findByTestId('session-message-reactions:msg-1:pill:unicode:👍');
         expect(pill).not.toBeNull();
 
         // 3. That Home's Account owns the pill, so pressing it removes the last reaction and the pill row.
         await act(async () => {
-            await pill!.props.onPress();
+            pill!.props.onPress();
+            await vi.waitFor(() => expect(readSessionMessageReactions('sess-1', 'msg-1'),
+                JSON.stringify(readPresentationNotices())).toEqual([]));
         });
         expect(writes()).toHaveLength(2);
         expect(writes()[1]!.input).toEqual({ operation: 'remove', equalityToken: token });
@@ -217,7 +222,9 @@ describe('SessionMessageReactionsStrip (E-R-02)', () => {
         expect(pill).not.toBeNull();
 
         await act(async () => {
-            await pill!.props.onPress();
+            pill!.props.onPress();
+            await vi.waitFor(() => expect(readSessionMessageReactions('sess-1', 'msg-1'),
+                JSON.stringify(readPresentationNotices())).toEqual([]));
         });
 
         expect(readSessionMessageReactions('sess-1', 'msg-1')).toEqual([]);

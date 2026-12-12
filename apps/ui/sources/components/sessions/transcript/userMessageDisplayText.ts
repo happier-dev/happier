@@ -1,4 +1,4 @@
-import type { UserTextMessage } from '@happier-dev/session-core/messages';
+import type { TranscriptAccountActor, UserTextMessage } from '@happier-dev/session-core/messages';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -7,6 +7,8 @@ import { readSessionHostOnboardingPresentationV1 } from '@happier-dev/protocol/s
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
 import { t } from '@/text';
+import { resolveAccountActorPresentation, resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { parseHappierMetaEnvelope, readTranscriptAttachmentsMeta } from './structured/happierMetaEnvelope';
 import {
     resolveInlineMessageReference,
@@ -20,6 +22,7 @@ export type UserTextMessageDisplayOptions = Readonly<{
     hasAttachmentBlockToStrip?: boolean;
     /** Only the Markdown chip renderer consumes the token-bearing source. */
     preserveInlineReferences?: boolean;
+    accountActorViewerScope?: ServerAccountScope | null;
 }>;
 
 export type PreparedTranscriptMessageBody = Readonly<{
@@ -27,12 +30,22 @@ export type PreparedTranscriptMessageBody = Readonly<{
     isVoiceAgentTurn: boolean;
 }>;
 
-function readSessionReactionWakeDisplayText(meta: unknown): string | null {
+export function readSessionReactionWakeDisplayText(
+    meta: unknown,
+    accountActor?: TranscriptAccountActor | null,
+    viewerScope: ServerAccountScope | null = null,
+): string | null {
     const reaction = readSessionReactionWakeMetaV1(meta);
     if (!reaction) return null;
+    const actor = accountActor ? resolveAccountActorPresentation(accountActor, viewerScope) : null;
+    const items = {
+        emoji: reaction.emoji,
+        actor: actor ? (actor.isSelf ? undefined : actor.name) : resolveUnknownAccountActorName('sentence'),
+        changedFrom: reaction.changedFrom,
+    };
     return reaction.quote
-        ? t('committedMessageActions.reactedToMessage', { emoji: reaction.emoji, quote: reaction.quote })
-        : t('committedMessageActions.reacted', { emoji: reaction.emoji });
+        ? t('committedMessageActions.reactedToMessage', { ...items, quote: reaction.quote })
+        : t('committedMessageActions.reacted', items);
 }
 
 function readHostOnboardingDisplayText(meta: unknown): string | null {
@@ -61,7 +74,7 @@ export function prepareUserTextMessageBody(
         || readSessionMessageProvenance(message.meta, 'stored')?.kind === 'voice';
     const hostOnboarding = readHostOnboardingDisplayText(message.meta);
     if (hostOnboarding !== null) return { text: hostOnboarding, isVoiceAgentTurn };
-    const reactionWake = readSessionReactionWakeDisplayText(message.meta);
+    const reactionWake = readSessionReactionWakeDisplayText(message.meta, message.accountActor, options.accountActorViewerScope);
     if (reactionWake !== null) return { text: reactionWake, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.
     const approvalReceipt = readApprovalResultReceiptText(message);

@@ -212,7 +212,7 @@ function TranscriptFindActive(props: Props & Readonly<{
             const usesSessionMessages = structuredMessageFindUsesSessionMessages(message, debugInformationEnabled);
             const detail = workflowDetails.get(message.id);
             const context: TranscriptFindTextContext = {
-                thinkingDisplayMode, debugInformationEnabled,
+                thinkingDisplayMode, debugInformationEnabled, accountActorViewerScope: accountScope,
                 sessionId: props.sessionId, serverId: props.serverId,
                 canNavigate: props.source.navigate !== null, canSendMessages, canOpenFiles: canOpenFiles === true,
                 canJumpToAnchor: canOpenFiles === true && props.source.navigate !== null,

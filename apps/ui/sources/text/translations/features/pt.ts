@@ -5055,8 +5055,8 @@ const committedMessageActionTranslations = { "pt": {
             "removeOwnReaction": "Toque na sua reação para removê-la",
             "reactionFailed": "Não foi possível salvar sua reação. Tente novamente.",
             "reactionWakeDeliveryUnknown": "Sua reação foi removida, mas o agente pode já tê-la recebido.",
-            "reacted": ({ emoji }: { emoji: string }) => `Você reagiu com ${emoji}`,
-            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `Você reagiu com ${emoji} a “${quote}”`,
+            "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor} reagiu com` : 'Você reagiu com'} ${emoji}${changedFrom ? ` · antes ${changedFrom}` : ''}`,
+            "reactedToMessage": ({ emoji, quote, actor, changedFrom }: { emoji: string; quote: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor} reagiu com` : 'Você reagiu com'} ${emoji} a “${quote}”${changedFrom ? ` · antes ${changedFrom}` : ''}`,
         }
     } };
 

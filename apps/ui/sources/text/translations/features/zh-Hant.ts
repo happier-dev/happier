@@ -4980,8 +4980,8 @@ const committedMessageActionTranslations = { "zh-Hant": {
             "removeOwnReaction": "點按你的回應即可移除",
             "reactionFailed": "無法儲存你的回應，請再試一次。",
             "reactionWakeDeliveryUnknown": "你的回應已移除，但代理程式可能已經收到。",
-            "reacted": ({ emoji }: { emoji: string }) => `你回應了 ${emoji}`,
-            "reactedToMessage": ({ emoji, quote }: { emoji: string; quote: string }) => `你對「${quote}」回應了 ${emoji}`,
+            "reacted": ({ emoji, actor, changedFrom }: { emoji: string; actor?: string; changedFrom?: string }) => `${actor ? `${actor}的回應：` : '你的回應：'} ${emoji}${changedFrom ? ` · 原為 ${changedFrom}` : ''}`,
+            "reactedToMessage": ({ emoji, quote, actor, changedFrom }: { emoji: string; quote: string; actor?: string; changedFrom?: string }) => `「${quote}」 · ${actor ? `${actor}的回應：` : '你的回應：'} ${emoji}${changedFrom ? ` · 原為 ${changedFrom}` : ''}`,
         }
     } };
 

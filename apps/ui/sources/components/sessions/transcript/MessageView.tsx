@@ -744,7 +744,8 @@ function RenderBlock(props: {
   switch (props.message.kind) {
     case 'user-text':
       if (!props.returnedAnswer && readSessionReactionWakeMetaV1(props.message.meta) !== null) {
-        return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId} />;
+        return <TranscriptTextNoticeRow message={props.message} sessionId={props.sessionId} serverId={props.serverId}
+          accountActorViewerScope={props.messageDisplayCommon.accountActorViewerScope} />;
       }
       if (props.isHostFollowInput && !props.returnedAnswer) {
         if (isHostOnboardingInputMeta(props.message.meta)) {
@@ -892,6 +893,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
   sessionId: string;
   serverId?: string | null;
   tone?: 'failure';
+  accountActorViewerScope?: TranscriptMessageDisplayCommon['accountActorViewerScope'];
   displayText?: string;
   approvalReceipt?: OpenApprovalArtifactForSession;
   declinedCheckRunId?: string | null;
@@ -901,7 +903,9 @@ function TranscriptTextNoticeRow(props: Readonly<{
   const findSourceRanges = find?.blocks.find((block) => block.id === 'text')?.sourceRanges;
   const repeatCount = useTranscriptRuntimeIssueRepeatCount(props.message.id);
   // The row reads what Find and copy read: the display owner's text (a decided approval reads as its receipt).
-  const messageText = props.displayText ?? resolveTranscriptMessageDisplayText(props.message).text ?? '';
+  const messageText = props.displayText ?? resolveTranscriptMessageDisplayText(props.message, {
+    accountActorViewerScope: props.accountActorViewerScope,
+  }).text ?? '';
   // One row stands for a run of identical failures; the suffix keeps Find's ranges over the text intact.
   const displayText = repeatCount === null ? messageText
     : `${messageText} · ${t('session.transcriptFailureRepeated', { count: repeatCount })}`;

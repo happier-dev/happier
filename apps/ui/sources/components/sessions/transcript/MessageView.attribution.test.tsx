@@ -890,6 +890,43 @@ describe('MessageView Account attribution', () => {
         }
     });
 
+    it('attributes a committed replacement reaction to its actual Account in the compact notice', async () => {
+        const { buildSessionReactionWakeMessageV1 } = await import('@happier-dev/protocol/sessions/messages/sessionReactionWakeV1');
+        const { TranscriptEventRow } = await import('./events/TranscriptEventRow');
+        const { UserMessageBubble } = await import('./UserMessageBubble');
+        const wake = buildSessionReactionWakeMessageV1({ emoji: '👎', changedFrom: '👍', quote: 'Ship the change?' });
+        const message: UserTextMessage = {
+            kind: 'user-text', id: 'reaction-message', localId: 'reaction:change', createdAt: 1,
+            text: wake.content.text, meta: wake.meta,
+            accountActor: {
+                v: 1, serverId: 'home-a', accountId: 'collaborator',
+                profile: { name: 'Alice Chen', firstName: 'Alice', lastName: 'Chen', username: null, avatarUrl: null },
+            },
+        };
+        const screen = await renderScreen(
+            <MessageViewWithSessionCommon
+                sessionId="session-a"
+                metadata={null}
+                message={message}
+                forkCommon={{ ...settingsDefaults, executionRunsEnabled: false, agentSwitchingEnabled: false, sessionForkSupportSource: null }}
+                messageDisplayCommon={{
+                    ...settingsDefaults, workspacePath: null, debugInformationEnabled: false,
+                    accountActorViewerScope: { serverId: 'home-a', accountId: 'viewer' },
+                    hasOtherNamedCollaborator: true,
+                }}
+                toolChromeCommon={settingsDefaults}
+                toolRouteCommon={{ reducerState: null }}
+            />,
+        );
+        expect(screen.findAllByType(TranscriptEventRow)).toHaveLength(1);
+        expect(screen.findAllByType(UserMessageBubble)).toHaveLength(0);
+        expect(screen.getTextContent()).toContain('Alice Chen');
+        expect(screen.getTextContent()).toContain('👎');
+        expect(screen.getTextContent()).toContain('👍');
+        expect(screen.getTextContent()).toContain('Ship the change?');
+        expect(screen.getTextContent()).not.toContain('<happier_reaction');
+    });
+
     it('renders a single trusted human byline before the bubble while preserving recovered-history status', async () => {
         const message: UserTextMessage = {
             kind: 'user-text', id: 'actor-message', localId: null, createdAt: 1, text: 'Review the migration',
