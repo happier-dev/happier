@@ -1,9 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { acceptHostedVoiceProcessing } from '@happier-dev/protocol/voice/settings/providerSelection';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { completeHappierVoiceSession, fetchHappierVoiceBalance, fetchHappierVoiceToken, type VoiceTokenResponse } from './apiVoice';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetRuntimeFetch, setRuntimeFetch, type RuntimeFetch } from '@/utils/system/runtimeFetch';
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
@@ -118,13 +121,26 @@ describe('apiVoice', () => {
 
     describe('completeHappierVoiceSession', () => {
         it.each(['processing', 'transport'])('retries retained hosted lifecycle identity through HTTP after %s failure', async (failure) => {
+            const previousHome = getAppliedActiveServerSnapshot();
+            const previousHomeAvailable = isAppliedActiveServerRuntimeAvailable();
+            const home = getActiveServerSnapshot();
+            const storage = getStorage();
+            const { settings, settingsScope, profileScope } = storage.getState();
+            const scope = { serverId: home.serverId, accountId: 'voice-settlement-account' };
+            publishAppliedActiveServerSnapshot(home);
+            storage.setState({ settings: { ...settings, voice: acceptHostedVoiceProcessing(settings.voice) }, settingsScope: scope, profileScope: scope });
+            onTestFinished(() => {
+                storage.setState({ settings, settingsScope, profileScope });
+                publishAppliedActiveServerSnapshot(previousHome, previousHomeAvailable);
+            });
             let completionAttempts = 0;
             const completedBodies: unknown[] = [];
             fetchSpy.mockImplementation(async (input, init) => {
                 const url = String(input);
                 if (url.endsWith('/v1/voice/token')) {
                     return new Response(JSON.stringify({
-                        allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1', expiresAtMs: 12_000,
+                        allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1',
+                        expiresAtMs: Date.now() + 12_000, deadlineCause: 'voice_balance_depleted',
                     }));
                 }
                 expect(url).toBe('https://api.example.test/v1/voice/session/complete');
@@ -137,7 +153,9 @@ describe('apiVoice', () => {
                 return new Response(JSON.stringify({ ok: true, durationSeconds: 5 }));
             });
             const service = createBundledHostedConversationService({ signal: new AbortController().signal, isCurrent: () => true });
-            await expect(service.start({ sessionId: 'session-1' })).resolves.toMatchObject({ allowed: true, leaseId: 'lease-1' });
+            await expect(service.start({ sessionId: 'session-1' })).resolves.toMatchObject({
+                allowed: true, leaseId: 'lease-1', deadlineCause: 'voice_balance_depleted',
+            });
             const identity = { providerConversationId: 'conversation-1' };
             await expect(service.complete(identity)).rejects.toThrow();
             await expect(service.complete({ providerConversationId: 'conversation-2' })).rejects.toMatchObject({
