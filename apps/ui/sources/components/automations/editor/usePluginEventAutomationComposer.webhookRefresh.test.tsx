@@ -432,6 +432,39 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(hook.getCurrent().webhookEndpoint).toBe(previous.webhookEndpoint);
     });
 
+    it('tests a configured draft with a schema sample before saving and follows filter edits', async () => {
+        const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+        const { t } = await import('@/text');
+        const original = eligibleEvent();
+        const event = { ...original, event: { ...original.event, payloadSchema: {
+            type: 'object' as const, properties: { count: { type: 'number' as const } },
+            required: ['count'], additionalProperties: false,
+        } } };
+        const inputs = projectionInputs(event);
+        const seed: PluginEventAutomationEditSeed = { ...editSeed(event), filter: {
+            v: 1, all: [{ op: 'gte', field: '/count', value: 1 }],
+        } };
+        harness.answer(serverId, endpointReadPath, { body: endpointReadResult() });
+        const complete = vi.fn();
+        function Editor() {
+            const model = usePluginEventAutomationComposer({ machineId: WATCHER_MACHINE_ID, serverId,
+                projectionPhase: 'ready', projectionInputs: inputs, initialEditSeed: seed });
+            return <InlinePluginEventEditor model={model} onCancel={() => {}} onComplete={complete} />;
+        }
+        const screen = await renderScreen(<Editor />);
+        await waitForHomeGovernance(() => expect(screen.findByType(InlinePluginEventEditor).props.model.createDraft).not.toBeNull());
+        const testId = 'automation-plugin-event-test-sample';
+        const beforeTest = harness.requests.length;
+        await screen.pressByTestIdAsync(testId);
+        expect(screen.findByTestId(`${testId}-result`)?.props.children).toBe(t('workflows.triggers.activity.noMatch'));
+        await act(async () => screen.changeTextByTestId('automation-event-filter-clause-persisted-0-value', '0'));
+        expect(screen.findByTestId(`${testId}-result`)).toBeNull();
+        await screen.pressByTestIdAsync(testId);
+        expect(screen.findByTestId(`${testId}-result`)?.props.children).toBe(t('workflows.triggers.activity.matched'));
+        expect(complete).not.toHaveBeenCalled();
+        expect(harness.requests.slice(beforeTest).filter(request => request.method !== 'GET')).toEqual([]);
+    });
+
     it('edits numeric comparisons through the Event controls and reopens the completed filter unchanged', async () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { pluginEventAutomationEditSeedFromCurrentInput } = await import('@/sync/domains/automations/pluginEventAutomationEditSeed');

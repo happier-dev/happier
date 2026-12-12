@@ -21723,6 +21723,8 @@ const de: WorkflowTriggersCopy = {
     activity: {
         create: "Aus diesem Ereignis einen Auslöser erstellen",
         test: "Diesen Auslöser testen",
+        testSample: "Mit einem Beispiel testen",
+        testSampleDescription: "Prüft den Filter mit einem Beispielereignis.",
         matched: "Dieses Ereignis passt",
         noMatch: "Dieses Ereignis passt nicht",
         filterRejected: "Herausgefiltert",

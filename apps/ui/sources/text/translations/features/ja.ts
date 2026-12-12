@@ -22157,6 +22157,8 @@ const ja: WorkflowTriggersCopy = {
     activity: {
         create: "このイベントからトリガーを作成",
         test: "このトリガーをテスト",
+        testSample: "サンプルでテスト",
+        testSampleDescription: "サンプルイベントでフィルターを確認します。",
         matched: "このイベントは一致します",
         noMatch: "このイベントは一致しません",
         filterRejected: "フィルターで除外",

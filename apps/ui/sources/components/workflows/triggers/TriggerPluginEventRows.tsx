@@ -1,29 +1,23 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { AutomationEventTestResultV1Schema } from '@happier-dev/protocol/automations/automationEventTestV1';
-import { type AutomationEventTestResultV1 } from '@happier-dev/protocol/automations/automationEventTestV1';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
 
 import { PluginEventAutomationEditor, type PluginEventEditorPresentation } from '@/components/automations/editor/PluginEventAutomationEditor';
 import { Item } from '@/components/ui/lists/Item';
-import { Text } from '@/components/ui/text/Text';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
-import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
-import { Modal } from '@/modal';
 import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import type { TriggerWhenValue } from './sessionTriggerForm';
+import { TriggerEventDiagnostic } from './TriggerEventDiagnostic';
 
-const styles = StyleSheet.create((theme) => ({
-    testResult: { color: theme.colors.text.primary },
+const styles = StyleSheet.create({
     inFlowFoot: { alignItems: 'flex-start' },
-}));
+});
 
 type EventWhen = Extract<TriggerWhenValue, { kind: 'pluginEvent' }>;
 
@@ -72,16 +66,6 @@ export function TriggerPluginEventRows(props: Readonly<{
     const [seedRead, setSeedRead] = React.useState<Readonly<{ status: 'loading' | 'unavailable' | 'ready'; seed: PluginEventAutomationEditSeed | null;
         automationId?: string; triggerId?: string; lifetime?: ActiveServerAccountScopeLifetime }>>({ status: 'loading', seed: null });
     const [retry, setRetry] = React.useState(0);
-    const [tested, setTested] = React.useState<Readonly<{ when: EventWhen; evidence: AutomationRunPluginEventTriggerEvidenceV1;
-        result: AutomationEventTestResultV1['result'] }> | null>(null);
-    const [testing, setTesting] = React.useState(false);
-    const current = React.useRef({ when: props.when, evidence: props.activityEvent, editing });
-    current.current = { when: props.when, evidence: props.activityEvent, editing };
-    const mounted = React.useRef(true);
-    React.useEffect(() => {
-        mounted.current = true;
-        return () => { mounted.current = false; };
-    }, []);
     const automationId = props.eventEdit?.automationId;
     const triggerId = props.eventEdit?.triggerId;
     const needsSeed = editing && props.when.value === null && automationId !== undefined && triggerId !== undefined;
@@ -133,37 +117,7 @@ export function TriggerPluginEventRows(props: Readonly<{
                 title={t(props.when.value || props.eventEdit ? 'workflows.triggers.popover.editEvent' : 'workflows.triggers.popover.configureEvent')}
                 subtitle={props.eventTitle}
                 detail={sourceLabel} onPress={() => setEditing(true)} />}
-        {props.activityEvent ? <Item testID={`${props.testID}-test`} title={t('workflows.triggers.activity.test')}
-            disabled={props.when.value === null || editing || testing} loading={testing} showChevron={false}
-            onPress={() => {
-                if (!props.activityEvent || editing || testing) return;
-                const when = props.when;
-                const value = props.when.value;
-                const evidence = props.activityEvent;
-                const lifetime = captureActiveServerAccountScopeLifetime();
-                const isCurrent = () => mounted.current && lifetime?.isCurrent() === true
-                    && current.current.when === when && current.current.evidence === evidence && !current.current.editing;
-                setTesting(true);
-                setTested(null);
-                // Supply diagnostic facts only, not retained occurrence custody or admission evidence.
-                void callWorkflowAction({ actionId: 'workflow.trigger.test', accountLifetime: lifetime,
-                    ...(props.serverId ? { context: { serverId: props.serverId } } : {}),
-                    parseResult: (result) => AutomationEventTestResultV1Schema.parse(result), input: {
-                    trigger: value ? { eventRef: value.eventRef, sourceInstanceId: value.sourceInstanceId,
-                        sourceContractVersion: value.sourceContractVersion, filter: value.filter,
-                        maximumObservationAgeMs: value.maximumObservationAgeMs } : null,
-                    observation: { eventRef: evidence.eventRef, sourceInstanceId: evidence.sourceInstanceId,
-                        sourceContractVersion: evidence.sourceContractVersion, occurredAt: evidence.occurredAt,
-                        observationReceivedAt: evidence.observationReceivedAt, payload: evidence.payload },
-                } }).then(({ result }) => {
-                    if (isCurrent()) setTested({ when, evidence, result });
-                }).catch((error: unknown) => {
-                    if (isCurrent()) void Modal.alert(t('common.error'), formatWorkflowProblemMessage(error));
-                }).finally(() => {
-                    if (mounted.current) setTesting(false);
-                });
-            }} /> : null}
-        {tested?.when === props.when && tested.evidence === props.activityEvent
-            ? <Text testID={`${props.testID}-test-result`} accessibilityLiveRegion="polite" style={styles.testResult}>{t(`workflows.triggers.activity.${tested.result}`)}</Text> : null}
+        {props.activityEvent ? <TriggerEventDiagnostic testID={`${props.testID}-test`} kind="evidence"
+            evidence={props.activityEvent} trigger={props.when.value} serverId={props.serverId} disabled={editing} /> : null}
     </>;
 }

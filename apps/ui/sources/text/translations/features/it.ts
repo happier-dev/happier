@@ -22221,6 +22221,8 @@ const it: WorkflowTriggersCopy = {
     activity: {
         create: "Crea un trigger da questo evento",
         test: "Prova questo trigger",
+        testSample: "Prova con un esempio",
+        testSampleDescription: "Verifica il filtro con un evento di esempio.",
         matched: "Questo evento corrisponde",
         noMatch: "Questo evento non corrisponde",
         filterRejected: "Filtrato",

@@ -22117,6 +22117,8 @@ const zhHant: WorkflowTriggersCopy = {
     activity: {
         create: "根據此事件建立觸發條件",
         test: "測試此觸發條件",
+        testSample: "使用範例測試",
+        testSampleDescription: "使用範例事件檢查篩選條件。",
         matched: "此事件相符",
         noMatch: "此事件不相符",
         filterRejected: "已篩選排除",

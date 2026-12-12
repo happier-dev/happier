@@ -29,6 +29,8 @@ export const en = {
     activity: {
         create: 'Create a trigger from this event',
         test: 'Test this trigger',
+        testSample: 'Test with sample',
+        testSampleDescription: 'Checks the filter using an example Event.',
         matched: 'This event matches',
         noMatch: 'This event does not match',
         filterRejected: 'Filtered out',

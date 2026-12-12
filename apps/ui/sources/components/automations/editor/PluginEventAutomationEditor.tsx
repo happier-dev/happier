@@ -17,6 +17,7 @@ import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { TriggerEventDiagnostic } from '@/components/workflows/triggers/TriggerEventDiagnostic';
 import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { PluginEventAutomationComposerContent } from './PluginEventAutomationComposerContent';
 import { buildPluginEventAutomationTriggerInput } from './pluginEventAutomationDraft';
@@ -149,6 +150,15 @@ export function InlinePluginEventEditor(props: Readonly<{
     const complete = React.useCallback(async () => {
         await completePluginEventAutomationEditor(model, onComplete);
     }, [model, onComplete]);
+    const draft = model.createDraft?.draft;
+    const sampleTrigger = React.useMemo(() => draft ? {
+        eventRef: draft.eventRef,
+        sourceInstanceId: draft.source.sourceInstanceId,
+        sourceContractVersion: draft.source.sourceContractVersion,
+        filter: draft.filter,
+        maximumObservationAgeMs: draft.maximumObservationAgeMs,
+    } : null, [draft]);
+    const samplePayload = model.payloadBrowser.samplePayload;
     const inFlow = props.presentation === 'inFlow';
     const footer = <View style={[styles.overlayFooter, inFlow ? styles.inFlowFooter : null]}>
         <RoundButton testID="automation-plugin-event-cancel" size="small" display="inverted"
@@ -166,7 +176,11 @@ export function InlinePluginEventEditor(props: Readonly<{
     const body = <ListPresentationProvider value="page" pageInsets={inFlow ? 'contained' : undefined}><ItemGroup surface="none" title={insideSheet ? undefined : t('workflows.triggers.popover.configureEvent')}
         {...(inFlow ? { constrainToContentWidth: false, headerStyle: styles.inFlowHeader } : {})}>
         <ListPresentationProvider value="grouped" floating={insideSheet}>
-            <View style={styles.sectionContent}><PluginEventAutomationComposerContent model={props.model} /></View>
+            <View style={styles.sectionContent}>
+                <PluginEventAutomationComposerContent model={model} />
+                {sampleTrigger && samplePayload !== null ? <TriggerEventDiagnostic testID="automation-plugin-event-test-sample"
+                    kind="sample" sample={samplePayload} trigger={sampleTrigger} serverId={model.catalogServerId} /> : null}
+            </View>
         </ListPresentationProvider>
     </ItemGroup></ListPresentationProvider>;
     if (inFlow) return <View>{body}{footer}</View>;

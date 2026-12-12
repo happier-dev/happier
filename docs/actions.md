@@ -7240,9 +7240,10 @@ observation facts. The Protocol orchestration owner compares event/source identi
 and contract version, then reuses the admission age and filter evaluators. Results
 are `matched`, `noMatch`, `sourceMismatch`, `tooOld`, or `invalid`; a match is not an
 attestation that an occurrence was admitted. Strict inputs exclude occurrence ids,
-private source selectors, watcher configuration and execution custody. The UI's
-retained-event Test uses the same Protocol diagnostic owner synchronously; this
-local preview does not read Account state or admit an occurrence.
+private source selectors, watcher configuration and execution custody. The UI
+calls the Action through the Account-scoped front door with retained Event facts
+or a schema-generated sample for the configured draft. The client evaluates the
+supplied facts locally and leaves the trigger and Run history untouched.
 
 `workflow.starters.list` returns the built-in example catalog, and
 `workflow.starters.resolve` materializes one key with optional explicit Session

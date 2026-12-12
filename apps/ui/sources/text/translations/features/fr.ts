@@ -22301,6 +22301,8 @@ const fr: WorkflowTriggersCopy = {
     activity: {
         create: "Créer un déclencheur à partir de cet événement",
         test: "Tester ce déclencheur",
+        testSample: "Tester avec un exemple",
+        testSampleDescription: "Vérifie le filtre avec un événement d’exemple.",
         matched: "Cet événement correspond",
         noMatch: "Cet événement ne correspond pas",
         filterRejected: "Filtré",

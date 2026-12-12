@@ -22260,6 +22260,8 @@ const ru: WorkflowTriggersCopy = {
     activity: {
         create: "Создать триггер из этого события",
         test: "Проверить этот триггер",
+        testSample: "Проверить на примере",
+        testSampleDescription: "Проверяет фильтр на примере события.",
         matched: "Это событие соответствует условиям",
         noMatch: "Это событие не соответствует условиям",
         filterRejected: "Отфильтровано",

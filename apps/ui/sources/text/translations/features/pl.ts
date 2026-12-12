@@ -22249,6 +22249,8 @@ const pl: WorkflowTriggersCopy = {
     activity: {
         create: "Utwórz wyzwalacz z tego zdarzenia",
         test: "Przetestuj ten wyzwalacz",
+        testSample: "Przetestuj na przykładzie",
+        testSampleDescription: "Sprawdza filtr na przykładowym zdarzeniu.",
         matched: "To zdarzenie pasuje",
         noMatch: "To zdarzenie nie pasuje",
         filterRejected: "Odfiltrowano",
