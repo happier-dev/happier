@@ -11,7 +11,7 @@ import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/session
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { projectBotTemplateArtifactHeaderV1, type BotTemplateArtifactV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -402,8 +402,12 @@ it.each([{ mode: 'plain', requireApproval: false }, { mode: 'plain', requireAppr
     if (!storedCredentials) throw new Error('Missing credentials');
     const credentials = mode === 'e2ee' ? { token: storedCredentials.token, secret: encodeBase64(new Uint8Array(32).fill(7), 'base64url') } : storedCredentials;
     if (mode === 'e2ee') await homes.switchAccount(serverId, 'recipient', credentials);
+    // Artifact custody on an e2ee Home seals to the Account's signed current recipient.
     homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
-        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+        body: mode === 'e2ee'
+            ? await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: new Uint8Array(32).fill(7),
+                homeId: 'srv_template_birth', accountId: 'recipient' })
+            : createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
     });
     const readOwnerMetadata = (envelope: unknown) => {
         const opened = openSessionOwnerMetadataEnvelopeV1({ accountMode: mode, envelope,
