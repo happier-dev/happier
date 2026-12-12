@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useWindowDimensions } from 'react-native';
 import type { DatabaseCaptureSummaryV1 } from '@happier-dev/plugin-sdk/database';
 
 import { projectPluginActionRejectionV1 } from '../../hostApi/executeAction.js';
@@ -7,6 +8,7 @@ import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
 import { HappierPressable } from '../../presentation/interaction/Pressable.js';
 import { HappierTextLinkButton } from '../../presentation/interaction/TextLinkButton.js';
 import { HAPPIER_PAGE_METRICS } from '../../presentation/layout/pageMetrics.js';
+import { resolveHappierViewportClass } from '../../presentation/layout/viewportClass.js';
 import type { HappierPortableStyle } from '../../presentation/portableTypes.js';
 import { HappierStateDetails } from '../../presentation/state/InfoState.js';
 import { HappierText } from '../../presentation/text/Text.js';
@@ -38,6 +40,17 @@ const CAPTURE_LOG_TRACE_LINK = Object.freeze({ paddingLeft: HAPPIER_SPACE_STEPS.
 function TraceLinkText(props: Readonly<{ children: React.ReactNode; style: HappierPortableStyle }>): React.ReactElement {
   return <HappierText variant="code" tone="secondary" style={props.style}>{props.children}</HappierText>;
 }
+
+/**
+ * Where the viewport is wide, level and service are columns: each holds the room of its longest usual word (the level
+ * words are at most five characters) so every message starts at one x. On a compact viewport the lead wraps over the
+ * message instead, so the columns give way and each record takes a larger step above and below, which keeps a
+ * record's own two lines nearer each other than the next record's.
+ */
+const CAPTURE_LOG_CHAR_PX = HAPPIER_SPACE_STEPS.s8;
+const CAPTURE_LOG_LEVEL_COLUMN = Object.freeze({ minWidth: 5 * CAPTURE_LOG_CHAR_PX });
+const CAPTURE_LOG_SERVICE_COLUMN = Object.freeze({ minWidth: 12 * CAPTURE_LOG_CHAR_PX });
+const CAPTURE_LOG_COMPACT_RHYTHM = Object.freeze({ paddingVertical: HAPPIER_SPACE_STEPS.s6 });
 
 /** The log card keeps the sheet's row insets; its lines stack at the code line height, as the lab's log block. */
 const CAPTURE_LOG_LINES_INSET = Object.freeze({
@@ -131,6 +144,7 @@ function CapturedLogLine({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const theme = usePluginTheme();
+  const compact = resolveHappierViewportClass(useWindowDimensions()) === 'compact';
   const severity = captureSeverityWord(log.severityNumber);
   const tone = captureSeverityTone(log.severityNumber);
   const failing = tone === 'danger';
@@ -157,11 +171,18 @@ function CapturedLogLine({
       gutter={{ value: clock }}
       prefix={
         <>
-          <Text variant="code" tone={tone} value={severity} selectable={!truncated} />
-          {service === null ? null : <Text variant="code" tone="secondary" value={service} selectable={!truncated} />}
+          <Stack gap="none" {...(compact ? {} : { style: CAPTURE_LOG_LEVEL_COLUMN })}>
+            <Text variant="code" tone={tone} value={severity} selectable={!truncated} />
+          </Stack>
+          {service === null ? null : (
+            <Stack gap="none" {...(compact ? {} : { style: CAPTURE_LOG_SERVICE_COLUMN })}>
+              <Text variant="code" tone="secondary" value={service} selectable={!truncated} />
+            </Stack>
+          )}
         </>
       }
       prefixTestID={testID ? `${testID}.prefix` : undefined}
+      {...(compact ? { style: CAPTURE_LOG_COMPACT_RHYTHM } : {})}
       message={message === null ? undefined : {
         selectable: !truncated,
         tone: body?.kind === 'unavailable' ? 'secondary' : failing ? 'danger' : 'neutral',
