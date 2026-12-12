@@ -3782,6 +3782,7 @@ export async function startDaemon(
             currentLogPaths: async () => [logger.logFilePath, ...await readManagedServiceCurrentLogPaths()],
           },
           readVolumes: storageVitals.readVolumes,
+          readDisplayVolumes: storageVitals.readDisplayVolumes,
           readVolumesReported: storageVitals.readVolumesReported,
           refreshVolumes: storageVitals.refreshVolumes,
           subscribeChanges: (listener: () => void) => {

@@ -41,8 +41,13 @@ export function createDaemonStorageVitalsBindings(readers: MachinePlatformFactsR
     });
     const refreshVolumes = () => { explicitMountReadAt = nowMs(); return disk.refresh(); };
     const refreshPower = () => { explicitPowerReadAt = nowMs(); return power.refresh(); };
+    const readVolumes = () => { const current = disk.read(); return current.reported ? current.volumes : []; };
+    const readVolumeCapacities = readers.readVolumeCapacities;
     return {
-        readVolumes: () => { const current = disk.read(); return current.reported ? current.volumes : []; },
+        readVolumes,
+        ...(readVolumeCapacities ? {
+            readDisplayVolumes: () => readVolumeCapacities({ volumes: readVolumes(), monotonicMs: performance.now() }),
+        } : {}),
         readVolumesReported: () => disk.read().reported,
         refreshVolumes,
         subscribeVolumes: disk.subscribe,

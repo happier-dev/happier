@@ -61,6 +61,7 @@ export type StorageServiceDeps = Readonly<{
     localHistory?: () => Promise<ReturnType<typeof createLocalHistoryService>>;
     readVolumes: () => readonly Readonly<{ id: string; label: string; mount: string; totalBytes: number; availableBytes: number;
         reservedBytes?: number; apfsContainerId?: string; availableIncludingPurgeableBytes?: number }>[];
+    readDisplayVolumes?: () => Promise<ReturnType<StorageServiceDeps['readVolumes']>>;
     readVolumesReported?: () => boolean;
     refreshVolumes?: () => Promise<void>;
     readFilesystemCapacity?: StorageFilesystemCapacityReader;
@@ -440,6 +441,10 @@ export function createStorageService(deps: StorageServiceDeps) {
                 : { kind: 'unavailable', reason: 'native_runtime_unavailable' };
         }
         const scanStates = scanOwner ? [...(await timeWebLatencyPhase('storage.summary.scans', scans)).index.states()] : [];
+        // A disclosed summary may add the platform's optional reclaimable
+        // estimate. A watch warming its cursor does not read or publish it.
+        const capacity = new Map((options.actor && deps.readDisplayVolumes && cached?.volumes.length
+            ? await deps.readDisplayVolumes() : deps.readVolumes()).map(volume => [volume.id, volume]));
         assertActive(options.signal);
         const measured: HappierStorageSummaryV1 = cached ?? {
             revision, sizedAt: 0, volumes: [], categories: [], suggestionsTop: [],
@@ -451,9 +456,6 @@ export function createStorageService(deps: StorageServiceDeps) {
             ? { status: 'measuring', hasMeasured: cached !== null }
             : measurementError !== undefined ? { status: 'failed', hasMeasured: cached !== null, error: measurementError }
                 : { status: 'ready' };
-        // One-shot Action reads join the current capacity from Vitals without
-        // publishing a Storage revision or measuring any Storage tree.
-        const capacity = new Map(deps.readVolumes().map(volume => [volume.id, volume]));
         const current = { ...measured, measurement, ...(docker ? { docker } : {}),
             ...(deps.localHistory ? { agentSessionsAvailable: true as const } : {}), revision, wholeDisk: {
             enabled: readWholeDiskEnabled() === true,

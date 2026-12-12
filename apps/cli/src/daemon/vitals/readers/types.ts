@@ -28,8 +28,11 @@ export interface MachineVitalsReader {
     read(input: MachineVitalsReaderInput): Promise<MachineVitalsReaderResult>;
 }
 
+export type MachineVolumeFacts = Extract<MachineVitalsSampleV1['disk'], { reported: true }>['volumes'][number];
+
 /** Local operating facts available even when telemetry is disabled. */
 export interface MachinePlatformFactsReader {
     readDisk(): Promise<MachineVitalsSampleV1['disk']>;
     readOnAC(): Promise<boolean | null>;
+    readVolumeCapacities?(input: { volumes: readonly MachineVolumeFacts[]; monotonicMs: number }): Promise<MachineVolumeFacts[]>;
 }

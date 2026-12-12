@@ -7,8 +7,9 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { HappierStorageSummaryV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { createProcessCustodyFixture } from '@/testkit/processCustodyFixture';
+import { createDarwinVolumeCapacityReader } from '@/daemon/vitals/readers/darwinPurgeable';
 import { createStoragePolicyFixture } from './storagePolicy.testkit';
-import { createStorageService } from './storageService';
+import { createStorageService, type StorageServiceDeps } from './storageService';
 
 // Hold and count only OS boundaries; catalog, measurement and publication stay real.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -33,14 +34,15 @@ function deferred() {
     const promise = new Promise<void>(done => { resolve = done; });
     return { promise, resolve };
 }
-async function fixture(name: string) {
+async function fixture(name: string, storageOptions?: Partial<Pick<StorageServiceDeps, 'readVolumes' | 'readDisplayVolumes'>>) {
     const home = join(scratch, name); const cache = join(home, 'cache');
     await mkdir(cache, { recursive: true });
     await writeFile(join(cache, 'bytes'), Buffer.alloc(8192, 1));
     const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(),
         catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'tmp'),
             readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }) },
-        readVolumes: () => [{ id: 'main', label: 'Main', mount: home, totalBytes: 1_000_000, availableBytes: 500_000 }] });
+        readVolumes: () => [{ id: 'main', label: 'Main', mount: home, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        ...storageOptions });
     return { service, home, cache };
 }
 async function holdDirectory(path: string, fail?: () => boolean) {
@@ -57,6 +59,28 @@ async function holdDirectory(path: string, fail?: () => boolean) {
     return { entered, release, restore: () => read.mockImplementation(actual.readdir) };
 }
 const measurements = () => vi.mocked(childProcess.spawn).mock.calls.filter(([, args]) => args?.[0] === 'disk-measure').length;
+
+it('reads reclaimable APFS capacity on Storage demand alone and preserves the free-now figure', async () => {
+    const execFile = vi.fn(async () => ({ stdout: '650000', stderr: '' }));
+    const readCapacity = createDarwinVolumeCapacityReader({ execFile });
+    const volume = { id: 'main', label: 'Main', mount: join(scratch, 'purgeable'),
+        apfsContainerId: 'container', totalBytes: 1_000_000, availableBytes: 500_000 };
+    const { service } = await fixture('purgeable', {
+        readVolumes: () => [volume],
+        readDisplayVolumes: () => readCapacity({ volumes: [volume], monotonicMs: 100 }),
+    });
+    try {
+        await service.refresh();
+        expect(execFile).not.toHaveBeenCalled(); // Sizing and watch setup do not disclose the capacity figure.
+        const actor = { accountId: 'owner', custodianAccountId: 'owner', kind: 'person' as const,
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        const [first, second] = await Promise.all([service.summary({ actor }), service.summary({ actor })]);
+        for (const summary of [first, second]) {
+            expect(summary.volumes[0]).toMatchObject({ freeBytes: 500_000, availableIncludingPurgeableBytes: 650_000 });
+        }
+        expect(execFile).toHaveBeenCalledTimes(1); // One platform read for simultaneous demand within the same minute.
+    } finally { service.dispose(); }
+});
 
 it('returns prior figures while dirty sizing is held, shares one measurement and publishes fresh figures exactly once', async () => {
     const { service, cache } = await fixture('dirty');
