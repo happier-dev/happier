@@ -187,17 +187,27 @@ describe('Kilo hosted Session through the registered runtime factory', () => {
     }
   });
 
-  it.each([[null, 'personal'], ['b2c0f838-68cf-4e31-b89c-38ad469e8201', 'organization']])(
-    'reports only payer scope from the selected controller profile (%s)', async (organizationId, cloudPayerScope) => {
+  it.each([
+    [null, 'personal', 'stderr'],
+    ['b2c0f838-68cf-4e31-b89c-38ad469e8201', 'organization', 'stdout'],
+  ])(
+    'reports only payer scope from the selected controller profile (%s)', async (organizationId, cloudPayerScope, helpStream) => {
       const { activation, registration } = await fixture();
       expect(PLUGIN_MANIFEST.contributes.agents).toContainEqual(expect.objectContaining({
         id: 'kilo', runtime: expect.objectContaining({ cloud: true }),
       }));
       expect(await registration.cliAuth?.detectAuthStatus({ sessionSource: 'cloud',
-        runDeclaredSystemToolCommand: async ({ args }) => ({ ok: true, exitCode: 0, stderr: '',
-          stdout: args.includes('profile') ? JSON.stringify({ organizationId, email: 'private@example.test', balance: 19 })
-            : 'Options:\n  --repo\n  --branch\n  --prompt-stdin\n  --stream',
-        }),
+        runDeclaredSystemToolCommand: async ({ args }) => {
+          const help = 'Options:\n  --repo\n  --branch\n  --prompt-stdin\n  --stream';
+          return {
+            ok: true,
+            exitCode: 0,
+            stdout: args.includes('profile')
+              ? JSON.stringify({ organizationId, email: 'private@example.test', balance: 19 })
+              : helpStream === 'stdout' ? help : '',
+            stderr: !args.includes('profile') && helpStream === 'stderr' ? help : '',
+          };
+        },
       })).toEqual({ state: 'logged_in', method: 'oauth_cli', source: 'command', cloudSupport: 'supported', cloudPayerScope });
       await activation.dispose();
     },

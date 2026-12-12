@@ -25,8 +25,9 @@ export const detectKiloCloudReadiness: AgentCliAuthContributionV1['detectAuthSta
     run(['--pure', 'profile', '--json']),
     run(['--pure', 'cloud', 'start', '--help']),
   ]);
+  const helpText = `${help.stdout}\n${help.stderr}`;
   const cloudSupport = help.ok
-    ? ['--repo', '--branch', '--prompt-stdin', '--stream'].every(flag => help.stdout.includes(flag))
+    ? ['--repo', '--branch', '--prompt-stdin', '--stream'].every(flag => helpText.includes(flag))
       ? 'supported' as const : 'agent_cli_update_required' as const
     : undefined;
   const qualified = cloudSupport ? { cloudSupport } : {};
