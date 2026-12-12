@@ -360,8 +360,12 @@ export async function runDevTargetCommand(
     { runCaptureResult: runCaptureResultImpl },
   );
 
-  const bootstrapRequired = dependencyAdmission !== 'skip' && commandPolicy.bootstrap === '1';
-  const preparationRequired = workspacePreparation !== 'skip' && commandPolicy.commandClass === 'targeted-validation';
+  // The committed tooling owner has already admitted this root's exact install.
+  // Generic workspace preparation also refreshes dependencies and only runs on the mutable mirror.
+  const usesAdmittedTooling = Boolean(toolingRepoDir);
+  const bootstrapRequired = !usesAdmittedTooling && dependencyAdmission !== 'skip' && commandPolicy.bootstrap === '1';
+  const preparationRequired = !usesAdmittedTooling && workspacePreparation !== 'skip'
+    && commandPolicy.commandClass === 'targeted-validation';
   const validationKind = commandPolicy.kind;
   const defaultBuildMode = environment.HAPPIER_WORKSPACE_BUILD_MODE ?? env.HAPPIER_WORKSPACE_BUILD_MODE
     ?? commandPolicy.preparationBuildMode;

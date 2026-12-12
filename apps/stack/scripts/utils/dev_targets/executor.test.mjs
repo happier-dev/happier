@@ -106,6 +106,33 @@ for (const platform of ['posix', 'windows']) test(`entry graph preparation reach
   if (platform === 'posix') assert.ok(requests.indexOf('--preparation-scope=entry-loads') < requests.indexOf('--heavyweight-admission'));
 });
 
+test('placed reload uses its admitted tooling while mirror reload prepares its workspace', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-placed-reload-' });
+  const toolingRepoDir = '/home/dev/committed-stack-tooling';
+  const entry = './apps/stack/scripts/runtime/launch/prepareSourceRuntimeReload.mjs';
+  const requests = [];
+  const run = placedTooling => runDevTargetCommand({
+    target, toolingRepoDir: placedTooling, stackBaseDir: fixture.root,
+    syncAlreadyVerified: true, dependencyAdmission: 'skip', provenance: 'skip', controlStdin: true,
+    commandArgs: ['node', '--conditions=happier-source',
+      '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs', entry, '--worker', '{}'],
+  }, {
+    spawnProcess: input => {
+      requests.push(input.args.at(-1));
+      return { completion: Promise.resolve({ code: 0, signal: null }) };
+    },
+  });
+
+  assert.equal((await run()).code, 0);
+  assert.match(requests[0], /remote_validation_preparation\.mjs/);
+
+  assert.equal((await run(toolingRepoDir)).code, 0);
+  const command = requests[1];
+  assert.ok(command.includes(toolingRepoDir));
+  assert.ok(command.includes(entry));
+  assert.doesNotMatch(command, /remote_(?:dependency_bootstrap|validation_preparation)\.mjs/);
+});
+
 test('remote preparation retries refused multiplex admission but never an ambiguous command disconnect', async () => {
   for (const refused of [true, false]) {
     const calls = [];
