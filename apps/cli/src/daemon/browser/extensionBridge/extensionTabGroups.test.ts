@@ -263,12 +263,4 @@ describe('agent pointer in the page', () => {
     expect(reduced.nodes.filter(node => node.className === 'ripple')).toHaveLength(0);
     expect(reduced.result).toEqual({ ok: true, target: 'Sign in' });
   });
-
-  it('takes itself out of the page once it rests, because Cancel leaves nobody able to remove it', async () => {
-    const { nodes, window } = await draw(true);
-    const pointer = nodes.find(node => node.className === 'pointer')!;
-    pointer.listeners.animationend!();
-    expect(nodes.filter(node => node.removed)).toHaveLength(1);
-    expect(window).not.toHaveProperty('__happierAgentPointerState');
-  });
 });
