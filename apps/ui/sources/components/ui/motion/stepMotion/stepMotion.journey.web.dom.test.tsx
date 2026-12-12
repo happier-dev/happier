@@ -484,7 +484,7 @@ it.each(['mouse', 'touch', 'keyboard', 'background'] as const)('uses the opening
             void playBuild({ layer: 'workflow', choreography: 'opening', epoch: 1000, leadSeconds: 2.7, interactive: true }).then(settled);
         });
         const door = container.querySelector('button')!;
-        const frames = animate.mock.results.find(({ value }) => value.element === door)?.value.frames ?? [];
+        const frames: Keyframe[] = animate.mock.results.find(({ value }) => value.element === door)?.value.frames ?? [];
         const reveal = frames.findIndex(frame => Number(frame.opacity) > 0);
         expect(reveal).toBeGreaterThan(0);
         if (input === 'background') {
