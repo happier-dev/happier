@@ -1204,7 +1204,7 @@ describe('mounted Usage page scope commands', () => {
         expect(artifact?.writes ?? []).toEqual([]);
     });
 
-    async function mountMetricLayout(visit: boolean, options: Readonly<{ busyRhythm?: boolean }> = {}) {
+    async function mountMetricLayout(visit: boolean, options: Readonly<{ busyRhythm?: boolean; untouchedPreset?: boolean }> = {}) {
         const layoutId = 'overview';
         const plugin = { pluginId: 'example.usage', localId: 'summary' };
         const projection = widgetProjectionOf([{
@@ -1248,7 +1248,7 @@ describe('mounted Usage page scope commands', () => {
         artifact = createLayoutArtifactHttpBoundary('account-a', { artifactId: buildWidgetSurfaceArtifactIdV1(surface),
             kind: WIDGET_SURFACE_ARTIFACT_KIND_V1, defaultLayout: layout, parseLayout: value => WidgetAreaLayoutV1Schema.parse(value),
             buildHeader: buildWidgetSurfaceArtifactHeaderV1 });
-        artifact.seed(layout);
+        if (!options.untouchedPreset) artifact.seed(layout);
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
         currentRoute.params = { layoutId, ...(visit ? { metric: 'cost' } : {}) };
@@ -1259,7 +1259,9 @@ describe('mounted Usage page scope commands', () => {
                 serverId: server.id, platform: 'web', accountLifetime: lifetime, clientExecutableActivation: { status: 'ready' },
                 reloadClientExecutables: () => {}, reloadConnectedAccountProjection: () => {} }}>
                 <CurrentContextPort />
-                <UsageWidgetPage initialFilters={resolveUsagePageInitialFilters(currentRoute.params)} />
+                {options.untouchedPreset ? <RoutedUsagePage initialParams={{ layoutId, scope: JSON.stringify({
+                    period: { relative: '30days' }, costBasis: 'auto',
+                }) }} /> : <UsageWidgetPage initialFilters={resolveUsagePageInitialFilters(currentRoute.params)} />}
             </AppShellPluginUiProjectionValueProvider>;
         }
         const screen = await renderMeasuredPage(<InjectedAuthProvider credentials={credentials}>
@@ -1279,8 +1281,8 @@ describe('mounted Usage page scope commands', () => {
         });
     });
 
-    it('changes the viewer accounting lens without reading or writing layout Artifacts', async () => {
-        const { screen, artifact } = await mountMetricLayout(false);
+    it.each([false, true])('changes the viewer accounting lens without reading or writing layout Artifacts (untouched preset: %s)', async (untouchedPreset) => {
+        const { screen, artifact } = await mountMetricLayout(false, { untouchedPreset });
         const artifactRequests = () => home!.httpRequests.filter(request => request.path.startsWith('/v1/artifacts'));
         const settingsWrites = () => home!.httpRequests.filter(request => request.method !== 'GET' && request.path.endsWith('/account/settings'));
         await waitForHomeGovernance(() => {

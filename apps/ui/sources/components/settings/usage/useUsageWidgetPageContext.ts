@@ -57,20 +57,21 @@ export function useUsageWidgetPageContext(input: UsageWidgetPageContextInput): U
             visitMetric: input.initialFilters?.metric === undefined ? undefined : metric,
             edited: false, retired: false, callerContext: undefined as ActionExecutorContext | undefined };
     };
-    const [state, setState] = React.useState(initialize);
-    const isCurrent = input.active !== false && state.authority === input.authority && !state.retired
-        && state.sessionId === input.sessionId && state.initialKey === initialKey && input.authority?.isCurrent() === true;
-    const canChange = React.useCallback(() => input.active !== false && input.authority?.isCurrent() === true,
-        [input.active, input.authority]);
+    const [stored, setState] = React.useState(initialize);
+    let state = stored;
 
-    // Reconcile route intent before children commit. A URL echo of page-owned filters
-    // must not commit an inactive publication and retire otherwise unchanged commands.
+    // Reconcile before deriving the widget context. An echo of the page's filters
+    // must keep its admitted layout context even on the first render after a URL change.
     if (state.authority !== input.authority || state.sessionId !== input.sessionId || state.initialKey !== initialKey) {
         const next = initialize();
         const echoesSelection = state.authority === input.authority && state.sessionId === input.sessionId
             && state.visitMetric === next.visitMetric && getUsageQueryKey(state.query) === getUsageQueryKey(next.query);
-        setState(echoesSelection ? { ...state, initialKey } : next);
+        state = echoesSelection ? { ...state, initialKey } : next;
+        setState(state);
     }
+    const isCurrent = input.active !== false && !state.retired && input.authority?.isCurrent() === true;
+    const canChange = React.useCallback(() => input.active !== false && input.authority?.isCurrent() === true,
+        [input.active, input.authority]);
     React.useLayoutEffect(() => {
         const authority = input.authority;
         if (!authority) return;
