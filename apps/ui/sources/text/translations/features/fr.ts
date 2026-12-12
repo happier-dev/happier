@@ -20677,6 +20677,8 @@ const fr: VoiceSettingsPagesCopy = {
       messagesUnit: "messages",
       secondsUnit: "secondes",
       servicePolicy: "Selon les réglages et conditions de ton compte du service.",
+      hostedProcessingTitle: "Traitement vocal hébergé",
+      hostedProcessingNotice: "Les services vocaux et temps réel hébergés peuvent traiter le son du micro, la dictée et le contenu des conversations en dehors du chiffrement de bout en bout de Happier. Le service sélectionné peut aussi recevoir le contexte vocal et les données des outils que vous autorisez.",
       noMicrophoneAudio: "Aucun audio du micro ; texte de réponse uniquement.",
       yourEndpoint: "Ton endpoint configuré",
       endpointOperator: "L’opérateur de ton endpoint",

@@ -20601,6 +20601,8 @@ const it: VoiceSettingsPagesCopy = {
       messagesUnit: "messaggi",
       secondsUnit: "secondi",
       servicePolicy: "Secondo le impostazioni e i termini del tuo account del servizio.",
+      hostedProcessingTitle: "Elaborazione vocale in hosting",
+      hostedProcessingNotice: "I servizi vocali e in tempo reale in hosting possono elaborare l’audio del microfono, la dettatura e il contenuto delle conversazioni al di fuori della crittografia end-to-end di Happier. Il servizio selezionato può anche ricevere il contesto vocale e i dati degli strumenti che autorizzi.",
       noMicrophoneAudio: "Nessun audio del microfono; solo testo della risposta.",
       yourEndpoint: "Il tuo endpoint configurato",
       endpointOperator: "Il gestore del tuo endpoint",

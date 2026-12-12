@@ -20497,6 +20497,8 @@ const zhHant: VoiceSettingsPagesCopy = {
       messagesUnit: "則訊息",
       secondsUnit: "秒",
       servicePolicy: "遵循服務帳戶的設定和條款。",
+      hostedProcessingTitle: "代管語音處理",
+      hostedProcessingNotice: "代管語音和即時服務可能在 Happier 端對端加密範圍之外處理麥克風音訊、聽寫與對話內容。所選服務也可能收到你允許共享的語音情境和工具資訊。",
       noMicrophoneAudio: "不傳送麥克風音訊；僅傳送回覆文字。",
       yourEndpoint: "你設定的端點",
       endpointOperator: "你的端點營運方",

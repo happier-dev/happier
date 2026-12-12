@@ -20103,6 +20103,8 @@ const de: VoiceSettingsPagesCopy = {
       messagesUnit: "Nachrichten",
       secondsUnit: "Sekunden",
       servicePolicy: "Gemäß den Einstellungen und Bedingungen deines Dienstkontos.",
+      hostedProcessingTitle: "Gehostete Sprachverarbeitung",
+      hostedProcessingNotice: "Gehostete Sprach- und Echtzeitdienste können Mikrofon-Audio, Diktate und Gesprächsinhalte außerhalb der Ende-zu-Ende-Verschlüsselung von Happier verarbeiten. Der gewählte Dienst kann auch den von dir freigegebenen Sprachkontext und die Werkzeugdaten erhalten.",
       noMicrophoneAudio: "Kein Mikrofon-Audio; nur Antworttext.",
       yourEndpoint: "Deinen konfigurierten Endpunkt",
       endpointOperator: "Den Betreiber deines Endpunkts",

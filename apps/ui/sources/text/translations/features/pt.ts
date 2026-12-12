@@ -20587,6 +20587,8 @@ const pt: VoiceSettingsPagesCopy = {
       messagesUnit: "mensagens",
       secondsUnit: "segundos",
       servicePolicy: "Conforme as definições e os termos da sua conta do serviço.",
+      hostedProcessingTitle: "Processamento de voz alojado",
+      hostedProcessingNotice: "Os serviços alojados de voz e em tempo real podem processar o áudio do microfone, o ditado e o conteúdo da conversa fora da encriptação de ponta a ponta do Happier. O serviço selecionado pode também receber o contexto de voz e os dados de ferramentas que autorizar.",
       noMicrophoneAudio: "Sem áudio do microfone; apenas texto da resposta.",
       yourEndpoint: "O seu endpoint configurado",
       endpointOperator: "O operador do seu endpoint",

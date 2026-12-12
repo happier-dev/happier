@@ -20615,6 +20615,8 @@ const ca: VoiceSettingsPagesCopy = {
       messagesUnit: "missatges",
       secondsUnit: "segons",
       servicePolicy: "Segons els ajustos i les condicions del teu compte del servei.",
+      hostedProcessingTitle: "Processament de veu allotjat",
+      hostedProcessingNotice: "Els serveis de veu i en temps real allotjats poden processar l’àudio del micròfon, el dictat i el contingut de la conversa fora del xifratge d’extrem a extrem de Happier. El servei seleccionat també pot rebre el context de veu i les dades d’eines que autoritzeu.",
       noMicrophoneAudio: "Sense àudio del micròfon; només text de resposta.",
       yourEndpoint: "El teu endpoint configurat",
       endpointOperator: "L’operador del teu endpoint",
