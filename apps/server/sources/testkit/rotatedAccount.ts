@@ -20,6 +20,7 @@ import { inTx } from "@/storage/inTx";
 
 export type RotatedE2eeAccountFixture = Readonly<{
     accountId: string;
+    tokenEpoch: number;
     /** The retired classical content key pair the Account row still carries. */
     retiredContent: tweetnacl.BoxKeyPair;
     rotatedRoot: Uint8Array;
@@ -95,5 +96,5 @@ export async function createRotatedE2eeAccount(options: Readonly<{
             )),
         },
     } });
-    return { accountId: account.id, retiredContent, rotatedRoot, currentRecipient };
+    return { accountId: account.id, tokenEpoch: account.tokenEpoch, retiredContent, rotatedRoot, currentRecipient };
 }

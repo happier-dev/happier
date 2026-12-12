@@ -23,6 +23,7 @@ import {
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
 } from '@happier-dev/protocol/actions/externalActionApi';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { ArtifactAccessActionIdV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -92,6 +93,11 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             data: { ...createSignedAccountContentBinding(content.publicKey), encryptionMode: 'e2ee' },
         });
         return { id: account.id, tokenEpoch: account.tokenEpoch, secretKey: content.secretKey, publicKey: content.publicKey };
+    }
+
+    async function createEnrolledGuest() {
+        const { accountId, tokenEpoch, currentRecipient } = await createRotatedE2eeAccount();
+        return { id: accountId, tokenEpoch, currentRecipient };
     }
 
     type App = Parameters<Parameters<typeof withAuthenticatedTestApp>[1]>[0];
@@ -198,7 +204,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
 
     it('admits a standalone Link View grant without Project Source audience or Machine share, while refusing writes and sibling Links', async () => {
         const owner = await e2eeAccount();
-        const guest = await e2eeAccount();
+        const guest = await createEnrolledGuest();
         const outsider = await e2eeAccount();
 
         // Owner's team owns the Project Source; Guest is NOT a member of this team and has NO Project Source grant
@@ -355,12 +361,15 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             const readArtifact = (artifactId: string, accountId: string) =>
                 app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
 
+            const kem = await loadXWingDraft11();
             for (const item of [linkAContent, receiptAContent]) {
                 const res = await readArtifact(item.id, guest.id);
                 expect(res.statusCode, `${item.document.label}: ${res.body}`).toBe(200);
                 const dataKey = openEncryptedDataKeyEnvelopeV1({
                     envelope: privacyKit.decodeBase64(res.json().dataEncryptionKey),
-                    recipientSecretKeyOrSeed: guest.secretKey,
+                    recipient: guest.currentRecipient,
+                    purpose: 'artifact',
+                    kem,
                 });
                 assert(dataKey);
                 expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(res.json().body), dataKey))
@@ -710,7 +719,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 accountId: outsider.id, accessLevel: 'view', createdByAccountId: owner.id } });
             const destinationDbTarget = { ...linkADbTarget, environment: { ...linkADbTarget.environment, environmentId: siblingEnv.id },
                 targetLinkId: destinationLink.id, deploymentId: destinationReceipt.id };
-            const mintDestination = (actor: typeof guest, input: typeof writeInput | typeof readInput) => {
+            const mintDestination = (actor: Pick<typeof guest, 'id' | 'tokenEpoch'>, input: typeof writeInput | typeof readInput) => {
                 const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
                 return auth.mintExternalActionExecutionAuthorization({
                     accountId: actor.id, serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
@@ -733,7 +742,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(denied.statusCode, denied.body).toBe(404);
             expect(denied.json()).toMatchObject({ error: 'artifact_not_found' });
 
-            const createAgent = async (actor: typeof owner, host: typeof machine) => {
+            const createAgent = async (actor: Pick<typeof owner, 'id' | 'tokenEpoch'>, host: typeof machine) => {
                 const session = await db.session.create({ data: { accountId: actor.id, tag: crypto.randomUUID(),
                     encryptionMode: 'e2ee', metadata: '{}' } });
                 await db.accessKey.create({ data: { accountId: actor.id, machineId: host.id, sessionId: session.id, data: 'agent-session' } });
@@ -782,6 +791,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 expect(detail.statusCode, detail.body).toBe(200);
                 const ownerEnvelope: string = detail.json().dataEncryptionKey;
                 const keys = await runArtifactRecipientKeyPreparationV1({
+                    homeId: serverId,
                     artifactId: grantInput.artifactId, openedDataEncryptionKey: ownerEnvelope, randomBytes: tweetnacl.randomBytes,
                     dataKey: openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(ownerEnvelope), recipientSecretKeyOrSeed: owner.secretKey }),
                     readCensus: async () => {
@@ -826,7 +836,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             await expect(mintDestination(guest, destinationRead)).resolves.toMatchObject({ binding: {
                 deploymentDatabaseAccess: { summary: { canRead: true, canWrite: false } },
             } });
-            const automationCarrier = (actor: typeof guest) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+            const automationCarrier = (actor: Pick<typeof guest, 'id' | 'tokenEpoch'>) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
                 actorAccountId: actor.id, machineId: machine.id, actionId: 'action.invoke',
                 envelope: { v: 1, requestId: crypto.randomUUID(), target, input: destinationRead },
                 authentication: { authenticationAuthority: 'account_automation' },
@@ -858,7 +868,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
         { mode: 'unlinkRemoved', detachKeepRunning: false },
     ])('carries Link View grant across Unlink ($mode) -> Link without zombie grants, and preserves unstarted first-deploy failure disposition', async ({ detachKeepRunning }) => {
         const owner = await e2eeAccount();
-        const guest = await e2eeAccount();
+        const guest = await createEnrolledGuest();
         const ownerTeam = await db.team.create({ data: { name: `Unlink Owners ${detachKeepRunning}` } });
         await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
         const machine1 = await createMachine(owner.id, `inst-1-${crypto.randomUUID()}`, ownerTeam.id);
@@ -1035,7 +1045,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
     it('migrates Link View grant atomically on Move (replacesLinkId) and cleanly revokes from the new head Link', async () => {
         const owner = await e2eeAccount();
         const teamMember = await e2eeAccount();
-        const guest = await e2eeAccount();
+        const guest = await createEnrolledGuest();
         const ownerTeam = await db.team.create({ data: { name: 'Move Owners' } });
         await db.teamMembership.createMany({
             data: [
@@ -1195,7 +1205,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
 
     it('HIGH #2: after Move (Link 1 -> Link 2) -> Unlink Link 2 -> Unlink retiring Link 1 -> Link 3, picks chain head Link 2 (never superseded Link 1)', async () => {
         const owner = await e2eeAccount();
-        const guest = await e2eeAccount();
+        const guest = await createEnrolledGuest();
         const ownerTeam = await db.team.create({ data: { name: 'Chain Head Owners' } });
         await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
         const machine1 = await createMachine(owner.id, `inst-ch1-${crypto.randomUUID()}`, ownerTeam.id);
@@ -1394,7 +1404,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
     it('HIGH H1: excludes owner-Team custody grants from Link grantees and enforces Team sign-in qualification on Team/Group Link grants', async () => {
         const owner = await e2eeAccount();
         const ownerTeamMember = await e2eeAccount();
-        const guest = await e2eeAccount();
+        const guest = await createEnrolledGuest();
 
         const ownerTeam = await db.team.create({ data: { name: 'H1 Owner Team' } });
         await db.teamMembership.createMany({
@@ -2048,7 +2058,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
 
         it('confines a Link grant to its Link, read-only, its lineage, and the current grant; another person never reaches it', async () => {
             const owner = await e2eeAccount();
-            const guest = await e2eeAccount();
+            const guest = await createEnrolledGuest();
             const outsider = await e2eeAccount();
             const guestTeamPeer = await e2eeAccount();
             const siblingGrantee = await e2eeAccount();
