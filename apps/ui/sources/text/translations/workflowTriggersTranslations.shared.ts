@@ -50,6 +50,7 @@ export const en = {
             unavailable: "Unavailable",
             matched: "Matched",
             filteredOut: "Filtered out",
+            filteredOutByRule: ({ rule }: { rule: number }) => `Filtered out by rule ${rule}`,
             tooOld: "Too old to observe",
             admitted: "Admitted",
             ran: "Ran",

@@ -94,7 +94,9 @@ function buildDispositionChain(entry: AutomationTriggerDispositionEntryV1, quiet
                 step('match', entry.reasonCode === 'outsideFreshness' ? copy('tooOld') : copy('noMatch'), 'stopped'),
                 notReached('decision'), notReached('effect')];
         case 'filter_rejected':
-            return [step('source', copy('observed'), 'done'), step('match', copy('filteredOut'), 'stopped'),
+            return [step('source', copy('observed'), 'done'), step('match', entry.filterRuleIndex === undefined
+                ? copy('filteredOut')
+                : t('workflows.triggers.activity.history.filteredOutByRule', { rule: entry.filterRuleIndex + 1 }), 'stopped'),
                 notReached('decision'), notReached('effect')];
         case 'admitted_ran':
             return [step('source', copy('observed'), 'done'), step('match', copy('matched'), 'done'),

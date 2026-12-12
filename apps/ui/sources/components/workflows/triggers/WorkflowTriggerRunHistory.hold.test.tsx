@@ -398,7 +398,7 @@ it('renders compact trigger disposition rows when present and omits them when em
 it('opens a disposition row into its Source → Match → Decision → Effect chain, the failed row open by default', async () => {
   const entry = (id: string, disposition: 'admitted_ran' | 'filter_rejected' | 'failed', observedAt: number) => ({
     v: 1 as const, id, triggerId, automationId: 'hourly', disposition, observedAt, contentLocked: false,
-    ...(disposition === 'filter_rejected' ? { filterRuleIndex: 0 } : {}),
+    ...(disposition === 'filter_rejected' ? { filterRuleIndex: 1 } : {}),
   });
   answerDispositions([entry('ok', 'admitted_ran', 10_000), entry('filtered', 'filter_rejected', 9_000), entry('broke', 'failed', 8_000)]);
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
@@ -419,7 +419,8 @@ it('opens a disposition row into its Source → Match → Decision → Effect ch
   await screen.pressByTestIdAsync(`${rowId('filtered')}-toggle`);
   const filteredChain = screen.findByTestId(`${rowId('filtered')}-chain`);
   expect(filteredChain).not.toBeNull();
-  expect(filteredChain!.findAll((node) => typeof node.type === 'string' && node.props.children === t('workflows.triggers.activity.history.filteredOut')).length).toBeGreaterThan(0);
+  expect(filteredChain!.findAll((node) => typeof node.type === 'string' && typeof node.props.children === 'string'
+    && /rule 2/i.test(node.props.children)).length).toBeGreaterThan(0);
   expect(filteredChain!.findAll((node) => typeof node.type === 'string' && node.props.children === t('workflows.triggers.activity.history.notReached')).length).toBeGreaterThan(0);
   await screen.pressByTestIdAsync(`${rowId('filtered')}-toggle`);
   expect(screen.findByTestId(`${rowId('filtered')}-chain`)).toBeNull();
