@@ -4836,6 +4836,14 @@ export class ConnectedServiceQuotasCoordinator {
           if (schedule.recordId) this.usageDaySummaryAdmission.authorityChanged(schedule.recordId);
         }
       }
+      for (const [key, failure] of this.failureStateByBindingKey) {
+        // A retired profile needs no parked observation. A cooldown still
+        // protects the provider if the profile returns before it expires.
+        if (key.startsWith('qualified:') && !currentKeys.has(key)
+          && (failure.nextAllowedAt === null || failure.nextAllowedAt <= input.now)) {
+          this.failureStateByBindingKey.delete(key);
+        }
+      }
     }
     // Summary reads depend on the retained detail from every due profile.
     // Several credentials can resolve to the same provider usage record.

@@ -5860,7 +5860,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     })).toMatchObject({ nextAllowedAtMs: 12_500 });
   });
 
-  it('records novel qualified request-auth provider backoff under the scheduled account key', async () => {
+  it('keeps qualified request-auth provider backoff until absent inventory confirms retirement after its deadline', async () => {
+    let now = 10_000;
     const profile = {
       ref: {
         service: {
@@ -5879,13 +5880,13 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       scopes: [],
     } satisfies QualifiedConnectedAccountProfileV4;
     const listScheduledAccounts = vi.fn(async () => [profile]);
-    const fixture = await createQualifiedQuotaRuntimeFixture(profile, 10_000);
+    const fixture = await createQualifiedQuotaRuntimeFixture(profile, now);
     const coordinator = createQuotaCoordinatorFixture({
       api: {
         getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
       } as unknown as QuotaApi,
       credentials: fixture.credentials,
-      now: () => 10_000,
+      now: () => now,
       randomBytes: (length) => new Uint8Array(length),
       qualifiedConnectedAccountRuntime: {
         resolvePeerClass: () => 'advertised_v4' as const,
@@ -5894,7 +5895,7 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       },
     });
 
-    expect(coordinator.recordQualifiedRequestAuthProviderBackoff({
+    const recordBackoff = () => coordinator.recordQualifiedRequestAuthProviderBackoff({
       account: profile.ref,
       groupId: null,
       groupGeneration: null,
@@ -5903,7 +5904,8 @@ describe('ConnectedServiceQuotasCoordinator', () => {
       retryAfterMs: 2_500,
       resetAtMs: null,
       providerCode: 'provider_rate_limit',
-    })).toEqual({
+    });
+    expect(recordBackoff()).toEqual({
       status: 'recorded',
       consecutiveFailures: 1,
       nextAllowedAtMs: 12_500,
@@ -5914,6 +5916,19 @@ describe('ConnectedServiceQuotasCoordinator', () => {
     expect(listScheduledAccounts).toHaveBeenCalledOnce();
     expect(fixture.readCredential).not.toHaveBeenCalled();
     await expect(readFile(fixture.marker)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    listScheduledAccounts.mockResolvedValue([]);
+    await coordinator.tickOnce();
+    expect(recordBackoff()).toMatchObject({ consecutiveFailures: 2, nextAllowedAtMs: 12_500 });
+
+    now = 12_500;
+    listScheduledAccounts.mockRejectedValueOnce(new Error('inventory unavailable'));
+    await coordinator.tickOnce();
+    expect(recordBackoff()).toMatchObject({ consecutiveFailures: 3, nextAllowedAtMs: 15_000 });
+
+    now = 15_000;
+    await coordinator.tickOnce();
+    expect(recordBackoff()).toMatchObject({ consecutiveFailures: 1, nextAllowedAtMs: 17_500 });
   });
 
   it('uses one aggregate probe deadline and starts no later profile work after it expires', async () => {
