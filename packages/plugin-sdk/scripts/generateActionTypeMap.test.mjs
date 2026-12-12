@@ -424,7 +424,13 @@ test('the retained Action publisher checks and fences every prepared family outp
   // its missing family check. No pre-GREEN test writes the actual SDK map.
   const prepared = { output: readFileSync(GENERATED_PATH, 'utf8'), outputs, obsoleteOutputs: [retiredPath], timing: () => {} };
   const context = { assertOwned: () => {}, assertInputsCurrent: () => {} };
-  await assert.rejects(() => publishPreparedActionTypeMap('--check', prepared, context), { code: 'HAPPIER_ACTION_DTO_DRIFT', kind: 'is missing output', outputPath: indexPath });
+  await assert.rejects(() => publishPreparedActionTypeMap('--check', prepared, context), error => {
+    assert.equal(error.code, 'HAPPIER_ACTION_DTO_DRIFT');
+    assert.match(error.message, /is missing output/);
+    assert.ok(error.message.includes(indexPath));
+    assert.ok(error.message.includes(familyPath));
+    return true;
+  });
   await publishPreparedActionTypeMap('--write', prepared, context);
   for (const [path, expected] of outputs) assert.equal(readFileSync(path, 'utf8'), expected);
   await publishPreparedActionTypeMap('--check', prepared, context);

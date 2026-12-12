@@ -913,6 +913,7 @@ test('Action DTO freshness runs only after publication and skips unrelated paths
   const producer = 'packages/plugin-sdk/scripts/generateActionTypeMap.mjs';
   const schema = 'packages/protocol/src/execution/runs/responseSchemas.ts';
   const output = 'packages/plugin-sdk/src/actions/dtos/executionRunControlActionDtos.generated.ts';
+  const secondOutput = 'packages/plugin-sdk/src/actions/dtos/plansActionDtos.generated.ts';
   const unrelated = 'unrelated.txt';
   const { repo, tree: base, write } = miniatureRevision(t, {
     'packages/cli-common/package.json': '{"name":"@happier-dev/cli-common"}',
@@ -928,7 +929,7 @@ test('Action DTO freshness runs only after publication and skips unrelated paths
       "appendFileSync(process.env.ACTION_DTO_TEST_RUNS, 'checked\\n');",
       "const read = file => readFileSync(new URL(file, import.meta.url), 'utf8');",
       "if (read('../../protocol/src/execution/runs/responseSchemas.ts') !== read('../src/actions/dtos/executionRunControlActionDtos.generated.ts')) {",
-      "  console.error('ActionDtoDriftError: is stale ' + Buffer.from(" + JSON.stringify(output) + ").toString('hex'));",
+      "  console.error('ActionDtoDriftError: is stale ' + Buffer.from(" + JSON.stringify(output) + ").toString('hex') + ' | is missing output ' + Buffer.from(" + JSON.stringify(secondOutput) + ").toString('hex'));",
       "  process.exitCode = 1;",
       "}",
     ].join('\n'),
@@ -951,7 +952,7 @@ test('Action DTO freshness runs only after publication and skips unrelated paths
   const stale = await gate('post-commit', schema);
   assert.equal(stale.verdict, 'refused');
   assert.equal(stale.check, 'generated output freshness');
-  assert.ok(stale.findings.includes(output), JSON.stringify(stale));
+  assert.deepEqual(stale.findings, [output, secondOutput]);
 
   assert.equal(fs.readFileSync(runs, 'utf8'), 'checked\n');
 });

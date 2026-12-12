@@ -1126,7 +1126,7 @@ async function prepareGeneratedOutputCheck({ repo, tree, paths, env, recordInput
           elapsedMs: Math.round(performance.now() - now), ...(failure ? { failureKey: failure.key } : {}) }] };
       };
       const checked = await loadWithActionDtoVerdict(context, [graph.id], checkDto);
-      drift('Plugin SDK Action DTOs', checked.failures.map(failure => failure.key));
+      drift('Plugin SDK Action DTOs', checked.failures.flatMap(failure => failure.outputs ?? [failure.key]));
     }
     if (pendingProtocolDrift) {
       // The old generator lists no changed outputs. Compare its exact repair
@@ -1328,21 +1328,24 @@ function readActionDtoVerdict(file) {
 function actionDtoFailure(result, dir) {
   const diagnostic = result.loadError?.message ?? '';
   const { code, name } = result.loadError ?? {};
-  const typed = name === 'ActionDtoDriftError'
-    ? /^(is stale|is missing output|has obsolete output) ((?:[0-9a-f]{2})+)$/u.exec(diagnostic) : null;
+  const typed = name === 'ActionDtoDriftError' ? diagnostic.split(' | ').map(part =>
+    /^(is stale|is missing output|has obsolete output) ((?:[0-9a-f]{2})+)$/u.exec(part)) : [];
   // Older archived producers reported drift with the original error text.
   const legacy = code === 'ENOENT'
     ? /^ENOENT: no such file or directory, open '(.+?\.generated\.ts)'$/u.exec(diagnostic)?.[1]
     : name === 'Error'
       ? /^Generated Action type map (?:is stale|has obsolete output): (.+?\.generated\.ts)(?: \(.*|$)/u.exec(diagnostic)?.[1]
       : null;
-  const output = typed ? Buffer.from(typed[2], 'hex').toString('utf8') : legacy;
-  const module = output ? relative(dir, resolve(dir, output)) : '';
-  if (result.signal || result.exitCode !== 1 || !/^packages\/(?:plugin-sdk|protocol)\/src\/[\w./-]+\.generated\.ts$/u.test(module)) {
+  const paths = legacy ? [legacy] : typed.every(Boolean)
+    ? typed.map(match => Buffer.from(match[2], 'hex').toString('utf8')) : [];
+  const outputs = paths.map(output => relative(dir, resolve(dir, output)));
+  if (result.signal || result.exitCode !== 1 || !outputs.length
+    || outputs.some(output => !/^packages\/(?:plugin-sdk|protocol)\/src\/[\w./-]+\.generated\.ts$/u.test(output))) {
     throw new Error(`Action DTO check INCOMPLETE (${result.signal ?? result.exitCode ?? 'no exit'}): ${diagnostic.split('\n')[0]}`);
   }
-  const message = typed ? `Generated Action type map ${typed[1]}` : diagnostic.replaceAll(`${dir}/`, '').slice(0, 300);
-  return { graph: ACTION_DTO_GRAPH, key: module, finding: `${ACTION_DTO_GRAPH}: ${module}: ${message}` };
+  const [module] = outputs;
+  const message = legacy ? diagnostic.replaceAll(`${dir}/`, '').slice(0, 300) : `Generated Action type map ${typed[0][1]}`;
+  return { graph: ACTION_DTO_GRAPH, key: module, outputs, finding: `${ACTION_DTO_GRAPH}: ${module}: ${message}` };
 }
 
 async function loadTreeGraphs({ repo, tree, ids, installDir, root, env, signal, timings, waitForDependencies, phase }) {

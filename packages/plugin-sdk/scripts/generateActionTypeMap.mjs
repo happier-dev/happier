@@ -547,10 +547,12 @@ class ActionDtoDriftError extends Error {
   name = 'ActionDtoDriftError';
   code = 'HAPPIER_ACTION_DTO_DRIFT';
 
-  constructor(kind, path, detail = '') {
-    super(`Generated Action type map ${kind}: ${path}${detail}`);
-    this.kind = kind;
-    this.outputPath = path;
+  constructor(outputs) {
+    super(outputs.map(({ kind, path, detail = '' }) =>
+      `Generated Action type map ${kind}: ${path}${detail}`).join('\n'));
+    this.outputs = outputs;
+    this.kind = outputs[0].kind;
+    this.outputPath = outputs[0].path;
   }
 }
 
@@ -562,19 +564,23 @@ export async function publishPreparedActionTypeMap(mode, prepared, { assertOwned
     // All outputs were rendered from the same captured inputs. Fence the
     // comparison as a batch instead of rehashing the closure for every file.
     try {
+      const drift = [];
       for (const [path, text] of outputs) {
         const current = await readFile(path, 'utf8').catch(error => {
           if (error.code !== 'ENOENT') throw error;
-          throw new ActionDtoDriftError('is missing output', path);
+          return null;
         });
-        if (current !== text) {
-          throw new ActionDtoDriftError('is stale', path,
-            ` (${describeFirstDifference(current, text)}). Run pnpm --dir packages/plugin-sdk run generate:action-type-map from the repository root.`);
+        if (current === null) {
+          drift.push({ kind: 'is missing output', path });
+        } else if (current !== text) {
+          const detail = ` (${describeFirstDifference(current, text)}). Run pnpm --dir packages/plugin-sdk run generate:action-type-map from the repository root.`;
+          drift.push({ kind: 'is stale', path, detail });
         }
       }
       for (const path of prepared.obsoleteOutputs ?? []) {
-        if (ts.sys.fileExists(path)) throw new ActionDtoDriftError('has obsolete output', path);
+        if (ts.sys.fileExists(path)) drift.push({ kind: 'has obsolete output', path });
       }
+      if (drift.length) throw new ActionDtoDriftError(drift);
     } finally {
       assertInputsCurrent();
     }
@@ -690,7 +696,9 @@ if (process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH) {
     if (!(error instanceof ActionDtoDriftError) || process.env.HAPPIER_ACTION_DTO_PROBE !== '1') throw error;
     // The import probe redacts diagnostic lines containing words such as
     // "token" or "secret", which also appear in generated DTO filenames.
-    console.error(`${error.name}: ${error.kind} ${Buffer.from(relative(REPO_ROOT, error.outputPath)).toString('hex')}`);
+    const encoded = error.outputs.map(({ kind, path }) =>
+      `${kind} ${Buffer.from(relative(REPO_ROOT, path)).toString('hex')}`).join(' | ');
+    console.error(`${error.name}: ${encoded}`);
     process.exitCode = 1;
   }
 }
