@@ -116,7 +116,12 @@ const CATEGORIES = [
   {
     prefix: 'happier.design',
     title: 'Design',
-    blurb: 'Create design work and generate React from design layers.\n\nIn 0.3 development builds, use **Save to library…** from a layer’s menu to make that layer a reusable block. You can give the block a name and a category and save it to a Design System. If your Home has no Design Systems yet, saving the first block creates your **Personal library**.',
+    blurb: 'Create design work and generate React from design layers.\n\nIn 0.3 development builds, use **Save to library…** from a layer’s menu to make that layer a reusable block. You can give the block a name and a category and save it to a Design System. If your Project has no attached Design System, the sheet defaults to your **Personal library**. Saving your first block there creates the library.',
+  },
+  {
+    family: 'mediaSource',
+    title: 'Online content sources',
+    blurb: 'Find content from services allowed by your Home.',
   },
   {
     family: 'secretSources',
