@@ -2527,7 +2527,11 @@ async function executeHostAction(
 
     // The bridge changes the immediate surface to 'plugin'. Preserve the root
     // for contributed admission and for a handoff that can present a Composer.
-    const originSurface = actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
+    const opensNativeMedia = actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
+        && isPluginActionInputRecord(input.input) && isPluginActionInputRecord(input.input.input)
+        && input.input.input.mediaSource !== undefined;
+    const originSurface = opensNativeMedia && !isDirectActiveMountedUi(input, binding.context) ? null
+        : actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === SESSION_INPUT_HANDOFF_ACTION_ID_V1
         ? readActionOriginSurface(input) : null;
     let context = mountedHostActionContext(input, caller, clientCaller, actionId, originSurface);
     if (caller?.pluginId === DESIGN_PLUGIN_ID && isCloudDesignPreviewOwnerActionIdV1(actionId)

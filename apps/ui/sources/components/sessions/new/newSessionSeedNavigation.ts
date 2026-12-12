@@ -2,7 +2,7 @@ import type { SessionNewSessionSeedOutcome } from '@happier-dev/protocol/plugins
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { admitProjectAuthoringOrigin } from '@/components/projects/detail/projectRouteState';
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
-import type { ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
+import type { AdmittedComposerDraftItems, ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import type { NewSessionTeamModelSeed } from './newSessionDraftSeed';
 
 export type SessionAuthoringPresentation = Pick<Parameters<typeof import('./newSessionSeedComposer').seedAndOpenNewSession>[0], 'navigateToNewSession' | 'createDraftId'> & Readonly<{
@@ -52,7 +52,7 @@ export async function openOrdinaryNewSessionSeed(params: Readonly<{
     presentation?: SessionAuthoringPresentation;
     afterSend?: 'open';
     /** Host-owned prepared media; never part of the public seed. */
-    media?: ComposerDraftAppendContent;
+    media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     pluginId?: string;
     contributionLocalId?: string;
     scope: ServerAccountScope;

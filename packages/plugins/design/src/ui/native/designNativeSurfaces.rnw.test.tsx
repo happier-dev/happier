@@ -477,7 +477,8 @@ describe('Design Home (native)', () => {
   it('offers the first-run invitation and the three starters on an empty Home, each through an existing owner', async () => {
     const view = await mount(renderHome, (id, input) => {
       if (id === 'artifact.list') return list([]);
-      if (id === 'session.input.handoff') return { kind: 'sendResult' };
+      if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+      if (id === 'session.input.handoff') return { kind: 'composed' };
       return catalog(id, input);
     });
     expect(view.text()).toContain('Design right next to your code');
@@ -495,7 +496,7 @@ describe('Design Home (native)', () => {
     expect((handoff?.input as { input: { text: string } }).input.text).toBe(
       'Redesign https://example.com/pricing as frames in a new Design work.',
     );
-    expect(view.text()).toContain('Sent to your Session.');
+    expect(view.text()).toContain('Ready in the composer; send it when you are.');
   });
 
   describe('your folders', () => {

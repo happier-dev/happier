@@ -19,6 +19,8 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
 }>): Promise<ActionExecuteResult> {
   const { input, context, deps } = args;
   const compose = deps.sessionInputHandoffCompose;
+  const nativeAuthor = deps.sessionInputHandoffAuthor;
+  const prepareMedia = deps.sessionInputHandoffPrepareMedia;
   const selected = resolveSessionInputHandoffSelectionV1(input);
   let resolvedSession: ActionSessionAddressV1 | undefined;
   if (selected.destination?.kind === 'existing') {
@@ -53,13 +55,22 @@ export async function executeSessionInputHandoffV1(args: Readonly<{
       ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
     }, session.serverId),
     spawn: value => child('session.spawn_new', value),
-    author: (seed, content) => child('session.authoring.open', { seed: {
-      ...seed, prompt: content.text,
-      ...(content.attachments?.length ? { attachments: content.attachments } : {}),
-      ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
-    } }),
-    ...(compose ? { compose: async (session, content) => {
-      const result = await compose({ session, input: content, context });
+    ...(prepareMedia ? { prepareMedia: source => prepareMedia({ source, context }) } : {}),
+    author: async (seed, content, _signal, media) => {
+      const composerSeed = { ...seed, prompt: content.text };
+      if (!media) return child('session.authoring.open', { seed: {
+        ...composerSeed,
+        ...(content.attachments?.length ? { attachments: content.attachments } : {}),
+        ...(content.forgeEvidence ? { forgeEvidence: content.forgeEvidence } : {}),
+      } });
+      if (!nativeAuthor) return { ok: false, errorCode: 'composerUnavailable', error: 'composerUnavailable' };
+      // The parent already admitted native draft presentation with this private media occurrence.
+      // A portable child request could not carry its custody through an approval replay.
+      const result = await nativeAuthor({ input: { seed: composerSeed }, context, media });
+      return 'ok' in result ? result : { ok: true, result };
+    },
+    ...(compose ? { compose: async (session, content, _signal, media) => {
+      const result = await compose({ session, input: content, context, media });
       return typeof result === 'string' ? { ok: true as const, result } : result;
     } } : {}),
   }, { ...(resolvedSession ? { resolvedSession } : {}), ...(context.signal ? { signal: context.signal } : {}) }));

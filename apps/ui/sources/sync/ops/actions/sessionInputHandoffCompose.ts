@@ -6,6 +6,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceAttachmentV1';
 
 import { planComposerAttachmentAppend } from '@/components/sessions/composer/composerAttachmentAppend';
+import { appendAdmittedToSessionDraft } from '@/components/sessions/composer/appendToSessionDraft';
 import {
     applyMountedComposerPresentationTransaction,
     readMountedComposerPresentationSnapshot,
@@ -13,9 +14,10 @@ import {
 } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { presentSideChatSessionComposer } from '@/components/sessions/sideChat/sideChatActionOwner';
+import { readSessionInputHandoffMedia } from './sessionInputHandoffMedia';
 
 /** Composes into the answering client's ordinary mounted Session draft. */
-export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['sessionInputHandoffCompose']> = async ({ session, input, context }) => {
+export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['sessionInputHandoffCompose']> = async ({ session, input, context, media }) => {
     // Generic plugin-authored attachments need their actual caller's contribution
     // admission. Never silently drop them or credit them to the native evidence owner.
     if (input.attachments?.length) return 'composerUnavailable';
@@ -27,12 +29,25 @@ export const composeSessionInputHandoff: NonNullable<ActionExecutorDeps['session
     if (!snapshot && (context.surface === 'ui'
         || (context.surface === 'plugin' && context.actionCaller?.kind === 'plugin' && context.actionCaller.originSurface === 'ui'))) {
         opened = await presentSideChatSessionComposer({
-            scope, sessionId: session.sessionId, needsAttachmentComposition: input.forgeEvidence !== undefined,
+            scope, sessionId: session.sessionId, needsAttachmentComposition: input.forgeEvidence !== undefined || media !== undefined,
             ...(context.signal ? { signal: context.signal } : {}),
         });
         if (opened) snapshot = readMountedComposerPresentationSnapshot({ ref, scope });
     }
     if (!snapshot || context.signal?.aborted) return 'composerUnavailable';
+    if (media) {
+        const admission = readSessionInputHandoffMedia(media);
+        if (!admission) return 'composerUnavailable';
+        const result = await appendAdmittedToSessionDraft({ sessionTarget: { ...scope, sessionId: session.sessionId } }, {
+            ...admission, items: [{ text: input.text }, ...admission.items],
+        });
+        if (result.status === 'applied') {
+            if (opened) requestRegisteredSessionComposerFocus(session);
+            return 'composed';
+        }
+        const code = result.status === 'invalidOperation' ? result.reason : result.status;
+        return { ok: false, errorCode: code, error: code, details: result };
+    }
     const appended = planComposerAttachmentAppend({ snapshot, items: [{ text: input.text }] });
     const operations: ComposerTransactionV1['operations'] = [
         { kind: 'text.insert', position: { offset: snapshot.text.length }, text: appended.text.slice(snapshot.text.length) },

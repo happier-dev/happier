@@ -2094,10 +2094,20 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
   }>) => Promise<SessionAuthoringOpenResultV1>;
   /** The answering client's mounted ordinary composer; headless hosts omit it. */
+  sessionInputHandoffPrepareMedia?: (args: Readonly<{
+    source: NonNullable<import('../../sessions/messages/sessionInputHandoffV1.js').SessionInputHandoffContentV1['mediaSource']>;
+    context: ActionExecutorContext;
+  }>) => Promise<import('../../sessions/messages/runSessionInputHandoffV1.js').SessionInputHandoffMediaPreparationV1>;
+  sessionInputHandoffAuthor?: (args: Readonly<{
+    input: Readonly<{ seed: import('../../sessions/messages/sessionInputHandoffV1.js').SessionInputHandoffNewDestinationV1['seed'] }>;
+    context: ActionExecutorContext;
+    media: import('../../sessions/messages/runSessionInputHandoffV1.js').SessionInputHandoffStagedMediaV1;
+  }>) => Promise<SessionAuthoringOpenResultV1 | ActionExecuteFailure>;
   sessionInputHandoffCompose?: (args: Readonly<{
     session: import('../sessionAddressV1.js').ActionSessionAddressV1;
     input: import('../../sessions/messages/sessionInputHandoffV1.js').SessionInputHandoffContentV1;
     context: ActionExecutorContext;
+    media?: import('../../sessions/messages/runSessionInputHandoffV1.js').SessionInputHandoffStagedMediaV1;
   }>) => Promise<'composed' | 'composerUnavailable' | ActionExecuteFailure>;
   /** Host front door for ordinary children whose mounted parent may already have returned. */
   executeOrdinaryChildAction?: (args: Readonly<{

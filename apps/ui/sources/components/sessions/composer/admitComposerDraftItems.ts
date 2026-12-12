@@ -18,11 +18,16 @@ export type ComposerDraftAppendContent = Readonly<{
     note?: string;
     windowText?: Readonly<{ text: string; name: string }>;
 }>;
+export type AdmittedComposerDraftItems = Readonly<{
+    status: 'admitted';
+    drafts: readonly AttachmentDraft[];
+    items: readonly ComposerAttachmentInsertionItem[];
+}>;
 
 /** Pictures share paste intake; a prepared browser occurrence retains its issued upload checkpoint. */
 export function admitComposerDraftItems(input: ComposerDraftAppendContent):
     | Extract<ComposerTransactionResultV1, { status: 'invalidOperation' }>
-    | Readonly<{ status: 'admitted'; drafts: readonly AttachmentDraft[]; items: readonly ComposerAttachmentInsertionItem[] }> {
+    | AdmittedComposerDraftItems {
     const sources = input.items.flatMap(item => {
         if (item.kind === 'text') return [];
         if (item.kind === 'image' && item.draft) return [];

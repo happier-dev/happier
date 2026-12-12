@@ -1,6 +1,6 @@
 import type { ComposerTransactionResultV1 } from '@happier-dev/protocol/plugins/ui/composer';
 import type { ExactSessionMachineTargetIdentity } from '@/sync/ops/sessionMachineTarget';
-import { admitComposerDraftItems, type ComposerDraftAppendItem } from './admitComposerDraftItems';
+import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendItem } from './admitComposerDraftItems';
 import { projectAttachmentDraftToAgentInputRowItem } from '../attachments/attachmentDraftPresentation';
 import { getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey, retainAttachmentDraftsForKey, writeAttachmentDraftsForKey } from '../attachments/attachmentDraftMemoryStore';
 import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '../attachments/sessionAttachmentDraftStore';
@@ -32,6 +32,13 @@ export type SessionDraftAppendResult = Exclude<ComposerTransactionResultV1, { st
 export async function appendToSessionDraft(input: SessionDraftAppendInput): Promise<SessionDraftAppendResult> {
     const admission = admitComposerDraftItems(input);
     if (admission.status !== 'admitted') return admission;
+    return appendAdmittedToSessionDraft(input, admission);
+}
+
+/** Source adapters that retain an admitted occurrence use the same draft mutation and custody. */
+export async function appendAdmittedToSessionDraft(input: Pick<SessionDraftAppendInput, 'sessionBinding' | 'discussionSource'> & {
+    sessionTarget: Pick<ExactSessionMachineTargetIdentity, 'serverId' | 'accountId' | 'sessionId'>;
+}, admission: AdmittedComposerDraftItems): Promise<SessionDraftAppendResult> {
     // Authorize the newly needed local byte read before binding a draft key.
     if (admission.drafts.length > 0) {
         const scope = input.sessionBinding ? input.sessionBinding.scope : getActiveServerAccountScope();

@@ -809,13 +809,16 @@ export const designActions = {
         async (_, context) => ({ preferences: await readDesignSettings(context) }), { settings: true }),
     [ids.updateSettings]: action(ids.updateSettings, 'Save Design preferences', z.strictObject({
         breakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)), alwaysIncludePersonalBreakpoints: z.boolean().optional(),
+        redesignSessionId: DesignPreferencesSchema.shape.redesignSessionId.unwrap().nullable().optional(),
     }), true, async (input, context) => storage(context).transaction(async tx => {
         const entry = await tx.get(settingsKey, { signal: context.signal });
         const current = DesignPreferencesSchema.parse(entry && !('deleted' in entry) ? entry.value : {});
         const breakpoints = input.breakpoints === undefined ? current.breakpoints : input.breakpoints;
         const include = input.alwaysIncludePersonalBreakpoints ?? current.alwaysIncludePersonalBreakpoints;
+        const redesignSessionId = input.redesignSessionId === undefined ? current.redesignSessionId : input.redesignSessionId;
         const preferences = { ...(breakpoints ? { breakpoints } : {}),
-            ...(include === undefined ? {} : { alwaysIncludePersonalBreakpoints: include }) };
+            ...(include === undefined ? {} : { alwaysIncludePersonalBreakpoints: include }),
+            ...(redesignSessionId ? { redesignSessionId } : {}) };
         if (!pluginJsonValuesEqual(current, preferences)) {
             await tx.set(settingsKey, preferences, { expectedVersion: entry?.version ?? 'absent', signal: context.signal });
         }

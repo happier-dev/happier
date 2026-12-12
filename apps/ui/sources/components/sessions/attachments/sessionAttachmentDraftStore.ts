@@ -20,7 +20,7 @@ export type SessionAttachmentDraftScope = Readonly<{
 }>;
 
 /** The existing Session composer occurrence is deterministic even while unmounted. */
-export function resolveSessionAttachmentDraftScope(sessionTarget: ExactSessionMachineTargetIdentity): SessionAttachmentDraftScope {
+export function resolveSessionAttachmentDraftScope(sessionTarget: Pick<ExactSessionMachineTargetIdentity, 'serverId' | 'accountId' | 'sessionId'>): SessionAttachmentDraftScope {
     return { ...sessionTarget, occurrenceId: composerRefV1Key({ kind: 'session', sessionId: sessionTarget.sessionId }) };
 }
 

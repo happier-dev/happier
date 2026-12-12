@@ -31,6 +31,7 @@ export type SessionAuthoringActionInputById = {
             text: string;
             attachments?: ActionDtoShape_15ed383c6f06b429;
             forgeEvidence?: ActionDtoShape_90709eeea7dcf513;
+            mediaSource?: 'image' | 'window' | undefined;
         }>;
         readonly idempotencyKey: string;
     };

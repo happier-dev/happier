@@ -6,15 +6,20 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import {
+  Button,
   ErrorState,
   Item,
   ItemGroup,
   LoadingState,
   PageHeader,
+  Select,
+  Stack,
   TextField,
   Toggle,
   defineUiSurface,
+  useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import { SessionListActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
@@ -49,6 +54,12 @@ export function DesignSettingsPage({
   const [include, setInclude] = useState(false);
   const [widthsError, setWidthsError] = useState<string>();
   const [includeError, setIncludeError] = useState<string>();
+  const serverId = useSurfaceContext().accountScope?.serverId;
+  const [redesignSessionId, setRedesignSessionId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<readonly { value: string; label: string }[]>();
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [sessionError, setSessionError] = useState<string>();
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
@@ -65,6 +76,7 @@ export function DesignSettingsPage({
         if (signal?.aborted) return;
         setWidths(preferences.breakpoints?.join(', ') ?? '');
         setInclude(preferences.alwaysIncludePersonalBreakpoints === true);
+        setRedesignSessionId(preferences.redesignSessionId ?? null);
         setRead({ kind: 'ready' });
       } catch (error) {
         if (!signal?.aborted)
@@ -103,6 +115,30 @@ export function DesignSettingsPage({
       setInclude(!next);
       setIncludeError(errorText(error, 'Design preferences could not be saved.'));
     });
+  };
+  const listSessions = async (cursor?: string) => {
+    setSessionBusy(true);
+    setSessionError(undefined);
+    try {
+      const result = SessionListActionResultV1Schema.parse(await hostApi.executeAction('session.list', cursor ? { cursor } : {}));
+      if ('view' in result) return;
+      const page = result.sessions.flatMap(row => 'serverId' in row && row.serverId === serverId
+        ? [{ value: row.id, label: row.title ?? row.id }] : []);
+      setSessions(previous => cursor && previous ? [...previous, ...page] : page);
+      setNextCursor(result.nextCursor ?? undefined);
+    } catch (error) {
+      setSessionError(errorText(error, 'Sessions could not be listed.'));
+    } finally { setSessionBusy(false); }
+  };
+  const saveRedesignSession = async (id: string | null) => {
+    setSessionBusy(true);
+    setSessionError(undefined);
+    try {
+      await hostApi.executeAction(DESIGN_ACTION_IDS.updateSettings, { redesignSessionId: id });
+      setRedesignSessionId(id);
+    } catch (error) {
+      setSessionError(errorText(error, 'The redesign Session could not be saved.'));
+    } finally { setSessionBusy(false); }
   };
 
   if (read.kind === 'loading')
@@ -159,6 +195,28 @@ export function DesignSettingsPage({
             onChange={saveInclude}
             testID="design.settings.include"
           />
+        }
+      />
+    </ItemGroup>
+    <ItemGroup title="Redesign">
+      <Item
+        title="Redesign Session"
+        subtitle={sessionError ?? (redesignSessionId ? 'Redesign opens the saved Session composer.' : 'Redesign opens a new Session draft.')}
+        accessoryBelow
+        accessory={
+          sessions ? <Stack gap="small">
+            <Select
+              label="Redesign Session"
+              presentation="field"
+              options={[{ value: null, label: 'New Session draft' }, ...sessions]}
+              value={redesignSessionId}
+              disabled={sessionBusy}
+              onChange={value => {
+                if (typeof value === 'string' || value === null) void saveRedesignSession(value);
+              }}
+            />
+            {nextCursor ? <Button title="Load more Sessions" disabled={sessionBusy} onPress={() => void listSessions(nextCursor)} /> : null}
+          </Stack> : <Button title="Choose Session" disabled={sessionBusy} onPress={() => void listSessions()} />
         }
       />
     </ItemGroup>

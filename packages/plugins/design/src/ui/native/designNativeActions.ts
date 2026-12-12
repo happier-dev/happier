@@ -1,21 +1,20 @@
 /**
- * The native Design pages' only verbs that leave the page: open a Studio location (`openSurface` on the hosted
- * `design-studio` page) and create an Untitled Work through `work/create`. Home and the Project tab call these; they
- * never route to the Studio or create a Work another way.
+ * Actions the native Design pages use to open Studio, create a Work or hand a source to a Session.
  */
 import {
   isPluginError,
   isRecord,
   type JsonValue,
 } from '@happier-dev/plugin-sdk';
-import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginActionApprovalRequestCreated, SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
+import { DesignPreferencesSchema } from '../../actions/designWorkBreakpoints.js';
 import { DESIGN_FRAME_PRESETS } from '../../artifacts/designFramePresets.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignArtifactExecute } from '../designArtifactReads.js';
-import { readableDesignMessage } from '../designMessages.js';
+import { designHandoffOutcome, readableDesignMessage } from '../designMessages.js';
 import { DESIGN_STUDIO_ID } from '../designPage.js';
 import {
   designStudioWorkPath,
@@ -36,6 +35,26 @@ export function errorText(error: unknown, fallback: string) {
 export function designExecute(hostApi: PluginUiHostApi): DesignArtifactExecute {
   return (actionId, input, options) =>
     hostApi.executeAction(actionId, input, options);
+}
+
+export type RedesignSource = Readonly<{ kind: 'url'; url: URL }> | Readonly<{ kind: 'image' | 'window' }>;
+
+export async function handOffDesignRedesign(hostApi: PluginUiHostApi, source: RedesignSource) {
+  const settings = await hostApi.executeAction(DESIGN_ACTION_IDS.settings, {});
+  const { redesignSessionId } = DesignPreferencesSchema.parse(isRecord(settings) ? settings.preferences : undefined);
+  const destination = redesignSessionId
+    ? { kind: 'existing' as const, session: redesignSessionId }
+    : { kind: 'new' as const, seed: {} };
+  const subject = source.kind === 'url' ? source.url.href : source.kind === 'image' ? 'this image' : 'this captured app window';
+  return designHandoffOutcome(await hostApi.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+    v: 1,
+    sessionChoice: { kind: 'configured' },
+    delivery: 'configured',
+    defaults: { destination, delivery: 'compose' },
+    input: { text: `Redesign ${subject} as frames in a new Design work.`,
+      ...(source.kind === 'url' ? {} : { mediaSource: source.kind }) },
+    idempotencyKey: `design-redesign:${globalThis.crypto.randomUUID()}`,
+  }));
 }
 
 export function openDesignStudio(

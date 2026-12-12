@@ -41,6 +41,7 @@ export type SessionInputHandoffNewDestinationV1 = Readonly<{
 export type SessionInputHandoffContentV1 = Readonly<{
     text: string; attachments?: NonNullable<Extract<PluginActionInputById['session.message.send'], { message: string }>['attachments']>;
     forgeEvidence?: SessionInputForgeEvidenceV1;
+    mediaSource?: PluginActionInputById['session.input.handoff']['input']['mediaSource'];
 }>;
 export type SessionInputHandoffInputV1 = Readonly<{
     v: 1; sessionChoice: SessionInputHandoffSessionChoiceV1; delivery: 'configured' | 'compose' | 'send';

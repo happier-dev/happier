@@ -67,7 +67,8 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
           if (id === DESIGN_ACTION_IDS.create) {
             return { artifactId: 'created-work', revision: { headerVersion: 1, bodyVersion: 1 } } as JsonValue;
           }
-          if (id === 'session.input.handoff') return { kind: 'sendResult' } as JsonValue;
+          if (id === DESIGN_ACTION_IDS.settings) return { preferences: { redesignSessionId: 'design-session' } };
+          if (id === 'session.input.handoff') return { kind: 'composed' } as JsonValue;
           return {} as JsonValue;
         },
         openSurface: ({ view, input, subPath }) => {
@@ -93,7 +94,7 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
       await act(async () => page!.press(target));
       await settle();
     },
-    pressStarting: async (prefix: string, role: 'button' | 'menuitem' = 'button') => {
+    pressStarting: async (prefix: string, role: 'button' | 'menuitem' | 'radio' = 'button') => {
       const targets = await page!.getAllByRole(role);
       const target = targets.find((candidate) => candidate.name?.startsWith(prefix));
       if (!target) throw new Error(`No ${role} starting with ${prefix}: ${targets.map((c) => c.name).join(' | ')}`);
@@ -104,6 +105,19 @@ async function mountHome(rows: readonly Record<string, unknown>[]) {
 }
 
 describe('DESIGN-C2 unified 7-starter and anchored New design popover flow', () => {
+  it.each([['Choose image', 'image'], ['Capture app window', 'window']])('hands off %s through the saved Session destination', async (label, mediaSource) => {
+    const view = await mountHome([]);
+    await view.pressStarting('Redesign a live page');
+    await view.pressStarting(label, 'radio');
+    await view.press('Redesign');
+    expect(view.calls.filter(call => call.id === 'session.input.handoff')).toEqual([
+      { id: 'session.input.handoff', input: expect.objectContaining({
+        defaults: { destination: { kind: 'existing', session: 'design-session' }, delivery: 'compose' },
+        input: { text: expect.any(String), mediaSource },
+      }) },
+    ]);
+  });
+
   it('creates a schema-valid Work with its preset frame reachable from the root', () => {
     for (const preset of DESIGN_FRAME_PRESETS) {
       const work = DesignWorkV1Schema.parse(createPresetDesignWork(preset.id));

@@ -40,15 +40,14 @@ import {
   type MenuGroup,
   type TreeItem,
 } from '@happier-dev/plugin-ui';
-import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/actions';
 import {
   DESIGN_SYSTEM_ARTIFACT_KIND_V1,
   DESIGN_WORK_ARTIFACT_KIND_V1,
 } from '@happier-dev/plugin-sdk/resources';
 import type { PluginUiHostApi, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 
+import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { listDesignArtifacts } from '../designArtifactReads.js';
-import { designHandoffOutcome } from '../designMessages.js';
 import { designProjectLabel, listDesignProjects } from '../designProjects.js';
 import {
   DESIGN_STUDIO_IMPORT_PATH,
@@ -93,8 +92,10 @@ import {
   createAndOpenDesignWork,
   designExecute,
   errorText,
+  handOffDesignRedesign,
   openDesignStudio,
   type DesignFramePresetId,
+  type RedesignSource,
 } from './designNativeActions.js';
 
 type Catalog = Readonly<{
@@ -567,6 +568,7 @@ function HomeStarters({
   );
 }
 
+
 /** Typed starter flow sheet for Redesign a live page (design-studio-v2-1204 Round 8, s=redesign). */
 function RedesignFlowSheet({
   open,
@@ -575,17 +577,19 @@ function RedesignFlowSheet({
 }: Readonly<{
   open: boolean;
   onOpenChange(open: boolean): void;
-  onRedesign(url: URL): Promise<string>;
+  onRedesign(source: RedesignSource): Promise<string>;
 }>) {
+  const [kind, setKind] = useState<RedesignSource['kind']>('url');
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [outcome, setOutcome] = useState<string>();
   const url = readWebsiteUrl(draft);
   const send = () => {
-    if (!url || sending) return;
+    const source = kind === 'url' ? (url ? { kind, url } : null) : { kind };
+    if (!source || sending) return;
     setSending(true);
     setOutcome(undefined);
-    void onRedesign(url)
+    void onRedesign(source)
       .then(setOutcome, (error) =>
         setOutcome(errorText(error, 'The request could not be sent.')),
       )
@@ -601,13 +605,13 @@ function RedesignFlowSheet({
       footer={
         <ModalCardFooterActions
           cancel={{ onPress: () => onOpenChange(false), disabled: sending }}
-          note={outcome ?? 'Sent to your configured Session, which rebuilds the page as frames.'}
+          note={outcome}
           noteTestID="design.home.redesign.outcome"
         >
           <Button
             title={sending ? 'Sending…' : 'Redesign'}
             variant="primary"
-            disabled={!url || sending}
+            disabled={(kind === 'url' && !url) || sending}
             busy={sending}
             onPress={send}
             testID="design.home.redesign.send"
@@ -616,7 +620,24 @@ function RedesignFlowSheet({
       }
     >
       <Stack gap="medium">
-        <TextField
+        <Select
+          label="Redesign source"
+          presentation="segmented"
+          options={[
+            { value: 'url', label: 'URL' },
+            { value: 'image', label: 'Choose image' },
+            { value: 'window', label: 'Capture app window' },
+          ]}
+          value={kind}
+          onChange={value => {
+            if (value === 'url' || value === 'image' || value === 'window') {
+              setKind(value);
+              setOutcome(undefined);
+            }
+          }}
+          disabled={sending}
+        />
+        {kind === 'url' ? <TextField
           label="Page URL"
           placeholder="example.com/pricing"
           keyboardType="url"
@@ -625,7 +646,7 @@ function RedesignFlowSheet({
           value={draft}
           onChange={setDraft}
           testID="design.home.redesign.url"
-        />
+        /> : null}
       </Stack>
     </FlowSheet>
   );
@@ -781,16 +802,7 @@ export function DesignHomePage({
         ),
       'Design could not be opened.',
     );
-  const redesign = async (url: URL) =>
-    designHandoffOutcome(
-      await hostApi.executeAction(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
-        v: 1,
-        sessionChoice: { kind: 'configured' },
-        delivery: 'configured',
-        input: { text: `Redesign ${url.href} as frames in a new Design work.` },
-        idempotencyKey: `design-redesign:${globalThis.crypto.randomUUID()}`,
-      }),
-    );
+  const redesign = (source: RedesignSource) => handOffDesignRedesign(hostApi, source);
 
   const selectStarter = (starterId: DesignHomeStarterId) => {
     switch (starterId) {

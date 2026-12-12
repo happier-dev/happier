@@ -9,11 +9,20 @@ import type { SessionInputHandoffInputV1, SessionInputHandoffContentV1, SessionI
 type SessionInputHandoffSpawnV1 = SessionSpawnNewActionAuthoringInputV2;
 
 export type SessionInputHandoffEffectV1<T> = Readonly<{ ok: true; result: T | ActionApprovalRequestCreatedResult }> | ActionExecuteFailure;
+/** Invocation-local custody. A staged draft is never part of a portable Action input or result. */
+export type SessionInputHandoffStagedMediaV1 = Readonly<{
+    receipt: object;
+}>;
+export type SessionInputHandoffMediaPreparationV1 = SessionInputHandoffStagedMediaV1
+    | Readonly<{ kind: 'cancelled' }> | ActionExecuteFailure;
 export type SessionInputHandoffDepsV1 = Readonly<{
     send(input: Readonly<{ session: ActionSessionAddressV1; input: SessionInputHandoffContentV1; idempotencyKey: string }>, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<SessionMessageSendActionResultV1>>;
     spawn?(input: SessionInputHandoffSpawnV1, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<SessionSpawnNewActionResultV1>>;
-    compose?(session: ActionSessionAddressV1, input: SessionInputHandoffContentV1, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<'composed' | 'composerUnavailable'>>;
-    author?(seed: SessionInputHandoffNewDestinationV1['seed'], input: SessionInputHandoffContentV1, signal?: AbortSignal): Promise<SessionInputHandoffEffectV1<SessionAuthoringOpenResultV1>>;
+    prepareMedia?(source: NonNullable<SessionInputHandoffContentV1['mediaSource']>, signal?: AbortSignal): Promise<SessionInputHandoffMediaPreparationV1>;
+    compose?(session: ActionSessionAddressV1, input: SessionInputHandoffContentV1, signal?: AbortSignal,
+        media?: SessionInputHandoffStagedMediaV1): Promise<SessionInputHandoffEffectV1<'composed' | 'composerUnavailable'>>;
+    author?(seed: SessionInputHandoffNewDestinationV1['seed'], input: SessionInputHandoffContentV1, signal?: AbortSignal,
+        media?: SessionInputHandoffStagedMediaV1): Promise<SessionInputHandoffEffectV1<SessionAuthoringOpenResultV1>>;
 }>;
 export type SessionInputHandoffExecutionV1 = Readonly<{ resolvedSession?: ActionSessionAddressV1; signal?: AbortSignal }>;
 export type SessionInputDestinationAddressV1 = Readonly<{ sessionId: string; serverId?: string }>;
@@ -102,27 +111,50 @@ export async function runSessionInputHandoffV1(input: SessionInputHandoffInputV1
     const selected = resolveSessionInputHandoffSelectionV1(input);
     if (selected.destination === undefined) return { kind: 'unavailable', reason: 'configuredDestinationUnavailable' };
     if (selected.delivery === undefined) return { kind: 'selectionRequired', fields: ['delivery'] };
+    const resolvedSession = execution.resolvedSession;
+    if (selected.destination.kind === 'existing' && resolvedSession === undefined) {
+        return { kind: 'selectionRequired', fields: ['sessionChoice'] };
+    }
+    let media: SessionInputHandoffStagedMediaV1 | undefined;
+    if (input.input.mediaSource) {
+        if (input.input.attachments?.length || input.input.forgeEvidence) {
+            return { kind: 'failed', phase: 'compose',
+                failure: { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } };
+        }
+        if (selected.delivery !== 'compose' || !deps.prepareMedia
+            || !(selected.destination.kind === 'existing' ? deps.compose : deps.author)) {
+            return { kind: 'unavailable', reason: 'composerUnavailable' };
+        }
+        const prepared = await deps.prepareMedia(input.input.mediaSource, execution.signal);
+        if ('kind' in prepared) return prepared;
+        if ('ok' in prepared) return { kind: 'failed', phase: 'compose', failure: prepared };
+        if (execution.signal?.aborted) return { kind: 'cancelled' };
+        media = prepared;
+    }
     if (selected.destination.kind === 'new' && selected.authoring) {
         if (deps.author === undefined) return { kind: 'unavailable', reason: 'composerUnavailable' };
-        const effect = settle(await deps.author(selected.destination.seed, input.input, execution.signal), 'compose');
+        const effect = settle(await deps.author(selected.destination.seed, input.input, execution.signal, media), 'compose');
         if (effect.kind !== 'settled') return effect;
         return { kind: 'authoringResult', result: effect.result };
     }
     let destination: Readonly<{ kind: 'existing'; session: ActionSessionAddressV1 }>
         | Readonly<{ kind: 'new'; spawn: SessionInputHandoffSpawnV1 }>;
-    if (selected.destination.kind === 'existing') {
-        if (execution.resolvedSession === undefined) return { kind: 'selectionRequired', fields: ['sessionChoice'] };
-        destination = { kind: 'existing', session: execution.resolvedSession };
+    if (selected.destination.kind === 'existing' && resolvedSession) {
+        destination = { kind: 'existing', session: resolvedSession };
     } else {
-        if (selected.destination.spawn === undefined) return { kind: 'selectionRequired', fields: ['placement'] };
+        if (selected.destination.kind !== 'new' || selected.destination.spawn === undefined) {
+            return { kind: 'selectionRequired', fields: ['placement'] };
+        }
         destination = { kind: 'new', spawn: SessionSpawnNewActionInputV2Schema.parse(selected.destination.spawn) };
     }
     const completed = await runSessionInputDestinationV1(destination, {
         spawn: deps.spawn,
         complete: async (session): Promise<SessionInputHandoffResultV1> => {
             if (selected.delivery === 'compose') {
-                if (deps.compose === undefined) return { kind: 'unavailable', reason: 'composerUnavailable' };
-                return composeSessionInputHandoffV1(session, input.input, deps.compose, execution.signal);
+                const compose = deps.compose;
+                if (!compose) return { kind: 'unavailable', reason: 'composerUnavailable' };
+                return composeSessionInputHandoffV1(session, input.input,
+                    (address, content, signal) => compose(address, content, signal, media), execution.signal);
             }
             return sendSessionInputHandoffV1({ session, input: input.input, idempotencyKey: input.idempotencyKey }, deps, execution.signal);
         },

@@ -17,8 +17,10 @@ import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/se
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import type { AdmittedComposerDraftItems } from '@/components/sessions/composer/admitComposerDraftItems';
 
 type AuthoringOpenArgs = Parameters<NonNullable<ActionExecutorDeps['sessionAuthoringOpen']>>[0];
+type HandoffAuthoringArgs = Omit<Parameters<NonNullable<ActionExecutorDeps['sessionInputHandoffAuthor']>>[0], 'media'>;
 
 async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
     capturedAccount?: LazyActionAccountContext, presentation?: SessionAuthoringPresentation): Promise<SessionAuthoringOpenResultV1> {
@@ -92,10 +94,11 @@ async function openSourceSessionDraft({ input, context }: AuthoringOpenArgs,
 }
 
 /** Presentation only: the ordinary composer retains sole ownership of edits and explicit Send. */
-export async function openSessionAuthoringDraft(args: AuthoringOpenArgs,
-    capturedAccount?: LazyActionAccountContext, presentation?: SessionAuthoringPresentation): Promise<SessionAuthoringOpenResultV1> {
+export async function openSessionAuthoringDraft(args: AuthoringOpenArgs | HandoffAuthoringArgs,
+    capturedAccount?: LazyActionAccountContext, presentation?: SessionAuthoringPresentation,
+    admittedMedia?: AdmittedComposerDraftItems): Promise<SessionAuthoringOpenResultV1> {
     const { input, context } = args;
-    if ('sourceSession' in input) return openSourceSessionDraft(args, capturedAccount, presentation);
+    if ('sourceSession' in input) return openSourceSessionDraft({ input, context }, capturedAccount, presentation);
     const lifetime = capturedAccount?.accountLifetime ?? captureActiveServerAccountScopeLifetime();
     if (!lifetime
         || (context.serverId && !areServerProfileIdentifiersEquivalent(context.serverId, lifetime.scope.serverId))
@@ -107,6 +110,7 @@ export async function openSessionAuthoringDraft(args: AuthoringOpenArgs,
         && input.seed.placement?.kind === 'exactTarget' && input.seed.placement.directory;
     const outcome = await openOrdinaryNewSessionSeed({
         seed: input.seed,
+        ...(admittedMedia ? { media: admittedMedia } : {}),
         ...(opensInvestigationSession ? { afterSend: 'open' as const } : {}),
         ...(presentation ? { presentation } : {}),
         ...(pluginId ? { pluginId } : {}),

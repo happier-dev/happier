@@ -57,6 +57,7 @@ export type SessionInputHandoffNewDestinationV1 = Readonly<{
 }>;
 export type SessionInputHandoffContentV1 = Readonly<{
     text: string; attachments?: PluginSessionInputAttachmentAuthoringV1[]; forgeEvidence?: SessionInputForgeEvidenceV1;
+    mediaSource?: 'image' | 'window';
 }>;
 export type SessionInputHandoffInputV1 = Readonly<{
     v: 1; sessionChoice: SessionInputHandoffSessionChoiceV1; delivery: 'configured' | 'compose' | 'send';
@@ -83,6 +84,7 @@ export const SessionInputHandoffInputV1Schema: z.ZodMiniType<SessionInputHandoff
     ]), delivery: z.enum(['compose', 'send']) })),
     newSession: z.optional(newDestination),
     input: z.strictObject({ text: z.string(), attachments: z.optional(PluginSessionInputAttachmentsV1Schema),
+        mediaSource: z.optional(z.enum(['image', 'window'])),
         forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)) }).check(z.superRefine(requireSessionInputContent)),
     idempotencyKey: PluginSessionInputIdempotencyKeyV1Schema,
 }));

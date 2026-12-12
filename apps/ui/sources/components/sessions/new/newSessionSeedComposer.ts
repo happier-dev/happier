@@ -14,7 +14,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import { seedNewSessionDraftV1, type NewSessionTeamModelSeed } from './newSessionDraftSeed';
 import type { NewSessionComposerAttachmentSeedV1, NewSessionDraft } from '@/sync/domains/state/persistence';
 import { storeTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
-import { admitComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
+import { admitComposerDraftItems, type AdmittedComposerDraftItems, type ComposerDraftAppendContent } from '@/components/sessions/composer/admitComposerDraftItems';
 import { writeNewSessionAttachmentDrafts } from './attachments/newSessionAttachmentDraftStore';
 import { resolveNewSessionDraftAttachmentFlowId } from './attachments/newSessionDraftAttachmentFlowId';
 
@@ -103,7 +103,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     /** Host-resolved source intent. The mounted draft owns entitlement. */
     teamModelSeed?: NewSessionTeamModelSeed;
     /** Host-owned prepared media, never plugin-authored seed data or a window event payload. */
-    media?: ComposerDraftAppendContent;
+    media?: ComposerDraftAppendContent | AdmittedComposerDraftItems;
     /** Replay remains a one-shot continuation intent, not remembered configuration. */
     sourceContextHandoff?: Pick<NewSessionData, 'sourceContext' | 'sourceContextServerId'>;
     admitOrigin?: (origin: NonNullable<PluginUiNewSessionSeedV1['origin']>) => boolean;
@@ -142,7 +142,7 @@ export function seedAndOpenNewSession(params: Readonly<{
     }
     const checkoutSettlement = settleNewSessionCheckoutIntent(seed.checkoutIntent);
     if (checkoutSettlement.kind === 'unavailable') return checkoutSettlement;
-    const media = params.media ? admitComposerDraftItems(params.media) : null;
+    const media = !params.media ? null : 'status' in params.media ? params.media : admitComposerDraftItems(params.media);
     if (media?.status === 'invalidOperation') return { kind: 'invalid', reason: 'seed_invalid' };
 
     const draftId = (params.createDraftId ?? randomUUID)();

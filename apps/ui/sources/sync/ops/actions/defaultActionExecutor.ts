@@ -78,6 +78,7 @@ import { createWidgetRefreshActionDepsV1 } from './widgetRefreshActionDeps';
 import { createWidgetDefinitionActionDepsV1 } from './widgetDefinitionActionDeps';
 import { executeComposerIngressAction } from './composerIngressActionRuntime';
 import { composeSessionInputHandoff } from './sessionInputHandoffCompose';
+import { prepareSessionInputHandoffMedia, readSessionInputHandoffMedia } from './sessionInputHandoffMedia';
 import { createWidgetCompanionActionDepsV1 } from './widgetCompanionActionDeps';
 import { readWidgetEntityMovementAdmission } from './widgetEntityMovement';
 import { createWidgetAreaReadFailureV1, isSameWidgetDefinitionV1, widgetCandidateDefinitionV1, readWidgetActionSurfacePortV1, flattenWidgetLayoutWidgetsV1, type WidgetInstanceRefV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
@@ -3177,6 +3178,13 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     composerIngress: executeComposerIngressAction,
     sessionInputHandoffCompose: composeSessionInputHandoff,
+    sessionInputHandoffPrepareMedia: prepareSessionInputHandoffMedia,
+    sessionInputHandoffAuthor: async ({ input, context, media }) => {
+      const admission = readSessionInputHandoffMedia(media);
+      return admission
+        ? openSessionAuthoringDraft({ input, context }, accountContext ?? undefined, opts?.sessionAuthoringPresentation, admission)
+        : { ok: false, errorCode: 'composerUnavailable', error: 'composerUnavailable' };
+    },
     mediaAnnotation: async (args) => {
       const { executeMediaAnnotationAction } = await import('./mediaAnnotationActionRuntime');
       return executeMediaAnnotationAction(args);

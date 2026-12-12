@@ -1,4 +1,5 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import 'fake-indexeddb/auto';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as React from 'react';
 import { storage } from '@/sync/domains/state/storage';
 import {
@@ -6,6 +7,7 @@ import {
   publishAppliedActiveServerRuntimeAvailability,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -27,8 +29,27 @@ import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testki
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { NewSessionShellHostProvider, useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
+import { getAttachmentDraftsSnapshotForKey, loadAttachmentDraftsForKey, retainAttachmentDraftsForKey } from '@/components/sessions/attachments/attachmentDraftMemoryStore';
+import { newSessionAttachmentDraftKey } from '@/components/sessions/new/attachments/newSessionAttachmentDraftStore';
+import { resolveNewSessionDraftAttachmentFlowId } from '@/components/sessions/new/attachments/newSessionDraftAttachmentFlowId';
+import { createFrontDoorActionExecute } from './frontDoorRuntimeActionExecutor';
+import { createExistingSessionComposerDocumentOwner } from '@/components/sessions/composer/existingSessionComposerDocumentOwner';
+import { projectComposerDocumentSnapshot } from '@/components/sessions/composer/composerSnapshotProjection';
+import { registerSessionComposerPresentationTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
+import { resolveSessionAttachmentDraftScope, sessionAttachmentDraftKey } from '@/components/sessions/attachments/sessionAttachmentDraftStore';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { buildMentionRefV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { INLINE_REFERENCE_ATTACHMENT_SCHEME_V1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+const media = vi.hoisted(() => ({ pick: vi.fn(), native: vi.fn() }));
+vi.mock('expo-document-picker', () => ({ getDocumentAsync: media.pick }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
+  listenDesktopHostEvent: async () => () => {},
+}));
 // Navigation and the Home's HTTP are the boundaries; the Action front door, its persisted policy and the draft owner run for real.
 vi.mock(
   'expo-router',
@@ -43,7 +64,10 @@ installHomeGovernanceBoundaries({
   request: createSessionReadBatchFetchBoundary(homes.request),
 });
 let serverId = '';
-beforeAll(async () => { await loadSyncSingletonForTests(); });
+beforeAll(async () => {
+  await loadSyncSingletonForTests();
+  await prepareSessionDraftPersistenceStorage();
+});
 beforeEach(async () => {
   await homes.reset();
   serverId = await homes.addHome({
@@ -64,6 +88,7 @@ beforeEach(async () => {
   retirePresentationNotice();
 });
 afterEach(async () => {
+  vi.unstubAllGlobals();
   retirePresentationNotice();
   resetSessionDraftRepositoryForTests();
   publishAppliedActiveServerRuntimeAvailability(false);
@@ -77,6 +102,89 @@ const lifetime = () => {
 };
 
 describe('session.authoring.open: one owner reads and presents the result', () => {
+  it.each([
+    { source: 'url', text: 'Redesign https://example.com/pricing as editable frames.', draftName: undefined },
+    { source: 'image', text: 'Redesign this image as editable frames.', draftName: 'mockup.png' },
+    { source: 'window', text: 'Redesign this captured app window as editable frames.', draftName: 'window.png' },
+    { source: 'image', text: 'Redesign this image in a new draft.', draftName: 'mockup.png', newDraft: true },
+  ])('delivers $text to the configured Session composer', async ({ source, text, draftName, newDraft }) => {
+    const pixelBytes = [137, 80, 78, 71, 13, 10, 26, 10];
+    const capture = { captureRef: 'capture-redesign', kind: 'still', path: '/captures/window.png', mimeType: 'image/png',
+      byteSize: pixelBytes.length, pixelSize: { width: 1, height: 1 }, scale: null, origin: null, source: null, windowTextRef: null };
+    media.pick.mockReset().mockResolvedValue({
+      canceled: false, assets: [{ file: new File([new Uint8Array(pixelBytes)], 'mockup.png', { type: 'image/png' }) }],
+    });
+    const secureStorage = createDesktopSecureStorageBoundary();
+    media.native.mockReset().mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+      if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
+      switch (command) {
+        case 'desktop_capture_start':
+        case 'desktop_capture_settle':
+          return { status: 'completed', operationRef: 4, result: capture };
+        case 'desktop_capture_read_delivery_state':
+          return { inUse: false, disclosure: null };
+        case 'desktop_capture_write_prepared_png':
+          return capture;
+        case 'desktop_capture_retain_prepared_png':
+          return { ...capture, captureRef: 'retained-redesign' };
+        case 'desktop_capture_read_source_png':
+          return pixelBytes;
+        default: throw new Error(`Unexpected desktop call: ${command}`);
+      }
+    });
+    if (source === 'window') vi.stubGlobal('__TAURI_INTERNALS__', { invoke: media.native });
+    const scope = lifetime().scope;
+    const ref = { kind: 'session', sessionId: `configured-redesign-${source}` } as const;
+    const session = { serverId: scope.serverId, sessionId: ref.sessionId };
+    storage.setState(state => ({ sessions: { ...state.sessions, [ref.sessionId]: createSessionFixture({
+      id: ref.sessionId, access: createSessionAccessFixture('owner', { readTranscript: false }),
+    }) } }));
+    const existing = createExistingSessionComposerDocumentOwner({ scope, ref });
+    existing.replaceDocument({ text: 'Prior notes', structuredInputMentions: [], composerAttachments: [] });
+    const release = registerSessionComposerPresentationTarget(session, {
+      readScope: () => scope, readRevision: () => existing.read().revision, replace: () => existing.read().revision,
+      readSnapshot: () => projectComposerDocumentSnapshot({ owner: existing, attachmentCatalog: { entriesById: null },
+        presentation: { layout: 'wrap', focused: true, editable: true, submittable: true, submitting: false, running: false } }),
+      commitDocument: ({ expectedRevision, mutation }) => existing.apply(expectedRevision, mutation),
+      commitDocumentEmitsChange: true,
+    });
+    onTestFinished(release);
+    const outcome = await createFrontDoorActionExecute()('session.input.handoff', {
+      v: 1, sessionChoice: { kind: 'configured' }, delivery: 'configured',
+      defaults: { destination: newDraft ? { kind: 'new', seed: {} } : { kind: 'existing', session: ref.sessionId }, delivery: 'compose' },
+      input: { text, ...(source === 'url' ? {} : { mediaSource: source }) },
+      idempotencyKey: `redesign:${source}`,
+    }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+    if (!outcome.ok) throw new Error(JSON.stringify(outcome));
+    const readDraft = () => {
+      if (newDraft) {
+        expect(outcome.result).toMatchObject({ kind: 'authoringResult', result: { kind: 'opened', draftId: expect.any(String) } });
+        const { draftId } = (outcome.result as { result: { draftId: string } }).result;
+        const document = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } }).read().document;
+        return { document, key: newSessionAttachmentDraftKey(resolveNewSessionDraftAttachmentFlowId(draftId), scope) };
+      }
+      expect(outcome.result).toMatchObject({ kind: 'composed', destination: { kind: 'existing', session } });
+      expect(existing.read().document.text).toContain('Prior notes');
+      return { document: existing.read().document, key: sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope({ ...scope, sessionId: ref.sessionId })) };
+    };
+    const { document, key } = readDraft();
+    onTestFinished(retainAttachmentDraftsForKey(key));
+    await loadAttachmentDraftsForKey(key);
+    const drafts = getAttachmentDraftsSnapshotForKey(key);
+    expect(document.text).toContain(text);
+    expect(drafts.map(draft => draft.source.kind === 'web' ? draft.source.file.name : draft.source.name)).toEqual(draftName ? [draftName] : []);
+    if (draftName) {
+      const source = drafts[0]?.source;
+      const bytes = source?.kind === 'memory' ? source.bytes : source?.kind === 'web' ? new Uint8Array(await source.file.arrayBuffer()) : undefined;
+      expect(bytes).toEqual(new Uint8Array(pixelBytes));
+    }
+    expect(document.structuredInputMentions).toEqual(drafts.map(draft => expect.objectContaining({
+      ref: buildMentionRefV1(INLINE_REFERENCE_ATTACHMENT_SCHEME_V1, draft.id),
+    })));
+    expect(media.pick).toHaveBeenCalledTimes(source === 'image' ? 1 : 0);
+    expect(media.native.mock.calls.filter(([command]) => command === 'desktop_capture_start')).toHaveLength(source === 'window' ? 1 : 0);
+  });
+
   it('opens Create pet on the full page from a docked host with its intro and Hatch pet skill', async () => {
     storage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'docked' });
     const machine = createMachineFixture({ id: 'pet-machine',
