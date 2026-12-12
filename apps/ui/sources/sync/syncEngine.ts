@@ -10932,6 +10932,30 @@ class Sync {
         }));
     }
 
+    /** Finite body demand for headers already held in the active Account inventory. */
+    public async hydrateArtifactBodies(
+        artifactIds: readonly string[],
+        lifetime: ServerAccountScopeLifetime,
+        signal?: AbortSignal,
+    ): Promise<void> {
+        if (!this.credentials || !lifetime.isCurrent()) return;
+        const held = storage.getState().artifacts;
+        const pending = artifactIds.filter(id => held[id] && held[id].body === undefined).sort();
+        if (pending.length === 0) return;
+        await this.artifactBodyHydrations.run(resolveAuthCredentialsScopeKey(this.credentials), pending, async (ids, sharedSignal) => {
+            const results = await this.withArtifactReadAuthority(sharedSignal, params => fetchAndApplyArtifactBodies({
+                ...params, artifactIds: ids,
+                applyArtifacts: artifacts => {
+                    const state = storage.getState();
+                    // A body read must not recreate inventory membership withdrawn while it was in flight.
+                    const stillHeld = artifacts.filter(artifact => state.artifacts[artifact.id] !== undefined);
+                    if (stillHeld.length > 0) state.applyArtifacts(stillHeld);
+                },
+            }), lifetime.scope);
+            return new Map(results.map((result, index) => [ids[index]!, result]));
+        }, { scope: lifetime, signal });
+    }
+
     /** A mounted transcript demands bodies only for its own linked approval headers. */
     public hydrateSessionApprovalArtifacts(serverId: string, artifactIds: readonly string[]): Promise<void> {
         const lifetime = captureActiveServerAccountScopeLifetime();

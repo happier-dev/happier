@@ -4,13 +4,16 @@ import { ASSET_PACK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/art
 import type { RegistryAssetPackPayloadV1 } from '@happier-dev/protocol/registries';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { isArtifactInventoryLoaded, isArtifactInventoryReady } from '@/sync/domains/artifacts/artifactInventory';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { serverAccountScopedResourceKey, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
+import { sync } from '@/sync/sync';
 
 import { useInstalledScope, type InstalledScopeAdmission, type StoreScopeFailure } from './storeAccountAdmission';
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
@@ -129,9 +132,66 @@ export function useInstalledAssets(
     }, [admitted.scope, admitted.coverage, appliesToScope, matchesScope, rows, native.loaded, native.failed, native.retry, presented]);
 }
 
-/** Synchronous snapshot of already-loaded installed asset packs for zero-latency `:shortcode:` search. */
-export function readInstalledAssetPacksSnapshot(): readonly InstalledAssetPackEntry[] {
-    return readInstalledAssetPacksFromArtifacts(getStorage().getState().artifacts);
+function missingAssetPackBodies(
+    artifacts: readonly DecryptedArtifact[],
+    requested?: Map<string, number | undefined>,
+): string[] {
+    const ids: string[] = [];
+    for (const artifact of artifacts) {
+        if (artifact.isDecrypted === false || artifact.body !== undefined) continue;
+        if (requested?.has(artifact.id) && requested.get(artifact.id) === artifact.bodyVersion) continue;
+        requested?.set(artifact.id, artifact.bodyVersion);
+        ids.push(artifact.id);
+    }
+    return ids;
+}
+
+/** Join the inventory owner's selected acquisition for the lifetime of a cold query. */
+async function waitForAssetPackInventory(lifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<void> {
+    let dispose: (() => void) | undefined;
+    try {
+        await new Promise<void>(resolve => {
+            const finish = () => resolve();
+            const retirement = lifetime.onRetire(finish);
+            signal?.addEventListener('abort', finish, { once: true });
+            const release = sync.observeArtifactInventory(lifetime.scope, ASSET_PACK_ARTIFACT_KINDS, { onSettled: finish });
+            dispose = () => {
+                signal?.removeEventListener('abort', finish);
+                retirement.dispose();
+                release();
+            };
+            if (signal?.aborted || !lifetime.isCurrent()) finish();
+            else sync.requestArtifactInventoryRead(ASSET_PACK_ARTIFACT_KINDS);
+        });
+    } finally {
+        dispose?.();
+    }
+}
+
+/** The shortcode search presents held packs while the selected inventory and missing bodies load. */
+export async function readInstalledAssetPacks(
+    signal?: AbortSignal,
+    onLoading?: (held: readonly InstalledAssetPackEntry[]) => void,
+): Promise<readonly InstalledAssetPackEntry[]> {
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime || signal?.aborted) return EMPTY_PACKS;
+    const state = getStorage().getState();
+    const held = readInstalledAssetPacksFromArtifacts(state.artifacts);
+    if (!sync?.getCredentials()) return held;
+    const ready = isArtifactInventoryReady(state, ASSET_PACK_ARTIFACT_KINDS);
+    let missing = missingAssetPackBodies(selectAssetPackArtifacts(state.artifacts));
+    if (ready && missing.length === 0) return held;
+
+    onLoading?.(held);
+    if (!ready) {
+        await waitForAssetPackInventory(lifetime, signal);
+        if (signal?.aborted || !lifetime.isCurrent()) return EMPTY_PACKS;
+        missing = missingAssetPackBodies(selectAssetPackArtifacts(getStorage().getState().artifacts));
+    }
+    await sync.hydrateArtifactBodies(missing, lifetime, signal).catch(() => {
+        // A failed pack read leaves the bundled and already-held choices available.
+    });
+    return signal?.aborted || !lifetime.isCurrent() ? EMPTY_PACKS : readInstalledAssetPacksFromArtifacts(getStorage().getState().artifacts);
 }
 
 /**
@@ -142,39 +202,42 @@ export function useInstalledAssetPacks(enabled: boolean): readonly InstalledAsse
     const scope = useAccountSettingsScope();
     const input = React.useMemo<StoreInstalledInput>(() => ({ scope, machine: null, projectKey: null }), [scope]);
     const admitted = useInstalledScope(input);
-    const demand = React.useMemo<StoreDemand>(() => ({ presented: enabled }), [enabled]);
+    const presented = useLayoutPresentationActive() && enabled;
+    const demand = React.useMemo<StoreDemand>(() => ({ presented }), [presented]);
     const installed = useInstalledAssets(input, demand, admitted);
-    const [requestedBodies] = React.useState<{ current: Map<string, number | undefined> }>(() => ({ current: new Map() }));
+    const bodyScope = presented ? admitted.scope : null;
+    const bodyDemand = React.useRef<{
+        lifetime: ServerAccountScopeLifetime;
+        signal: AbortSignal;
+        requested: Map<string, number | undefined>;
+    } | null>(null);
 
     React.useEffect(() => {
-        if (!enabled) return;
-        const missing = installed.rows.filter(
-            (row) => row.pack === null && row.artifact.isDecrypted !== false && row.artifact.body === undefined
-                && (!requestedBodies.current.has(row.packId) || requestedBodies.current.get(row.packId) !== row.artifact.bodyVersion),
-        );
-        if (missing.length === 0) return;
+        if (!bodyScope) return;
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime || !areAccountSettingsScopesEqual(bodyScope, lifetime.scope)) return;
         const controller = new AbortController();
-        for (const row of missing) {
-            requestedBodies.current.set(row.packId, row.artifact.bodyVersion);
-            void import('@/sync/sync').then(({ sync }) => sync.fetchArtifactForView(row.packId, { signal: controller.signal })).then((full) => {
-                if (controller.signal.aborted || !full) return;
-                getStorage().getState().updateArtifact(full.artifact);
-            }, () => {
-                if (requestedBodies.current.get(row.packId) === row.artifact.bodyVersion) {
-                    requestedBodies.current.delete(row.packId);
-                }
-            });
-        }
-        return () => controller.abort();
-    }, [enabled, installed.rows]);
+        bodyDemand.current = { lifetime, signal: controller.signal, requested: new Map() };
+        return () => {
+            bodyDemand.current = null;
+            controller.abort();
+        };
+    }, [bodyScope]);
+
+    React.useEffect(() => {
+        const active = bodyDemand.current;
+        if (!active || installed.rows.length === 0) return;
+        const missing = missingAssetPackBodies(installed.rows.map(row => row.artifact), active.requested);
+        if (missing.length > 0) void sync.hydrateArtifactBodies(missing, active.lifetime, active.signal).catch(() => {});
+    }, [bodyScope, installed.rows]);
 
     return React.useMemo<readonly InstalledAssetPackEntry[]>(() => {
-        if (!enabled || installed.rows.length === 0) return EMPTY_PACKS;
+        if (installed.rows.length === 0) return EMPTY_PACKS;
         const packs: InstalledAssetPackEntry[] = [];
         for (const row of installed.rows) {
             if (row.pack) packs.push({ packId: row.packId, title: row.title, pack: row.pack,
                 ...(row.publishedPackId ? { publishedPackId: row.publishedPackId } : {}) });
         }
         return packs.length > 0 ? packs : EMPTY_PACKS;
-    }, [enabled, installed.rows]);
+    }, [installed.rows]);
 }
