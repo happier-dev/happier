@@ -303,3 +303,61 @@ it('admits a signed Session restart for its current writer on the committed inst
         await harness.close();
     }
 }, 120_000);
+
+it('cancels a held message on a stopped Session through its committed Machine', async () => {
+    const harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-held-message-placement-', initAuth: true,
+        env: { AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    const cancelActionId = 'session.pending.resetStart.cancel';
+    const received: Array<ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['binding']> = [];
+    // No Runner is connected: the real resolvers see an empty socket census.
+    registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: new Server(),
+        forwardRpc: async ({ callParams }) => {
+            if (!callParams || typeof callParams !== 'object' || !('executionAuthorization' in callParams)) {
+                throw new Error('Expected the Home-issued Action authorization');
+            }
+            const { binding } = ExternalActionExecutionAuthorizationV1Schema.parse(callParams.executionAuthorization);
+            received.push(binding);
+            return { ok: true, result: createExternalActionDaemonDispatchResponseV1(prepareExternalActionResponseEnvelopeV1({
+                v: 1, actionId: cancelActionId, requestId: binding.requestId, execution: { ok: true, result: { outcome: 'removed' } } })) };
+        } }) });
+    try {
+        const [owner, stranger] = await Promise.all(Array.from({ length: 2 }, () =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+            metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            installationId: crypto.randomUUID(), installationPublicKey: nacl.sign.keyPair().publicKey,
+            active: true, lastActiveAt: new Date(), operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        const homeId = await getOrCreateServerIdentityId();
+        const createStoppedSession = async (placed: boolean) => {
+            const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(),
+                encryptionMode: 'plain', metadata: '{}', active: false } });
+            // Both hold the Machine's access key. Only a started Session has a committed placement.
+            await db.accessKey.create({ data: { accountId: owner.id, sessionId: session.id, machineId: machine.id, data: 'opaque-session-key' } });
+            if (placed) await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+                homeId, accountId: owner.id, sessionId: session.id, machineId: machine.id, installationId: machine.installationId } } });
+            return session;
+        };
+        const stopped = await createStoppedSession(true);
+        const neverStarted = await createStoppedSession(false);
+        const cancel = async (accountId: string, sessionId: string) => {
+            const token = await auth.createToken(accountId, undefined,
+                { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+            return app.inject({ method: 'POST', url: `/v1/actions/${cancelActionId}`, headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'session', sessionId },
+                    input: { sessionId, localId: 'held-message' } } });
+        };
+        const cancelled = await cancel(owner.id, stopped.id);
+        expect(cancelled.statusCode, cancelled.body).toBe(200);
+        expect(cancelled.json().execution).toEqual({ ok: true, result: { outcome: 'removed' } });
+        expect(received).toEqual([expect.objectContaining({ accountId: owner.id, machineId: machine.id,
+            installationId: machine.installationId, target: { kind: 'session', sessionId: stopped.id } })]);
+        expect((await cancel(owner.id, neverStarted.id)).json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+        expect((await cancel(stranger.id, stopped.id)).json()).toMatchObject({ execution: { ok: false, errorCode: 'target_unavailable' } });
+        expect(received).toHaveLength(1);
+    } finally {
+        await app.close();
+        await harness.close();
+    }
+}, 120_000);
