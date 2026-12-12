@@ -363,10 +363,10 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const showPresetsChip = Boolean(attachedPresets?.length);
     const showStartSession = headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
     const showOpenTerminal = canOpenTerminal && !terminalInMenu;
-    const showNeedsYouAction = needsYouAction !== null && headerPrimary !== 'needsYou';
+    const showNeedsYouAction = needsYouAction !== null;
     const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || showNeedsYouAction;
-    // The two actions that can lead: whichever leads is the header's primary, the other a quiet control beside it.
-    const needsYouPrimary = {
+    // Start session can lead (the header primary on a calm Overview); the needs-you action is always a bordered control.
+    const needsYouControl = {
         testID: 'machine-detail-needs-you-action',
         title: needsYouAction?.label ?? '',
         onPress: () => {
@@ -448,8 +448,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                             context: readSafeFailureDetails(shellFailure.details) }) }} />
             ) : undefined}
             // One header order: the page's controls, its primary (the needs-you action, or Start session), then "⋯".
-            primaryAction={identified && headerPrimary === 'needsYou' && needsYouAction ? needsYouPrimary
-                : identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
+            primaryAction={identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
             actions={identified && hasHeaderActions ? (
                 <View style={styles.actions}>
                     {showPresetsChip && attachedPresets ? <MachineAttachedPresetsChip serverId={target.serverId} attached={attachedPresets}
@@ -485,11 +484,11 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                             onPress={handleOpenTerminal}
                         />
                     ) : null}
-                    {/* A machine that needs you leads with its one action; Start session steps back (MPG-5). Off the
-                        Overview it keeps the primary's place, last before "⋯", so a tab switch changes weight, not order. */}
+                    {/* A machine that needs you offers its one action, bordered on every tab (review N9), last before "⋯";
+                        Start session steps back beside it (MPG-5). */}
                     {showNeedsYouAction ? (
-                        <RoundButton testID={needsYouPrimary.testID} display="secondary" title={needsYouPrimary.title}
-                            onPress={needsYouPrimary.onPress} />
+                        <RoundButton testID={needsYouControl.testID} display="secondary" title={needsYouControl.title}
+                            onPress={needsYouControl.onPress} />
                     ) : null}
                 </View>
             ) : undefined}

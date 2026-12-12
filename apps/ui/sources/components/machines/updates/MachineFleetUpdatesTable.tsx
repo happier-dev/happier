@@ -150,10 +150,12 @@ export function MachineFleetUpdatesTable(
       title: (row) => row.name,
       // The Machines list's row: the name alone, then what the Machine runs beneath it. Where the columns don't fit (a
       // phone, lab fUpd · 390) that line also says their facts, and the check time stands at the row's end.
-      byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns ? describeHolds(row) : describeFacts(row, fleetChecked)]
+      byline: (row, layout) => [formatOSPlatform(row.platform), layout?.fieldColumns && fleetChecked ? describeHolds(row) : describeFacts(row, fleetChecked)]
         .filter(Boolean).join(' · ') || null,
       ...(phone ? { titleMeta: (row: FleetUpdatesRow) => row.checkedAt === null ? null : <CheckedCell row={row} /> } : {}),
-      fields,
+      // While no Machine of the fleet has answered, every column would read "—" beside the count line's "Not checked
+      // yet" (review N10): the table keeps the Machines and what they run, and the columns arrive with the first answer.
+      fields: fleetChecked ? fields : [],
       accessibilityLabel: (row) =>
         [row.name, formatOSPlatform(row.platform), describeFacts(row, true)]
           .filter(Boolean)

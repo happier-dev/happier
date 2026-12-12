@@ -27,6 +27,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 import type { MachineUpdatesScope } from '../security/machineUpdatesActions';
 import {
@@ -52,6 +53,13 @@ function nameOrCount(
 }
 
 const countMachines = (count: number) => t('allMachines.machinesCount', { count });
+
+/** The count line's offline part (lab fUpd "build-01 offline since 14:02"): one Machine with when it was last seen. */
+function describeOffline(rows: readonly FleetUpdatesRow[], offline: readonly string[]): string {
+  const since = offline.length === 1 ? rows.find((row) => row.online === false)?.offlineSince ?? null : null;
+  if (since !== null) return t(`${s}.offlineSince`, { name: offline[0]!, time: formatAsOfTime(since) });
+  return nameOrCount(offline, (names) => t(`${s}.offlineNamed`, { names }), (count) => t(`${s}.offlineCount`, { count }));
+}
 
 /**
  * Machines → Updates (pfc-redesign fUpd, flow 10): operating-system packages waiting on each Machine of this Home,
@@ -132,13 +140,7 @@ export function MachineFleetUpdatesView() {
           summary.restarts > 0
             ? t(`${s}.restarts`, { count: summary.restarts })
             : null,
-          summary.offline.length > 0
-            ? nameOrCount(
-                summary.offline,
-                (names) => t(`${s}.offlineNamed`, { names }),
-                (count) => t(`${s}.offlineCount`, { count }),
-              )
-            : null,
+          summary.offline.length > 0 ? describeOffline(rows, summary.offline) : null,
         ];
 
   const showReview = reviewing || rollout.kind !== 'idle';

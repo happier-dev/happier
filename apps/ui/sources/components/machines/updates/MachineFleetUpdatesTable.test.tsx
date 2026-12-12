@@ -134,3 +134,25 @@ it('says "Not checked yet" once: a narrow row says it only while other Machines 
   expect(offline.getTextContent()).not.toContain(t('machineFleetUpdates.offline'));
   await offline.unmount();
 });
+
+it('draws no fact columns while no Machine of the fleet has answered: the count line says "Not checked yet" once', async () => {
+  const screen = await renderScreen(
+    <CoreCollectionScope>
+    <MachineFleetUpdatesTable testID="fleet" onOpen={vi.fn()}
+      rows={[row('fresh', {}), row('away', { online: false })]} />
+    </CoreCollectionScope>,
+  );
+  await act(async () => {
+    invokeTestInstanceHandler(screen.findByTestId('fleet:stage'), 'onLayout', {
+      nativeEvent: { layout: { x: 0, y: 0, width: 1100, height: 600 } },
+    });
+  });
+  const text = screen.getTextContent();
+  // "All" also starts the table's "All machines" title, so the three distinctive column titles stand for the four.
+  for (const column of ['columnSecurity', 'columnRestart', 'columnChecked'] as const) {
+    expect(text).not.toContain(t(`machineFleetUpdates.${column}`));
+  }
+  expect(text).not.toContain('—');
+  expect(text).toContain(`Linux · ${t('machineDetailPage.offline')}`);
+  await screen.unmount();
+});

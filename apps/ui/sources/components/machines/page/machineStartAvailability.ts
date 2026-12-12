@@ -25,14 +25,14 @@ export function describeMachineStartUnavailable(readiness: MachineSpawnReadiness
 }
 
 /**
- * Which header action is the page's one filled primary. The header leads only on Overview: there the Machine's
- * needs-you action leads when it has one, else Start session on an online Machine. On every other tab the tab's own
- * review, staged change or form leads its page (Setup's and Network's "Review changes"), so both header actions step
- * back (one primary per view).
+ * Which header action is the page's one filled primary. The header leads only on Overview, with Start session on an
+ * online Machine that needs nothing. A Machine that needs you says so in its amber sentence, and its one action
+ * ("Free up space") stands beside it bordered on every tab, so a tab switch never restyles it (review N9); Start
+ * session steps back beside it. On every other tab the tab's own review, staged change or form leads its page
+ * (Setup's and Network's "Review changes"), so both header actions step back (one primary per view).
  */
-export function machineHeaderPrimary(input: Readonly<{ tab: MachinePageTabId; online: boolean; needsYou: boolean }>): 'needsYou' | 'startSession' | null {
-    if (input.tab !== 'overview') return null;
-    if (input.needsYou) return 'needsYou';
+export function machineHeaderPrimary(input: Readonly<{ tab: MachinePageTabId; online: boolean; needsYou: boolean }>): 'startSession' | null {
+    if (input.tab !== 'overview' || input.needsYou) return null;
     return input.online ? 'startSession' : null;
 }
 

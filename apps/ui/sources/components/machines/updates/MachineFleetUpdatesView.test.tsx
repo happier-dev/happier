@@ -23,6 +23,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/machines/machinesSettingsTestHelpers';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { t } from '@/text';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
 installMachinesSettingsCommonModuleMocks();
 const homes = createHomeGovernanceHarness();
@@ -222,10 +223,13 @@ it('heads the table with the fleet in one count line and offers the rollout only
         typeof node.props.onPress === 'function',
     )[0]!;
 
-  // The page's count line says the fleet once, under its purpose.
+  // The page's count line says the fleet once, under its purpose, and the offline Machine with when it was last seen
+  // (lab fUpd "build-01 offline since 14:02").
   expect(
     textOf(screen.findByTestId('machines.updates.header:count')),
   ).toContain(t('machineFleetUpdates.statusPartial', { count: 2, checked: 2, total: 3 }));
+  expect(textOf(screen.findByTestId('machines.updates.header:count')))
+    .toContain(t('machineFleetUpdates.offlineSince', { name: 'build', time: formatAsOfTime(1) }));
 
   await act(async () => {
     pressable('machines.updates.review').props.onPress();

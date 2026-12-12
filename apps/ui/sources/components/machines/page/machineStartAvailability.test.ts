@@ -22,8 +22,10 @@ describe('Start session says why it is disabled (MR6)', () => {
 
     it('fills at most one header action, and only on Overview: a tab’s own review or staged change leads its page', () => {
         expect(machineHeaderPrimary({ tab: 'overview', online: true, needsYou: false })).toBe('startSession');
-        expect(machineHeaderPrimary({ tab: 'overview', online: true, needsYou: true })).toBe('needsYou');
-        expect(machineHeaderPrimary({ tab: 'overview', online: false, needsYou: true })).toBe('needsYou');
+        // The needs-you action ("Free up space") keeps one weight on every tab (review N9): the amber sentence leads,
+        // the action stands beside it bordered, so a tab switch never restyles it. Start session steps back too.
+        expect(machineHeaderPrimary({ tab: 'overview', online: true, needsYou: true })).toBeNull();
+        expect(machineHeaderPrimary({ tab: 'overview', online: false, needsYou: true })).toBeNull();
         expect(machineHeaderPrimary({ tab: 'overview', online: false, needsYou: false })).toBeNull();
         // Setup's "Review changes", Network's staged "Review changes", any tab's own form: the header steps back.
         for (const tab of ['services', 'processes', 'storage', 'guard', 'setup', 'security', 'plugin'] as const) {
