@@ -15050,6 +15050,22 @@ settingsSession: {
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `其中 ${share} 來自 ${agent}`,
             bestDay: "用量最多的一天",
             fastestMerge: "最快的合併",
+            // The story writes one sentence under each figure or name, so each line continues what stands above it.
+            story: {
+                tokens: 'tokens 由你的智慧體使用',
+                tokensAcross: ({ agents }: { agents: string }) => `tokens，來自 ${agents}`,
+                costFor: ({ tokens }: { tokens: string }) => `共 ${tokens} tokens`,
+                streak: (_: { count: number }) => '天連續有智慧體在工作',
+                model: '是你最常用的模型',
+                modelShare: ({ share }: { share: string }) => `是你最常用的模型，占你 tokens 的 ${share}`,
+                cache: 'tokens 從快取讀取，無需重新處理',
+                rhythm: '是你的智慧體最忙碌的時段',
+                agents: (_: { count: number }) => '個智慧體使用了你的 tokens',
+                work: (_: { count: number }) => '個拉取請求與你的智慧體工作相關聯',
+                nightEvents: ({ window }: { window: string }) => `個用量事件記錄於 ${window} 之間`,
+                parallel: (_: { count: number }) => '個智慧體在尖峰時同時工作',
+                coach: (_: { count: number }) => '則來自教練的發現',
+            },
         }, sources: {
             quotaAutomationPartial: "部分方案帳戶的限額無法讀取",
             quotaAutomationSettingsUnavailable: "無法載入帳戶設定，配額自動化無法使用。",

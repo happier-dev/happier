@@ -112,7 +112,7 @@ describe('buildUsageRecapCardModels', () => {
         expect(share).toMatchObject({ qualifier, value: formatTokenCount(1713) });
         expect(share?.subtitle).toBe(t('usage.tokens'));
         expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
-            .toMatchObject({ qualifier, value: formatTokenCount(1713), unit: t('usage.board.recap.tokensUnit'), numericValue: 1713 });
+            .toMatchObject({ qualifier, value: formatTokenCount(1713), sentence: t('usage.board.recap.story.tokens') });
     });
     it('qualifies the observed streak in Recap and story under incomplete history', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
@@ -121,9 +121,9 @@ describe('buildUsageRecapCardModels', () => {
             coverage: { status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [],
                 range: { complete: false }, ranked: [] },
         }, filters);
-        const qualified = { numericValue: 6, qualifier: t('usage.board.page.atLeast') };
-        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'streak')).toMatchObject(qualified);
-        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'streak')).toMatchObject(qualified);
+        const qualifier = t('usage.board.page.atLeast');
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'streak')).toMatchObject({ numericValue: 6, qualifier });
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'streak')).toMatchObject({ value: '6', qualifier });
     });
 
     it('uses observed All calendar days and keeps an empty All recap empty', () => {
@@ -161,7 +161,7 @@ describe('buildUsageRecapCardModels', () => {
         } }, filters);
         const knownCards = buildUsageRecapCardModels({ viewModel: known, filters });
         expect(knownCards.find(value => value.id === 'streak')).toMatchObject({ value: '1d', numericValue: 1 });
-        expect(buildRecapStorySlides({ viewModel: known, filters, cacheSavings: null }).find(slide => slide.id === 'streak')?.numericValue).toBe(1);
+        expect(buildRecapStorySlides({ viewModel: known, filters, cacheSavings: null }).find(slide => slide.id === 'streak')?.value).toBe('1');
         expect(knownCards.find(value => value.id === 'rhythm')?.value)
             .toBe(formatUsageWeekdayHourLabel(6, 8));
     });
@@ -371,7 +371,7 @@ describe('buildUsageRecapCardModels', () => {
         const viewModel = buildUsageAnalyticsViewModel(response, filters);
         const basis = t('usage.estimated');
         expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'usage')?.subtitle).toContain(basis);
-        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage')?.subtitle).toContain(basis);
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage')?.note).toContain(basis);
     });
 
 });

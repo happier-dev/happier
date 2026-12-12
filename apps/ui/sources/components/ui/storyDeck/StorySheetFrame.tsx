@@ -26,7 +26,41 @@ export const DRAG_VELOCITY_THRESHOLD = 800;
 const SHEET_SLIDE_IN_DURATION_MS = 280;
 const SHEET_SLIDE_OUT_DURATION_MS = 240;
 
+/**
+ * `sheet`: a deck of cards in the app's own sheet or dialog.
+ * `story`: one full picture at a time. It fills a phone edge to edge and stands as one 9:16 card on a wide screen.
+ */
+export type StorySheetFormat = 'sheet' | 'story';
+
+const STORY_ASPECT = 9 / 16;
+const STORY_MAX_HEIGHT = 810;
+/** Under this height (a phone on its side) a portrait card would be too narrow to read, so the story fills the window. */
+const STORY_CARD_MIN_WINDOW_HEIGHT = 560;
+
+export type StoryFrameSize = Readonly<{ width: number; height: number; fullBleed: boolean }>;
+
+export function resolveStoryFrameSize(window: Readonly<{ width: number; height: number }>): StoryFrameSize {
+    if (window.width <= PHONE_BREAKPOINT || window.height < STORY_CARD_MIN_WINDOW_HEIGHT) {
+        return { width: window.width, height: window.height, fullBleed: true };
+    }
+    const height = Math.round(Math.min(STORY_MAX_HEIGHT, window.height * CENTERED_SHEET_MAX_RATIO));
+    return { width: Math.round(height * STORY_ASPECT), height, fullBleed: false };
+}
+
+function useStoryWindow() {
+    const windowDimensions = useWindowDimensions();
+    return useModalContentViewport() ?? windowDimensions;
+}
+
+/** The story's own size, for content drawn to the frame (a planet, a dot figure). */
+export function useStoryFrameSize(): StoryFrameSize {
+    const { width, height } = useStoryWindow();
+    return React.useMemo(() => resolveStoryFrameSize({ width, height }), [width, height]);
+}
+
 export type StorySheetFrameProps = Readonly<{
+    /** Absent, `sheet`. A `story` draws its own safe areas: its picture runs under them. */
+    format?: StorySheetFormat;
     children: React.ReactNode;
     testID?: string;
     style?: StyleProp<ViewStyle>;
@@ -56,6 +90,10 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderTopRightRadius: 22,
         overflow: 'hidden',
         ...shadowLevelStyle(theme.colors.shadowLevels[4]),
+    },
+    storyPhone: {
+        backgroundColor: theme.colors.surface.base,
+        overflow: 'hidden',
     },
     sheetCentered: {
         backgroundColor: theme.colors.surface.base,
@@ -88,19 +126,19 @@ const stylesheet = StyleSheet.create((theme) => ({
 export function StorySheetFrame(props: StorySheetFrameProps) {
     useUnistyles();
     const styles = stylesheet;
-    const windowDimensions = useWindowDimensions();
     const modalViewport = useModalContentViewport();
-    const { width, height } = modalViewport ?? windowDimensions;
+    const { width, height } = useStoryWindow();
+    const story = props.format === 'story' ? resolveStoryFrameSize({ width, height }) : null;
     const insets = useChromeSafeAreaInsets();
     const reducedMotion = useReducedMotionPreference();
 
-    const isPhoneSheet = width <= PHONE_BREAKPOINT;
+    const isPhoneSheet = story ? story.fullBleed : width <= PHONE_BREAKPOINT;
     const presentation = resolveStoryDeckPresentation(width);
     const canDragDismiss = isPhoneSheet;
-    const sheetMaxHeight = isPhoneSheet
+    const sheetMaxHeight = story ? story.height : isPhoneSheet
         ? Math.max(0, height * PHONE_SHEET_MAX_RATIO)
         : Math.min(presentation.frameMaxHeight, height * CENTERED_SHEET_MAX_RATIO);
-    const sheetWidth = isPhoneSheet
+    const sheetWidth = story ? story.width : isPhoneSheet
         ? width
         : Math.min(width - 32, presentation.frameMaxWidth);
 
@@ -168,10 +206,10 @@ export function StorySheetFrame(props: StorySheetFrameProps) {
     const sheetContent = (
         <Animated.View
             style={[
-                isPhoneSheet ? styles.sheetPhone : styles.sheetCentered,
+                story?.fullBleed ? styles.storyPhone : isPhoneSheet ? styles.sheetPhone : styles.sheetCentered,
                 { width: sheetWidth, height: sheetMaxHeight, maxHeight: sheetMaxHeight },
                 // A phone sheet reaches the bottom edge and pads the home-indicator inset inside its own surface.
-                isPhoneSheet ? { paddingBottom: modalViewport?.bottomInset ?? insets.bottom } : null,
+                isPhoneSheet && !story ? { paddingBottom: modalViewport?.bottomInset ?? insets.bottom } : null,
                 isPhoneSheet ? animatedSheetStyle : null,
                 props.style,
             ]}

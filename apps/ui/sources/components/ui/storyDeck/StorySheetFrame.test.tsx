@@ -187,6 +187,34 @@ describe('StorySheetFrame', () => {
         }));
     });
 
+    it('fills a phone edge to edge and stands as one portrait card on a wide screen in the story format', async () => {
+        runtime.platform = 'ios';
+        runtime.width = 390;
+        runtime.height = 844;
+        runtime.bottomInset = 34;
+        const { StorySheetFrame } = await import('./StorySheetFrame');
+
+        const phone = await renderScreen(
+            <StorySheetFrame testID="story-sheet" format="story" onDismiss={() => {}}><></></StorySheetFrame>,
+        );
+        const phoneStyle = flattenStyle(phone.findByType('AnimatedView' as never).props.style);
+        expect(phoneStyle).toEqual(expect.objectContaining({ width: 390, height: 844 }));
+        expect(phoneStyle.borderTopLeftRadius ?? 0).toBe(0);
+        // The story paints under the home indicator and insets its own footer.
+        expect(phoneStyle.paddingBottom ?? 0).toBe(0);
+        expect(gestureState.enabledCalls).toContain(true);
+
+        runtime.platform = 'web';
+        runtime.width = 1440;
+        runtime.height = 900;
+        const desktop = await renderScreen(
+            <StorySheetFrame testID="story-sheet" format="story" onDismiss={() => {}}><></></StorySheetFrame>,
+        );
+        const card = flattenStyle(desktop.findByType('AnimatedView' as never).props.style) as { width: number; height: number };
+        expect(card.height).toBeLessThanOrEqual(900);
+        expect(card.width / card.height).toBeCloseTo(9 / 16, 2);
+    });
+
     it('uses a standard opaque surface without an inner blur layer', async () => {
         runtime.platform = 'ios';
         runtime.width = 390;

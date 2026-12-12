@@ -85,7 +85,9 @@ async function buildDevelopmentBrowser(options) {
         const boundaryModule = options.boundaryModules?.[name];
         if (boundaryModule) return { type: 'sourceFile', filePath: path.join(uiRoot, boundaryModule) };
         if (name === 'expo-router' && !options.realExpoRouter) return { type: 'sourceFile', filePath: path.join(uiRoot, 'sources/dev/testkit/render/workspaceHistoryBrowserBoundary.tsx') };
-        const resolved = originalResolve ? originalResolve(context, name, platform) : context.resolveRequest(context, name, platform);
+        // Expo CLI gives React Native's asset registry its web module outside `metro.config.js`; react-native-svg asks for it by this name.
+        const request = /^@react-native\/assets-registry\/registry(\.js)?$/.test(name) ? 'react-native-web/asset-registry' : name;
+        const resolved = originalResolve ? originalResolve(context, request, platform) : context.resolveRequest(context, request, platform);
         if (resolved.type === 'sourceFile') {
             const replacement = options.boundaryFiles?.[path.relative(uiRoot, resolved.filePath)];
             // A boundary adapter may delegate real internal logic from its target (for example

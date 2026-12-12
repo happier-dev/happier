@@ -13,8 +13,17 @@ import { t } from '@/text';
 import { buildUsageAnalyticsViewModel, type UsageFilterState } from '@/sync/api/account/usageAnalytics';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
+import { formatTokenCount } from '@/utils/format/usageNumbers';
 import { buildRecapStorySlides } from '@/sync/domains/usage/recap/buildRecapStorySlides';
 import { RecapStorySurface } from './RecapStorySurface';
+
+// Browser keys: Metro picks this module's web file on web.
+vi.mock('@/components/ui/storyDeck/StoryDeckKeyboardShortcuts', async () =>
+    await vi.importActual('@/components/ui/storyDeck/StoryDeckKeyboardShortcuts.web'));
+const announcements = vi.hoisted(() => [] as string[]);
+vi.mock('@/components/ui/accessibility/announceAccessibilityMessage', () => ({
+    announceAccessibilityMessage: (message: string) => { announcements.push(message); },
+}));
 
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 let reader: CurrentUiContextReader | null = null;
@@ -89,6 +98,49 @@ const response: UsageAnalyticsQueryResponse = {
 };
 
 describe('recap story mode (L6 T4)', () => {
+    it('writes one sentence per slide from the measured facts and never a share it cannot read', () => {
+        const viewModel = buildUsageAnalyticsViewModel(response, filters);
+        const slides = buildRecapStorySlides({ viewModel, filters, cacheSavings: viewModel.cacheSavings });
+        expect(slides.every(slide => slide.sentence.length > 0)).toBe(true);
+        expect(slides.find(slide => slide.id === 'streak')).toMatchObject({ value: '2', sentence: t('usage.board.recap.story.streak', { count: 2 }) });
+        expect(slides.find(slide => slide.id === 'model')).toMatchObject({
+            sentence: t('usage.board.recap.story.modelShare', { share: '100%' }), visual: { kind: 'share', ratio: 1 } });
+        // The period total has no share of anything to draw (the old bar was always full).
+        expect(slides.find(slide => slide.id === 'usage')?.visual).toBeNull();
+
+        const unread = buildUsageAnalyticsViewModel({ ...response, breakdowns: { ...response.breakdowns, model: [] } }, filters);
+        expect(buildRecapStorySlides({ viewModel: unread, filters, cacheSavings: null }).find(slide => slide.id === 'model'))
+            .toMatchObject({ sentence: t('usage.board.recap.story.model'), visual: null });
+    });
+
+    it('moves with the arrow keys, says where it is on every slide, and speaks the sentence with its value', async () => {
+        const listeners = new Set<(event: unknown) => void>();
+        vi.stubGlobal('window', { ...(globalThis as { window?: object }).window,
+            addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === 'keydown') listeners.add(listener); },
+            removeEventListener: (_type: string, listener: (event: unknown) => void) => { listeners.delete(listener); } });
+        try {
+            const press = (key: string) => act(async () => {
+                for (const listener of [...listeners]) listener({ key, defaultPrevented: false, preventDefault() {} });
+            });
+            const viewModel = buildUsageAnalyticsViewModel(response, filters);
+            const onDismiss = vi.fn();
+            const screen = await renderStory(<RecapStorySurface viewModel={viewModel} filters={filters}
+                cacheSavings={viewModel.cacheSavings} onDismiss={onDismiss} />);
+            const position = () => screen.findByTestId('usage-recap-story-progress')?.props;
+            for (const [index, id] of ['usage', 'streak', 'model', 'cache', 'rhythm'].entries()) {
+                if (index > 0) await press('ArrowRight');
+                expect(screen.findByTestId(`usage-recap-story-slide-${id}`)).toBeTruthy();
+                expect(position()).toMatchObject({ 'aria-valuenow': index + 1, 'aria-valuemax': 5 });
+            }
+            const sentence = t('usage.board.recap.story.rhythm');
+            expect(screen.findByTestId('usage-recap-story-facts')?.props.accessibilityLabel).toContain(sentence);
+            expect(announcements.at(-1)).toContain(sentence);
+            await press('ArrowLeft');
+            expect(position()).toMatchObject({ 'aria-valuenow': 4 });
+            expect(onDismiss).not.toHaveBeenCalled();
+        } finally { vi.unstubAllGlobals(); }
+    });
+
     it('applies the same private field selection before composing story slides', () => {
         const costFilters = { ...filters, metric: 'cost' as const };
         const viewModel = buildUsageAnalyticsViewModel(response, costFilters);
@@ -96,7 +148,7 @@ describe('recap story mode (L6 T4)', () => {
             shareFields: { names: false, dollars: false } });
         expect(JSON.stringify(slides)).not.toContain('Claude 3.7 Sonnet');
         expect(JSON.stringify(slides)).not.toContain('$');
-        expect(slides.find(slide => slide.id === 'usage')?.numericValue).toBe(1590);
+        expect(slides.find(slide => slide.id === 'usage')?.value).toBe(formatTokenCount(1590));
     });
 
     it('builds the five-slide story in IA order when cache savings exist', () => {

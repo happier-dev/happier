@@ -10,7 +10,7 @@ import Svg, {
   Rect,
   Stop,
 } from 'react-native-svg';
-import { createPlanetFrame } from '@happier-dev/brand/planet';
+import { createPlanetFrame, type PlanetDotPose } from '@happier-dev/brand/planet';
 import { PlanetCanvas } from '@/components/atmosphere/PlanetCanvas';
 import type { PlanetCanvasCapture } from '@/components/atmosphere/planetCanvas.types';
 import { CompositionStrip, formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
@@ -291,7 +291,8 @@ function Headline(
   );
 }
 
-function MixBar(
+/** One population's shares in the card's palette. The Recap story draws its Agents slide with it too. */
+export function MixBar(
   props: Readonly<{ group: UsageStatCardMixGroup; palette: UsageStatCardPalette }>,
 ) {
   const { group, palette } = props;
@@ -527,8 +528,8 @@ function CardArt(props: ArtProps) {
   }
 }
 
-/** Existing stat-card calibration, projected through the canonical drawing layer. */
-function PlanetDots(
+/** The stat card's planet calibration over the canonical drawing layer; the Recap story draws its planets with it too. */
+export function PlanetDots(
   props: Readonly<{
     x: number;
     y: number;
@@ -537,6 +538,7 @@ function PlanetDots(
     tone: UsageStatCardTone;
     warmth?: number;
     halo?: number;
+    pose?: PlanetDotPose;
     capture?: PlanetCanvasCapture;
   }>,
 ) {
@@ -548,8 +550,9 @@ function PlanetDots(
         halo: props.halo ?? 1,
         warmth: props.warmth ?? 0,
         radiusScale: 1.3,
+        ...(props.pose ? { pose: props.pose } : {}),
       }),
-    [props.size, props.rows, props.tone, props.halo, props.warmth],
+    [props.size, props.rows, props.tone, props.halo, props.warmth, props.pose],
   );
   return (
     <PlanetCanvas width={props.size} height={props.size} mark={mark}

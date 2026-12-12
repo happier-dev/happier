@@ -135,10 +135,10 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
   expect(screen.getTextContent()).toContain('Claude');
   await screen.pressByTestIdAsync('usage-recap-story-forward');
   expect(screen.findByTestId('usage-recap-story-slide-work')).toBeTruthy();
-  expect(screen.getTextContent()).toContain(t('usage.board.recap.statLinkedOutcomes'));
+  expect(screen.getTextContent()).toContain(t('usage.board.recap.story.work', { count: 1 }));
   await screen.pressByTestIdAsync('usage-recap-story-forward');
   expect(screen.findByTestId('usage-recap-story-slide-night')).toBeTruthy();
-  expect(screen.getTextContent()).toContain(t('usage.board.howYouWork.eventCount', { count: 7 }));
+  expect(screen.findByTestId('usage-recap-story-facts')?.props.accessibilityLabel).toContain(': 7 ');
   await screen.pressByTestIdAsync('usage-recap-story-forward');
   // The native night events did not witness any interval or Coach finding.
   await vi.waitFor(() => {
