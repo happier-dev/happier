@@ -2,6 +2,7 @@ import chalk from 'chalk';
 import { randomUUID } from 'node:crypto';
 import {
   readSessionSpawnNewActionResultV1,
+  type SessionSpawnNewInitialInputDispositionV1,
   SessionSpawnNewActionResultV1Schema,
 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { hasFlag } from '@/cli/commands/shared/argvFlags';
@@ -10,6 +11,7 @@ import type { StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { formatCliActionFailureText, normalizeActionExecuteResult, normalizeCliActionThrownError, projectCliActionFailure } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
+import type { NormalizedCliActionExecuteResult } from './shared/normalizeActionExecuteResult';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { parseSessionCreateSpawnOptions } from './create/parseSessionCreateSpawnOptions';
 import { normalizeSessionCreateSpawnRequest } from './create/normalizeSessionCreateSpawnRequest';
@@ -28,6 +30,48 @@ function hasSpawnNonce(details: unknown): boolean {
     && (details as { accepted?: unknown }).accepted === true
     && typeof (details as { spawnNonce?: unknown }).spawnNonce === 'string'
     && (details as { spawnNonce: string }).spawnNonce.trim());
+}
+
+async function waitForInitialTurn(params: Readonly<{
+  credentials: StoredCredentials;
+  serverId: string;
+  sessionId: string;
+  input: Exclude<SessionSpawnNewInitialInputDispositionV1, { status: 'notRequested' }>;
+  timeoutSeconds: number;
+  signal?: AbortSignal;
+}>): Promise<NormalizedCliActionExecuteResult> {
+  const { input } = params;
+  if (input.status === 'rejected') return { ok: false, errorCode: input.code };
+
+  const { waitForSessionInputResult } = await import('@/session/services/sendSessionMessage');
+  const observed = await waitForSessionInputResult({
+    credentials: params.credentials,
+    serverId: params.serverId,
+    idOrPrefix: params.sessionId,
+    localId: input.localId,
+    timeoutMs: params.timeoutSeconds * 1_000,
+    signal: params.signal,
+  });
+
+  if (!observed.ok) {
+    return { ok: false, errorCode: observed.code, candidates: observed.candidates };
+  }
+  switch (observed.result.kind) {
+    case 'failed':
+      return {
+        ok: false,
+        errorCode: 'session_input_turn_failed',
+        errorMessage: observed.result.message,
+        ...(observed.result.runtimeIssueV1 ? { details: { runtimeIssueV1: observed.result.runtimeIssueV1 } } : {}),
+      };
+    case 'cancelled':
+      return { ok: false, errorCode: 'session_input_turn_cancelled', errorMessage: observed.result.message };
+    case 'pending':
+      return { ok: false, errorCode: input.status === 'outcomeUnknown' ? input.code : 'timeout' };
+    case 'final_text':
+    case 'terminal_no_result':
+      return { ok: true, data: observed.result };
+  }
 }
 
 export async function cmdSessionCreate(
@@ -230,11 +274,19 @@ export async function cmdSessionCreate(
   };
 
   if (waitAfterCreation) {
-    const waitResult = await executeSessionWaitAction({
-      executor,
-      sessionId: created.sessionId,
-      timeoutSeconds: readSessionWaitTimeoutSecondsFlag(argv),
-    }).catch(error => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }));
+    const input = created.initialInput;
+    const timeoutSeconds = readSessionWaitTimeoutSecondsFlag(argv);
+    const wait = input.status === 'notRequested'
+      ? executeSessionWaitAction({ executor, sessionId: created.sessionId, timeoutSeconds })
+      : waitForInitialTurn({
+        credentials,
+        serverId: created.executionTarget.serverId,
+        sessionId: created.sessionId,
+        input,
+        timeoutSeconds,
+        signal: deps.signal,
+      });
+    const waitResult = await wait.catch(error => ({ ok: false as const, ...normalizeCliActionThrownError(error).failure }));
     if (!waitResult.ok) {
       const failure = { ...projectCliActionFailure(waitResult), sessionId: created.sessionId };
       if (json) {
@@ -261,7 +313,8 @@ export async function cmdSessionCreate(
       await printJsonEnvelope({ ok: true, kind: 'session_create', data: output });
       return;
     }
-    printSessionWaitSuccess();
+    if (input.status === 'notRequested') printSessionWaitSuccess();
+    else console.log(chalk.green('✓'), 'initial turn completed');
     return;
   }
   if (followAfterCreation) {

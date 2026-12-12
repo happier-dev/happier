@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
+import { configuration } from '@/configuration';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { SESSION_MESSAGE_USER_ATTENTION_IMPACT } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -643,6 +648,69 @@ describe('waitForSessionInputResult', () => {
       inputMessageRef,
       result: { kind: 'failed', message: 'Current turn failed: Codex turn failed: Usage limit reached', runtimeIssueV1 },
     });
+  });
+
+  it.each(['failed', 'completed'] as const)('reports a %s original Turn through session create --wait', async state => {
+    const runtimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'metadata_privacy_upgrade_required',
+      source: 'agent_session_error', occurredAt: 101, agentId: 'codex',
+    } as const;
+    const { inputRow } = await arrange({ rowsAfterInput: () => state === 'completed'
+      ? [rawAssistantText('committed reply'), rawLifecycle('task_complete')]
+      : [{
+          role: 'agent',
+          content: { type: 'acp', agentId: 'codex', data: { type: 'message', message: 'Codex turn failed: Owner session metadata is unavailable' } },
+          meta: { source: 'runtime', runtimeIssueCode: runtimeIssueV1.code, runtimeIssueSource: runtimeIssueV1.source, runtimeIssueV1 },
+        }, rawLifecycle('turn_failed')] });
+    const actionRequests: string[] = [];
+    const server = createServer(async (request, response) => {
+      const actionId = request.url?.split('/').at(-1);
+      actionRequests.push(actionId ?? '');
+      let body = '';
+      for await (const chunk of request) body += String(chunk);
+      const { requestId } = JSON.parse(body) as { requestId?: string };
+      // A failed Turn leaves the Session idle too, so both executions have this same idle result.
+      const result = actionId === 'session.spawn_new' ? SessionSpawnNewActionResultV1Schema.parse({
+        type: 'success', sessionId, disposition: 'created',
+        executionTarget: { serverId: configuration.activeServerId, machineId: 'machine-a' },
+        organizationPlacement: { sectionId: null, tagIds: [] },
+        initialInput: { status: 'accepted', localId: inputRow.localId },
+      }) : { ok: true, sessionId, idle: true, observedAt: 102 };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ v: 1, actionId, requestId, execution: { ok: true, result } }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected Action endpoint');
+    const url = `http://127.0.0.1:${address.port}`;
+    const previousExitCode = process.exitCode;
+    try {
+      process.exitCode = undefined;
+      await withConfiguredDaemonTestHome({ prefix: 'start-turn-result-',
+        env: { HAPPIER_SERVER_URL: url, HAPPIER_WEBAPP_URL: url } }, async () => {
+        const { cmdSessionCreate } = await import('@/cli/commands/session/create');
+        const output = captureStdoutJsonOutput();
+        try {
+          await cmdSessionCreate(['create', '--machine-id', 'machine-a', '--path', '/tmp', '--prompt', 'Please respond', '--wait', '--json'], {
+            readCredentialsFn: async () => ({ token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43),
+              encryption: null, credentialProvenance: 'api_token' }),
+          });
+          if (state === 'failed') {
+            expect.soft(output.json()).toMatchObject({ ok: false, kind: 'session_create', error: {
+              code: 'session_input_turn_failed', sessionId, details: { runtimeIssueV1 },
+            } });
+            expect(process.exitCode).toBe(1);
+          } else {
+            expect(output.json()).toMatchObject({ ok: true, kind: 'session_create', data: { session: { id: sessionId } } });
+            expect(process.exitCode).toBe(0);
+          }
+          expect(actionRequests).not.toContain('session.message.send');
+        } finally { output.restore(); }
+      });
+    } finally {
+      process.exitCode = previousExitCode;
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
   });
 
   it('returns the canonical final text without inventing a consumer-specific ceiling', async () => {
