@@ -51,7 +51,13 @@ export function extractClaudeTerminalInitialPrompt(
 
     if (arg.startsWith('-')) {
       const valueCount = optionValueCount(args, index);
-      passthroughArgs.push(...args.slice(index, index + 1 + valueCount));
+      const end = index + 1 + valueCount;
+      if (arg === '--mcp-config' && valueCount > 1) {
+        // Repeated flags keep every config bound after the one-time prompt is consumed.
+        for (const value of args.slice(index + 1, end)) passthroughArgs.push(arg, value);
+      } else {
+        passthroughArgs.push(...args.slice(index, end));
+      }
       index += valueCount;
       continue;
     }

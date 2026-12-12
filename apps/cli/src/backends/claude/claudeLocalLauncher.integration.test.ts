@@ -7,6 +7,7 @@ import type { SessionTurnMutationV1 } from '@/api/session/mutations/sessionMutat
 import { Session } from './session';
 import { EventEmitter } from 'node:events';
 import { ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import * as childProcess from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -445,13 +446,22 @@ describe('claudeLocalLauncher', () => {
     const stdinWasPaused = process.stdin.isPaused();
     const { session } = createLocalHarness();
     session.initialPrompt = 'Fix the tests';
-    session.claudeArgs = ['more details', '--', '--literal tail'];
+    const inlineConfig = JSON.stringify({ mcpServers: { fixture: { command: 'fixture-provider' } } });
+    session.claudeArgs = ['--mcp-config', 'existing.json', inlineConfig, '--', 'more details', '--literal tail'];
     const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
     mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
     const launches: string[][] = [];
+    const materializedConfigs: string[][] = [];
+    const captureLaunch = (args: unknown) => {
+      const argv: string[] = Array.isArray(args) ? [...args] : [];
+      launches.push(argv);
+      materializedConfigs.push(argv
+        .filter(arg => arg.includes('happier-claude-mcp-config-'))
+        .map(arg => readFileSync(arg.replace(/^--mcp-config=/, ''), 'utf8')));
+    };
     vi.mocked(childProcess.spawn)
       .mockImplementationOnce((_command, args) => {
-        launches.push(Array.isArray(args) ? [...args] : []);
+        captureLaunch(args);
         const child = new ChildProcess();
         queueMicrotask(() => {
           if (failure === 'provider crashed') child.emit('exit', null, 'SIGKILL');
@@ -460,7 +470,7 @@ describe('claudeLocalLauncher', () => {
         return child;
       })
       .mockImplementationOnce((_command, args) => {
-        launches.push(Array.isArray(args) ? [...args] : []);
+        captureLaunch(args);
         const child = new ChildProcess();
         queueMicrotask(() => child.emit('exit', 0, null));
         return child;
@@ -471,6 +481,11 @@ describe('claudeLocalLauncher', () => {
       await expect(claudeLocalLauncher(session)).resolves.toEqual({ type: 'exit', code: 0 });
       expect(launches).toHaveLength(2);
       expect(launches[0]).toContain(firstPrompt);
+      for (const [index, argv] of launches.entries()) {
+        expect(argv.some(arg => arg.endsWith('existing.json'))).toBe(true);
+        expect(materializedConfigs[index]).toContain(inlineConfig);
+        expect(argv.some(arg => arg.includes(inlineConfig))).toBe(false);
+      }
       if (failure === 'spawn failed') {
         expect(launches[1]).toContain(firstPrompt);
       } else {
@@ -921,11 +936,11 @@ describe('claudeLocalLauncher', () => {
     expect(session.claudeArgs).toContain('--continue');
   });
 
-  it.each(['switch', 'abort'] as const)('refuses %s that would abandon the first prompt before local spawn', async (request) => {
+  it('refuses a switch that would abandon the first prompt before local spawn', async () => {
     const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
     env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
     const stdinWasPaused = process.stdin.isPaused();
-    const { session, switchHandlerReady, abortHandlerReady, sendSessionEvent } = createLocalHarness();
+    const { session, switchHandlerReady, sendSessionEvent } = createLocalHarness();
     session.initialPrompt = 'Fix the tests';
     const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
     mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
@@ -943,8 +958,8 @@ describe('claudeLocalLauncher', () => {
     try {
       const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
       const launch = claudeLocalLauncher(session);
-      const rpc = await (request === 'switch' ? switchHandlerReady : abortHandlerReady);
-      const accepted = await rpc({ to: 'remote' });
+      const switchTo = await switchHandlerReady;
+      const accepted = await switchTo({ to: 'remote' });
       const result = await launch;
 
       expect(accepted).toBe(false);
@@ -956,6 +971,47 @@ describe('claudeLocalLauncher', () => {
         message: expect.stringContaining('first prompt'),
       }));
     } finally {
+      env.restore();
+      if (stdinWasPaused) process.stdin.pause();
+    }
+  });
+
+  it.each([{ providerStarted: false }, { providerStarted: true }])('honors Abort with a pending first prompt (provider started: $providerStarted)', async ({ providerStarted }) => {
+    const env = createEnvKeyScope(['HAPPIER_CLAUDE_PATH']);
+    env.patch({ HAPPIER_CLAUDE_PATH: process.execPath });
+    const stdinWasPaused = process.stdin.isPaused();
+    const { session, abortHandlerReady } = createLocalHarness();
+    session.initialPrompt = 'Fix the tests';
+    const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
+    mockClaudeLocal.mockImplementation(async options => { await actualLocal.claudeLocal(options); });
+    const child = new ChildProcess();
+    Object.defineProperty(child, 'pid', { value: 123 });
+    const spawning = createDeferred<void>();
+    const stop = vi.spyOn(child, 'kill').mockImplementation(() => {
+      queueMicrotask(() => child.emit('exit', 0, null));
+      return true;
+    });
+    const spawn = vi.mocked(childProcess.spawn).mockImplementationOnce(() => {
+      spawning.resolve(undefined);
+      return child;
+    });
+
+    try {
+      const { claudeLocalLauncher } = await import('./claudeLocalLauncher');
+      const launch = claudeLocalLauncher(session);
+      const abort = await abortHandlerReady;
+      if (providerStarted) {
+        await spawning.promise;
+        child.emit('spawn');
+        expect(session.initialPrompt).toBeUndefined();
+      }
+      await expect(abort()).resolves.toBe(true);
+      await expect(launch).resolves.toEqual({ type: 'exit', code: 0 });
+      expect(spawn).toHaveBeenCalledTimes(providerStarted ? 1 : 0);
+      expect(stop).toHaveBeenCalledTimes(providerStarted ? 1 : 0);
+    } finally {
+      child.emit('exit', 0, null);
+      spawn.mockReset();
       env.restore();
       if (stdinWasPaused) process.stdin.pause();
     }
