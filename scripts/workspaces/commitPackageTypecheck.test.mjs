@@ -2570,7 +2570,7 @@ test('rolling runtime loads publish one stall and recovery across newer HEADs', 
 test('rolling runtime loads report admission refusal and try the next eligible Linux worker', async t => {
   const { repo, commit } = await workspace(t);
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state'),
-    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 windows2-linux',
+    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 windows2-linux linux1',
     HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: '' };
   const base = await commit('apps/stack/scripts/perf/entry-graphs.mjs',
     "export const ENTRY_GRAPHS = [{ id: 'cli', entry: 'apps/cli/src/index.ts' }];");
@@ -2578,9 +2578,9 @@ test('rolling runtime loads report admission refusal and try the next eligible L
   const whileOnHold = await commit('apps/cli/src/index.ts', 'export const value = 3;');
   const called = [];
   const posted = [];
-  let windowsAvailable = false;
+  let alternatesAvailable = false;
   const transport = {
-    ssh: worker => worker === 'nl3' || windowsAvailable ? { alias: worker } : null,
+    ssh: worker => worker === 'nl3' || alternatesAvailable ? { alias: worker } : null,
     listRefs: () => '',
     push: () => ({ status: 0 }),
     dispatch: async (worker, args) => {
@@ -2601,15 +2601,15 @@ test('rolling runtime loads report admission refusal and try the next eligible L
   assert.match(posted[0], /blocked on worker admission\/HOLD/u);
   assert.match(posted[0], /nl3: COMMIT_GATE_DISK_LOW/u);
 
-  windowsAvailable = true;
+  alternatesAvailable = true;
   assert.equal(await run(recovered, env), 0);
   assert.deepEqual(called, ['nl3', 'nl3', 'windows2-linux']);
   assert.equal(posted.length, 2);
   assert.match(posted[1], /verdict recovered/u);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, recovered);
 
-  assert.equal(await run(whileOnHold, { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: 'nl3' }), 0);
-  assert.deepEqual(called, ['nl3', 'nl3', 'windows2-linux', 'windows2-linux']);
+  assert.equal(await run(whileOnHold, { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: 'nl3 windows2-linux' }), 0);
+  assert.deepEqual(called, ['nl3', 'nl3', 'windows2-linux', 'linux1']);
   assert.equal(posted.length, 2);
   assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, whileOnHold);
 });
