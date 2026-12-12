@@ -2243,7 +2243,13 @@ describe('Environment Telemetry capability views', () => {
         retention: { cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null } },
         names: { events: [], hasMore: false },
         properties: { propertyKeys: [], hasMore: false },
-        live: { since: 0, until: 0, buckets: [], activePages: [], recentEvents: [] },
+        live: {
+          since: now - 30 * 60_000,
+          until: now,
+          buckets: [{ at: now - 60_000, events: 3, uniqueActors: 2 }],
+          activePages: [{ key: '/pricing', events: 3, uniqueActors: 2 }],
+          recentEvents: [{ id: eventName, name: eventName, path: '/pricing', at: now - 60_000 }],
+        },
       };
       return { body: { ok: true, result: answers[request.operation] } };
     } });
@@ -2359,6 +2365,28 @@ describe('Environment Telemetry capability views', () => {
       await waitForHomeGovernance(() => {
         const monthly = hostedCalls.filter(c => c.operation === 'overview').at(-1)?.input;
         expect(monthly && monthly.until - monthly.since).toBe(30 * 86_400_000);
+      });
+      const liveReads = () => hostedCalls.filter(call => call.operation === 'live').length;
+      expect(liveReads()).toBe(0);
+      await screen.pressByTestIdAsync(`${testId}.live`);
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`${testId}.live.panel`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('2 live now');
+        expect(liveReads()).toBe(1);
+      });
+      eventName = 'live-checkout';
+      await act(async () => receiveBatch());
+      await waitForHomeGovernance(() => {
+        expect(liveReads()).toBe(2);
+        expect(screen.findByTestId(`${testId}.live.panel`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('live-checkout');
+      });
+      await screen.pressByTestIdAsync(`${testId}.live`);
+      eventName = 'closed-checkout';
+      await act(async () => receiveBatch());
+      await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`${testId}.events.row.closed-checkout`)).not.toBeNull();
+        expect(liveReads()).toBe(2);
       });
     } finally {
       await screen.unmount();

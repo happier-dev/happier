@@ -137,7 +137,10 @@ function funnelOf(
 
 export function readProductLiveSnapshot(bytes: Uint8Array): ProductLiveNow {
   const snapshot = JSON.parse(new TextDecoder().decode(bytes));
-  const result = TELEMETRY_ANALYTICS_SCHEMAS_V1.live.result.parse(snapshot.result);
+  return projectProductLive(TELEMETRY_ANALYTICS_SCHEMAS_V1.live.result.parse(snapshot.result));
+}
+
+export function projectProductLive(result: TelemetryAnalyticsResult<'live'>): ProductLiveNow {
   const last = result.buckets[result.buckets.length - 1];
   return {
     activeVisitors: last ? (last.uniqueActors ?? last.events) : 0,

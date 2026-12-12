@@ -20,6 +20,7 @@ import type {
   ProductDeployMarker,
   ProductFilter,
   ProductFunnelEdit,
+  ProductLiveNow,
   ProductReadiness,
   ProductRetention,
   ProductRetentionState,
@@ -28,6 +29,7 @@ import {
   deleteProductActor,
   deleteProductFunnel,
   exportProductEvents,
+  projectProductLive,
   readProductAnalytics,
   readProductBreakdown,
   readProductEventNames,
@@ -176,10 +178,14 @@ export function ProductAnalyticsTab(
   const [retentionFailure, setRetentionFailure] = React.useState<Readonly<{ filters: readonly ProductFilter[]; code: string }> | null>(null);
   const [retentionAttempt, setRetentionAttempt] = React.useState(0);
   const [liveOpen, setLiveOpen] = React.useState(false);
+  const [hostedLive, setHostedLive] = React.useState<ProductLiveNow | null>(null);
+  const [hostedLiveFailure, setHostedLiveFailure] = React.useState<string | null>(null);
+  const [hostedLiveAttempt, setHostedLiveAttempt] = React.useState(0);
   const windowMs = props.window.ms;
   const selection = React.useMemo(() => ({ windowMs, filters, attempt, collectorReadiness }),
     [windowMs, filters, attempt, collectorReadiness]);
   const presentedRefreshKey = active ? refreshKey : undefined;
+  const hasHostedUpdates = props.refreshRevision !== undefined;
   const liveReference = React.useMemo(() => reads.analyticsLiveReference(), [reads]);
   const live = useMachineServiceResource({
     accountLifetime: props.lifetime ?? null,
@@ -190,6 +196,18 @@ export function ProductAnalyticsTab(
     projection: LIVE_PROJECTION,
     createClient: props.createResourceClient,
   });
+  useProductAnalyticsRead(liveOpen && hasHostedUpdates ? presentedRefreshKey : undefined, props.refreshRevision,
+    React.useCallback(async (_lastEventAt, signal) => {
+      try {
+        const result = await reads.analytics('live', {}, signal);
+        if (signal.aborted) return;
+        setHostedLive(projectProductLive(result));
+        setHostedLiveFailure(null);
+      } catch (error) {
+        if (!signal.aborted) setHostedLiveFailure(telemetryCaptureFailure(error).code);
+      }
+    }, [reads, hostedLiveAttempt]));
+  const retryHostedLive = React.useCallback(() => setHostedLiveAttempt((value) => value + 1), []);
   React.useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -324,7 +342,7 @@ export function ProductAnalyticsTab(
     [reads],
   );
   const kpis = React.useMemo(() => read && funnel ? [...read.data.kpis, funnel.kpi] : null, [read, funnel]);
-  const liveNow = live?.value ?? null;
+  const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && funnel && kpis
     ? { ...read.data, kpis, funnel: funnel.funnel, funnels: funnel.funnels, activeFunnelId, markers, live: liveNow }
@@ -345,9 +363,9 @@ export function ProductAnalyticsTab(
       readImpact={readImpact}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
-      onLiveOpenChange={liveReference ? setLiveOpen : undefined}
-      liveFailure={live?.error ? live.error.code ?? 'telemetry_unavailable' : null}
-      onLiveRetry={live?.refresh}
+      onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}
+      liveFailure={hasHostedUpdates ? hostedLiveFailure : live?.error ? live.error.code ?? 'telemetry_unavailable' : null}
+      onLiveRetry={hasHostedUpdates ? retryHostedLive : live?.refresh}
       receiptFailure={receiptFailure}
       onSaveFunnel={props.canEditFunnel ? onSaveFunnel : null}
       onDeleteFunnel={props.canEditFunnel ? onDeleteFunnel : null}
