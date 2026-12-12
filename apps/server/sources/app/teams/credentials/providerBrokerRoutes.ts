@@ -344,7 +344,7 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 actorAccountId: request.userId, rootActionId: admission.rootActionId,
                 initiatorInstallation: { accountId: binding.custodianAccountId, installationId: binding.installationId },
                 ...(admission.admittedReviewedChildActionId ? { admittedReviewedChildActionId: admission.admittedReviewedChildActionId } : {}),
-                ...(admission.acceptedDeploymentEnvironmentId ? { acceptedDeploymentEnvironmentId: admission.acceptedDeploymentEnvironmentId } : {}),
+                ...(admission.acceptedDeployment ? { acceptedDeployment: admission.acceptedDeployment } : {}),
                 authentication: readSessionAccessAuthenticationFromRequest(request), request: openRequest,
                 readCurrentPresence, readPoolSourceEligibility: createTeamCredentialPoolSourceEligibilityReader(app.forwardRpcForUser),
                 nowMs: Date.now(), grantId: crypto.randomUUID(),

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { fetchRepeatKey, saveRepeatKey, deleteRepeatKeyExact } from '@/storage/queue/repeatKey';
+import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey, deleteRepeatKeyExact } from '@/storage/queue/repeatKey';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
@@ -25,7 +25,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { readProviderBrokerInitiatorEndpointInTx, admitProviderBrokerTopology } from '@/app/providers/brokerConsumerAdmission';
 import { signProviderBrokerActionRouteGrantV3 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
-import { admitTeamCredentialOperationBindingInTx } from './sessionBinding';
+import { admitTeamCredentialOperationBindingInTx, admittedDeploymentBrokerEntitlementKey } from './sessionBinding';
 import { admitTeamCredentialActionDeclarationInTx, readTeamCredentialActionDeclaration } from './actionDeclarationAdmission';
 import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementFingerprint } from './brokerPlacementResolver';
 
@@ -34,8 +34,8 @@ export type TeamCredentialActionBrokerOpenInput = Readonly<{
     initiatorInstallation: Readonly<{ accountId: string; installationId: string }>;
     rootActionId: string;
     admittedReviewedChildActionId?: string;
-    /** Active admitted deployment Environment verified by Home's signed execution owner. */
-    acceptedDeploymentEnvironmentId?: string;
+    /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
+    acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }>;
     authentication: SessionAccessAuthentication;
     request: ProviderBrokerActionOpenRequestV3;
     readCurrentPresence(input: Readonly<{ initiatorAccountId: string; initiatorMachineId: string;
@@ -117,7 +117,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             consumer: { kind: 'action_operation', resourceId: request.resourceId }, accountId: input.actorAccountId,
             slot: { kind: 'connected_service_purpose', purpose: request.consumer.purpose },
             deliveryMode: 'brokered', authentication: input.authentication,
-            ...(input.acceptedDeploymentEnvironmentId ? { acceptedDeploymentEnvironmentId: input.acceptedDeploymentEnvironmentId } : {}),
+            ...(input.acceptedDeployment ? { acceptedDeployment: input.acceptedDeployment } : {}),
         });
         if (!admitted.ok) return { ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason),
             refusalReason: admitted.reason };
@@ -174,6 +174,18 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             target: { custodianAccountId: resource.custodianAccountId, machineId: broker.machineId, endpointId: endpoint.endpointId },
         } });
         await saveRepeatKey(tx, admissionKey, input.grantId, new Date(authority.payload.expiresAt));
+        if (input.acceptedDeployment) {
+            await saveRepeatKey(
+                tx,
+                admittedDeploymentBrokerEntitlementKey({
+                    deploymentId: input.acceptedDeployment.deploymentId,
+                    accountId: input.actorAccountId,
+                    resourceId: resource.id,
+                }),
+                resource.teamId,
+                defaultRepeatKeyExpiresAt(new Date(input.nowMs)),
+            );
+        }
         return { ok: true as const, authority, target: { custodianAccountId: resource.custodianAccountId,
             brokerMachineId: broker.machineId, endpointId: endpoint.endpointId, endpointRevision: endpoint.revision,
             endpoint: { endpointId: endpoint.endpointId, ...(endpoint.relayUrls ? { relayUrls: [...endpoint.relayUrls] } : {}),

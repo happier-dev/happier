@@ -173,9 +173,9 @@ export async function readAcceptedDeploymentReceiptInTx(tx: Tx, binding: Accepte
             originalRequest,
             { state: { in: deploymentInProgressStates() } },
         ] } : originalRequest),
-        // Observation spends the installation's existing receipt custody, not
-        // another permission to repeat the original requester's native effect.
-        ...(!receiptControl ? { requestedByAccountId: binding.accountId } : {}),
+        // Observation transitions spend the installation's existing receipt custody;
+        // read-only observation continuations without a transition remain bound to the requester.
+        ...(!stopping && !(observing && continuation) ? { requestedByAccountId: binding.accountId } : {}),
         acceptedControllerMachineId: binding.machineId, acceptedControllerInstallationId: binding.installationId,
         // Keep the active-job lookup in this same query for Workflow roots.
         ...(workflowRun && !receiptControl ? { requestedByAccount: { automationRuns: { some: workflowRun } } } : {}),

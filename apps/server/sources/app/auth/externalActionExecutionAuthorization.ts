@@ -1631,7 +1631,7 @@ export type VerifiedExternalActionExecutionRequest = Readonly<{
         /** Readiness consumes controller availability and secret-scope coverage. */
         readinessFacts?: true }> }>;
     quotaBrokerAdmission?: Readonly<{ resourceId: string; machineId: string }>;
-    actionBrokerAdmission?: NonNullable<ReturnType<typeof readActionBrokerHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string; acceptedDeploymentEnvironmentId?: string }>;
+    actionBrokerAdmission?: NonNullable<ReturnType<typeof readActionBrokerHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string; acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string }> }>;
     /** Exact signed requester Action; Team admission decides declaration and source before disclosure. */
     actionMaterialAdmission?: NonNullable<ReturnType<typeof readActionMaterialHttpPurpose>> & Readonly<{ rootActionId: string; machineId: string; admittedReviewedChildActionId?: string }>;
     /** Exact Environment selected by an admitted finite registry update check. */
@@ -2809,7 +2809,6 @@ async function verifyCommon(
         : null;
     const acceptedDeployment = (deploymentContinuation
         || observingRead !== null
-        || binding.actionId === DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 && actionBrokerAdmission !== undefined
         || deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission) !== undefined)
         && verifyBoundMachineKey()
         && await readAcceptedDeploymentReceiptInTx(db, binding, deploymentContinuation, {
@@ -2901,7 +2900,8 @@ async function verifyCommon(
             ...(targetRetentionPurpose ? { deploymentTargetRetentionAdmission: targetRetentionPurpose } : {}),
             ...(actionMaterialAdmission ? { actionMaterialAdmission } : {}),
             ...(actionBrokerAdmission ? { actionBrokerAdmission: { ...actionBrokerAdmission,
-                acceptedDeploymentEnvironmentId: acceptedDeployment.environmentId } } : {}),
+                ...(binding.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
+                    ? { acceptedDeployment: { deploymentId: acceptedDeployment.id, environmentId: acceptedDeployment.environmentId } } : {}) } } : {}),
             ...(proof.reviewedChild ? { reviewedChildAdmission: proof.reviewedChild } : {}),
             ...(signedChildPurpose.rolloutRecoveryScope ? { rolloutRecoveryScope: signedChildPurpose.rolloutRecoveryScope } : {}) } : refuse('principal');
     }

@@ -116,6 +116,19 @@ describe('finite Team Action single-use Home admission', () => {
             contentHeaderVersion: 1,
             contentBodyVersion: 1,
         } });
+        const selectedResourceRow = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: shared.resource.id } });
+        const unselectedResource = await db.teamCredentialResource.create({ data: {
+            teamId: shared.team.id,
+            custodianAccountId: shared.custodian.id,
+            displayName: 'Unselected same-Team same-service credential',
+            sourceKind: selectedResourceRow.sourceKind,
+            sourceBindingJson: selectedResourceRow.sourceBindingJson,
+            disclosureCeiling: selectedResourceRow.disclosureCeiling,
+            sessionUsePolicy: selectedResourceRow.sessionUsePolicy,
+            brokerMachineId: selectedResourceRow.brokerMachineId,
+            allMembersDeliveryMode: 'brokered',
+            enabled: true,
+        } });
         const otherTeam = await db.team.create({ data: { name: 'Other team' } });
         const otherSource = await db.projectSource.create({ data: {
             name: 'Other team source',
@@ -135,29 +148,54 @@ describe('finite Team Action single-use Home admission', () => {
             contentHeaderVersion: 1,
             contentBodyVersion: 1,
         } });
-        // Remove the recipient from the Team after deployment admission.
-        await db.teamMembership.deleteMany({ where: { teamId: shared.team.id, accountId: shared.recipient.id } });
+        const deploymentId = crypto.randomUUID();
         const baseOpen = { actorAccountId: shared.recipient.id, rootActionId: shared.consumer.actionId,
             initiatorInstallation: { accountId: shared.recipient.id, installationId: shared.input.actionAdmission.installationId },
             authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user', authTokenAuthenticationEvidence: [] }),
             request: { v: 3 as const, resourceId: shared.resource.id, initiatorMachineId: shared.machine.id,
                 consumer: shared.consumer, inputDigest: computeActionInputApprovalDigestV1(shared.consumer.actionId, {}) },
             readCurrentPresence, nowMs: Date.now(), signingKey };
+        // Before Team withdrawal, a current Team member WITHOUT a grant to this resource MUST be refused even with an active acceptedDeployment.
+        const ungrantedMember = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: shared.team.id, accountId: ungrantedMember.id, role: 'member' } });
+        expect(await openTeamCredentialActionBroker({ ...baseOpen, actorAccountId: ungrantedMember.id,
+            grantId: crypto.randomUUID(),
+            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } }))
+            .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        // Before Team withdrawal, the admitted deployment opens and consumes its exact selected credential.
+        const initialOpen = await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
+            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } });
+        expect(initialOpen).toMatchObject({ ok: true });
+        if (!initialOpen.ok) throw new Error('Initial deployment open failed');
+        expect(await admitTeamCredentialActionBrokerRequest({
+            authenticatedBrokerAccountId: shared.custodian.id,
+            request: { v: 3, authority: initialOpen.authority },
+            verifyAuthority: authority => verifyProviderBrokerActionRouteGrantSignatureV3({ authority,
+                signingCapability: { keyId: signingKey.keyId, publicKey: Buffer.from(keys.publicKey).toString('base64url'), expiresAt: null },
+                nowMs: Date.now() }),
+        })).toEqual({ ok: true });
+        // Remove the recipient from the Team after deployment admission.
+        await db.teamMembership.deleteMany({ where: { teamId: shared.team.id, accountId: shared.recipient.id } });
         // Ordinary new open without an active admitted deployment is refused.
         expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID() }))
             .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
         // Cross-Team admitted deployment cannot borrow this Team's credential.
         expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
-            acceptedDeploymentEnvironmentId: otherEnv.id }))
+            acceptedDeployment: { deploymentId, environmentId: otherEnv.id } }))
             .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
-        // Same-Team active admitted deployment can finish using the brokered Team credential.
+        // Same-Team, same-service, enabled & brokered, effective custodian — but unselected resourceId — MUST be refused.
+        expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
+            request: { ...baseOpen.request, resourceId: unselectedResource.id },
+            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } }))
+            .toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+        // Same-Team active admitted deployment can finish using its exact admitted brokered Team credential.
         const admitted = await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
-            acceptedDeploymentEnvironmentId: teamEnv.id });
+            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } });
         expect(admitted).toMatchObject({ ok: true });
         // Disabling the resource itself still stops further broker opens.
         await db.teamCredentialResource.update({ where: { id: shared.resource.id }, data: { enabled: false } });
         expect(await openTeamCredentialActionBroker({ ...baseOpen, grantId: crypto.randomUUID(),
-            acceptedDeploymentEnvironmentId: teamEnv.id }))
+            acceptedDeployment: { deploymentId, environmentId: teamEnv.id } }))
             .toMatchObject({ ok: false });
     });
 });
