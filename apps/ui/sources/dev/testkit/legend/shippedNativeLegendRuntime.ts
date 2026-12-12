@@ -31,6 +31,8 @@ const SHIPPED_NATIVE_FABRIC_UI_MANAGER = Object.freeze({
     __happierShippedNativeLegendHarness: true as const,
 });
 
+const PAIRED_FRAME_CANCEL = Symbol.for('happier.vitest.pairedFrameCancel');
+
 /**
  * Installs a frame scheduler for the `node` test environment.
  *
@@ -52,6 +54,15 @@ export function installShippedNativeFrameScheduler(): void {
     }
     if (typeof target.cancelAnimationFrame !== 'function') {
         target.cancelAnimationFrame = (handle: number) => clearTimeout(handle);
+    } else if (!(target.cancelAnimationFrame as { [PAIRED_FRAME_CANCEL]?: true })[PAIRED_FRAME_CANCEL]) {
+        // The Worklets mock replaces `requestAnimationFrame` with a `setTimeout` whose handle is a Timeout object,
+        // while a jsdom window brings its own `cancelAnimationFrame`, which cannot cancel it. The frame would then
+        // fire after its owner stopped, and after jsdom teardown it would find no `requestAnimationFrame` to reschedule.
+        const cancelWindowFrame = target.cancelAnimationFrame as (handle: number) => void;
+        const cancelFrame = (handle: number | ReturnType<typeof setTimeout>) => (
+            typeof handle === 'object' ? clearTimeout(handle) : cancelWindowFrame(handle)
+        );
+        target.cancelAnimationFrame = Object.assign(cancelFrame, { [PAIRED_FRAME_CANCEL]: true as const });
     }
 }
 
