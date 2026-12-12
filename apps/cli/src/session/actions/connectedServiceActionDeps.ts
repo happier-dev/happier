@@ -206,6 +206,10 @@ export function createCliConnectedServiceAction(params: Readonly<{
             // Authority that retired while authorizing never sends the write.
             return params.isCredentialCurrent?.() === false ? null : headers;
           } }));
+        if (result.status === 'invalid' && result.authorizationFailure?.errorCode) {
+          const errorCode = result.authorizationFailure.errorCode;
+          throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, failureCause: result.authorizationFailure });
+        }
         if (result.status === 'unavailable') await assertReadCurrent();
         return result.status;
       },

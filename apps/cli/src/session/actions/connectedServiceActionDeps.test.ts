@@ -89,6 +89,36 @@ const accountDirectUserContext = { surface: 'cli', authority: 'present_user', ac
 describe('native connected-service Action adapter', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); resetActiveAccountSettingsSnapshotForTests(); });
 
+  it('preserves the Home authorization refusal for a Connected Account credential promotion', async () => {
+    const { token, credentials, operationContext } = directKeyAccount('direct-key-promotion-refused');
+    const server = Fastify();
+    serveEmptySavedSecretCatalog(server);
+    server.get('/v1/account/encryption/currentness', async () => ({
+      mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' },
+    }));
+    let promotionResponses = 0;
+    server.post(promotePath, async (request, reply) => {
+      expect(SharedSavedSecretPromoteInputV1Schema.parse(request.body).connectedAccountCredentialMutation).toBeDefined();
+      promotionResponses += 1;
+      return reply.code(403).send({ error: 'present_user_required' });
+    });
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    try {
+      const action = createCliConnectedServiceAction({ serverId: 'home', credentials, operationContext: operationContext(home),
+        resolveHeaders: () => ({ Authorization: `Bearer ${token}` }),
+        callMachineAction: async () => { throw new Error('Account save has no Machine'); } });
+      const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action });
+      const result = await executor.execute('connectedServices.accounts.credentials.save', {
+        account: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'refused-save' },
+        modeId: 'api-key', fields: { token: 'sk-ant-direct-key' },
+      }, accountDirectUserContext);
+      expect(promotionResponses).toBe(1);
+      expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required',
+        failureCause: { errorCode: 'present_user_required', httpStatus: 403 } });
+    } finally { await server.close(); }
+  });
+
   it('reads only the selected pool on its captured Home and refuses a retired Account without contacting a Machine', async () => {
     const { token, credentials } = directKeyAccount('selected-pool-requester');
     const ref = { service: { pluginId: 'example.accounts', localId: 'work' }, groupId: 'selected' };

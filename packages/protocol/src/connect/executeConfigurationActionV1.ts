@@ -14,7 +14,7 @@ import { assertConnectedAccountOperationTransportV1, buildConnectedAccountListDe
 import { CONNECTED_ACCOUNT_AUTHENTICATION_ACTION_ID_BY_OPERATION, CONNECTED_SERVICES_CATALOG_LIST_ACTION_ID_V1 } from './configurationActionIdsV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { PluginDiagnosticDataV1Schema } from '../daemon/pluginContributionIntrospection.js';
-import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
+import { parseActionExecuteFailure, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ConnectedServiceQuotaRecoveryCreditConsumeResponseV1Schema } from '../sessions/work/state/sessionWorkStateRpc.js';
 import { AccountProfileSchema } from '../account/profile.js';
 import { deriveAccountHealth, worstAccountHealth } from './accountHealth.js';
@@ -856,7 +856,7 @@ export async function executeConnectedServiceConfigurationActionV1(
     if (error instanceof Error && 'code' in error && typeof error.code === 'string'
       && (actionId === 'connectedServices.accounts.credentials.save' || actionId === 'connectedServices.pools.get'
         || error.code === 'qualified_connected_accounts_inconsistent_peer')) {
-      return { ok: false, errorCode: error.code, error: error.code };
+      return parseActionExecuteFailure(error) ?? { ok: false, errorCode: error.code, error: error.code };
     }
     throw error;
   }

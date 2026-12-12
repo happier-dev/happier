@@ -3,12 +3,12 @@ import type { QualifiedConnectedAccountCredentialMutationSuccessV4Schema } from 
 import type { StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
-import { prepareSavedSecretResourceCreateForOperation, promoteSavedSecretResourceForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { prepareSavedSecretResourceCreateForOperation, promoteSavedSecretResourceForOperation, type SavedSecretPromotionOperationResultV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 export type ConnectedAccountCredentialSecretV1 = Readonly<{ resourceId: string; displayName: string; kind: 'apiKey'; value: string }>;
 type PromotionResult = Readonly<{ status: 'applied'; credential?: ReturnType<typeof QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse> }>
-  | Readonly<{ status: 'conflict' | 'unavailable' | 'outcome_unknown' | 'invalid' }>;
+  | Exclude<SavedSecretPromotionOperationResultV1, { status: 'applied' }>;
 
 /**
  * A Connected Account credential whose declared secret keys are new Saved
@@ -39,7 +39,7 @@ export async function promoteConnectedAccountCredentialSecrets(input: Readonly<{
     input: { ...first, ...(additional.length ? { additionalSavedSecretResources: additional } : {}), nextSettings: null, profileMutations: [],
       referenceCensus: { scope: 'catalogs', accountMode: input.accountMode, catalogs: {} }, connectedAccountCredentialMutation: input.credential },
   });
-  if (result.status !== 'applied') return { status: result.status };
+  if (result.status !== 'applied') return result;
   return result.connectedAccountCredential ? { status: 'applied', credential: { success: true, ...result.connectedAccountCredential } }
     : { status: 'applied' };
 }
