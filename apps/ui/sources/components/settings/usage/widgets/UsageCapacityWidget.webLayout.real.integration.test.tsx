@@ -31,7 +31,7 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 installWebLayoutBridge();
 await import('@/agents/backendCatalog/agentCatalogProjection');
 
-it('paints every word of an unreported allowance beside metered accounts at a narrow width', async () => {
+it('lists accounts on distinct rows and paints the full unreported allowance at a narrow width', async () => {
     const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
     const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
     const group = { service, groupId: 'fixture-pool' };
@@ -98,28 +98,30 @@ it('paints every word of an unreported allowance beside metered accounts at a na
                 </WidgetPresentationProvider>
             </InjectedAuthProvider>,
         ));
-        const sentence = t('usage.board.plans.cellNoAllowance');
-        const qualifier = sentence.charAt(0).toLocaleUpperCase() + sentence.slice(1);
+        const qualifier = t('usage.board.plans.cellNoAllowance');
         const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 },
             minimumFontSize: 18, texts: [qualifier], settle: replay => act(replay) });
         const work = layout.rect('capacity.cell.work');
         const research = layout.rect('capacity.cell.research');
         const personal = layout.rect('capacity.cell.personal');
         const pool = layout.rect('capacity.pool.fixture-pool');
-        expect(research.top).toBe(work.top);
-        expect(research.top).toBe(personal.top);
-        expect(research.left).toBeGreaterThan(work.right);
-        expect(research.right).toBeLessThan(personal.left);
+        expect(research.top).toBeGreaterThan(work.bottom);
+        expect(personal.top).toBeGreaterThan(research.bottom);
+        expect(research.left).toBe(work.left);
+        expect(research.width).toBe(work.width);
+        expect(personal.left).toBe(work.left);
+        expect(personal.width).toBe(work.width);
         expect(research.left).toBeGreaterThan(pool.left);
         expect(research.right).toBeLessThan(pool.right);
-        expect(research.width).toBeLessThanOrEqual(80);
         const reading = layout.textRects(qualifier);
         expect(reading).toHaveLength(1);
         expect(reading[0]!.clipped).toBe(false);
-        expect(reading[0]!.textFragments!.length).toBeGreaterThan(2);
+        expect(reading[0]!.textFragments!.length).toBeGreaterThan(0);
         for (const fragment of reading[0]!.textFragments!) {
             expect(fragment.left).toBeGreaterThanOrEqual(research.left - 1);
             expect(fragment.right).toBeLessThanOrEqual(research.right + 1);
+            expect(fragment.top).toBeGreaterThanOrEqual(research.top - 1);
+            expect(fragment.bottom).toBeLessThanOrEqual(research.bottom + 1);
             expect(fragment.bottom).toBeLessThanOrEqual(reading[0]!.bottom + 1);
         }
     } finally {
