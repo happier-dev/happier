@@ -1393,17 +1393,19 @@ export function registerAutomationV3Routes(
             })),
         },
     }, async (request, reply) => {
+        const cursor = request.query?.cursor || undefined;
         const result = await listAutomationRuns({
             accountId: request.userId,
             automationId: request.params.id,
             limit: request.query?.limit ?? 20,
-            cursor: request.query?.cursor,
+            cursor,
             attention: request.query?.attention,
         });
         if (!result) return reply.code(404).send({ error: "automation_not_found" });
-        const dispositions = await listAutomationTriggerDispositionsInSnapshot(db, {
+        // The disposition window belongs to the first page, independently of Run pagination.
+        const dispositions = cursor === undefined ? await listAutomationTriggerDispositionsInSnapshot(db, {
             accountId: request.userId, automationId: request.params.id,
-        });
+        }) : [];
         return {
             runs: result.runs.map(toAutomationRunV3ListApiDto),
             nextCursor: result.nextCursor,

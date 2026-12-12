@@ -18,7 +18,7 @@ import { inTx } from "@/storage/inTx";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAutomationV3Routes } from "@/app/api/routes/automations/registerAutomationV3Routes";
 import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/registerWorkflowRunStorageRoutes";
-import { AutomationDefinitionListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
+import { AutomationDefinitionListResponseSchema, AutomationV3RunListResponseSchema } from "@happier-dev/protocol/automations/automationApiV3";
 import { deriveAutomationOccurrenceKeyV1 } from "@happier-dev/protocol/automations/automationOccurrenceV1";
 import { encodeAutomationRunCause } from "@/app/automations/automationRunCauseCodec";
 import { AutomationTriggerIdSchema } from "@happier-dev/protocol/automations/automationTriggerIdentity";
@@ -85,6 +85,59 @@ afterAll(async () => {
         nativePrototype.$executeRawUnsafe = nativeExecute;
     }
     if (harness) await harness.close();
+});
+
+it('reads the REST Run disposition trail only on the first page and preserves its identities on refresh', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const automation = await db.automation.create({ data: { accountId: account.id, name: 'Trigger history',
+        targetType: null, templateCiphertext: '{}' } });
+    const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+    const runIds = [crypto.randomUUID(), crypto.randomUUID()];
+    const observedAt = new Date(Date.UTC(2026, 10, 1));
+    await db.automationRun.createMany({ data: runIds.map((id, index) => {
+        const time = new Date(observedAt.getTime() + index);
+        return { id, accountId: account.id, automationId: automation.id, originKind: 'automation', state: 'failed',
+            ...encodeAutomationRunCause({ kind: 'manual', invokedAt: time.getTime() }),
+            createdAt: time, scheduledAt: time, dueAt: time };
+    }) });
+    await inTx(tx => appendAutomationTriggerDispositionsInTx(tx, { accountId: account.id, observedAt, entries: [
+        { automationId: automation.id, triggerId, disposition: 'filter_rejected' },
+    ] }));
+
+    const app = createAuthenticatedTestApp();
+    registerAutomationV3Routes(app);
+    await app.ready();
+    let dispositionReads = 0;
+    const writes: string[] = [];
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.action === 'queryRaw' && request.rawSql?.includes('AutomationTriggerDisposition')) dispositionReads++;
+        if (request.action === 'executeRaw' || /^(create|update|delete|upsert)/.test(request.action)) writes.push(request.action);
+    } });
+    const read = async (cursor?: string) => {
+        const query = new URLSearchParams({ limit: '1', ...(cursor === undefined ? {} : { cursor }) });
+        const response = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}/runs?${query}`,
+            headers: { 'x-test-user-id': account.id } });
+        expect(response.statusCode, response.body).toBe(200);
+        return AutomationV3RunListResponseSchema.parse(response.json());
+    };
+    try {
+        const first = await read();
+        expect(first.runs.map(run => run.id)).toEqual([runIds[1]]);
+        expect(first.dispositions).toEqual([expect.objectContaining({ triggerId, disposition: 'filter_rejected' })]);
+        expect(dispositionReads).toBe(1);
+        if (first.nextCursor === null) throw new Error('Expected the second Run page');
+
+        const second = await read(first.nextCursor);
+        expect(second.runs.map(run => run.id)).toEqual([runIds[0]]);
+        expect(second.dispositions).toBeUndefined();
+        expect(dispositionReads).toBe(1);
+        expect((await read()).dispositions).toEqual(first.dispositions);
+        expect(dispositionReads).toBe(2);
+        expect(writes).toEqual([]);
+    } finally {
+        stop();
+        await app.close();
+    }
 });
 
 it("filters trigger history before paging and binds continuation to that trigger through the storage route", async () => {
