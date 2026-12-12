@@ -298,6 +298,38 @@ describe('SegmentedTabBar', () => {
   );
 
   it.each([false, true])(
+    'keeps the track a recess inside floating material on the web, so the chosen segment stands above it (dark=%s)',
+    async (dark) => {
+      const { SegmentedTabBar } = await import('./SegmentedTabBar');
+      const { Platform } = await import('react-native');
+      const activeTheme = dark ? darkTheme : lightTheme;
+      const previousPlatform = Platform.OS;
+      materialThemeState.dark = dark;
+      (Platform as { OS: string }).OS = 'web';
+      try {
+        const screen = await renderScreen(
+          <FloatingSegmentScene>
+            <SegmentedTabBar tabs={TABS} activeTabId="beta" onSelectTab={() => {}} compact testIDPrefix="material-track" />
+          </FloatingSegmentScene>,
+        );
+        // The track is the one painted through the plane's nested colour mix.
+        const trackPaints = screen
+          .findAllByType('View' as never)
+          .map((node) => flattenStyle(node.props.style).backgroundColor)
+          .filter((paint): paint is string => typeof paint === 'string' && paint.includes('color-mix'));
+        expect(trackPaints).toHaveLength(1);
+        // The plane's control fill is for fields and chips; a recess painted with it rises to or above the thumb.
+        expect(trackPaints[0]).toContain(activeTheme.colors.segmentedControl.trackBackground);
+        expect(trackPaints[0]).not.toContain(activeTheme.colors.surface.selected);
+        await screen.unmount();
+      } finally {
+        (Platform as { OS: string }).OS = previousPlatform;
+        materialThemeState.dark = false;
+      }
+    },
+  );
+
+  it.each([false, true])(
     'draws the chosen segment of a glass track as a tint of ink over the glass, never a solid island (owner 11-11 #11, dark=%s)',
     async (dark) => {
       const { SegmentedTabBar } = await import('./SegmentedTabBar');

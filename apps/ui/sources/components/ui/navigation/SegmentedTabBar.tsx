@@ -933,7 +933,9 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                     pills ? styles.innerPills : null,
                     plain ? styles.innerPlain : null,
                     contentSized && props.trackAlign === 'end' ? styles.innerContentEnd : null,
-                    !pills && !plain ? { backgroundColor: paintColor(theme.colors.segmentedControl.trackBackground) } : null,
+                    // The track is a recess under the chosen segment. A containing panel's control fill (the default
+                    // translucent colour) would lift it to or above the segment in dark, so it keeps its own colour.
+                    !pills && !plain ? { backgroundColor: paintColor(theme.colors.segmentedControl.trackBackground, theme.colors.segmentedControl.trackBackground) } : null,
                     disabled ? styles.innerDisabled : null,
                     awaitingFit ? styles.innerAwaitingFit : null,
                     themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'tab-bar', part: 'root' } : undefined),

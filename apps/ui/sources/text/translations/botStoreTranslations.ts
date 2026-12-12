@@ -18,7 +18,7 @@ const words = {
 export function botStoreTranslations(language: SupportedLanguage) {
     const [fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle] = words[language];
-    return { fromHappier: FROM_HAPPIER[language] ?? 'From Happier', fromHappierDescription: FROM_HAPPIER_DESCRIPTION[language], automationOff: AUTOMATION_OFF[language],
+    return { storeTitle: STORE_TITLE[language], fromHappier: FROM_HAPPIER[language] ?? 'From Happier', fromHappierDescription: FROM_HAPPIER_DESCRIPTION[language], automationOff: AUTOMATION_OFF[language],
         memoryUpdated: MEMORY_UPDATED[language][0], memoryChanges: memoryChanges(language),
         automationDraftTitle: AUTOMATION_DRAFT[language].title, automationDraftProposed: AUTOMATION_DRAFT[language].proposed,
         automationDraftOff: AUTOMATION_DRAFT[language].off, automationDraftState: AUTOMATION_DRAFT[language].state,
@@ -29,6 +29,12 @@ export function botStoreTranslations(language: SupportedLanguage) {
         roomEveryMessageBody: 'The Bot answers each message a person posts.',
         cancelAsk: 'Cancel ask', askAlreadyDelivered: 'The Bot has already received this ask.', finishSetup: 'Finish setting up' };
 }
+
+/** The Store's Bots page as a destination: named for what it lists, so it is never confused with the Bots roster beside it. */
+const STORE_TITLE: Record<SupportedLanguage, string> = {
+    en: 'Bot templates', fr: 'Modèles de Bot', de: 'Bot-Vorlagen', es: 'Plantillas de Bot', it: 'Modelli di Bot', pt: 'Modelos de Bot',
+    ca: 'Plantilles de Bot', ja: 'Botテンプレート', ru: 'Шаблоны Бота', pl: 'Szablony Bota', 'zh-Hans': 'Bot 模板', 'zh-Hant': 'Bot 範本',
+};
 
 const FROM_HAPPIER: Partial<Record<SupportedLanguage, string>> = {
     fr: 'Par Happier', de: 'Von Happier', es: 'De Happier', it: 'Da Happier', pt: 'Da Happier',

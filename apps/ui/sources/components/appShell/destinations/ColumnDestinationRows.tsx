@@ -30,6 +30,7 @@ import {
     SESSION_LIST_ROW_SELECTION_RADIUS,
 } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { sessionListStyles } from '@/components/sessions/shell/sessionListStyles';
+import { useCollectionRowSelectedOnPlaneFill } from '@/components/ui/lists/collection/CollectionList';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { useIsTablet } from '@/utils/platform/responsive';
@@ -154,6 +155,9 @@ export const ColumnRow = React.memo(function ColumnRow(props: Readonly<{
     const { theme } = useUnistyles();
     const measuredRowHeight = useColumnRowHeight();
     const rowHeight = props.rowHeight ?? measuredRowHeight;
+    // The open row stands on the column's plane in the plane's selected fill, as every column row does; a hovered row
+    // never reads more chosen than the open one.
+    const selectedFill = useCollectionRowSelectedOnPlaneFill();
     // The carried card, Open in menu and composer chip name the row as it reads (a pinned board's own name).
     return <WorkspaceDestinationRow href={props.href} entityTitle={props.title || undefined}><Item
         testID={props.testID}
@@ -171,7 +175,7 @@ export const ColumnRow = React.memo(function ColumnRow(props: Readonly<{
         // `style` lands last on the row CONTAINER, so it beats the density minimum and
         // the Pressable hugs it exactly; `pressableStyle` would leave dead space.
         style={props.subtitle ? { minHeight: rowHeight } : { height: rowHeight, minHeight: rowHeight }}
-        pressableStyle={ROW_FILL_SHAPE_STYLE}
+        pressableStyle={props.selected ? [ROW_FILL_SHAPE_STYLE, selectedFill] : ROW_FILL_SHAPE_STYLE}
         disabled={props.disabled}
         selected={props.selected}
         onPress={props.onPress}

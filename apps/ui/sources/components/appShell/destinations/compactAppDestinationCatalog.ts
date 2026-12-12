@@ -407,7 +407,7 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         routePath: PLUGINS_APP_ROUTE, currentRoutePatterns: PLUGINS_APP_PAGE_PATTERNS,
     },
     {
-        id: 'store.bots', titleKey: 'bots.title', icon: BOTS_GLYPH,
+        id: 'store.bots', titleKey: 'botTemplates.storeTitle', icon: BOTS_GLYPH,
         placement: { kind: 'column', column: 'plugins' }, activation: 'navigate',
         routePath: '/plugins/bots', contextual: true,
     },

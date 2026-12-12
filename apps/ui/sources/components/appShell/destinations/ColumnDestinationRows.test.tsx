@@ -180,6 +180,16 @@ describe('ColumnDestinationRows', () => {
         expect(rowIds(discussions)).toEqual([]);
     });
 
+    it('fills only the open row, so a hovered row never reads more chosen than the open one', async () => {
+        routeState.pathname = '/plugins/acme.log/log/today';
+        setCatalog({ pages: [page('log', { requestedPlacement: { kind: 'column', column: 'sessions' } })] });
+        const { ColumnDestinationRows } = await import('./ColumnDestinationRows');
+        const screen = await render(<ColumnDestinationRows column="sessions" />);
+        const fillOf = (testID: string) => StyleSheet.flatten(rowFor(screen, testID)?.props.pressableStyle)?.backgroundColor;
+        expect(fillOf('compact-app-destination:plugin:acme.log:log')).toEqual(expect.any(String));
+        expect(fillOf('external-sessions-browse-button')).toBeUndefined();
+    });
+
     it.each([
         { platformOS: 'ios' as const, isTablet: true },
         { platformOS: 'ios' as const, isTablet: false },

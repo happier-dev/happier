@@ -125,6 +125,12 @@ describe('workspace route identity round trips', () => {
         expect(ref).toMatchObject({ kind: 'store.bots' });
         expect(hrefForDestinationRef(catalog, ref!)).toBe('/plugins/bots');
     });
+    it('names every built-in destination once, so two rows in one list are never told apart by their glyph alone', () => {
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: ALL_BUILTINS });
+        const byTitle = new Map<string, string[]>();
+        for (const destination of catalog) byTitle.set(destination.title, [...(byTitle.get(destination.title) ?? []), destination.id]);
+        expect([...byTitle].filter(([, ids]) => ids.length > 1)).toEqual([]);
+    });
     it('opens an Environment in Services, beside the Services column (lab pfc-redesign: the column is kept)', () => {
         const catalog = resolveCompactAppDestinations({ pages: [], builtins: ALL_BUILTINS });
         expect(catalog.find(destination => destination.id === 'deployments')).toMatchObject({ column: 'services', routePath: '/projects/deployments' });
