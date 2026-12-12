@@ -1,10 +1,11 @@
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import type { JsonValue, PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
+import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { asObject, type Container, type Post } from './providers/contract.js';
+import { asObject, refusal, type Container, type Post } from './providers/contract.js';
 import type { PublishOutcome } from './providers.js';
 import { SOCIAL_COLLECTION_MIGRATIONS, SOCIAL_POSTS_MIGRATIONS_ARTIFACT_ID } from './collectionMigrations.js';
 
@@ -101,6 +102,26 @@ export function collection(context: PluginInvocationContext) {
     return requireAccountStorage(context, {
         code: 'social_storage_unavailable', message: 'Social post history is unavailable.',
     }).collection(scheduledPosts);
+}
+
+export async function readScheduledPostHistoryPage(cursor: string | undefined, context: PluginInvocationContext) {
+    const { signal, services } = context;
+    if (!cursor?.startsWith('cloud:')) {
+        const page = await collection(context).query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor }, { signal });
+        return { rows: page.rows, nextCursor: page.nextCursor ?? 'cloud:' };
+    }
+    let openedPage: { rows: readonly { value: JsonValue; revision: number }[]; nextAfterId?: string } | undefined;
+    const afterId = cursor.slice('cloud:'.length);
+    const result = await services.actions.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.list, afterId ? { afterId } : {}, {
+        signal, cloudSocialPost: { openedPage: page => { openedPage = page; } },
+    });
+    if (isPluginActionApprovalRequestCreated(result)) return result;
+    if (!openedPage) throw refusal('social_storage_unavailable');
+    const rows = openedPage.rows.map(({ value, revision }) => {
+        const parsed = scheduledPosts.schema.parse(value);
+        return { rowId: parsed.id, value: parsed, revision };
+    });
+    return { rows, nextCursor: openedPage.nextAfterId ? `cloud:${openedPage.nextAfterId}` : null };
 }
 
 export function historyError(error: unknown) {

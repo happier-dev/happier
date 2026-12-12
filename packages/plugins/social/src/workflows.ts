@@ -1,12 +1,11 @@
 import type { PluginInvocationContext, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
-import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js';
-import { closed, collection, part, parts, recordedPosts, scheduledProject, text } from './postRecords.js';
+import { closed, part, parts, readScheduledPostHistoryPage, recordedPosts, scheduledProject, text } from './postRecords.js';
 import { asObject, refusal } from './providers/contract.js';
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { requireMediaDigest } from './media.js';
@@ -137,11 +136,12 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
     const min = invokedAtMs - (request.lookbackDays ?? 21) * day;
     const max = invokedAtMs - (request.feedbackHours ?? 48) * hour;
     const earliestFeedback = invokedAtMs - 72 * hour;
-    const store = collection(context);
     const entries: string[] = [];
+    let observedMetrics = 0;
     let cursor: string | undefined;
     do {
-        const page = await store.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor }, { signal });
+        const page = await readScheduledPostHistoryPage(cursor, context);
+        if (isPluginActionApprovalRequestCreated(page)) return page;
         const pagePosts: Array<Readonly<{ account: QualifiedConnectedAccountRef; id: string; url: string; readMetrics: boolean }>> = [];
         for (const { value } of page.rows) {
             if (request.campaign && value.campaign !== request.campaign) continue;
@@ -161,6 +161,7 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
         for (let index = 0; index < pagePosts.length; index += 1) {
             const post = pagePosts[index]!;
             const metrics = metricsByPost[index]!;
+            if (metrics.length) observedMetrics++;
             entries.push(`- ${post.url} \u00b7 ${metrics.length ? metrics.join(', ') : 'Provider metrics unavailable for the feedback window'}`);
         }
         cursor = page.nextCursor ?? undefined;
@@ -169,8 +170,9 @@ export async function weeklyLearning(request: ReturnType<typeof learningInput.pa
         header: { kind: 'markdown', title: 'Weekly Social takeaways' },
         body: ['# Weekly Social takeaways', '', '## Publications with a complete feedback window', '',
             ...(entries.length ? entries : ['No eligible publications in this window.']), '',
-            'Site attribution is unavailable in this run.',
-            '', '## Takeaways', '', '## Draft ideas to review', ''].join('\n'),
+            '## Takeaways', '',
+            `Provider metrics were available for ${observedMetrics} of ${entries.length} eligible publications.`,
+            'Site attribution is unavailable in this run.'].join('\n'),
     }, { signal });
     if (isPluginActionApprovalRequestCreated(saved)) return saved;
     return { artifactId: saved.artifactId, posts: entries.length };

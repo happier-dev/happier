@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import type { JsonValue, PluginInvocationContext, PluginWorkflowContributionV1 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated, SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { input } from '@happier-dev/plugin-sdk/automations';
-import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
@@ -10,7 +9,7 @@ import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, socialActionId } from './actionIds.js
 import { draftInput, draftOverrideFields, resolveDraft } from './postDraft.js';
 import { hashContent } from './postHash.js';
 import {
-    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, recordedPosts,
+    campaignFields, cloudCredential, closed, collection, historyError, jsonValue, parts, postRefs, readScheduledPostHistoryPage, recordedPosts,
     recordPublication, retainedScheduledPublication, scheduledPosts, scheduledProject, scheduledPublicationClaim,
     selectedScheduledDraft, selectedScheduledOutcome, providerOperand, selection, sha256, text, timestamp,
 } from './postRecords.js';
@@ -542,27 +541,10 @@ export async function reconcile(request: ReturnType<typeof reconcileInput.parse>
 
 export async function listScheduled({ cursor, campaign }: { cursor?: string; campaign?: string }, context: PluginInvocationContext) {
     const { signal, services } = context;
-    let page: readonly SavedPost[];
-    let nextCursor: string | null;
-    if (cursor?.startsWith('cloud:')) {
-        let openedPage: { rows: readonly { value: JsonValue; revision: number }[]; nextAfterId?: string } | undefined;
-        const afterId = cursor.slice('cloud:'.length);
-        const result = await services.actions.execute(SOCIAL_SCHEDULED_POST_ACTION_V1.list, afterId ? { afterId } : {}, {
-            signal, cloudSocialPost: { openedPage: value => { openedPage = value; } },
-        });
-        if (isPluginActionApprovalRequestCreated(result)) return result;
-        if (!openedPage) throw refusal('social_storage_unavailable');
-        page = openedPage.rows.map(({ value, revision }) => {
-            const parsed = scheduledPosts.schema.parse(value);
-            return { rowId: parsed.id, value: parsed, revision };
-        });
-        nextCursor = openedPage.nextAfterId ? `cloud:${openedPage.nextAfterId}` : null;
-    } else {
-        const listed = await collection(context).query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor }, { signal });
-        page = listed.rows;
-        nextCursor = listed.nextCursor ?? 'cloud:';
-    }
-    const rows = campaign === undefined ? page : page.filter(({ value }) => value.campaign === campaign);
+    const page = await readScheduledPostHistoryPage(cursor, context);
+    if (isPluginActionApprovalRequestCreated(page)) return page;
+    const { rows: publications, nextCursor } = page;
+    const rows = campaign === undefined ? publications : publications.filter(({ value }) => value.campaign === campaign);
     const projection = rows.some(({ value }) => value.automationId !== null)
         ? await services.actions.execute('workflow.trigger.list', { scope: 'account_inline' }, { signal }) : { sets: [] };
     if (!('sets' in projection)) return projection;
@@ -570,7 +552,7 @@ export async function listScheduled({ cursor, campaign }: { cursor?: string; cam
     const items = rows.map(({ value, revision }) => ({
         ...value, revision, parts: draftInput(value.parts), automation: value.automationId === null ? null : automations.get(value.automationId) ?? null,
     }));
-    return jsonValue.parse({ items, nextCursor: nextCursor ?? null });
+    return jsonValue.parse({ items, nextCursor });
 }
 
 async function disableAutomation(automationId: string, context: PluginInvocationContext) {

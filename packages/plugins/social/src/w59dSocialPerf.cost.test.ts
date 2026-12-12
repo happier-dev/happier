@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { weeklyLearning } from './workflows.js';
 import { describeSocialWhen } from './ui/model.js';
 
@@ -70,10 +71,14 @@ describe('W59-D Social performance cost contracts', () => {
                     },
                 },
                 actions: {
-                    async execute(ref: string | { localId: string }, payload: Record<string, unknown>) {
+                    async execute(ref: string | { localId: string }, payload: Record<string, unknown>, options?: ActionExecutionOptions) {
                         if (ref === 'artifact.create') {
                             savedBody = String(payload.body ?? '');
                             return { artifactId: 'art-weekly' };
+                        }
+                        if (ref === SOCIAL_SCHEDULED_POST_ACTION_V1.list) {
+                            options?.cloudSocialPost?.openedPage?.({ rows: [] });
+                            return { count: 0 };
                         }
                         return tracker.track(async () => ({
                             status: 'available',

@@ -1404,7 +1404,7 @@ describe('Social v2 Actions', () => {
         } finally { clock.mockRestore(); await host.dispose(); }
     });
 
-    it('writes an editable learning Artifact without optional plugins and excludes immature posts', async () => {
+    it('writes one editable learning Artifact across Machine and Cloud publications and excludes immature posts', async () => {
         const fixture = harness();
         const host = await fixture.actionHost();
         const day = 86_400_000;
@@ -1417,12 +1417,19 @@ describe('Social v2 Actions', () => {
                         posts: [{ id, url: 'https://social.example/' + id }] },
                 }, { expectedRevision: 'absent' });
             }
+            fixture.cloudPosts.set('cloud-post', { revision: 1, value: scheduledPosts.schema.parse({
+                id: 'cloud-post', siteId: 'site-1', account, scheduledAt: now - 7 * day,
+                parts: [{ text: 'Approved Cloud post' }], automationId: null,
+                outcome: { status: 'published', publishedAt: now - 7 * day,
+                    posts: [{ id: 'cloud-post', url: 'https://social.example/cloud-post' }] },
+            }) });
             await expect(host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, fixture.context(now)))
-                .resolves.toEqual({ artifactId: 'learning-artifact', posts: 2 });
+                .resolves.toEqual({ artifactId: 'learning-artifact', posts: 3 });
             const [, write] = fixture.trigger.mock.calls.find(([id]) => id === 'artifact.create')!;
             const artifact = getActionSpec('artifact.create').inputSchema.parse(write);
             expect(artifact.header.kind).toBe('markdown');
             expect('body' in artifact && artifact.body).toContain('https://social.example/eligible');
+            expect('body' in artifact && artifact.body).toContain('https://social.example/cloud-post');
             expect('body' in artifact && artifact.body).toContain('likes 0');
             expect('body' in artifact && artifact.body).not.toMatch(/social\.example\/(old|recent)/u);
             expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object').map(([id, input]) => [id, input])).toEqual([
