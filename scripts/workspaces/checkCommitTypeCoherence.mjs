@@ -789,13 +789,13 @@ export async function finalizeCommitTypeCoherence({ repo, checked, message, ref 
   const git = repository(repo);
   const original = { ...checked, base: git.gitText(['rev-parse', checked.base]).trim() };
   if (!git.sliceOf(original.base, original.tree).length) throw new Error('Cannot finalize an empty packet');
-  const { finalizeFrozenCommit } = await import('./commitGate.mjs');
+  const { withCommittedCommitGate } = await import('./commitGateBootstrap.mjs');
   const sign = git.gitText(['config', '--bool', '--default=false', '--get', 'commit.gpgsign']).trim() === 'true';
   const candidate = git.git(['commit-tree', ...(sign ? ['-S'] : []), original.tree, '-p', original.base],
     { input: message, encoding: 'utf8' }).trim();
-  const result = await finalizeFrozenCommit({
-    repo, ref, label: 'checkCommitTypeCoherence', candidate, sign,
-  });
+  const result = await withCommittedCommitGate({ repo, ref }, (gate, verifyTooling) => gate.finalizeFrozenCommit({
+    repo, ref, label: 'checkCommitTypeCoherence', candidate, sign, verifyTooling,
+  }));
   if (result.commit && git.gitText(['rev-parse', '--is-bare-repository']).trim() === 'false'
     && git.gitText(['rev-parse', '--symbolic-full-name', ref]).trim() === git.gitText(['rev-parse', '--symbolic-full-name', 'HEAD']).trim()) {
     const { reconcileExactTreeCheckout } = await import('../git/commitFromPrivateIndex.mjs');

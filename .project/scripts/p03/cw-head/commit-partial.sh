@@ -68,7 +68,14 @@ compose "$head"
 dry=()
 [ -z "${DRY:-}" ] || dry+=(--dry)
 rc=0
-node "$tooling/scripts/workspaces/commitGate.mjs" --candidate="$commit" --ref="$ref" "${dry[@]}" > "$packetDir/verdict" || rc=$?
+tooling_tip=$(git -C "$tooling" rev-parse --verify HEAD)
+if bootstrap=$(git -C "$tooling" show "$tooling_tip:scripts/workspaces/commitGateBootstrap.mjs" 2>/dev/null); then
+  node --input-type=module -e "$bootstrap" -- --committed-gate "$tooling" "$tooling_tip" \
+    --candidate="$commit" --ref="$ref" "${dry[@]}" > "$packetDir/verdict" || rc=$?
+else
+  # The old launcher remains usable while a checkout is still on the pre-cutover tip.
+  node "$tooling/scripts/workspaces/commitGate.mjs" --candidate="$commit" --ref="$ref" "${dry[@]}" > "$packetDir/verdict" || rc=$?
+fi
 cat "$packetDir/verdict" 2>/dev/null || true
 case $rc in
   0) ;;

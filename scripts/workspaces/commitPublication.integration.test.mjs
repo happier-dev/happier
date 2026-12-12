@@ -135,6 +135,46 @@ test('a different migration directory cannot reuse an existing migration timesta
   assert.equal(git('rev-parse', 'HEAD'), base);
 });
 
+test('commit-partial uses committed tooling while the shared gate has an unpublished edit', {
+  skip: process.platform === 'win32',
+}, t => {
+  const { repo, git } = fixture(t);
+  const gatePath = 'scripts/workspaces/commitGate.mjs';
+  const wrapperPath = '.project/scripts/p03/cw-head/commit-partial.sh';
+  const bootstrap = 'scripts/workspaces/commitGateBootstrap.mjs';
+  const source = fileURLToPath(new URL('../..', import.meta.url));
+  const archive = execFileSync('git', ['archive', 'HEAD', wrapperPath, 'scripts/workspaces',
+    'scripts/board', 'scripts/testing/lib', 'apps/stack/scripts/utils', 'apps/stack/scripts/perf/entry-graphs.mjs',
+    'apps/ui/scripts', 'apps/cli/scripts', 'packages/cli-common'],
+    { cwd: source, maxBuffer: 64 * 1024 * 1024 });
+  execFileSync('tar', ['-xf', '-'], { cwd: repo, input: archive });
+  // The fixture's published tooling is the version under test.
+  for (const path of [gatePath, wrapperPath, bootstrap]) {
+    const file = join(source, path);
+    if (existsSync(file)) writeFileSync(join(repo, path), readFileSync(file));
+  }
+  git('add', '--all');
+  git('commit', '-qm', 'publish gate tooling');
+  git('branch', '-m', 'v0.3');
+  const base = git('rev-parse', 'HEAD');
+  const gateFile = join(repo, gatePath);
+  const publishedGate = readFileSync(gateFile, 'utf8');
+  const dirtyGate = publishedGate.replace("label = 'commit-partial'", "label = 'unpublished gate edit'");
+  assert.notEqual(dirtyGate, publishedGate);
+  writeFileSync(gateFile, dirtyGate);
+  writeFileSync(join(repo, 'shared.txt'), 'packet change\n');
+  writeFileSync(join(repo, 'packet.patch'), git('diff', '--', 'shared.txt') + '\n');
+  writeFileSync(join(repo, 'message'), 'fix: publish fixture\n\nLane: FIXTURE\n');
+
+  const result = spawnSync('bash', [join(repo, wrapperPath), 'message', '-', 'packet.patch'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, DRY: '', P03_COMMIT_KICK: 'true' },
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(git('rev-parse', 'HEAD^'), base);
+  assert.equal(git('show', 'HEAD:shared.txt'), 'packet change');
+  assert.equal(readFileSync(gateFile, 'utf8'), dirtyGate);
+});
+
 test('publication with superseded gate code returns a replay status before judging the candidate', t => {
   const gatePath = 'scripts/workspaces/commitGate.mjs';
   const { base, git, commit, publish } = fixture(t, { [gatePath]: '// published replacement gate\n' });

@@ -302,7 +302,6 @@ export async function commitFromPrivateIndex({
     for (const key of ['user.name', 'user.email']) {
       if (!git('config', '--get', key)) throw new Error(`Missing Git ${key}`);
     }
-    const { COMMIT_GATE_EXIT, finalizeFrozenCommit, formatCommitGateIncomplete, formatCommitGateRefusal } = await import('../workspaces/commitGate.mjs');
     const base = git('rev-parse', 'HEAD');
     git('read-tree', base);
     if (paths.length && laneBase) {
@@ -336,11 +335,15 @@ export async function commitFromPrivateIndex({
     const message = fs.readFileSync(messageFile, 'utf8');
     const commitPacket = (base, tree) => gitAt(cwd, env)('commit-tree', tree, '-p', base, '-F', messageFile).trim();
     const candidate = commitPacket(packet.base, packet.tree);
-    const { commit, gate } = await finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message });
-    if (gate?.verdict === 'incomplete') {
-      throw Object.assign(new Error(formatCommitGateIncomplete(gate)), { exitCode: COMMIT_GATE_EXIT.incomplete });
-    }
-    if (gate) throw new Error(formatCommitGateRefusal(gate));
+    const { withCommittedCommitGate } = await import('../workspaces/commitGateBootstrap.mjs');
+    const commit = await withCommittedCommitGate({ repo: cwd }, async (tooling, verifyTooling) => {
+      const result = await tooling.finalizeFrozenCommit({ repo: cwd, candidate, label: 'commitFromPrivateIndex', message, verifyTooling });
+      if (result.gate?.verdict === 'incomplete') {
+        throw Object.assign(new Error(tooling.formatCommitGateIncomplete(result.gate)), { exitCode: tooling.COMMIT_GATE_EXIT.incomplete });
+      }
+      if (result.gate) throw new Error(tooling.formatCommitGateRefusal(result.gate));
+      return result.commit;
+    });
     console.error(`Committed ${commit}`);
     reconcilePublishedCheckout(cwd, env, commit);
     // HEAD moved: the rolling HEAD typecheck (owner ruling 2026-11-15) covers this commit; it never waits.

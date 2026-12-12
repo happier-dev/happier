@@ -909,6 +909,12 @@ synchronization follow publication. Before moving the checked-out ref, the
 writer logs the index recovery command with the candidate SHA for an
 interruption after publication.
 
+The writer loads the publication gate and its repository imports from the
+committed tooling revision. Unpublished gate edits in the shared checkout do
+not affect publication. If the published ref advances to different gate code
+before publication, replay on the new tooling. Develop gate changes in a
+private worktree and publish the verified diff.
+
 On `v0.3` with `origin` configured, the gate pushes the checked commit before
 advancing the local ref. If another writer publishes first, the gate fetches
 that commit, fast-forwards if the checkout permits it, and replays the packet

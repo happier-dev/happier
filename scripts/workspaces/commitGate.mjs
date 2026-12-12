@@ -195,7 +195,7 @@ function publishToOrigin(git, { head, commit, ref, checkedOut }) {
 }
 
 export async function finalizeFrozenCommit({
-  repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false,
+  repo, candidate, label = 'commit-partial', ref = 'HEAD', dry = false, sign = false, verifyTooling,
 }, beforePublish, withPublicationLock = withCommitLock) {
   const git = gitIn(repo);
   const [, base, ...mergeParents] = git(['rev-list', '--parents', '-1', candidate]).trim().split(' ');
@@ -205,11 +205,14 @@ export async function finalizeFrozenCommit({
     && git(['remote']).split('\n').includes('origin');
   const gatePath = 'scripts/workspaces/commitGate.mjs';
   const checkTooling = head => {
-    if (targetRef !== 'refs/heads/v0.3' || !git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
-    // Compare the function Node actually loaded. Reading its checkout file
-    // again could see a replacement while this writer still runs the old code.
-    const published = git(['show', `${head}:${gatePath}`]);
-    if (published.includes(finalizeFrozenCommit.toString())) return;
+    if (targetRef !== 'refs/heads/v0.3') return;
+    if (verifyTooling) {
+      if (verifyTooling(head)) return;
+    } else {
+      // An already-running pre-cutover writer can still verify its loaded function.
+      if (!git(['ls-tree', '--name-only', head, '--', gatePath]).trim()) return;
+      if (git(['show', `${head}:${gatePath}`]).includes(finalizeFrozenCommit.toString())) return;
+    }
     return { gate: { verdict: 'incomplete', check: 'publication tooling',
       reason: { code: 'stale_publication_tooling', message: 'Replay on current tooling', head } } };
   };
@@ -424,6 +427,8 @@ export async function finalizeFrozenCommit({
       }).trim();
     }
     if (!dry) {
+      const changedTooling = currentTooling();
+      if (changedTooling) return changedTooling;
       beforePublish?.({ commit, head, tree });
       syncIndex = git(['rev-parse', '--symbolic-full-name', 'HEAD']).trim() === targetRef
         && git(['rev-parse', '--is-bare-repository']).trim() === 'false';
@@ -491,7 +496,7 @@ export async function finalizeFrozenCommit({
 
 const send = message => new Promise((resolve, reject) => process.send(message, error => error ? reject(error) : resolve()));
 
-async function main(args) {
+async function main(args, verifyTooling) {
   const repo = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim();
   const option = name => args.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);
   const report = result => {
@@ -525,7 +530,7 @@ async function main(args) {
       process.disconnect();
     }
     const dry = args.includes('--dry');
-    const result = await finalizeFrozenCommit({ repo, candidate: option('candidate'), ref: option('ref'), dry });
+    const result = await finalizeFrozenCommit({ repo, candidate: option('candidate'), ref: option('ref'), dry, verifyTooling });
     if (result.gate) return report(result.gate);
     console.log(`${dry ? 'DRY candidate' : 'COMMITTED'} ${result.commit} parent ${result.head}`);
     return 0;
@@ -546,14 +551,18 @@ async function main(args) {
   return report(result);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+export async function runCommitGateCli(args, verifyTooling) {
   try {
-    if (process.argv.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
+    if (args.some(argument => argument.startsWith('--candidate=') || argument === '--writer-attempt')) {
       installCommitIndexExitSignals();
     }
-    process.exitCode = await main(process.argv.slice(2));
+    process.exitCode = await main(args, verifyTooling);
   } catch (error) {
     console.error(`commit gate unavailable: ${error.message}`);
     process.exitCode = COMMIT_GATE_EXIT.unavailable;
   }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await runCommitGateCli(process.argv.slice(2));
 }
