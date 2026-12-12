@@ -16,6 +16,7 @@ import { SessionSpawnNewInputV2Schema, SessionSpawnNewActionResultV1Schema,
   projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, type ExternalActionTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -34,7 +35,11 @@ import { stopDaemonSession } from '@/daemon/controlClient';
 import { updateSessionMetadataForTarget } from '@/session/services/updateSessionMetadataForTarget';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
-import { tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionStoredContent, sealSessionStoredContent, tryDecryptSessionOwnerMetadata, tryDecryptSessionOwnerMetadataView }
+  from '@/session/transport/encryption/sessionEncryptionContext';
+import { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
+import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
+import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { CLI_API_TOKEN_ENV, CLI_API_TOKEN_HANDOFF_ENV } from '@/auth/cliApiToken';
 import { PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
@@ -81,7 +86,8 @@ const gateSettleMs = Number(process.env.HAPPIER_SESSION_HOST_GATE_SETTLE_MS ?? 0
 const gateInstallHome = process.env.HAPPIER_SESSION_HOST_GATE_INSTALL?.trim() || null;
 const gateInstallVersions = [process.env.HAPPIER_SESSION_HOST_GATE_VERSION_A, process.env.HAPPIER_SESSION_HOST_GATE_VERSION_B];
 const gatePhases = new Set((process.env.HAPPIER_SESSION_HOST_GATE_PHASES ?? 'open,crash,crash-exit,update').split(',').map(phase => phase.trim()));
-const freshEncryptedAccount = gatePhases.has('first-session-e2ee');
+const firstMessagePhase = gatePhases.has('protected-first-message');
+const gateCases = firstMessagePhase ? ['fresh E2EE', 'fresh Plain'] : [''];
 const detachedBaseline = gatePhases.has('detached-baseline');
 const detachedCrash = gatePhases.has('detached-crash');
 const detachedPhaseOnly = gatePhases.size === 1 && (detachedBaseline || detachedCrash);
@@ -137,10 +143,13 @@ createInterface({ input: process.stdin }).on('line', async line => {
     ? { id: request.id, result: {} }
     : { id: request.id, error: { code: -32602, message: 'Unsupported fixture mode' } });
   if (request.method !== 'session/prompt') return request.id === undefined ? undefined : send({ id: request.id, result: {} });
-  const total = JSON.stringify(request.params.prompt ?? '').includes('LONG') ? ${LONG_CHUNKS} : ${SHORT_CHUNKS};
-  const exitsDuringCrash = JSON.stringify(request.params.prompt ?? '').includes('EXIT_AFTER_CRASH');
+  const prompt = JSON.stringify(request.params.prompt ?? '');
+  const pendingInput = /PENDING_PROBE_[12]/.exec(prompt)?.[0];
+  if (pendingInput) appendFileSync(state + '/pending-prompts', Date.now() + ' ' + process.pid + ' ' + pendingInput + '\n');
+  const total = prompt.includes('LONG') ? ${LONG_CHUNKS} : ${SHORT_CHUNKS};
+  const exitsDuringCrash = prompt.includes('EXIT_AFTER_CRASH');
   const chunk = n => record({ method: 'session/update', params: { sessionId: request.params.sessionId,
-    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'chunk-' + n + ' ' } } } });
+    update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: pendingInput ? 'REPLY_TO_' + pendingInput + '_CHUNK_' + n : 'chunk-' + n + ' ' } } } });
   let n = 0;
   const timer = setInterval(() => {
     const emitted = state + '/chunks-' + process.pid;
@@ -185,8 +194,11 @@ if (role) {
 `;
 }
 
-it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
-  'session host gate: host USS and open time at N=1/3/10, soak lag, host crash and host update mid-turn', async () => {
+it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1').each(gateCases)(
+  firstMessagePhase ? 'protected Session accepts and replies to two inputs on %s'
+    : 'session host gate: host USS and open time at N=1/3/10, soak lag, host crash and host update mid-turn',
+  async accountCase => {
+  const freshEncryptedAccount = firstMessagePhase ? accountCase === 'fresh E2EE' : gatePhases.has('first-session-e2ee');
   const directory = await mkdtemp(join(tmpdir(), 'happier-shgate-'));
   const workspace = join(directory, 'workspace');
   const agentState = join(directory, 'agent-state');
@@ -209,8 +221,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   const daemons: { child: ChildProcess; closed: Promise<unknown>; logPath: string }[] = [];
   let completed = false;
   let plugin: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
-  const serverPath = '../../../../server/sources/testkit/workflowApprovedOperationServer.testkit';
-  const server: typeof import('../../../../server/sources/testkit/workflowApprovedOperationServer.testkit') = await import(serverPath);
+  const server = await import('../../../../server/sources/testkit/workflowApprovedOperationServer.testkit');
   let home: Awaited<ReturnType<typeof server.startWorkflowApprovedOperationServer>> | undefined;
   const ownedPids = new Set<number>();
   onTestFinished(async () => {
@@ -260,6 +271,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
       contentRoot: tweetnacl.randomBytes(32) };
   })() : null;
   home = await server.startWorkflowApprovedOperationServer({ installedMachine: { machineId, installation, happyHomeDir: directory },
+    observeSessionPendingDelivery: firstMessagePhase,
     ...(encryption ? { requireE2ee: true, e2ee: { contentPublicKey: encryption.publicKey, accountScopedWriteV2At: new Date(),
       settingsCiphertext: sealAccountScopedBlobCiphertext({ kind: 'account_settings',
         material: { type: 'contentRoot', contentRoot: encryption.contentRoot },
@@ -291,7 +303,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   await cp(process.execPath, agentRuntime);
   const conversation = createFirstConversationAgentFixture('SHGATE', {
     fixedDefaultPermission: true,
-    nativeAcp: { source: agentSource(agentState, freshEncryptedAccount), executablePath: agentRuntime, resumable: true, executionRuns: true },
+    nativeAcp: { source: agentSource(agentState, freshEncryptedAccount && !firstMessagePhase), executablePath: agentRuntime, resumable: true, executionRuns: true },
   });
   const agentIdentity = { pluginId: conversation.manifest.id, localId: conversation.manifest.contributes.agents[0]!.id };
   plugin = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => createAuthoredAdmittedPluginRuntimeFixture({ happyHomeDir: directory,
@@ -357,7 +369,7 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
     console.info('[shgate] daemon', label, daemon.pid, 'ready ms', Math.round(performance.now() - started));
     return { child: daemon, closed };
   };
-  const daemonA = (detachedPhaseOnly || freshEncryptedAccount) && !gateInstallHome
+  const daemonA = (detachedPhaseOnly || freshEncryptedAccount || firstMessagePhase) && !gateInstallHome
     ? await startGateDaemon('a-current', realEntry)
     : await startGateDaemon('a-old-version', oldEntry);
   // A source daemon refuses spawns until its Machine snapshot arrives (P03-Q6-PREFLIGHT: ~90 s); opt-in settle.
@@ -559,6 +571,98 @@ it.skipIf(process.env.HAPPIER_RUN_SESSION_HOST_GATE !== '1')(
   };
   const results: Record<string, unknown> = { runtime: gateRuntime, entry: bundleEntry ? 'bundle' : 'source', bun: gateRuntime === 'bun' ? gateBun : null, startedAt: new Date().toISOString() };
   const save = async () => await writeFile(join(gateDir, 'results.json'), JSON.stringify(results, null, 1));
+
+  const readFirstMessageDiagnostics = async (sessionId: string) => {
+    const effects = await boundHome.readWorkflowSessionEffects();
+    const turns = effects.turns.filter(turn => turn.sessionId === sessionId).map(({ status, lastRuntimeIssueJson }) => {
+      const issue = lastRuntimeIssueJson ? SessionRuntimeIssueV1Schema.parse(JSON.parse(lastRuntimeIssueJson)) : null;
+      return { status, issue: issue && { code: issue.code, source: issue.source,
+        phase: issue.failureCause?.phase, cause: issue.failureCause?.code } };
+    });
+    const nativePrompts = (await readLines('pending-prompts')).filter(line => /^\d+ \d+ PENDING_PROBE_[12]$/.test(line));
+    const trace = boundHome.readPendingDeliveryTrace(sessionId);
+    const distinctTraceEntries = new Set<string>();
+    const pendingDelivery = trace.filter(({ observedAt, ...event }) => {
+      const key = JSON.stringify(event);
+      if (distinctTraceEntries.has(key)) return false;
+      distinctTraceEntries.add(key);
+      return true;
+    });
+    return JSON.stringify({ turns, disconnects: boundHome.readSessionDisconnects(sessionId),
+      pendingDelivery, nativePrompts });
+  };
+  if (firstMessagePhase) {
+    expect((await boundHome.readWorkflowSessionEffects()).sessions).toEqual([]);
+    const first = await openSession();
+    const protectedHost = (await readProcs()).find(row => row.pid === first.hostPid);
+    if (!isSessionHostProcessCommand(protectedHost?.cmd)) {
+      throw new Error(`Expected a live protected Session host. ${await readFirstMessageDiagnostics(first.sessionId)}. ${await readStartupDiagnostics()}`);
+    }
+    const originalProviderPid = await waitFor(async () => {
+      const opening = (await readLines('methods')).find(line => line.endsWith(' session/new'));
+      return opening ? Number(opening.split(' ')[0]) : null;
+    }, 'native Session opening');
+    await recordPid(originalProviderPid, 'first Agent');
+    const ownerToken = boundHome.installedToken!;
+    const target = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => resolveSessionTransportContext({
+      credentials: { token: ownerToken, encryption }, idOrPrefix: first.sessionId, exact: true, reason: 'startup-drain',
+    }));
+    if (!target.ok) throw new Error(`Session read refused ${target.code}`);
+    expect(target.mode).toBe(freshEncryptedAccount ? 'e2ee' : 'plain');
+    const sendAndObserveReply = async (inputNumber: number) => {
+      const localId = randomUUID();
+      const text = `PENDING_PROBE_${inputNumber}`;
+      const traceStart = boundHome.readPendingDeliveryTrace(first.sessionId).length;
+      const content = sealSessionStoredContent({ ...target,
+        payload: { role: 'user', content: { type: 'text', text }, meta: { source: 'ui' } } });
+      const enqueue = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => enqueuePendingQueueV2MessageViaHttp({
+        token: boundHome.token, sessionId: first.sessionId, body: {
+          localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' },
+          ...(content.t === 'encrypted' ? { ciphertext: content.c } : { content }),
+        },
+      }));
+      expect(enqueue).toMatchObject({ didWrite: true, suppressed: false });
+      const result = await waitFor(async () => {
+        const input = await findTranscriptEncryptedMessageByLocalIdV2({
+          serverUrl: boundHome.baseUrl, token: ownerToken, sessionId: first.sessionId, localId,
+        });
+        if (input.type !== 'found' || input.message.turn?.status !== 'completed') return null;
+        const { acceptedTurnId, turn } = input.message;
+        const finalAssistantMessageSeq = turn.transcriptAnchors?.finalAssistantMessageSeq;
+        if (!acceptedTurnId || finalAssistantMessageSeq == null) return null;
+        expect(turn.turnId).toBe(acceptedTurnId);
+        const { messages: [reply] } = await runWithServerHttpBaseUrl(boundHome.baseUrl, () => fetchEncryptedTranscriptMessagesPage({
+          token: ownerToken, sessionId: first.sessionId, role: 'agent', limit: 1,
+          afterSeq: finalAssistantMessageSeq - 1,
+        }));
+        if (!reply) return null;
+        expect(reply).toMatchObject({ seq: finalAssistantMessageSeq, messageRole: 'agent' });
+        expect(JSON.stringify(openSessionStoredContent({ ...target, content: reply.content })))
+          .toContain(`REPLY_TO_${text}_CHUNK_${SHORT_CHUNKS}`);
+        return { localId, turnId: acceptedTurnId, finalAssistantMessageSeq };
+      }, `committed input ${inputNumber} and its completed provider reply`, 30_000);
+      expect(boundHome.readPendingDeliveryTrace(first.sessionId).slice(traceStart))
+        .toContainEqual(expect.objectContaining({ action: 'claim_ack', ok: true, didMaterialize: true }));
+      return result;
+    };
+    try {
+      const firstReply = await sendAndObserveReply(1);
+      const secondReply = await sendAndObserveReply(2);
+      expect(secondReply.turnId).not.toBe(firstReply.turnId);
+      expect(secondReply.finalAssistantMessageSeq).toBeGreaterThan(firstReply.finalAssistantMessageSeq);
+      expect(await agentMethods([originalProviderPid])).toEqual([expect.objectContaining({ prompt: 2 })]);
+      const turns = await turnsOf([first.sessionId]);
+      expect(turns.map(turn => turn.status)).toEqual(['completed', 'completed']);
+      expect(boundHome.readSessionDisconnects(first.sessionId)).toEqual([]);
+      expect((await listChildren()).find(child => child.happySessionId === first.sessionId)?.pid).toBe(first.hostPid);
+      console.info('[shgate] Committed Pending replies', accountCase, { firstReply, secondReply });
+      console.info('[shgate] Pending delivery evidence', accountCase, await readFirstMessageDiagnostics(first.sessionId));
+    } catch (error) {
+      throw new Error(`Protected Pending delivery ${await readFirstMessageDiagnostics(first.sessionId)}. ${await readStartupDiagnostics()}`, { cause: error });
+    }
+    completed = true;
+    return;
+  }
 
   if (freshEncryptedAccount) {
     const settings = await fetch(`${boundHome.baseUrl}/v2/account/settings`, {

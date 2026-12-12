@@ -611,6 +611,7 @@ function createSessionFixture(sessionId: string, managedMcpSelection: HarnessMan
     ),
     checkCurrentPublisherAuthority: vi.fn(async () => true),
     hasOwnerMetadataAuthority: vi.fn(() => true),
+    canWriteOwnerMetadata: vi.fn(() => true),
     on: vi.fn(sessionBoundary.on.bind(sessionBoundary)),
     off: vi.fn(sessionBoundary.off.bind(sessionBoundary)),
     onUserMessage: vi.fn(),
@@ -1172,6 +1173,7 @@ describe('runHostSessionRuntime', () => {
           status: 'unsupported', reason: 'publisher_authority_check_unsupported',
         });
         harness.session.hasOwnerMetadataAuthority.mockReturnValue(false);
+        harness.session.canWriteOwnerMetadata.mockReturnValue(false);
       }
       const publications = createNativeAgentSessionPublications({ agentId: 'claude', session: null,
         signal: new AbortController().signal, isCurrent: () => true, supportsInFlightSteer: false });

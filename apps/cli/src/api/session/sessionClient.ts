@@ -1559,10 +1559,17 @@ export class ApiSessionClient extends EventEmitter {
                         },
                     };
                 }
-                await this.updateMetadata((metadata) => applyRegisteredSessionStateFieldMutationToMetadata(
-                    metadata,
-                    mutation,
-                ), { expectedMetadataRevision: mutation.expectedMetadataRevision });
+                const update = (metadata: Metadata) => applyRegisteredSessionStateFieldMutationToMetadata(metadata, mutation);
+                if (mutation.fieldId === 'runtime.turnProgress'
+                    && this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()) {
+                    // The protected host can publish shared progress with its Session key.
+                    // This outbox entry may precede the Turn begin that settles a Pending input.
+                    await this.metadataLock.inLock(() => this.updateSharedMetadataLocked(
+                        update, undefined, mutation.expectedMetadataRevision,
+                    ));
+                } else {
+                    await this.updateMetadata(update, { expectedMetadataRevision: mutation.expectedMetadataRevision });
+                }
                 this.emit('metadata-updated');
                 return {
                     delivered: true,
@@ -2718,6 +2725,12 @@ export class ApiSessionClient extends EventEmitter {
 
     hasOwnerMetadataAuthority(): boolean {
         return this.metadataAuthorityKind === 'owner';
+    }
+
+    canWriteOwnerMetadata(): boolean {
+        // Exact protected hosts retain the owner principal for Session operations,
+        // but launch lends only the Session key and never the owner-envelope key.
+        return this.readSessionSnapshotMetadataAuthority() === 'owner';
     }
 
     private runSessionRequest<T>(request: () => T): T {
@@ -3932,6 +3945,7 @@ export class ApiSessionClient extends EventEmitter {
     private async updateSharedMetadataLocked(
         handler: (metadata: Metadata) => Metadata,
         publisherPrecondition?: SessionMetadataPublisherPreconditionV1,
+        expectedMetadataRevision?: number,
     ): Promise<void> {
         if (publisherPrecondition) {
             throw new SessionOwnerAuthorityUnavailableError(
@@ -3957,6 +3971,7 @@ export class ApiSessionClient extends EventEmitter {
                 initialSnapshot: await this.acquireSharedMetadataSnapshot(),
                 mutation: {
                     kind: 'metadata',
+                    ...(expectedMetadataRevision !== undefined ? { expectedMetadataRevision } : {}),
                     update: handler,
                 },
             }));

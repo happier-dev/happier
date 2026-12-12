@@ -5253,6 +5253,11 @@ server persistence layer.
   current-publisher proof is reused only on its admitted socket contract; the
   server checks that fence on the write. Reconnect or changed credentials needs
   a new admission. No Account mode is inferred from key presence.
+- An admitted protected Session host can publish `sessionTurnProgressV1` in
+  the shared metadata tuple using its Session data key. The durable outbox can
+  therefore deliver the following Turn begin and settle Pending input against
+  that exact Turn. Optional private model and mode startup observations require
+  Account-owner write authority.
 - In 0.3 development, released layout-0 HTTP and socket writes share the
   server's legacy tuple CAS. Equal metadata or Agent-state refreshes retain
   their versions and publish nothing; a changed request summary still reaches

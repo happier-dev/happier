@@ -17,6 +17,11 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainArtifactStored
     decodePlainMachineStoredContent, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER,
     MachineSetupDesiredV1Schema, type MachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementResponseV1Schema }
+    from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema }
+    from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
+import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { inTx } from '@/storage/inTx';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -80,6 +85,7 @@ type WorkflowApprovedOperationReceiver = (request: ExternalActionDaemonDispatchR
 export async function startWorkflowApprovedOperationServer(input: Readonly<{
     /** Cross-owner Session-step tests retain the ordinary HTTP Session owners. */
     workflowSessions?: boolean;
+    observeSessionPendingDelivery?: boolean;
     /** Substitute the daemon socket boundary, including managed controller RPCs. */
     forwardRpc?: ExternalActionForwardRpcCall;
     /** Full daemon journeys use actual sockets and the ordinary Home owners. */
@@ -176,6 +182,95 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
         // and each registered daemon's production RPC admission remain real.
         const machinePresence = app.machineDaemonPresence;
         if (!(machinePresence instanceof Server)) throw new Error('machine_daemon_presence_unavailable');
+        const sessionDisconnects = new Map<string, Array<{ reason: string; observedAt: number }>>();
+        const pendingDeliveryTrace = new Map<string, Array<Readonly<Record<string, string | number | boolean | null>>>>();
+        const tracePendingDelivery = (sessionId: string, entry: Readonly<Record<string, string | number | boolean | null>>) => {
+            const entries = pendingDeliveryTrace.get(sessionId);
+            const observation = { observedAt: Date.now(), ...entry };
+            if (entries) entries.push(observation);
+            else pendingDeliveryTrace.set(sessionId, [observation]);
+        };
+        if (input.observeSessionPendingDelivery) {
+            machinePresence.on('connection', socket => {
+                const sessionId: unknown = socket.handshake.auth.sessionId;
+                if (typeof sessionId === 'string') {
+                    socket.on('disconnect', reason => {
+                        const event = { reason, observedAt: Date.now() };
+                        const disconnects = sessionDisconnects.get(sessionId);
+                        if (disconnects) disconnects.push(event);
+                        else sessionDisconnects.set(sessionId, [event]);
+                    });
+                }
+                socket.use((packet, next) => {
+                    const [event, body, ack] = packet;
+                    if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1 && typeof ack === 'function' && typeof sessionId === 'string') {
+                        packet[2] = (response: unknown) => {
+                            const answer = SessionPendingAdmissionSettlementResponseV1Schema.safeParse(response);
+                            const outcome = answer.success ? answer.data.result : null;
+                            const entry = { status: outcome?.status ?? 'malformed_ack',
+                                ...(outcome && 'code' in outcome && typeof outcome.code === 'string' ? { code: outcome.code } : {}) };
+                            tracePendingDelivery(sessionId, { action: 'admission_settlement_ack',
+                                localId: outcome && 'localId' in outcome && typeof outcome.localId === 'string'
+                                    ? outcome.localId : null, ...entry });
+                            ack(response);
+                        };
+                    }
+                    if (event === ACCEPTED_PENDING_SETTLEMENT_EVENT_V1 && typeof sessionId === 'string' && typeof ack === 'function') {
+                        const request = AcceptedPendingSettlementRequestV1Schema.safeParse(body);
+                        if (request.success && request.data.sessionId === sessionId) {
+                            const { localId, acceptedTurn } = request.data;
+                            const details = { localId, turnId: acceptedTurn?.turnId ?? null, deliveryKind: acceptedTurn?.kind ?? null };
+                            tracePendingDelivery(sessionId, { action: 'accepted_delivery_requested', ...details });
+                            packet[2] = (response: unknown) => {
+                                const answer = AcceptedPendingSettlementResponseV1Schema.safeParse(response);
+                                tracePendingDelivery(sessionId, { action: 'accepted_delivery_ack', ...details,
+                                    result: !answer.success ? 'malformed_ack' : answer.data.ok ? 'ok' : answer.data.error,
+                                    didResolve: answer.success && answer.data.ok && answer.data.didResolve === true,
+                                });
+                                ack(response);
+                            };
+                        }
+                    }
+                    if (event === 'session-turn-mutation' && typeof sessionId === 'string' && typeof ack === 'function') {
+                        const request = SessionTurnMutationV1Schema.safeParse(body);
+                        if (request.success && request.data.sessionId === sessionId && request.data.action === 'begin') {
+                            const { turnId } = request.data;
+                            tracePendingDelivery(sessionId, { action: 'turn_begin_received', turnId });
+                            packet[2] = (response: unknown) => {
+                                const reply = response && typeof response === 'object' ? response : {};
+                                tracePendingDelivery(sessionId, { action: 'turn_begin_ack', turnId,
+                                    result: 'result' in reply && typeof reply.result === 'string' ? reply.result : 'malformed_ack',
+                                    applied: 'applied' in reply && reply.applied === true,
+                                    code: 'code' in reply && typeof reply.code === 'string' ? reply.code : null,
+                                    reason: 'reason' in reply && typeof reply.reason === 'string' ? reply.reason : null,
+                                });
+                                ack(response);
+                            };
+                        }
+                    }
+                    if (event === 'pending-materialize-next' && body && typeof body === 'object'
+                        && 'sid' in body && body.sid === sessionId && 'deliveryTiming' in body
+                        && typeof body.deliveryTiming === 'string' && typeof ack === 'function' && typeof sessionId === 'string') {
+                        const { deliveryTiming } = body;
+                        packet[2] = (response: unknown) => {
+                            if (response && typeof response === 'object') {
+                                const claim = {
+                                    deliveryTiming,
+                                    ok: 'ok' in response && response.ok === true,
+                                    didMaterialize: 'didMaterialize' in response && response.didMaterialize === true,
+                                    ...('deferredReason' in response && typeof response.deferredReason === 'string'
+                                        ? { deferredReason: response.deferredReason } : {}),
+                                    ...('error' in response && typeof response.error === 'string' ? { error: response.error } : {}),
+                                };
+                                tracePendingDelivery(sessionId, { action: 'claim_ack', ...claim });
+                            }
+                            ack(response);
+                        };
+                    }
+                    next();
+                });
+            });
+        }
         // A stopped compute fixture has no network. Hold only that installed
         // daemon's transport; actual authentication, disconnect presence and
         // the daemon's reconnect/registration lifecycle remain unchanged.
@@ -297,6 +392,8 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 });
                 return { updates, close: async () => { socket.disconnect(); } };
             },
+            readPendingDeliveryTrace: (sessionId: string) => [...pendingDeliveryTrace.get(sessionId) ?? []],
+            readSessionDisconnects: (sessionId: string) => [...sessionDisconnects.get(sessionId) ?? []],
             pauseInstalledMachineNetwork: async () => {
                 if (!input.installedMachine) throw new Error('Installed Machine required for network fixture');
                 installedMachineNetworkPaused = true;
@@ -348,7 +445,7 @@ export async function startWorkflowApprovedOperationServer(input: Readonly<{
                 pending: await db.sessionPendingMessage.findMany({ where: { session: { accountId: account.id } },
                     select: { sessionId: true, localId: true } }),
                 turns: await db.sessionTurn.findMany({ where: { session: { accountId: account.id } },
-                    select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true } }),
+                    select: { sessionId: true, turnId: true, status: true, transcriptAnchorsJson: true, lastRuntimeIssueJson: true } }),
                 runs: await db.automationRun.findMany({ select: { id: true, accountId: true, state: true } }),
             }),
             createPrepareWorkspace: async (input: Readonly<{ rootPath: string; machineId: string; baseCommit: string }>): Promise<DeploymentPrepareInputV1> => {

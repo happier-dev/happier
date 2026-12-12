@@ -3892,7 +3892,7 @@ async function runHostedSessionRuntime(
         }
       }
 
-      if (claimedSession.hasOwnerMetadataAuthority()) {
+      if (claimedSession.canWriteOwnerMetadata()) {
         const activeTarget =
           modelTransitionCoordinator!.readActiveTarget();
         const activeSelection =
