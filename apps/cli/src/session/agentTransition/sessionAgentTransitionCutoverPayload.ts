@@ -59,7 +59,7 @@ export async function sealSessionAgentTransitionCurrentView(
     typeof readSessionMetadataTupleWriterSnapshot
   >[0]['rawSession'];
   try {
-    const snapshot = readSessionMetadataTupleWriterSnapshot({
+    const snapshot = await readSessionMetadataTupleWriterSnapshot({
       credentials: params.credentials,
       accountEncryptionCurrentness: params.accountEncryptionCurrentness,
       rawSession: layoutAwareRawSession,

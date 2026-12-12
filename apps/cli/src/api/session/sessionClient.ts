@@ -2818,7 +2818,7 @@ export class ApiSessionClient extends EventEmitter {
             }));
             if (!rawSession || rawSession.id !== sessionId || rawSession.effectiveAccess?.level !== 'owner') return null;
             const accountEncryptionCurrentness = await this.runSessionRequest(() => this.readAccountEncryptionCurrentnessForRead());
-            const { value: { metadata } } = readSessionMetadataTupleWriterSnapshot({
+            const { value: { metadata } } = await readSessionMetadataTupleWriterSnapshot({
                 credentials, rawSession, accountEncryptionCurrentness,
             });
             return {
@@ -4051,7 +4051,7 @@ export class ApiSessionClient extends EventEmitter {
             const { accountEncryptionCurrentness, rawSession } = launchTuple;
             return {
                 credentials,
-                initialSnapshot: readSessionMetadataTupleWriterSnapshot({ credentials, rawSession, accountEncryptionCurrentness }),
+                initialSnapshot: await readSessionMetadataTupleWriterSnapshot({ credentials, rawSession, accountEncryptionCurrentness }),
                 basis: readSessionOwnerTupleBasis(rawSession, credentials, accountEncryptionCurrentness),
                 accountEncryptionCurrentness,
                 acceptedTeamCredentialBinding: this.acceptedTeamCredentialBindingSnapshot,
@@ -4069,7 +4069,7 @@ export class ApiSessionClient extends EventEmitter {
                 retryable: false as const,
             });
         }
-        const initialSnapshot = readSessionMetadataTupleWriterSnapshot({
+        const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({
             credentials,
             rawSession,
             accountEncryptionCurrentness,

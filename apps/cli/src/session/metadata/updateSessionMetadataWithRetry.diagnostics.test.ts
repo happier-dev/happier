@@ -15,8 +15,8 @@ import { z } from 'zod/mini';
 const credentials = { token: 'private-fixture-token', encryption: null };
 const accountEncryptionCurrentness = { mode: 'plain' as const, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1, recipientEnvelopeReadiness: { status: 'unavailable' as const, reason: 'plain_account' as const } };
 
-function createRequest() {
-  const initialSnapshot = readSessionMetadataTupleWriterSnapshot({ credentials, accountEncryptionCurrentness, rawSession: {
+async function createRequest() {
+  const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials, accountEncryptionCurrentness, rawSession: {
     metadataLayoutVersion: 0, encryptionMode: 'plain', metadata: JSON.stringify({ path: '/private/workspace', host: 'host' }), metadataVersion: 4, ownerMetadata: null, agentState: null, agentStateVersion: 2,
   } });
   if (initialSnapshot.mode !== 'legacy_owner') throw new Error('Expected legacy owner fixture');
@@ -28,7 +28,7 @@ describe('metadata tuple terminal diagnostics', () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
   it.each(['unchanged', 'committed', 'retired', 'unavailable'] as const)('reconciles an HTTP 500 tuple publication with a %s source through the real transport', async disposition => {
-    const request = createRequest();
+    const request = await createRequest();
     let raw = V2SessionByIdResponseSchema.parse({ session: {
       id: request.sessionId, seq: 0, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
       encryptionMode: 'plain', metadataLayoutVersion: 0,
@@ -88,7 +88,7 @@ describe('metadata tuple terminal diagnostics', () => {
   });
 
   it('logs the real follow-status admission failure with safe owner details once', async () => {
-    const request = createRequest();
+    const request = await createRequest();
     const patch = vi.spyOn(axios, 'patch');
     const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const failure: unknown = await updateSessionMetadataEnvelopeTupleWithRetry({
@@ -120,7 +120,7 @@ describe('metadata tuple terminal diagnostics', () => {
     const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
     const patch = vi.spyOn(axios, 'patch').mockRejectedValue(failure);
     const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-    const request = createRequest();
+    const request = await createRequest();
     const before = JSON.stringify(request.initialSnapshot);
     await expect(updateSessionMetadataEnvelopeTupleWithRetry(request)).rejects.toBe(failure);
     expect(patch).toHaveBeenCalledOnce();
@@ -146,7 +146,7 @@ describe('metadata tuple terminal diagnostics', () => {
     const failure = parsed.error;
     const patch = vi.spyOn(axios, 'patch').mockRejectedValue(failure);
     const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-    await expect(updateSessionMetadataEnvelopeTupleWithRetry(createRequest())).rejects.toBe(failure);
+    await expect(updateSessionMetadataEnvelopeTupleWithRetry(await createRequest())).rejects.toBe(failure);
     expect(patch).toHaveBeenCalledOnce();
     expect(info).toHaveBeenCalledExactlyOnceWith('[API] session_metadata_update_failed', {
       phase: 'terminal_failure', operation: 'update-metadata', sessionId: 'diagnostic-session',
@@ -175,7 +175,7 @@ describe('metadata tuple terminal diagnostics', () => {
     const failure = new SessionDetailInvalidResponseError('current_access_projection_v1', parsed.error.issues);
     const patch = vi.spyOn(axios, 'patch').mockRejectedValue(failure);
     const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-    await expect(updateSessionMetadataEnvelopeTupleWithRetry(createRequest())).rejects.toBe(failure);
+    await expect(updateSessionMetadataEnvelopeTupleWithRetry(await createRequest())).rejects.toBe(failure);
     expect(patch).toHaveBeenCalledOnce();
     expect(info).toHaveBeenCalledExactlyOnceWith('[API] session_metadata_update_failed', {
       phase: 'terminal_failure', operation: 'update-metadata', sessionId: 'diagnostic-session',
@@ -202,7 +202,7 @@ describe('metadata tuple terminal diagnostics', () => {
       agentState: { version: 3 },
     } });
     const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-    const failure: unknown = await updateSessionMetadataEnvelopeTupleWithRetry(createRequest()).catch((error: unknown) => error);
+    const failure: unknown = await updateSessionMetadataEnvelopeTupleWithRetry(await createRequest()).catch((error: unknown) => error);
     expect(failure).toBeInstanceOf(SessionDetailInvalidResponseError);
     expect(patch).toHaveBeenCalledOnce();
     expect(info).toHaveBeenCalledExactlyOnceWith('[API] session_metadata_update_failed', {
@@ -224,11 +224,11 @@ describe('metadata tuple terminal diagnostics', () => {
   it('keeps cancellation and superseded-publisher outcomes quiet and preserves their original result', async () => {
     const info = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     const patch = vi.spyOn(axios, 'patch').mockResolvedValue({ status: 409, data: { code: 'session_publisher_authority_lost' } });
-    await expect(updateSessionMetadataEnvelopeTupleWithRetry(createRequest())).rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
+    await expect(updateSessionMetadataEnvelopeTupleWithRetry(await createRequest())).rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
     const controller = new AbortController();
     const cancelled = new Error('fixture-cancelled');
     controller.abort(cancelled);
-    await expect(updateSessionMetadataEnvelopeTupleWithRetry({ ...createRequest(), currentness: { signal: controller.signal } })).rejects.toBe(cancelled);
+    await expect(updateSessionMetadataEnvelopeTupleWithRetry({ ...await createRequest(), currentness: { signal: controller.signal } })).rejects.toBe(cancelled);
     expect(patch).toHaveBeenCalledOnce();
     expect(info).not.toHaveBeenCalled();
   });

@@ -48,7 +48,7 @@ type VisualCandidate = { message: ToolCallMessage; rows: readonly VisualRow[]; s
 
 async function readSegmentVisualCandidates(params: SeedParams, segment: ForkTranscriptSegment): Promise<VisualCandidate[]> {
     const sourceRaw = segment.rawSession;
-    const sourceCrypto = resolveExactSessionOrCredentialCryptoContext(params, segment.sessionId, sourceRaw);
+    const sourceCrypto = await resolveExactSessionOrCredentialCryptoContext(params, segment.sessionId, sourceRaw);
     if (!sourceCrypto) return [];
     const cutoffSeqInclusive = segment.upToSeqInclusive ?? sourceRaw.seq;
     const sequence = createRawMessageNormalizationSequenceState();
@@ -117,7 +117,7 @@ export async function seedForkVisualCopies(params: SeedParams): Promise<readonly
         fetchSessionById({ reason: 'session-replay', token: params.credentials.token, sessionId: params.childSessionId }),
     ]);
     if (!sourceRaw || !childRaw) return copies;
-    const childCrypto = resolveExactSessionOrCredentialCryptoContext(params, params.childSessionId, childRaw);
+    const childCrypto = await resolveExactSessionOrCredentialCryptoContext(params, params.childSessionId, childRaw);
     if (!childCrypto) return copies;
     const accountEncryptionMode = params.accountEncryptionMode ?? (await fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token })).mode;
     const { segments, acquisitionError } = await fetchForkTranscriptSegments({ credentials: params.credentials, accountEncryptionMode,

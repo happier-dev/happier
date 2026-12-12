@@ -71,7 +71,7 @@ async function submitInitialInput(params: SubmitSpawnInitialInputParams): Promis
     // A creation retry observes the already-admitted input. Rebuilding it from
     // the retry's modality would replace its original provenance and defaults.
     if (params.rejoinSession && initialInputHandoff.inputAdmission.request.caller?.kind === 'host') {
-      const crypto = resolveExactSessionOrCredentialCryptoContext({ credentials: params.credentials },
+      const crypto = await resolveExactSessionOrCredentialCryptoContext({ credentials: params.credentials },
         params.sessionId, params.rejoinSession);
       if (!crypto) return { status: 'outcomeUnknown', localId: params.localId, code: 'session_input_rejoin_unavailable' };
       let original: Awaited<ReturnType<typeof findPersistedSessionUserMessageAdmission>>;

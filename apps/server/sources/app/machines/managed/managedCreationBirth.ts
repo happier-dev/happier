@@ -7,7 +7,7 @@ import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead'
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
 import { readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
-    type StoredManagedMachine, isCurrentMachineManagedEnrollment, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
+    type StoredManagedMachine, isCurrentMachineManagedEnrollment, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
 export class ManagedCreationBusyError extends Error {
@@ -31,8 +31,9 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
     birth: SessionManagedCreationV1;
     executionMachineId?: string;
     inPlace?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }> | null;
+    signedCommitter?: Readonly<{ machineId: string; installationId: string; custodianAccountId: string }>;
 }>): Promise<StoredManagedMachine | false> {
-    const { birth } = input;
+    const { birth, signedCommitter } = input;
     let resource: StoredManagedMachine | null;
     if (input.inPlace) {
         // In-place birth always locks this row through the containing Session-create commit;
@@ -67,14 +68,19 @@ export async function validateManagedCreationBirthInTx(tx: Tx, input: Readonly<{
         // Acquisition already admitted custody: a Can-use member's guest keeps the controller's Account
         // as custodian and records the member as its requester, so the birth belongs to that requester.
         if (!creator || !resource.controllerMachineId
-            || input.executionMachineId !== undefined && resource.controllerMachineId !== input.executionMachineId) return false;
+            || input.executionMachineId !== undefined && resource.controllerMachineId !== input.executionMachineId
+            || signedCommitter && (resource.controllerMachineId !== signedCommitter.machineId
+                || resource.controllerInstallationId !== signedCommitter.installationId
+                || resource.custodianAccountId !== signedCommitter.custodianAccountId)) return false;
         if (await tx.session.findFirst({ where: { managedCreationId: resource.id, archivedAt: null }, select: { id: true } })) {
             throw new ManagedCreationBusyError();
         }
         return resource;
     }
     if (!resource.enrolledMachineId
-        || input.executionMachineId !== undefined && resource.enrolledMachineId !== input.executionMachineId) return false;
+        || input.executionMachineId !== undefined && resource.enrolledMachineId !== input.executionMachineId
+        || signedCommitter && (resource.enrolledMachineId !== signedCommitter.machineId
+            || readManagedEnrollmentAccountId(resource) !== signedCommitter.custodianAccountId)) return false;
     // The scope choice belongs to the admitted creator's birth, never to a
     // controller recipient's broader ability to create an ordinary Session.
     if (readManagedAdmissionState(resource.admittedInput).creationScopeRetention && !creator) return false;

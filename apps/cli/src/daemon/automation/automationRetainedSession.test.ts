@@ -4,13 +4,12 @@ import { deriveAccountMachineKeyFromRecoverySecret, deriveBoxPublicKeyFromSeed,
 import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { resolveAutomationTemplateRetainedSession } from './automationRetainedSession';
 
-const network = vi.hoisted(() => ({ fetchSession: vi.fn(), lookupSessions: vi.fn(), fetchCurrentness: vi.fn() }));
+const network = vi.hoisted(() => ({ fetchSession: vi.fn() }));
 // Authenticated Session HTTP is the boundary; the Session envelope and template codecs remain real.
-vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById: network.fetchSession, lookupSessionsByTags: network.lookupSessions }));
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({ fetchAccountEncryptionCurrentness: network.fetchCurrentness }));
+vi.mock('@/session/transport/http/sessionStatusHttp', () => ({ fetchSessionStatusById: network.fetchSession }));
 
 describe('retained Automation Session custody', () => {
-  beforeEach(() => { network.fetchSession.mockReset(); network.lookupSessions.mockReset(); network.fetchCurrentness.mockReset(); });
+  beforeEach(() => { network.fetchSession.mockReset(); });
   it.each(['legacy', 'dataKey'] as const)('opens the Session envelope before exposing historical %s material to explicit template review', async (credentialType) => {
     const secret = new Uint8Array(32).fill(7);
     const seed = deriveAccountMachineKeyFromRecoverySecret(secret);

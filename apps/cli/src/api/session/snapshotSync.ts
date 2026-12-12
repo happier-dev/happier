@@ -276,7 +276,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
             && canReuseAppliedSessionOwnerTuple(raw, basis, applied)) {
             return out;
         }
-        out.metadataTuple = readSessionMetadataEnvelopeTupleSnapshot({
+        out.metadataTuple = await readSessionMetadataEnvelopeTupleSnapshot({
             credentials: opts.credentials,
             rawSession: raw,
             accountEncryptionCurrentness: opts.accountEncryptionCurrentness,

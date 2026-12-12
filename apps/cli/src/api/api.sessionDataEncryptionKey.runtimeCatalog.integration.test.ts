@@ -63,7 +63,7 @@ vi.mock('@/ui/logger', () => ({
 
 describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
   beforeEach(() => {
-    vi.spyOn(sessionKeyOpener, 'openSessionDataEncryptionKey');
+    vi.spyOn(sessionKeyOpener, 'openServedSessionDataEncryptionKey');
     mockPost.mockReset();
     mockGet.mockReset();
     mockGet.mockResolvedValue({ status: 200, data: {
@@ -82,7 +82,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     }), { status: 200, headers: { 'content-type': 'application/json' } })));
   });
   afterEach(() => {
-    vi.mocked(sessionKeyOpener.openSessionDataEncryptionKey).mockRestore();
+    vi.mocked(sessionKeyOpener.openServedSessionDataEncryptionKey).mockRestore();
     vi.unstubAllGlobals();
   });
 
@@ -154,7 +154,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
     expect(session.encryptionVariant).toBe('dataKey');
     expect(Array.from(session.encryptionKey)).toEqual(Array.from(sessionDataKey));
     expect(session.metadata).toEqual(metadata);
-    expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(1);
+    expect(sessionKeyOpener.openServedSessionDataEncryptionKey).toHaveBeenCalledTimes(1);
     expect(session).toMatchObject({ projectKey: 'accepted-project' });
   });
 
@@ -215,7 +215,7 @@ describe('ApiClient.getOrCreateSession (dataEncryptionKey)', () => {
         ...(kind === 'rotated requester' ? { localBirthMachineId: 'installed-machine', creationAuthorization: { token: 'admitted-birth' } } : {}),
       }))
         .resolves.toMatchObject({ id: 'allocated-by-home', metadata, encryptionVariant: 'dataKey' });
-      expect(sessionKeyOpener.openSessionDataEncryptionKey).toHaveBeenCalledTimes(0);
+      expect(sessionKeyOpener.openServedSessionDataEncryptionKey).toHaveBeenCalledTimes(0);
     } finally {
       await rm(testHome.directory, { recursive: true, force: true });
       testHome.directory = '';

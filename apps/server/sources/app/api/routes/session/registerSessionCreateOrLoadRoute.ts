@@ -210,7 +210,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                         : rejection.code === "session_access_session_not_found"
                             || rejection.code === "session_access_subject_not_found"
                             ? 404
-                            : rejection.code === "session_access_team_policy_required"
+                            : rejection.code === "session_access_team_policy_required" || rejection.code === "recipient_changed"
                                 ? 409
                                 : 400;
                     return reply.code(status).send({ error: rejection.code });
@@ -280,7 +280,8 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
         let machineAccessBindingCommittedFor: string | undefined;
         if (isLayoutOneRequest) {
             const launch = readSessionLaunchHeaderV1(request.headers[SESSION_LAUNCH_HEADER_V1]);
-            const enrolledBirth = layoutOneRequest.managedCreation && !layoutOneRequest.managedCreation.inPlace ? undefined
+            const enrolledBirth = layoutOneRequest.managedCreation && !layoutOneRequest.managedCreation.inPlace
+                && layoutOneRequest.ownerRecipientContentPublicKeyFingerprint === undefined ? undefined
                 : readManagedSessionBirthProofHeaderV1(request.headers[MANAGED_SESSION_BIRTH_HEADER_V1]);
             const preparation = prepareLayout1SessionCreate({
                 accountId: userId,
@@ -293,6 +294,7 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                 agentState: agentState ?? null,
                 usageTimingV1,
                 dataEncryptionKey: dataEncryptionKey ?? null,
+                ownerRecipientContentPublicKeyFingerprint: layoutOneRequest.ownerRecipientContentPublicKeyFingerprint,
                 requestedEncryptionMode,
                 requestedStorageState,
                 ...(layoutOneRequest.externalSourceDates ? { externalSourceDates: layoutOneRequest.externalSourceDates } : {}),

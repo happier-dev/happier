@@ -95,7 +95,8 @@ export async function materializeSessionPublicLinkCreateBody(params: Readonly<{
   if (!params.credentials || params.credentials.token !== params.token) {
     throw new SessionPublicLinkEnvelopeHostError('session_data_key_unavailable');
   }
-  const sessionDataKey = openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: rawSession })?.dataKey;
+  const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: rawSession });
+  const sessionDataKey = opened?.dataKey;
   if (!sessionDataKey) {
     throw new SessionPublicLinkEnvelopeHostError('session_data_key_unavailable');
   }

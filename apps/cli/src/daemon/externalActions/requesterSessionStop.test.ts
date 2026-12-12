@@ -124,9 +124,9 @@ describe('createRequesterSessionStopEffect', () => {
       { effect: 'session.stop', target: stopTarget },
     ]);
     expect(result).toMatchObject({ ok: true, stopped: true });
-    const metadata = readSessionMetadataTupleWriterSnapshot({ credentials, rawSession,
+    const { value: { metadata } } = await readSessionMetadataTupleWriterSnapshot({ credentials, rawSession,
       accountEncryptionCurrentness: { ...currentness, recipientEnvelopeReadiness: mode === 'plain'
-        ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } }).value.metadata;
+        ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } });
     expect(readSessionExplicitStopV1FromMetadata(metadata)).toMatchObject({ requestId: 'clear-request' });
     expect(metadata).toMatchObject({ lifecycleState: 'stopped', lifecycleStateSince: 1234 });
     expect(context.externalActionTarget).toBe(machineTarget);

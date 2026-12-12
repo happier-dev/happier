@@ -133,7 +133,7 @@ describe('updateSessionMetadataWithRetry', () => {
       .toMatchObject({ ok: true, display: { name: 'Private rename' } });
   });
 
-  it('admits the owner envelope once while opening a real encrypted tuple snapshot', () => {
+  it('admits the owner envelope once while opening a real encrypted tuple snapshot', async () => {
     const credentials = { token: 'tuple-scan-token', encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'e2ee',
       storedContentMode: 'plain', metadata: { path: '/repo', host: 'host' }, agentState: null });
@@ -141,7 +141,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const ciphertext = fields.ownerMetadata.c;
     const scan = vi.spyOn(canonicalBase64, 'readCanonicalPaddedBase64DecodedLength');
     try {
-      const snapshot = readSessionMetadataTupleWriterSnapshot({ credentials,
+      const snapshot = await readSessionMetadataTupleWriterSnapshot({ credentials,
         accountEncryptionCurrentness: e2eeCurrentness(credentials), rawSession: {
           metadataLayoutVersion: 1, encryptionMode: 'plain', metadataVersion: 1, agentStateVersion: 0,
           metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: null,
@@ -273,8 +273,8 @@ describe('updateSessionMetadataWithRetry', () => {
     } } });
     expect(JSON.stringify(patch)).not.toMatch(/futureShared|futureEnvelope|futureOwner|futureWork|futureView/);
   });
-  it('normalizes additive legacy host metadata at the real tuple-reader boundary before an owner mutation', () => {
-    const snapshot = readSessionMetadataTupleWriterSnapshot({
+  it('normalizes additive legacy host metadata at the real tuple-reader boundary before an owner mutation', async () => {
+    const snapshot = await readSessionMetadataTupleWriterSnapshot({
       credentials: { token: 'token-1', encryption: null }, accountEncryptionCurrentness: plainCurrentness,
       rawSession: { encryptionMode: 'plain', metadataLayoutVersion: 0, metadataVersion: 1, agentStateVersion: 0, agentState: null, ownerMetadata: null, metadata: JSON.stringify({
         path: '/repo', host: 'machine', providerExtension: { retained: true },
@@ -323,7 +323,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const updated = await updateSessionMetadataEnvelopeTupleWithRetry({
       token: credentials.token, sessionId: raw.id, mode: 'plain', ctx: null,
       authority: { kind: 'owner', credentials, accountEncryptionCurrentness: plainCurrentness },
-      initialSnapshot: readSessionMetadataTupleWriterSnapshot({
+      initialSnapshot: await readSessionMetadataTupleWriterSnapshot({
         credentials, accountEncryptionCurrentness: plainCurrentness, rawSession: raw,
       }),
       mutation: { kind: 'agentState', update: state => ({
@@ -353,7 +353,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const rawSession = { metadataLayoutVersion: 0, metadata: JSON.stringify(metadata), metadataVersion: 2,
       ownerMetadata: null, agentState: JSON.stringify(agentState), agentStateVersion: 4,
       encryptionMode: 'plain' as const, dataEncryptionKey: null };
-    const initialSnapshot = readSessionMetadataTupleWriterSnapshot({ credentials,
+    const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials,
       accountEncryptionCurrentness: plainCurrentness, rawSession });
     const editFailure = new Error('ordinary edit transport unavailable');
     const mutation = kind === 'agentState'
@@ -390,7 +390,7 @@ describe('updateSessionMetadataWithRetry', () => {
       : { mode: 'owner', sharedActionConfirmationSummaryV1: { pendingPermissionRequestCount: 0 } });
   });
 
-  it('exposes layout-1 owner state through the canonical discriminated tuple value', () => {
+  it('exposes layout-1 owner state through the canonical discriminated tuple value', async () => {
     const credentials = {
       token: 'token-1',
       encryption: null,
@@ -410,7 +410,7 @@ describe('updateSessionMetadataWithRetry', () => {
       storedContentMode: 'plain',
     });
 
-    const snapshot = readSessionMetadataTupleWriterSnapshot({
+    const snapshot = await readSessionMetadataTupleWriterSnapshot({
       credentials,
       accountEncryptionCurrentness: plainCurrentness,
       rawSession: {
@@ -1473,7 +1473,7 @@ describe('updateSessionMetadataWithRetry', () => {
     const tupleInput = { token: credentials.token,
       sessionId: 'sess_team_native', mode: 'plain', ctx: null,
       authority: { kind: 'owner' as const, credentials, accountEncryptionCurrentness: plainCurrentness },
-      initialSnapshot: readSessionMetadataTupleWriterSnapshot({ credentials,
+      initialSnapshot: await readSessionMetadataTupleWriterSnapshot({ credentials,
         accountEncryptionCurrentness: plainCurrentness, rawSession }),
       ...(publisher ? { publisherPrecondition } : { sessionExpectation: { kind: 'inactive_model_intent' as const } }),
       mutation: { kind: 'metadata' as const, update }, acceptedTeamCredentialBinding,
@@ -1533,7 +1533,7 @@ describe('updateSessionMetadataWithRetry', () => {
       const result = await updateSessionMetadataEnvelopeTupleWithRetry({ token: credentials.token,
         sessionId: 'sess_team_restore', mode: 'plain', ctx: null,
         authority: { kind: 'owner', credentials, accountEncryptionCurrentness: plainCurrentness },
-        initialSnapshot: readSessionMetadataTupleWriterSnapshot({ credentials,
+        initialSnapshot: await readSessionMetadataTupleWriterSnapshot({ credentials,
           accountEncryptionCurrentness: plainCurrentness, rawSession }),
         acceptedTeamCredentialBinding, publisherPrecondition,
         ...(transition === 'explicit' ? { teamCredentialBindings: [explicitBinding] } : {}),

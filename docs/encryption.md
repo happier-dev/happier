@@ -8826,8 +8826,19 @@ that eligible recipient's signed current binding before birth and seals the
 Session DEK as OTHER. Home rechecks eligibility and the binding fingerprint in
 the birth transaction. A changed binding refuses the whole birth with
 `recipient_changed`, so the creator can prepare again. Seeded and replay
-births, managed and foreign-Machine creators, and non-rotated CLI requester
-births still use the predecessor envelope where they previously used it.
+births, foreign-Machine creators, and non-rotated CLI requester births still
+use the predecessor envelope where they previously used it.
+
+A managed Session with a PQ-enrolled owner seals its fresh DEK to the
+owner's verified current Account recipient as OTHER before Home allocates
+the Session id. The committing installation signs the request body, including
+the recipient fingerprint. The resource-bound or in-place controller signs
+when it commits the birth, and the enrolled guest signs when it commits. Home
+checks that installation against the managed allocation and compares the
+fingerprint with the current Account binding before storing the Session and
+its owner envelope in one transaction. Rejoins preserve the committed
+envelope. Bootstrap credentials remain subject to the existing shared
+admission gates. Plain and unenrolled births use their existing formats.
 
 After Account recovery rotation, a signed-in CLI requester uses the current
 Account content root from its own persisted credential to seal an own-Machine

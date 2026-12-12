@@ -49,7 +49,8 @@ export async function prepareSessionInitialAccessDataKeyEnvelopes(params: Readon
     || Boolean(params.fields.primaryTeamId);
   if (!collective || params.sessionEncryptionMode === 'plain') return;
   params.signal?.throwIfAborted();
-  const key = openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: params.session })?.dataKey;
+  const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: params.session });
+  const key = opened?.dataKey;
   if (!key || key.byteLength !== ENCRYPTED_DATA_KEY_V1_BYTES) {
     throw new SessionInitialAccessEnvelopeHostError('session_data_key_unavailable');
   }

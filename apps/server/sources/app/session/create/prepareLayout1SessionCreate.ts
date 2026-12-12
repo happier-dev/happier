@@ -93,6 +93,7 @@ export type Layout1SessionCreateRequest = Readonly<SessionCreateOriginFieldsV1 &
     usageTimingV1?: UsageSessionTimingV1;
     /** Base64 Session data key; only an E2EE Session may carry one. */
     dataEncryptionKey: string | null;
+    ownerRecipientContentPublicKeyFingerprint?: string;
     requestedEncryptionMode: "e2ee" | "plain" | undefined;
     requestedStorageState: "machine_only" | undefined;
     externalSourceDates?: ExternalSessionSourceDatesV1;
@@ -123,6 +124,7 @@ export type PreparedLayout1SessionCreate = Readonly<SessionCreateOriginFieldsV1 
     agentState: string | null;
     usageTimingV1?: UsageSessionTimingV1;
     dataEncryptionKey: Uint8Array<ArrayBuffer> | null;
+    ownerRecipientContentPublicKeyFingerprint?: string;
     /** Resolved from the Account row observed before the fence; the transaction re-resolves it. */
     effectiveEncryptionMode: "e2ee" | "plain";
     requestedEncryptionMode: "e2ee" | "plain" | undefined;
@@ -283,6 +285,10 @@ export function prepareLayout1SessionCreate(
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
 
+    if (request.ownerRecipientContentPublicKeyFingerprint !== undefined
+        && (!managedCreation.data || !request.dataEncryptionKey || effectiveEncryptionMode !== "e2ee")) {
+        return { ok: false, rejection: { reason: "invalid-params" } };
+    }
     if (effectiveEncryptionMode === "plain" && request.dataEncryptionKey != null) {
         return { ok: false, rejection: { reason: "invalid-params" } };
     }
@@ -312,6 +318,7 @@ export function prepareLayout1SessionCreate(
             displayProjectionV1: request.displayProjectionV1,
             agentState: request.agentState ?? null,
             dataEncryptionKey,
+            ownerRecipientContentPublicKeyFingerprint: request.ownerRecipientContentPublicKeyFingerprint,
             effectiveEncryptionMode,
             requestedEncryptionMode: request.requestedEncryptionMode,
             requestedStorageState: request.requestedStorageState,

@@ -1,4 +1,5 @@
 import type { Credentials, StoredCredentials } from '@/persistence';
+import type { AdmittedAccountSealRecipient } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
@@ -9,6 +10,7 @@ export type EncryptionContext = {
   encryptionKey: Uint8Array;
   encryptionVariant: 'legacy' | 'dataKey';
   dataEncryptionKey: Uint8Array | null;
+  recipientFingerprint?: string;
 };
 
 export class AccountEncryptionMaterialUnavailableError extends Error {
@@ -32,16 +34,18 @@ export function requireAccountEncryptionCredentials(
 export async function resolveSessionEncryptionContext(
   credential: StoredCredentials,
   selfPurpose?: 'session',
+  accountRecipient?: AdmittedAccountSealRecipient,
 ): Promise<EncryptionContext> {
   const keyedCredential = requireAccountEncryptionCredentials(credential);
   const resourceKey = await createResourceDataKey({ credentials: keyedCredential, mode: 'e2ee',
-    suite: selfPurpose ? 'self' : 'legacy', purpose: 'session' });
+    suite: selfPurpose ? 'self' : 'legacy', purpose: 'session', accountRecipient });
   if (resourceKey.mode !== 'e2ee') throw new AccountEncryptionMaterialUnavailableError();
 
   return {
     encryptionKey: resourceKey.dataKey,
     encryptionVariant: 'dataKey',
     dataEncryptionKey: decodeBase64(resourceKey.dataEncryptionKey),
+    ...(resourceKey.recipientFingerprint ? { recipientFingerprint: resourceKey.recipientFingerprint } : {}),
   };
 }
 

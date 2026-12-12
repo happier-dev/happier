@@ -1093,7 +1093,7 @@ export async function assertExternalSessionOperationProgressCanBeSelected(
     readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
   ]);
   if (!rawSession) throw new Error('external_session_operation_publish_session_not_found');
-  const snapshot = readSessionMetadataTupleWriterSnapshot({
+  const snapshot = await readSessionMetadataTupleWriterSnapshot({
     credentials,
     rawSession,
     accountEncryptionCurrentness,
@@ -1227,7 +1227,7 @@ export async function readExternalSessionOperationSharedPresentation(
     readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token }),
   ]);
   if (!rawSession) return { kind: 'gone' };
-  const snapshot = readSessionMetadataTupleWriterSnapshot({
+  const snapshot = await readSessionMetadataTupleWriterSnapshot({
     credentials,
     rawSession,
     accountEncryptionCurrentness,

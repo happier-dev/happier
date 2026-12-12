@@ -10,7 +10,7 @@ import { SESSION_METADATA_LAYOUT_VERSION_V1 } from '@happier-dev/protocol/sessio
 import { validateSessionDisplayProjectionV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AutomationDefinitionCreateRequestSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import type { RunnerBirthRecipientAdmission } from '@/app/ephemeralRunner/materializeEphemeralRunner';
-import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { hasSessionInitialAccessAudienceV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 
@@ -58,6 +58,8 @@ import type {
     Layout1SessionCreateRejection,
     PreparedLayout1SessionCreate,
 } from "./prepareLayout1SessionCreate";
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { readResourceRecipientEnvelopeBindingRejectionV1 } from '@/app/encryption/resourceRecipientEnvelopeBinding';
 import { readOwnSessionContentRootTargetInTx } from './readOwnSessionContentRootTargetInTx';
 
 export type CreatedSessionRow = Awaited<ReturnType<Tx["session"]["create"]>>;
@@ -241,11 +243,17 @@ export async function insertLayout1SessionRowInTx(
         ? authorization.modelBirth.proof.machineAdmission.machineId
         : 'binding' in authorization ? authorization.binding.machineId : authorization.machineId);
     const inPlace = prepared.managedCreation?.inPlace === true;
-    const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace)
+    const ownerRecipientFingerprint = prepared.ownerRecipientContentPublicKeyFingerprint;
+    const signedBirth = prepared.enrolledManagedBirth && (!prepared.managedCreation || inPlace || ownerRecipientFingerprint !== undefined)
         ? await readSignedSessionBirthInTx(tx, prepared.accountId, prepared.enrolledManagedBirth)
         : null;
-    const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, { accountId: prepared.accountId,
-        birth: prepared.managedCreation, ...(inPlace ? { inPlace: signedBirth, executionMachineId: authorizedMachineId } : {}) }) : undefined;
+    if (ownerRecipientFingerprint !== undefined && !signedBirth) throw new SessionCreationOriginError();
+    const managedBirth = prepared.managedCreation ? await validateManagedCreationBirthInTx(tx, {
+        accountId: prepared.accountId,
+        birth: prepared.managedCreation,
+        ...(inPlace ? { inPlace: signedBirth, executionMachineId: authorizedMachineId } : {}),
+        ...(ownerRecipientFingerprint !== undefined && signedBirth ? { signedCommitter: signedBirth } : {}),
+    }) : undefined;
     if (managedBirth === false) throw new SessionCreationOriginError();
     const createdByApiTokenId = await readSessionCreationApiTokenIdInTx(tx, prepared.accountId, authorization);
     let birthMachineId = managedBirth?.enrolledMachineId ?? authorizedMachineId ?? signedBirth?.machineId;
@@ -259,6 +267,19 @@ export async function insertLayout1SessionRowInTx(
         || runnerBirth.tx !== tx || runnerBirth.sessionId !== params.sessionId || runnerBirth.accountId !== prepared.accountId
         || !prepared.dataEncryptionKey || Buffer.from(prepared.dataEncryptionKey).toString('base64') !== runnerBirth.sessionDataKey
         || hasSessionInitialAccessAudienceV1(prepared))) throw new SessionOwnerEnvelopeError();
+    if (ownerRecipientFingerprint !== undefined) {
+        if (!managedBirth || runnerBirth || effectiveEncryptionMode !== 'e2ee' || params.ownerAccountMode !== 'e2ee'
+            || !prepared.dataEncryptionKey) throw new SessionOwnerEnvelopeError();
+        const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx, [prepared.accountId]);
+        const recipient = currentRecipients.get(prepared.accountId)?.recipient;
+        if (!recipient) throw new SessionInitialAccessError('recipient_key_unavailable');
+        const rejection = readResourceRecipientEnvelopeBindingRejectionV1({
+            encryptedDataKey: prepared.dataEncryptionKey,
+            recipientContentPublicKeyFingerprint: ownerRecipientFingerprint,
+        }, { tag: ENCRYPTED_DATA_KEY_OTHER_TAG, fingerprint: recipient.bindingFingerprint });
+        if (rejection === 'fingerprint_mismatch') throw new SessionInitialAccessError('recipient_changed');
+        if (rejection) throw new SessionOwnerEnvelopeError();
+    }
     const writesSelfEnvelope = prepared.dataEncryptionKey !== null
         && readEncryptedDataKeyEnvelopeV1Tag(prepared.dataEncryptionKey) === ENCRYPTED_DATA_KEY_SELF_TAG;
     if (writesSelfEnvelope) {
@@ -352,7 +373,9 @@ export async function insertLayout1SessionRowInTx(
             sessionId: session.id,
             recipientAccountId: session.accountId,
             encryptedDataKey: prepared.dataEncryptionKey,
-            ...(runnerBirth ? { suite: 'other' as const } : writesSelfEnvelope ? { suite: 'self' as const } : {}),
+            ...(runnerBirth || ownerRecipientFingerprint !== undefined
+                ? { suite: 'other' as const, recipientContentPublicKeyFingerprint: ownerRecipientFingerprint }
+                : writesSelfEnvelope ? { suite: 'self' as const } : {}),
             markRecipientChanged: false,
         });
         if (!owner.ok) throw new SessionOwnerEnvelopeError();
@@ -366,7 +389,7 @@ export async function insertLayout1SessionRowInTx(
         authentication: params.authentication,
         newborn: {
             validatedAudience: params.validatedInitialAccessAudience,
-            protectedOwnerEnvelope: writesSelfEnvelope || runnerBirth !== undefined,
+            protectedOwnerEnvelope: writesSelfEnvelope || runnerBirth !== undefined || ownerRecipientFingerprint !== undefined,
             session: {
                 accountId: session.accountId,
                 primaryTeamId: session.primaryTeamId,

@@ -1,6 +1,7 @@
 import type { StoredCredentials } from '@/persistence';
 
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
@@ -26,6 +27,18 @@ export function openSessionDataEncryptionKey(params: {
   }
 }
 
+export async function openServedSessionDataEncryptionKey(params: Readonly<{
+  credential: StoredCredentials;
+  encryptedDataEncryptionKeyBase64: unknown;
+}>): Promise<Uint8Array | null> {
+  const dataEncryptionKey = params.encryptedDataEncryptionKeyBase64;
+  if (typeof dataEncryptionKey === 'string'
+    && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_OTHER_TAG) {
+    return openResourceDataKeyEnvelope({ credentials: params.credential, dataEncryptionKey, purpose: 'session' });
+  }
+  return openSessionDataEncryptionKey(params);
+}
+
 type ServedSessionKeyRow = Readonly<{ dataEncryptionKey?: unknown; metadata?: unknown; metadataLayoutVersion?: unknown }>;
 type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: SessionSharedMetadataV1 }>;
 
@@ -34,26 +47,12 @@ type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: Sess
  * open the served metadata into strict layout-1 shared metadata. Every path that seals the key
  * to someone else, or states a share under it, opens it here.
  */
-export function openSessionDataEncryptionKeyForReseal(params: Readonly<{
-  credential: StoredCredentials;
-  session: ServedSessionKeyRow;
-}>): ProvenSessionDataKey | null {
-  const dataKey = openSessionDataEncryptionKey({
-    credential: params.credential,
-    encryptedDataEncryptionKeyBase64: params.session.dataEncryptionKey,
-  });
-  return proveSessionDataKeyForReseal(params.session, dataKey);
-}
-
-/** Opens the recipient's protected Session envelope before applying the same metadata proof. */
-export async function openRecipientSessionDataEncryptionKeyForReseal(params: Readonly<{
+export async function openSessionDataEncryptionKeyForReseal(params: Readonly<{
   credential: StoredCredentials;
   session: ServedSessionKeyRow;
 }>): Promise<ProvenSessionDataKey | null> {
-  const { dataEncryptionKey } = params.session;
-  if (typeof dataEncryptionKey !== 'string') return null;
-  const dataKey = await openResourceDataKeyEnvelope({
-    credentials: params.credential, dataEncryptionKey, purpose: 'session',
+  const dataKey = await openServedSessionDataEncryptionKey({
+    credential: params.credential, encryptedDataEncryptionKeyBase64: params.session.dataEncryptionKey,
   });
   return proveSessionDataKeyForReseal(params.session, dataKey);
 }

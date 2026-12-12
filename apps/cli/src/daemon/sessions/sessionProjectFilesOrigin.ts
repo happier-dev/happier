@@ -92,7 +92,7 @@ async function persistSessionRecipe(input: Readonly<{
   const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: input.credentials.token, sessionId: input.sessionId });
   if (!rawSession) throw Object.assign(new Error('Session origin is unavailable'), { code: 'project_files_origin_unavailable' });
   const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ token: input.credentials.token });
-  const initialSnapshot = readSessionMetadataTupleWriterSnapshot({ credentials: input.credentials, rawSession, accountEncryptionCurrentness });
+  const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials: input.credentials, rawSession, accountEncryptionCurrentness });
   const mode = resolveSessionStoredContentEncryptionMode(rawSession);
   const ctx = mode === 'e2ee' ? resolveSessionEncryptionContextFromCredentials(input.credentials, rawSession) : null;
   if (mode === 'e2ee' && !ctx) throw Object.assign(new Error('Session encryption is unavailable'), { code: 'metadata_privacy_upgrade_required' });

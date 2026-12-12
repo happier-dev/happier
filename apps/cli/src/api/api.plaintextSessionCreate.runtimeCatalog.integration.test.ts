@@ -17,7 +17,13 @@ import { buildManagedSessionBirthProofPayloadV1, buildSessionCreationCorresponde
 import { deriveSessionRecordAssociationKeyV1 } from '@happier-dev/protocol/sessions/listing/recordHistory';
 import * as installationStore from '@/daemon/identity/store';
 
+import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createArtifactOwnerRecipientFixture } from './artifacts/accountArtifactStore.testkit';
+import { buildExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
+import { readSessionMetadataTupleWriterSnapshot } from '@/session/metadata/updateSessionMetadataWithRetry';
+import { resolveExactSessionOrCredentialCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 import { ApiClient } from './api';
+import { openSessionDataEncryptionKeyForReseal } from './client/openSessionDataEncryptionKey';
 import type { Metadata } from './types';
 import { decodeBase64, decrypt } from './encryption';
 import { openResourceDataKey } from './encryption/resourceDataKey';
@@ -44,6 +50,7 @@ function serverFeaturesResponse(capabilities: Record<string, unknown>): Response
 vi.mock('axios', () => ({
   default: {
     defaults: {},
+    interceptors: { request: { use: vi.fn() } },
     post: (...args: any[]) => mockPost(...args),
     get: (...args: any[]) => mockGet(...args),
     isAxiosError: (value: unknown) =>
@@ -809,6 +816,99 @@ describe('ApiClient.getOrCreateSession (plaintext sessions)', () => {
         expect(proof && verifyMachineInstallationProof({ proof: proof.proof, publicKey: keys.publicKey,
           payload: buildManagedSessionBirthProofPayloadV1({ accountId, ...managedCreation.controller, body }) })).toBe(true);
       }
+    } finally { installation.mockRestore(); }
+  });
+
+  it('signs the enrolled managed birth and reopens its committed owner envelope after rejoin', async () => {
+    const homeId = 'srv_managed_birth';
+    const accountId = 'requester';
+    const accountSecret = new Uint8Array(32).fill(27);
+    const credential = {
+      token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: { type: 'legacy' as const, secret: accountSecret },
+    };
+    vi.stubGlobal('fetch', vi.fn(async () => serverFeaturesResponse({
+      serverIdentity: { serverIdentityId: homeId },
+      accountStoredContentCompatibility: { v: 1, minimumProtocolVersion: 2,
+        currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1' },
+      encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' },
+    })));
+    mockGet.mockResolvedValue({
+      status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing',
+        contentKeyFingerprint: 'content', updatedAt: 1, accountScopedWriteV2At: 1,
+        recipientEnvelopeReadiness: { status: 'available' }, pqEnrollmentAvailable: true,
+        ...await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }),
+      },
+    });
+    const machineId = 'managed-guest';
+    const installationId = 'guest-installation';
+    const tag = deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'manual:protected-managed' });
+    const controller = { machineId: 'controller', installationId: 'controller-installation' };
+    const managedCreation = { homeId, managedId: 'managed-1', controller };
+    const metadata = {
+      path: '/managed/workspace', host: 'guest', homeDir: '/home/user',
+      happyHomeDir: '/home/user/.happy', happyLibDir: '/home/user/.happy/lib', happyToolsDir: '/home/user/.happy/tools',
+      sessionCreationCorrespondenceV1: SessionCreationCorrespondenceV1Schema.parse({
+        v: 1, sessionCreationTag: tag,
+        recipe: {
+          execution: { machineId, directory: { kind: 'path', path: '/managed/workspace' } },
+          managedCreation, organization: { folderId: null, tagIds: [] },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'example.external-agent', localId: 'external' } },
+          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null, configuration: null,
+          connectedServices: null, capabilitySelection: null, transcriptStorage: null, terminal: null,
+          agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+        },
+      }),
+    };
+    const keys = nacl.sign.keyPair();
+    const installation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+      version: 1, installationId, createdAt: 1,
+      publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url'),
+    });
+    type BirthBody = {
+      dataEncryptionKey: string;
+      ownerRecipientContentPublicKeyFingerprint?: string;
+      sharedMetadata: { ciphertext: string };
+      ownerMetadata: ReturnType<typeof buildSessionMetadataEnvelopeFields>['ownerMetadata'];
+    };
+    try {
+      const api = await ApiClient.create(credential);
+      mockPost.mockImplementationOnce(async (_url: string, body: BirthBody, config: { headers: Record<string, string> }) => {
+        expect(readEncryptedDataKeyEnvelopeV1Tag(decodeBase64(body.dataEncryptionKey))).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+        expect(body.ownerRecipientContentPublicKeyFingerprint).toMatch(/^content-public-key-sha256:[a-f0-9]{64}$/u);
+        const proof = readManagedSessionBirthProofHeaderV1(config.headers[MANAGED_SESSION_BIRTH_HEADER_V1]);
+        expect(proof?.machineId).toBe(machineId);
+        expect(proof && verifyMachineInstallationProof({ proof: proof.proof, publicKey: keys.publicKey,
+          payload: buildManagedSessionBirthProofPayloadV1({ accountId, machineId, installationId, body }) })).toBe(true);
+        return { data: { created: true, session: {
+          id: 'managed-session', seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+          metadataLayoutVersion: 1, metadataVersion: 1, encryptionMode: 'e2ee', agentState: null, agentStateVersion: 0,
+          dataEncryptionKey: body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
+        } } };
+      });
+      const created = await api.getOrCreateSession({ tag, metadata, state: null, localBirthMachineId: machineId });
+      expect(created).toMatchObject({ id: 'managed-session', encryptionMode: 'e2ee' });
+      if (created?.encryptionMode !== 'e2ee') throw new Error('Expected the committed encrypted Session');
+      const body: BirthBody = mockPost.mock.calls[0]![1];
+      const session = {
+        id: 'managed-session', seq: 1, metadata: body.sharedMetadata.ciphertext, ownerMetadata: body.ownerMetadata,
+        metadataLayoutVersion: 1, metadataVersion: 1, encryptionMode: 'e2ee' as const, agentState: null,
+        agentStateVersion: 0, dataEncryptionKey: body.dataEncryptionKey, createdAt: 1, updatedAt: 1,
+      };
+      // The exact receipt is gone. Rejoin and daemon attach must each open the persisted key.
+      mockPost.mockResolvedValueOnce({ data: { created: false, session } });
+      await expect(api.getOrCreateSession({ tag, metadata, state: null }))
+        .resolves.toMatchObject({ id: created.id, encryptionKey: created.encryptionKey });
+      expect(await buildExistingSessionAttachContext({ rawSession: session, credentials: credential, accountEncryptionMode: 'e2ee' }))
+        .toMatchObject({ ok: true, attachPayload: { encryptionMode: 'e2ee' } });
+      await expect(resolveExactSessionOrCredentialCryptoContext({ credentials: credential }, session.id, session))
+        .resolves.toMatchObject({ mode: 'e2ee', ctx: { encryptionKey: created.encryptionKey } });
+      await expect(openSessionDataEncryptionKeyForReseal({ credential, session }))
+        .resolves.toMatchObject({ dataKey: created.encryptionKey });
+      await expect(readSessionMetadataTupleWriterSnapshot({ credentials: credential, rawSession: session,
+        accountEncryptionCurrentness: { mode: 'e2ee', version: 1, signingKeyFingerprint: 'signing',
+          contentKeyFingerprint: 'content', updatedAt: 1, accountScopedWriteV2At: 1 },
+      })).resolves.toMatchObject({ value: { metadata: { path: metadata.path } } });
     } finally { installation.mockRestore(); }
   });
 

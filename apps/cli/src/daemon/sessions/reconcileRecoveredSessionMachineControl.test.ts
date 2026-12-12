@@ -72,8 +72,8 @@ describe('recovered runner machine control', () => {
     });
     const params = { credentials, sessionId: stored.id, machineId: 'new-machine', runnerPid: 1234 };
     await reconcileRecoveredSessionMachineControl(params);
-    const read = () => readSessionMetadataTupleWriterSnapshot({ credentials, accountEncryptionCurrentness: currentness, rawSession: stored }).value.metadata;
-    expect(read()).toMatchObject({
+    const snapshot = await readSessionMetadataTupleWriterSnapshot({ credentials, accountEncryptionCurrentness: currentness, rawSession: stored });
+    expect(snapshot.value.metadata).toMatchObject({
       machineId: 'new-machine', hostPid: 1234, path: initial.path, summary: initial.summary,
       sessionWorkspaceLocationV1: { ...initial.sessionWorkspaceLocationV1, machineId: 'new-machine' },
     });

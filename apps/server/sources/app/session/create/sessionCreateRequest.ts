@@ -12,6 +12,7 @@ import { SessionCreateOriginFieldsV1Schema, refineSessionCreateOriginFieldsV1 } 
 import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SessionActionChildCreationProofV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { SessionManagedCreationV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 /** An installed controller can attest that this birth reuses an existing workspace. */
@@ -46,6 +47,7 @@ export const SessionCreateRequestSchema = z.union([z.strictObject({
     initialTriggers: z.optional(z.array(SessionInitialTriggerAdmissionV1Schema)),
     preparedFinalSessionId: z.optional(asServerProtocolZod(SessionIdSchema)),
     managedCreation: z.optional(SessionManagedCreationRequestSchema),
+    ownerRecipientContentPublicKeyFingerprint: z.optional(asServerProtocolZod(ContentPublicKeyFingerprintSchema)),
     primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
     manager: z.optional(SessionManagerV1Schema),

@@ -1,6 +1,8 @@
 import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { sealMachineInstallationKeySelfBindingV1, verifyMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { fetchAccountProfile } from './accountProfile';
+import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { requireOwnAccountSealRecipient } from './encryption/resourceDataKey';
 
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
@@ -217,7 +219,7 @@ import { resolveCliAccountContentStorageContext, resolveCliAccountContentStorage
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
-import { resolveSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   buildSessionMetadataEnvelopeFields,
   SessionMetadataPrivacyUpgradeRequiredError,
@@ -617,7 +619,8 @@ export class ApiClient {
       homeId: inPlace.serverId, managedId: inPlace.managedId, controller: inPlace.controller, inPlace: true,
     } : undefined);
     const sessionsUrl = `${resolveServerHttpBaseUrl()}/v1/sessions`;
-    const localBirthMachineId = inPlace?.controller.machineId ?? opts.localBirthMachineId ?? this.localMachineId;
+    const localBirthMachineId = inPlace?.controller.machineId ?? opts.localBirthMachineId ?? this.localMachineId
+      ?? (managedCreation ? recipe?.execution.machineId : undefined);
 
     // One terminal classification for every failure this call can meet on its
     // way to a Session: the Account currentness preflight and the sessions
@@ -719,12 +722,28 @@ export class ApiClient {
     const resourceCredentials = writesSessionSelf && !usesRequesterAccountRoot
       ? await readCurrentMachineContentRootCredential(birthServerId, this.credential)
       : this.credential;
+    const sessionOwnerAccountId = managedCreation ? readAccountIdFromToken(this.credential.token) : null;
+    const writesManagedOwnerEnvelope = managedCreation && desiredSessionEncryptionMode === 'e2ee'
+      && accountEncryptionCurrentness.pqEnrollmentAvailable === true;
+    if (writesManagedOwnerEnvelope && (!sessionOwnerAccountId || !localBirthMachineId)) {
+      throw createHttpStatusError(403, 'Managed Session birth requires the committing installation');
+    }
+    const managedOwnerRecipient = writesManagedOwnerEnvelope && sessionOwnerAccountId
+      ? await requireOwnAccountSealRecipient({
+          credentials: resourceCredentials,
+          signedXWingRecipient: requireAccountSealCurrentnessProofV1(accountEncryptionCurrentness),
+          homeId: managedCreation.homeId,
+          accountId: sessionOwnerAccountId,
+        })
+      : undefined;
     const encryptionContext = desiredSessionEncryptionMode === 'e2ee'
-      ? await resolveSessionEncryptionContext(resourceCredentials, writesSessionSelf ? 'session' : undefined)
+      ? await resolveSessionEncryptionContext(resourceCredentials, writesSessionSelf ? 'session' : undefined, managedOwnerRecipient)
       : null;
     const submittedDataEncryptionKey = encryptionContext?.dataEncryptionKey
       ? encodeBase64(encryptionContext.dataEncryptionKey) : null;
-    const preparesProtectedGrants = writesSessionSelf && hasDirectAccountSessionInitialAccessV1(initialAccessCreateFields);
+    const ownerRecipientFingerprint = encryptionContext?.recipientFingerprint;
+    const preparesProtectedGrants = (writesSessionSelf || ownerRecipientFingerprint !== undefined)
+      && hasDirectAccountSessionInitialAccessV1(initialAccessCreateFields);
     const protectedHomeId = preparesProtectedGrants ? readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot) : null;
     if (preparesProtectedGrants && !protectedHomeId) throw new SessionInitialAccessUpdateRequiredError('server');
     const materializedInitialAccessCreateFields = await materializeSessionInitialAccessCreateFields({
@@ -815,7 +834,7 @@ export class ApiClient {
         const response = await postSessionCreationRequest<CreateSessionResponse>({
           serverUrl: serverBaseUrl,
           token: this.credential.token,
-          ...(!recipe?.managedCreation && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
+          ...((!recipe?.managedCreation || ownerRecipientFingerprint !== undefined) && localBirthMachineId && 'sharedMetadata' in metadataEnvelopeFields
             ? { localBirthMachineId } : {}),
           ...(launchInstallationId && localBirthMachineId ? { launchMachineId: localBirthMachineId, launchInstallationId } : {}),
           ...('sharedMetadata' in metadataEnvelopeFields && typeof creationMetadata.profileId === 'string'
@@ -831,6 +850,8 @@ export class ApiClient {
             ...(opts.preparedFinalSessionId !== undefined ? { preparedFinalSessionId: opts.preparedFinalSessionId } : {}),
             ...metadataEnvelopeFields,
             dataEncryptionKey: submittedDataEncryptionKey,
+            ...(ownerRecipientFingerprint !== undefined
+              ? { ownerRecipientContentPublicKeyFingerprint: ownerRecipientFingerprint } : {}),
             ...(serverSupportsFeatureSnapshot ? { encryptionMode: desiredSessionEncryptionMode } : {}),
             ...(opts.organizationPlacement ? { organizationPlacement: opts.organizationPlacement } : {}),
             ...(opts.teamCredentialBindings !== undefined ? { teamCredentialBindings: opts.teamCredentialBindings } : {}),
@@ -980,7 +1001,7 @@ export class ApiClient {
         const responseEncryptionContext = response.data.created === true && encryptionContext
           && submittedDataEncryptionKey !== null && raw.dataEncryptionKey === submittedDataEncryptionKey
           ? encryptionContext
-          : resolveSessionEncryptionContextFromCredentials(keyedCredential, raw);
+          : await openSessionEncryptionContextFromCredentials(keyedCredential, raw);
         if (!responseEncryptionContext) throw new Error('Failed to open session dataEncryptionKey');
         const sessionEncryptionKey = responseEncryptionContext.encryptionKey;
         const decodedMetadata = decrypt(

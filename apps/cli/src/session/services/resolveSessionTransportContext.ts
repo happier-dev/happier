@@ -16,7 +16,7 @@ import type {
     SessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
-    resolveSessionEncryptionContextFromCredentials,
+    openSessionEncryptionContextFromCredentials,
     resolveSessionStoredContentEncryptionMode,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { type ResolveSessionIdResult, resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
@@ -290,7 +290,7 @@ export async function resolveSessionTransportContext(params: Readonly<{
             mode,
         };
     }
-    const ctx = resolveSessionEncryptionContextFromCredentials(
+    const ctx = await openSessionEncryptionContextFromCredentials(
         params.credentials,
         rawSession,
     );

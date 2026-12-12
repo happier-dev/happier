@@ -16,7 +16,7 @@ import {
   encodeBase64,
   encrypt,
 } from '../../../api/encryption';
-import { openSessionDataEncryptionKey } from '../../../api/client/openSessionDataEncryptionKey';
+import { openServedSessionDataEncryptionKey, openSessionDataEncryptionKey } from '../../../api/client/openSessionDataEncryptionKey';
 import { tryParseJsonRecord } from '../../../utils/tryParseJsonRecord';
 import { resolveSessionOwnerContentReadScope, withSessionOwnerContentMaterial } from '../../metadata/sessionOwnerContentMaterial';
 import {
@@ -155,21 +155,29 @@ export function resolveSessionTransportContextFromMaterial(params: Readonly<{
  * Account-credential resolution. `null` is the fail-closed answer for both; a
  * missing or mode-mismatched key never degrades to plaintext.
  */
-export function resolveExactSessionOrCredentialCryptoContext(
+export async function resolveExactSessionOrCredentialCryptoContext(
   options: Readonly<{
     credentials: StoredCredentials;
     resolveExactSessionEncryptionMaterial?: (sessionId: string) => SessionTransportEncryptionMaterial | null;
   }>,
   sessionId: string,
   rawSession: SessionEncryptionContextSource | undefined,
-): SessionStoredContentCryptoContext | null {
+): Promise<SessionStoredContentCryptoContext | null> {
   const material = options.resolveExactSessionEncryptionMaterial?.(sessionId) ?? null;
   if (material) {
     const resolved = resolveSessionTransportContextFromMaterial({ rawSession: rawSession ?? {}, material });
     if (!resolved.ok) return null;
     return resolved.mode === 'e2ee' ? { mode: 'e2ee', ctx: resolved.ctx } : { mode: 'plain', ctx: null };
   }
-  return resolveCredentialSessionContentCrypto(options.credentials, rawSession).crypto;
+  try {
+    const mode = resolveSessionStoredContentEncryptionMode(rawSession);
+    if (mode === 'plain') return { mode, ctx: null };
+    const ctx = await openSessionEncryptionContextFromCredentials(options.credentials, rawSession);
+    return ctx ? { mode, ctx } : null;
+  } catch (error) {
+    if (error instanceof SessionStoredContentError) return null;
+    throw error;
+  }
 }
 
 export function resolveCredentialSessionContentCrypto(
@@ -197,6 +205,19 @@ export function resolveSessionEncryptionContextFromCredentials(
   rawSession?: SessionEncryptionContextSource,
 ): SessionEncryptionContext | null {
   return resolveSessionEncryptionContext(credentials, rawSession).ctx;
+}
+
+/** Opens a served Session owner or recipient envelope, including OTHER's lazy KEM. */
+export async function openSessionEncryptionContextFromCredentials(
+  credentials: StoredCredentials,
+  rawSession?: SessionEncryptionContextSource,
+): Promise<SessionEncryptionContext | null> {
+  const dataEncryptionKey = rawSession?.dataEncryptionKey;
+  if (dataEncryptionKey !== null && dataEncryptionKey !== undefined) {
+    const key = await openServedSessionDataEncryptionKey({ credential: credentials, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
+    return key ? createSessionDataKeyEncryptionContext(key) : null;
+  }
+  return resolveSessionEncryptionContextFromCredentials(credentials, rawSession);
 }
 
 export type SessionMetadataCryptoContext = SessionStoredContentCryptoContext | Readonly<{ mode: 'e2ee'; ctx: null }>;

@@ -21,7 +21,7 @@ import { addSessionTeamsToShareStatementV1, SESSION_METADATA_LAYOUT_VERSION_V1 }
 import type { SessionAccessErrorCodeV1, SetSessionAccessGrantRequestV1 } from '@happier-dev/protocol';
 
 import { getRandomBytes } from '@/api/encryption';
-import { openRecipientSessionDataEncryptionKeyForReseal, openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
+import { openSessionDataEncryptionKeyForReseal } from '@/api/client/openSessionDataEncryptionKey';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { StoredCredentials } from '@/persistence';
@@ -104,7 +104,7 @@ export async function recordSessionTeamShareStatement(params: Readonly<{
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!session || session.encryptionMode === 'plain') return;
-    if (!openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session })) return;
+    if (!await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session })) return;
     const { updateSessionMetadataWithRetry } = await import('@/session/metadata/updateSessionMetadataWithRetry');
     await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => updateSessionMetadataWithRetry({
       token: params.token,
@@ -154,7 +154,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
         signal: params.signal,
       });
       if (!session) return null;
-      const opened = openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session });
+      const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session });
       return opened?.sharedMetadata.teamShareStatementV1 ? opened.dataKey : null;
     },
   });
@@ -245,10 +245,7 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   const envelopeTag = typeof rawSession.dataEncryptionKey === 'string'
     ? readEncryptedDataKeyEnvelopeV1Base64Tag(rawSession.dataEncryptionKey)
     : null;
-  const keyHolder = { credential: params.credentials, session: rawSession };
-  const opened = envelopeTag === ENCRYPTED_DATA_KEY_OTHER_TAG
-    ? await openRecipientSessionDataEncryptionKeyForReseal(keyHolder)
-    : openSessionDataEncryptionKeyForReseal(keyHolder);
+  const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session: rawSession });
   const sessionDataKey = opened?.dataKey;
   if (!sessionDataKey) {
     return rawSession.metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1

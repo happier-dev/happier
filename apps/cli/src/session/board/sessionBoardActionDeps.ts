@@ -224,7 +224,7 @@ export function createSessionBoardActionDeps(options: Readonly<{
       const counted = await countSessionBoardItemsV1(transport);
       return { v: 1 as const, serverId, sessionId, count: counted.count };
     }
-    const crypto = resolveExactSessionOrCredentialCryptoContext({
+    const crypto = await resolveExactSessionOrCredentialCryptoContext({
       credentials: options.credentials,
       ...(options.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: options.resolveExactSessionEncryptionMaterial }

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import tweetnacl from "tweetnacl";
@@ -13,13 +13,22 @@ import {
     MANAGED_SESSION_BIRTH_HEADER_V1,
 } from "@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1";
 import { signMachineInstallationProof } from "@happier-dev/protocol/machines/identity/installationIdentity";
+import { admitAccountWritePolicy } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
+import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { sealSessionOwnerMetadataEnvelopeV1 } from "@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1";
+import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
 
 import { eventRouter } from "@/app/events/eventRouter";
 import { buildAccountStoredContentUpgradeRequired } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { readCurrentAccountResourceRecipientsInTx } from "@/app/encryption/accountContentKeyAdmission";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createRotatedE2eeAccount } from "@/testkit/rotatedAccount";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
 import { sessionRoutes } from "./sessionRoutes";
 
@@ -146,6 +155,105 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             expect(forged.json()).not.toHaveProperty("machineAccessBindingCommittedFor");
             expect(await db.accessKey.count({ where: { accountId: owner.id, machineId: machine.id } })).toBe(1);
         });
+    });
+
+    it.each(["resource-bound", "enrolled"] as const)("binds a managed protected Session owner envelope to the signed %s birth", async placement => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
+        const owner = await createRotatedE2eeAccount({ seed: 56 });
+        const custodian = await createRotatedE2eeAccount({ seed: 57 });
+        const homeId = await getOrCreateServerIdentityId();
+        const installationId = randomUUID();
+        const guestKeys = tweetnacl.sign.keyPair();
+        const guest = await db.machine.create({ data: {
+            id: randomUUID(), accountId: owner.accountId, metadata: "{}", installationId,
+            installationPublicKey: Buffer.from(guestKeys.publicKey),
+        } });
+        const controllerKeys = tweetnacl.sign.keyPair();
+        const controller = await db.machine.create({ data: {
+            id: randomUUID(), accountId: custodian.accountId, metadata: "{}", installationId: randomUUID(),
+            installationPublicKey: Buffer.from(controllerKeys.publicKey),
+        } });
+        const resource = await db.managedMachine.create({ data: {
+            homeId, custodianAccountId: custodian.accountId, enrolledMachineId: guest.id,
+            controllerMachineId: controller.id, controllerInstallationId: controller.installationId,
+            admittedActionRequestId: randomUUID(), admittedInput: { enrollmentAccountId: owner.accountId,
+                ...(placement === "resource-bound" ? { acquisitionMode: "resource-bound" } : {}) },
+            launch: {}, retention: {}, wakeOnAcceptedMessage: false, allocation: "bound",
+        } });
+        try {
+            const dataKey = tweetnacl.randomBytes(32);
+            const kem = await loadXWingDraft11();
+            const recipients = await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [owner.accountId]));
+            const recipient = recipients.get(owner.accountId)?.recipient;
+            if (!recipient) throw new Error("Expected the managed Session owner's signed current recipient");
+            const wrap = prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient, dataKey, kem, purpose: "session", randomBytes });
+            const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: owner.accountId },
+                select: { accountScopedWriteV2At: true } });
+            expect(accountScopedWriteV2At).not.toBeNull();
+            const writePolicy = admitAccountWritePolicy({ mode: "e2ee", accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null });
+            const body = {
+                tag: randomUUID(), metadataLayoutVersion: 1 as const, encryptionMode: "e2ee" as const,
+                sharedMetadata: { ciphertext: "encrypted-shared-metadata" },
+                ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    material: { type: "contentRoot", contentRoot: owner.rotatedRoot }, ownerMetadata: { v: 1 }, randomBytes, writePolicy,
+                }),
+                managedCreation: { homeId, managedId: resource.id,
+                    controller: { machineId: controller.id, installationId: controller.installationId! } },
+                dataEncryptionKey: wrap.encryptedDataKey,
+                ownerRecipientContentPublicKeyFingerprint: wrap.recipientContentPublicKeyFingerprint,
+            };
+            const signBirth = (signedBody: unknown, asGuest = placement === "enrolled") => {
+                const signer = asGuest ? guest : controller;
+                const proof = signMachineInstallationProof({ privateKey: asGuest ? guestKeys.secretKey : controllerKeys.secretKey,
+                    payload: buildManagedSessionBirthProofPayloadV1({ accountId: owner.accountId, machineId: signer.id,
+                        installationId: signer.installationId!, body: signedBody }) });
+                return { "x-test-user-id": owner.accountId, "x-happier-account-stored-content-protocol": "4",
+                    [MANAGED_SESSION_BIRTH_HEADER_V1]: JSON.stringify({ machineId: signer.id, proof }) };
+            };
+            const headers = signBirth(body);
+            await withApp(async app => {
+                // The existing opaque envelope carries no recipient binding Home can compare.
+                const { ownerRecipientContentPublicKeyFingerprint: _fingerprint, ...bodyWithoutFingerprint } = body;
+                const unbound = await app.inject({ method: "POST", url: "/v1/sessions",
+                    headers: signBirth(bodyWithoutFingerprint), payload: bodyWithoutFingerprint });
+                expect(unbound.statusCode, unbound.body).toBe(400);
+                expect(await db.session.count({ where: { managedCreationId: resource.id } })).toBe(0);
+
+                const wrongSigner = await app.inject({ method: "POST", url: "/v1/sessions",
+                    headers: signBirth(body, placement !== "enrolled"), payload: body });
+                expect(wrongSigner.statusCode, wrongSigner.body).toBe(403);
+                const stale = { ...body, ownerRecipientContentPublicKeyFingerprint:
+                    wrap.recipientContentPublicKeyFingerprint.replace(/[a-f0-9]$/, digit => digit === "0" ? "1" : "0") };
+                const rotatedRecipient = await app.inject({ method: "POST", url: "/v1/sessions",
+                    headers: signBirth(stale), payload: stale });
+                expect(rotatedRecipient.statusCode, rotatedRecipient.body).toBe(409);
+                expect(rotatedRecipient.json()).toMatchObject({ error: "recipient_changed" });
+                expect(await db.session.count({ where: { managedCreationId: resource.id } })).toBe(0);
+
+                const born = await app.inject({ method: "POST", url: "/v1/sessions", headers, payload: body });
+                expect(born.statusCode, born.body).toBe(200);
+                const sessionId: string = born.json().session.id;
+                const stored = await db.sessionDataKeyEnvelope.findUniqueOrThrow({ where: {
+                    sessionId_recipientAccountId: { sessionId, recipientAccountId: owner.accountId },
+                } });
+                expect(stored.recipientContentPublicKeyFingerprint).toBe(wrap.recipientContentPublicKeyFingerprint);
+                expect(openEncryptedDataKeyEnvelopeV1({ envelope: stored.encryptedDataKey, purpose: "session", kem,
+                    recipient: owner.currentRecipient })).toEqual(dataKey);
+
+                const otherBirth = await app.inject({ method: "POST", url: "/v1/sessions", headers,
+                    payload: { ...body, tag: randomUUID() } });
+                expect(otherBirth.statusCode, otherBirth.body).toBe(403);
+                const otherOwner = await app.inject({ method: "POST", url: "/v1/sessions",
+                    headers: { ...headers, "x-test-user-id": custodian.accountId }, payload: body });
+                expect(otherOwner.statusCode, otherOwner.body).toBe(403);
+                expect(await db.session.count({ where: { managedCreationId: resource.id } })).toBe(1);
+            });
+        } finally {
+            await db.accessKey.deleteMany({ where: { machineId: { in: [controller.id, guest.id] } } });
+            await db.session.deleteMany({ where: { managedCreationId: resource.id } });
+            await db.managedMachine.delete({ where: { id: resource.id } });
+            await db.machine.deleteMany({ where: { id: { in: [controller.id, guest.id] } } });
+        }
     });
 
     it("keeps external Session source dates on birth and replay, and records current activity on rejoin", async () => {

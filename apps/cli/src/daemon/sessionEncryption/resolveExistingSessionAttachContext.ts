@@ -16,11 +16,10 @@ import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/extern
 import { resolveVendorResumeIdForExistingSession } from '@/daemon/spawn/resolveVendorResumeIdForExistingSession';
 import {
   decryptStoredSessionPayload,
-  resolveSessionEncryptionContextFromCredentials,
+  openSessionEncryptionContextFromCredentials,
   resolveSessionStoredContentEncryptionMode,
   resolveSessionTransportContextFromMaterial,
   type SessionEncryptionContext,
-  tryDecryptSessionMetadata,
   tryDecryptSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionMetadataLayoutVersion, tryReadSessionMetadataRecordForLayout } from '@/session/metadata/sessionMetadataLayout';
@@ -114,61 +113,35 @@ function readNonNegativeInteger(value: unknown): number | null {
 }
 
 function tryReadExistingSessionMetadataRecord(params: Readonly<{
-  rawSession: Readonly<{ metadata?: unknown; dataEncryptionKey?: unknown; encryptionMode?: unknown; metadataLayoutVersion?: unknown }>;
-  credentials: StoredCredentials | null;
+  rawSession: Readonly<{ metadata?: unknown; encryptionMode?: unknown; metadataLayoutVersion?: unknown }>;
   sessionCrypto?: SessionEncryptionContext;
 }>): Record<string, unknown> | null {
   const rawMetadata = typeof params.rawSession.metadata === 'string' ? params.rawSession.metadata.trim() : '';
   if (!rawMetadata) return null;
-  if (params.rawSession.encryptionMode === 'plain') {
-    return tryParseJsonRecord(rawMetadata);
+  if (params.rawSession.encryptionMode === 'plain') return tryParseJsonRecord(rawMetadata);
+  if (!params.sessionCrypto) return null;
+  try {
+    return tryReadSessionMetadataRecordForLayout(
+      decryptStoredSessionPayload({ mode: 'e2ee', ctx: params.sessionCrypto, value: rawMetadata }),
+      params.rawSession.metadataLayoutVersion,
+    );
+  } catch {
+    return null;
   }
-  if (params.sessionCrypto) {
-    try {
-      return tryReadSessionMetadataRecordForLayout(
-        decryptStoredSessionPayload({ mode: 'e2ee', ctx: params.sessionCrypto, value: rawMetadata }),
-        params.rawSession.metadataLayoutVersion,
-      );
-    } catch {
-      return null;
-    }
-  }
-  if (!params.credentials) return null;
-  return tryDecryptSessionMetadata({
-    credentials: params.credentials,
-    rawSession: params.rawSession,
-  });
 }
 
 function tryReadExistingSessionAgentState(params: Readonly<{
-  rawSession: Readonly<{ agentState?: unknown; dataEncryptionKey?: unknown; encryptionMode?: unknown }>;
-  credentials: StoredCredentials | null;
+  rawSession: Readonly<{ agentState?: unknown; encryptionMode?: unknown }>;
   sessionCrypto?: SessionEncryptionContext;
 }>): AgentState | null | undefined {
   const rawAgentState = typeof params.rawSession.agentState === 'string' ? params.rawSession.agentState.trim() : '';
   if (!rawAgentState) return null;
 
   const mode = resolveSessionStoredContentEncryptionMode(params.rawSession);
+  const ctx = params.sessionCrypto ?? null;
+  if (mode === 'e2ee' && !ctx) return undefined;
   try {
-    const value = mode === 'plain'
-      ? decryptStoredSessionPayload({
-          mode,
-          ctx: null,
-          value: rawAgentState,
-        })
-      : (() => {
-          const context = params.sessionCrypto ?? (params.credentials?.encryption
-            ? resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession)
-            : null);
-          return context
-            ? decryptStoredSessionPayload({
-                mode,
-                ctx: context,
-                value: rawAgentState,
-              })
-            : undefined;
-        })();
-    return readAttachAgentState(value);
+    return readAttachAgentState(decryptStoredSessionPayload({ mode, ctx, value: rawAgentState }));
   } catch {
     return undefined;
   }
@@ -194,7 +167,6 @@ function buildAttachSnapshot(params: Readonly<{
     metadataLayoutVersion?: unknown;
     pendingExecutionRunIds?: unknown;
   }>;
-  credentials: StoredCredentials | null;
   metadataRecord: Record<string, unknown> | null;
   sessionCrypto?: SessionEncryptionContext;
   openedBirth?: OpenedSessionBirth;
@@ -212,7 +184,6 @@ function buildAttachSnapshot(params: Readonly<{
     ? (params.rawSession.agentState ? readAttachAgentState(params.openedBirth.agentState) : null)
     : tryReadExistingSessionAgentState({
         rawSession: params.rawSession,
-        credentials: params.credentials,
         sessionCrypto: params.sessionCrypto,
       });
   if (agentState === undefined) return undefined;
@@ -294,13 +265,13 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   const metadataLayoutVersion = readSessionMetadataLayoutVersion(
     params.rawSession.metadataLayoutVersion,
   );
+  const sessionCrypto = params.sessionCrypto ?? params.openedBirth?.crypto
+    ?? (mode === 'e2ee' && params.credentials
+      ? await openSessionEncryptionContextFromCredentials(params.credentials, params.rawSession) ?? undefined
+      : undefined);
   const metadataRecord = params.openedBirth
     ? tryReadSessionMetadataRecordForLayout(params.openedBirth.metadata, metadataLayoutVersion)
-    : tryReadExistingSessionMetadataRecord({
-        rawSession: params.rawSession,
-        credentials: params.credentials,
-        sessionCrypto: params.sessionCrypto,
-      });
+    : tryReadExistingSessionMetadataRecord({ rawSession: params.rawSession, sessionCrypto });
   const parsedOwnerMetadataEnvelope =
     metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
       ? SessionOwnerMetadataEnvelopeV1Schema.safeParse(
@@ -370,9 +341,8 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   const lastObservedMessageSeq = resolveLastObservedMessageSeq(params.rawSession);
   const snapshot = buildAttachSnapshot({
     rawSession: params.rawSession,
-    credentials: params.credentials,
     metadataRecord,
-    sessionCrypto: params.sessionCrypto,
+    sessionCrypto,
     restrictedRuntimeAdmission: params.restrictedRuntimeAdmission,
     ...(params.openedBirth ? { openedBirth: params.openedBirth } : {}),
     ...(ownerMetadata && ownerMetadataEnvelope
@@ -405,9 +375,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     return { ok: false, reason: 'missingCredentials' };
   }
 
-  const ctx = params.sessionCrypto ?? params.openedBirth?.crypto
-    ?? (params.credentials && resolveSessionEncryptionContextFromCredentials(params.credentials, params.rawSession));
-  if (!ctx || ctx.encryptionKey.length !== 32) return { ok: false, reason: 'invalidEncryptionKey' };
+  if (!sessionCrypto || sessionCrypto.encryptionKey.length !== 32) return { ok: false, reason: 'invalidEncryptionKey' };
 
   return {
     ok: true,
@@ -417,8 +385,8 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
     attachPayload: {
       v: 2,
       encryptionMode: 'e2ee',
-      encryptionKeyBase64: encodeBase64(ctx.encryptionKey, 'base64'),
-      encryptionVariant: ctx.encryptionVariant,
+      encryptionKeyBase64: encodeBase64(sessionCrypto.encryptionKey, 'base64'),
+      encryptionVariant: sessionCrypto.encryptionVariant,
       ...(lastObservedMessageSeq !== undefined ? { lastObservedMessageSeq } : {}),
       ...(snapshot ? { snapshot } : {}),
     },

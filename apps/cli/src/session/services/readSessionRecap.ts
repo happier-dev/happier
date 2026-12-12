@@ -22,7 +22,7 @@ export async function readSessionRecap(params: Readonly<{
   const presentation = readSessionPresentationContent({ credentials: params.credentials,
     accountEncryptionMode: params.currentness.mode, recipientEnvelopeReadiness: params.currentness.recipientEnvelopeReadiness,
     rawSession: params.row });
-  const crypto = resolveExactSessionOrCredentialCryptoContext(params, params.row.id, params.row);
+  const crypto = await resolveExactSessionOrCredentialCryptoContext(params, params.row.id, params.row);
   if (!presentation.metadata || !crypto) return unavailable;
   const memoryEnabled = readSessionMemoryEnabledV1(presentation.metadata);
   const synopses: Array<{ synopsis: string; seqTo: number; updatedAtMs: number }> = [];
