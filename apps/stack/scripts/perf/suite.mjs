@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { createStackRequestSampler, readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
@@ -141,13 +142,21 @@ export async function runSuite(args, cwd = process.cwd()) {
   if (values.stack && !rev) throw new Error('--stack requires the full loaded --revision');
   if (values.stack && (values['home-log'] || values['daemon-log'])) throw new Error('--stack and saved logs are separate capture sources');
   const paths = [values['home-log'], values['daemon-log']].filter(Boolean).map(path => resolve(cwd, path));
-  const records = paths.length ? await readLocalJourneyRecords(paths, { wholeFlow: true }) : null;
   const liveNames = cdp ? names.filter(name => journeys[name].browser && (!journeys[name].browser.explicit || flow)) : [];
+  const liveLogs = paths.length > 0 && liveNames.length > 0;
+  if (liveLogs) {
+    // Validate the log inputs before an effect, then read the completions at collection.
+    for (const path of paths) {
+      if (!(await stat(path)).isFile()) throw new Error('Expected a local log file');
+      await access(path, constants.R_OK);
+    }
+  }
+  const savedRecords = paths.length && !liveLogs ? await readLocalJourneyRecords(paths, { wholeFlow: true }) : null;
   const sampleRequests = values.stack && !roles.length ? await createStackRequestSampler(values.stack) : null;
   const observer = roles.length ? await startHostObserver(values.stack) : null;
   try {
   const initial = observer?.readiness.initial ?? await sampleRequests?.({ startMs: Date.now() });
-  const hasJoin = Boolean(initial || records);
+  const hasJoin = Boolean(initial || paths.length);
   const collectFlow = async (name, { startMs, endMs }, browser) => {
     const window = { startMs, endMs };
     const profile = observer ? await observer.finishBackendProfiles() : null;
@@ -162,7 +171,8 @@ export async function runSuite(args, cwd = process.cwd()) {
         }
       }
     }
-    const joined = joinWholeFlow(snapshot?.logs.records ?? records, window, { browser });
+    const records = snapshot?.logs.records ?? savedRecords ?? await readLocalJourneyRecords(paths, { wholeFlow: true });
+    const joined = joinWholeFlow(records, window, { browser });
     let backendProfiles;
     if (profile) {
       const directory = join(output + '.profiles', name);

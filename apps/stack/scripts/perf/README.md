@@ -607,7 +607,10 @@ On a registered, colocated disposable QA bed, add `--backend-profile=server,daem
 to a CDP run for CPU and event-loop capture through the host observer.
 Artifacts are written beside the report in
 `REPORT.json.profiles/FLOW`. `--home-log` and `--daemon-log` can replay saved
-logs. A browser-only capture reports `wholeFlow.status: unavailable`.
+logs or join a live CDP capture using local files that receive completions
+during the journey. For live CDP, supply readable files before starting the
+journey. The recorder reads them when each measured window ends. A
+browser-only capture reports `wholeFlow.status: unavailable`.
 
 The per-request table contains the normalized endpoint, process role, owner,
 call site, browser initiator, available project-relative stack frames,

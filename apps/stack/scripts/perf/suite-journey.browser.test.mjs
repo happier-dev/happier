@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { appendFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { PassThrough } from 'node:stream';
 import { runQaBrowserWorker } from '../utils/dev_targets/qa_browser.mjs';
@@ -9,6 +10,8 @@ import { runSuite } from './suite.mjs';
 
 test('perf run counts the registered journey action and excludes preparation', async t => {
   const fixture = await createTempFixture(t, { prefix: 'perf-suite-journey-' });
+  const homeLog = fixture.path('server.log');
+  await writeFile(homeLog, '');
   const server = createServer((req, res) => {
     if (req.url.startsWith('/settings/usage')) {
       res.setHeader('content-type', 'text/html');
@@ -22,6 +25,16 @@ test('perf run counts the registered journey action and excludes preparation', a
     if (req.url === '/app.js') {
       res.setHeader('content-type', 'text/javascript');
       res.end('window.appScriptLoaded = true;');
+      return;
+    }
+    if (req.url === '/v1/live-join') {
+      appendFileSync(homeLog, JSON.stringify({
+        time: Date.now(), msg: 'request completed', reqId: 'req-live', responseTime: 0,
+        res: { method: 'GET', route: '/v1/live-join', statusCode: 200,
+          requestOrigin: { process: 'ui', owner: 'sync', purpose: 'read' } },
+      }) + '\n');
+      res.setHeader('x-request-id', 'req-live');
+      res.end('observed response');
       return;
     }
     if (req.url.startsWith('/v1/')) {
@@ -84,6 +97,19 @@ test('perf run counts the registered journey action and excludes preparation', a
   const qa = JSON.parse(await readFile(qaOut, 'utf8')).flows.qaFlow;
   assert.deepEqual(qa.requestDetails.filter(row => row.endpoint.startsWith('GET /v1/'))
     .map(({ endpoint, requestId }) => [endpoint, requestId]), [['GET /v1/storage-items', 'req-1']]);
+
+  await writeFile(definition, JSON.stringify({
+    id: 'qaFlow',
+    steps: [{ op: 'browser', args: ['eval', 'fetch("/v1/live-join").then(r => r.text())'] }],
+  }));
+  const joinedOut = fixture.path('joined-report.json');
+  const joinedStatus = await runSuite(['--suite', 'requests', '--flow', 'qaFlow', '--journey', definition,
+    '--home-log', homeLog, '--cdp', cdp, '--page-id', pageId, '--ui', ui, '--server', ui, '--quiet-ms', '50', '--out', joinedOut]);
+  assert.equal(joinedStatus, 0);
+  const joined = JSON.parse(await readFile(joinedOut, 'utf8')).flows.qaFlow;
+  assert.equal(joined.requests, 1, 'Home and CDP describe the same request');
+  assert.deepEqual(joined.requestDetails.map(({ requestId }) => requestId), ['req-live']);
+  assert.deepEqual(joined.serverTimeline.http.map(({ requestId, durationMs }) => [requestId, durationMs]), [['req-live', 0]]);
 
   await writeFile(definition, JSON.stringify({
     id: 'usageExport',
