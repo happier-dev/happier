@@ -6881,6 +6881,7 @@ deps: {
         pendingRequests: 'Sol·licituds pendents',
         activity: 'Activitat',
         thinking: 'Pensant',
+        thinkingGroupCount: ({ count }: { count: number }) => `Pensament ×${count}`,
         thinkingSince: 'Pensant des de',
         thinkingLevel: 'Nivell de pensament',
         peerReportFrom: ({ name }: { name: string }) => `Informe de ${name}`,

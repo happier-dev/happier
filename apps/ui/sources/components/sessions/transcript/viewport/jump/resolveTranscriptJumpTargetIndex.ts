@@ -135,6 +135,24 @@ function collectAnchors(params: Readonly<{
                 resolveTranscriptBlockIndexForMessageId: params.resolveTranscriptBlockIndexForMessageId,
                 resolveRoleForMessageId: params.resolveRoleForMessageId,
             });
+            if (Array.isArray(item.thinkingGroupMessageIds)) {
+                for (const messageId of item.thinkingGroupMessageIds) {
+                    if (messageId === item.messageId) continue;
+                    pushAnchor({
+                        anchors,
+                        index,
+                        messageId,
+                        seq: undefined,
+                        routeMessageId: undefined,
+                        transcriptBlockIndex: undefined,
+                        role: undefined,
+                        resolveSeqForMessageId: params.resolveSeqForMessageId,
+                        resolveRouteMessageIdForMessageId: params.resolveRouteMessageIdForMessageId,
+                        resolveTranscriptBlockIndexForMessageId: params.resolveTranscriptBlockIndexForMessageId,
+                        resolveRoleForMessageId: params.resolveRoleForMessageId,
+                    });
+                }
+            }
             continue;
         }
 

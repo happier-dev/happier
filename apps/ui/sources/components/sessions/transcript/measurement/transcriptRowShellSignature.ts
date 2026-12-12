@@ -1,3 +1,4 @@
+import { transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thinking/thinkingGroupRows';
 import { resolvePendingMessageDisplayText } from '@/components/sessions/pending/pendingMessageDisplayText';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
@@ -54,7 +55,7 @@ export function resolveTranscriptItemActiveThinkingMessageId(
 ): string | null {
     if (!activeThinkingMessageId) return null;
     if (item.kind === 'message') {
-        return item.messageId === activeThinkingMessageId ? activeThinkingMessageId : null;
+        return transcriptMessageRowOwnsId(item, activeThinkingMessageId) ? item.messageId : null;
     }
     if (item.kind === 'turn') {
         return turnContainsMessageId(item.turn, activeThinkingMessageId) ? activeThinkingMessageId : null;
@@ -144,8 +145,8 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
     if (item.kind === 'message') {
         const message = params.getMessageById(item.messageId);
         const rowState = resolveMessageRowState({
-            activeThinkingMessageId: params.activeThinkingMessageId,
-            isLatestCommittedActivity: item.messageId === params.latestCommittedActivityKey,
+            activeThinkingMessageId: resolveTranscriptItemActiveThinkingMessageId(item, params.activeThinkingMessageId),
+            isLatestCommittedActivity: transcriptMessageRowOwnsId(item, params.latestCommittedActivityKey),
             message,
             sessionActive: params.sessionActive,
         });
@@ -156,7 +157,13 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
             // rows that can actually grow; `resolveMessageRowState` owns the decision.
             structuralKey: TRANSCRIPT_GROWING_ROW_STATES.has(rowState)
                 ? buildGrowingMessageShellStructuralKey(item.messageId)
-                : buildMessageShellStructuralKey(item.messageId, message, params.getMessageRevisionById(item.messageId)),
+                : item.thinkingGroupMessageIds
+                    ? item.thinkingGroupMessageIds.map((messageId) => buildMessageShellStructuralKey(
+                        messageId,
+                        messageId === item.messageId ? message : params.getMessageById(messageId),
+                        params.getMessageRevisionById(messageId),
+                    )).join('|')
+                    : buildMessageShellStructuralKey(item.messageId, message, params.getMessageRevisionById(item.messageId)),
             expansionKey: [
                 'tools:none',
                 buildThinkingExpansionKey({

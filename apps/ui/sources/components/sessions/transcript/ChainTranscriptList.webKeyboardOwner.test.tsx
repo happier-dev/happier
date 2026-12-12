@@ -133,6 +133,50 @@ describe('ChainTranscriptList web keyboard ownership', () => {
         }
     });
 
+    it('refreshes a mounted grouped thought when a member body changes', async () => {
+        const { Platform } = await import('react-native');
+        const { ChainTranscriptList } = await import('./ChainTranscriptList');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+        const capture = legendListCapture.state;
+        if (!capture) throw new Error('LegendList mock did not initialize');
+        const first = { kind: 'agent-text', id: 'thought-1', localId: null, createdAt: Date.now() - 2, text: 'first', isThinking: true } as const;
+        const second = { ...first, id: 'thought-2', createdAt: first.createdAt + 1, text: 'second' };
+        const baseProps = {
+            sessionId: 'sidechain-thinking',
+            datasetKey: 'sidechain-thinking',
+            metadata: null,
+            interaction: { canSendMessages: true, canApprovePermissions: true, disableToolNavigation: true },
+        } as const;
+
+        try {
+            const screen = await renderScreen(<ChainTranscriptList {...baseProps} messages={[first, second]} />);
+            const row = capture.props.data.find((item: { messageId?: string }) => item.messageId === first.id);
+            expect(row).toMatchObject({ thinkingGroupMessageIds: [first.id, second.id] });
+
+            const changedThought = { ...second, text: 'updated thought' };
+            await screen.update(<ChainTranscriptList {...baseProps} messages={[first, changedThought]} />);
+            const updatedRow = capture.props.data.find((item: { messageId?: string }) => item.messageId === first.id);
+            // Legend reuses the cell when both the row and its extraData remain identical.
+            expect(updatedRow).not.toBe(row);
+            expect(updatedRow.id).toBe(row.id);
+            const renderedGroup = screen.findAllByType('MessageViewWithSessionCommon' as never)
+                .find((node) => node.props.message?.id === first.id);
+            expect(renderedGroup?.props.message.text).toBe('first\n\nupdated thought');
+            expect(renderedGroup?.props.activeThinkingMessageId).toBe(first.id);
+
+            const beforeAnswer = capture.props.extraData;
+            const answer = { ...first, id: 'answer', createdAt: second.createdAt + 1, text: 'answer', isThinking: false } as const;
+            await screen.update(<ChainTranscriptList {...baseProps} messages={[first, changedThought, answer]} />);
+            expect(capture.props.data.find((item: { messageId?: string }) => item.messageId === first.id)).toBe(updatedRow);
+            expect(capture.props.extraData).not.toBe(beforeAnswer);
+            expect(screen.findAllByType('MessageViewWithSessionCommon' as never)
+                .find((node) => node.props.message?.id === first.id)?.props.activeThinkingMessageId).toBeNull();
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
     it('keeps sidechain held-end maintenance through bottom-clamped PageDown and later growth', async () => {
         const { Platform } = await import('react-native');
         const { ChainTranscriptList } = await import('./ChainTranscriptList');
