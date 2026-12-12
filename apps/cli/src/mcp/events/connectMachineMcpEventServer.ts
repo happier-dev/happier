@@ -49,8 +49,7 @@ export async function connectMachineMcpEventServer(input: Readonly<{
     const references = [...new Set(listMcpServerCatalogSavedSecretRefsV1({ v: 1, servers: [item.config], bindings: [] })
         .map(reference => reference.secretId))].map(ref => ({ ref }));
     const secrets = references.length > 0 && input.operation
-        ? await readSavedSecretMaterializerForOperation({ credentials: input.operation.credentials,
-            expectedScopeKey: resolveAccountSettingsScopeKey(input.operation.credentials),
+        ? await readSavedSecretMaterializerForOperation({ expectedScopeKey: resolveAccountSettingsScopeKey(input.operation.credentials),
             references, operationContext: input.operation, signal: input.signal }) : undefined;
     const requestAuth = remote.auth?.kind === 'oauth' && input.issueRequestAuth
         ? await input.issueRequestAuth({ serverId: declared.id, resource: canonicalMcpOAuthResourceUrlV1(remote.url),
