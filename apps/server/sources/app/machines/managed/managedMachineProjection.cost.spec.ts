@@ -162,6 +162,29 @@ it('readStoredPresetLaunch projects legacy raw preset rows as plain while failin
         recipients: [],
     });
 
+    const withSetupAndController = readStoredPresetLaunch({
+        name: 'Legacy with setup',
+        launch: { ...rawLaunch, controllerPoolId: '11111111-1111-4111-8111-111111111111', controllerDisplayName: 'Build Host' },
+        setup: { items: [{ kind: 'agent', agentId: 'claude' }] },
+    });
+    expect(withSetupAndController).toEqual({
+        contentEncryptionMode: 'plain',
+        controllerPoolId: '11111111-1111-4111-8111-111111111111',
+        content: { t: 'plain', v: { v: 1, name: 'Legacy with setup', launch: rawLaunch, setup: { items: [{ kind: 'agent', agentId: 'claude' }] }, controllerDisplayName: 'Build Host' } },
+        recipients: [],
+    });
+
+    const setupOnly = readStoredPresetLaunch({
+        name: 'Setup only legacy',
+        launch: null,
+        setup: { items: [{ kind: 'agent', agentId: 'claude' }] },
+    });
+    expect(setupOnly).toEqual({
+        contentEncryptionMode: 'plain',
+        content: { t: 'plain', v: { v: 1, name: 'Setup only legacy', setup: { items: [{ kind: 'agent', agentId: 'claude' }] } } },
+        recipients: [],
+    });
+
     expect(() => readStoredPresetLaunch({
         name: 'Malformed',
         launch: { content: { t: 'plain', v: { v: 1, name: 'Malformed', launch: rawLaunch } }, recipients: [] },

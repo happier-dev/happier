@@ -704,7 +704,7 @@ export async function readAccountManagedMachinePresetEncryptionMigrationInventor
     const rows = await readAccountManagedMachinePresetMigrationRowsInTx(tx, input.accountId);
     return ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema.parse({
         presets: rows.presets.map((preset) => {
-            const stored = readStoredOpaquePresetLaunch(preset.launch);
+            const stored = readStoredPresetLaunch(preset);
             const projection = projectManagedMachinePresetForRecipientV1({
                 content: stored.content,
                 recipients: stored.recipients,

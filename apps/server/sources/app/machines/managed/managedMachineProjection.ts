@@ -54,18 +54,31 @@ export function readStoredOpaquePresetLaunch(value: unknown): StoredOpaquePreset
 }
 
 /** Project a retained pre-opaque raw preset row as plain opaque content; malformed envelopes still fail closed. */
-export function readStoredPresetLaunch(row: Readonly<{ name: string; launch: unknown }>): StoredOpaquePresetLaunch {
+export function readStoredPresetLaunch(row: Readonly<{ name: string; launch: unknown; setup?: unknown }>): StoredOpaquePresetLaunch {
     if (hasStoredOpaquePresetEnvelope(row.launch)) return readStoredOpaquePresetLaunch(row.launch);
-    if (typeof row.launch !== 'object' || row.launch === null || Array.isArray(row.launch)) {
+    if (row.launch !== null && (typeof row.launch !== 'object' || Array.isArray(row.launch))) {
         throw new Error('Expected stored opaque preset launch');
     }
-    const launchName = typeof (row.launch as Readonly<{ name?: unknown }>).name === 'string'
-        ? (row.launch as Readonly<{ name: string }>).name.trim()
-        : '';
+    const { controllerPoolId, controllerDisplayName, ...launch } = (row.launch ?? {}) as Readonly<Record<string, unknown>>;
+    if (controllerPoolId !== undefined && typeof controllerPoolId !== 'string') {
+        throw new Error('Expected stored opaque preset launch');
+    }
+    const launchName = typeof launch.name === 'string' ? launch.name.trim() : '';
     const name = row.name.trim() || launchName;
-    const parsed = ManagedMachinePresetContentV1Schema.safeParse({ v: 1, name, launch: row.launch });
+    const parsed = ManagedMachinePresetContentV1Schema.safeParse({
+        v: 1,
+        name,
+        ...(row.launch === null ? {} : { launch }),
+        ...(row.setup !== undefined && row.setup !== null ? { setup: row.setup } : {}),
+        ...(controllerDisplayName === undefined ? {} : { controllerDisplayName }),
+    });
     if (!parsed.success) throw new Error('Expected stored opaque preset launch');
-    return { contentEncryptionMode: 'plain', content: { t: 'plain', v: parsed.data }, recipients: [] };
+    return storeOpaquePresetLaunch({
+        contentEncryptionMode: 'plain',
+        recipients: [],
+        content: { t: 'plain', v: parsed.data },
+        ...(controllerPoolId === undefined ? {} : { controllerPoolId }),
+    });
 }
 
 /** The Account-owned allocation was written by storeOpaquePresetLaunch. Check its mode before disclosure. */
