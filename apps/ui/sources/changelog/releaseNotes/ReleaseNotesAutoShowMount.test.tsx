@@ -55,6 +55,7 @@ vi.mock('./remoteManifest', () => ({
 vi.mock('./useReleaseNotesLauncher', () => ({
     useReleaseNotesLauncher: () => ({
         open: releaseNotesLauncherState.open,
+        preload: async () => true,
     }),
 }));
 

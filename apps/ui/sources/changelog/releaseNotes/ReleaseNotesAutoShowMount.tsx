@@ -38,7 +38,7 @@ export function ReleaseNotesAutoShowMount(): React.ReactElement | null {
 
 function ReleaseNotesLaunchObserver({ setCompleted }: Readonly<{ setCompleted: (value: boolean) => void }>): null {
     const { credentials } = useAuth();
-    const { open } = useReleaseNotesLauncher();
+    const { open, preload } = useReleaseNotesLauncher();
     const onboarding = useOnboardingShowcaseState();
     const modal = useOptionalModal();
     const setupIntentActive = hasActiveSetupIntent();
@@ -67,22 +67,29 @@ function ReleaseNotesLaunchObserver({ setCompleted }: Readonly<{ setCompleted: (
         void revalidateRemoteManifest().catch(() => undefined);
 
         // 3) Schedule auto-show after a tick so the route is settled.
+        //    The story opens over a page in use, so only once it can be drawn: a dialog still waiting for its
+        //    code is an empty layer that takes every press. A failed load leaves it unread for the next launch.
+        let current = true;
         const timer = setTimeout(() => {
-            try {
-                open();
-            } catch {
+            void preload().then((loaded) => {
+                if (current && loaded) open();
+            }).catch(() => {
                 // ignore — fall back to user tapping the update tag.
-            } finally {
-                setCompleted(true);
-            }
+            }).finally(() => {
+                if (current) setCompleted(true);
+            });
         }, 800);
 
-        return () => clearTimeout(timer);
+        return () => {
+            current = false;
+            clearTimeout(timer);
+        };
     }, [
         credentials,
         open,
         modalStackActive,
         onboarding.hasUnread,
+        preload,
         setCompleted,
         setupIntentActive,
     ]);

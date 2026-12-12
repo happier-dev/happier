@@ -70,7 +70,7 @@ vi.mock('@/modal', () => ({
     },
 }));
 
-vi.mock('@/components/onboarding/showcase', () => ({
+vi.mock('@/components/onboarding/showcase/OnboardingShowcaseStorySurface', () => ({
     OnboardingShowcaseStorySurface: 'OnboardingShowcaseStorySurface',
 }));
 
@@ -88,6 +88,8 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         modalState.lastConfig = null;
         modalState.show.mockClear();
         modalState.hide.mockClear();
+        // The story's chunk is here before the clock is held, so `preload` settles on the next tick.
+        await import('@/components/onboarding/showcase/OnboardingShowcaseStorySurface');
         vi.useFakeTimers();
     });
 
@@ -103,6 +105,7 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         authState.isAuthenticated = true;
         authState.credentials = { token: 'token', secret: 'secret' };
         await screen.update(element);
+        await act(async () => vi.dynamicImportSettled());
     }
 
     it('keeps the signed-out doorway clear, even for a returning signed-out visitor', async () => {
@@ -111,9 +114,9 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const { OnboardingShowcaseAutoShowMount } = await import('./OnboardingShowcaseAutoShowMount');
         const screen = await renderScreen(<OnboardingShowcaseAutoShowMount />);
 
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         await screen.update(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).not.toHaveBeenCalled();
     });
 
@@ -122,11 +125,11 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const { getShowcaseSeenVersion } = await import('./storage');
         const { OnboardingShowcaseAutoShowMount } = await import('./OnboardingShowcaseAutoShowMount');
         const screen = await renderScreen(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).not.toHaveBeenCalled();
 
         await signIn(screen, <OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).toHaveBeenCalledTimes(1);
 
         await act(async () => {
@@ -136,20 +139,20 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         expect(releaseNotesState.lastSeenReleaseId).toBe(releaseNotesState.currentReleaseId);
 
         await screen.update(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).toHaveBeenCalledTimes(1);
     });
 
     it('still shows after the first sign-in when the page reloads in between (an OAuth return, a refresh)', async () => {
         const { OnboardingShowcaseAutoShowMount } = await import('./OnboardingShowcaseAutoShowMount');
         const signedOut = await renderScreen(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         await signedOut.unmount();
 
         authState.isAuthenticated = true;
         authState.credentials = { token: 'token', secret: 'secret' };
         await renderScreen(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).toHaveBeenCalledTimes(1);
     });
 
@@ -165,6 +168,8 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         }
         const screen = await renderScreen(<Landing />);
         await signIn(screen, <Landing />);
+        // The tour's code arrives while Home is still landing.
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).not.toHaveBeenCalled();
         await act(async () => setHomeArrivalMotionPending(false));
         expect(modalState.show).not.toHaveBeenCalled();
@@ -179,7 +184,7 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const screen = await renderScreen(<OnboardingShowcaseAutoShowMount />);
         await signIn(screen, <OnboardingShowcaseAutoShowMount />);
 
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.lastConfig?.props?.onAskHappier).toBeTypeOf('function');
         await act(async () => {
             modalState.lastConfig?.props?.onAskHappier?.();
@@ -195,7 +200,7 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const screen = await renderScreen(<OnboardingShowcaseAutoShowMount />);
         await signIn(screen, <OnboardingShowcaseAutoShowMount />);
 
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         await act(async () => {
             modalState.lastConfig?.onRequestClose?.();
         });
@@ -217,7 +222,7 @@ describe('OnboardingShowcaseAutoShowMount', () => {
             </React.Profiler>,
         );
 
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
 
         expect(modalState.show).not.toHaveBeenCalled();
         expect(getShowcaseSeenVersion()).toBe(ONBOARDING_SHOWCASE_MANIFEST.showcaseVersion);
@@ -258,12 +263,12 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const screen = await renderScreen(<OnboardingShowcaseAutoShowMount />);
         await signIn(screen, <OnboardingShowcaseAutoShowMount />);
 
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).not.toHaveBeenCalled();
 
         routeState.segments = ['(app)', 'index'];
         await screen.update(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).toHaveBeenCalledTimes(1);
     });
 
@@ -273,12 +278,12 @@ describe('OnboardingShowcaseAutoShowMount', () => {
         const screen = await renderScreen(<OnboardingShowcaseAutoShowMount />);
         await signIn(screen, <OnboardingShowcaseAutoShowMount />);
 
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).not.toHaveBeenCalled();
 
         modalState.activeCount = 0;
         await screen.update(<OnboardingShowcaseAutoShowMount />);
-        await vi.advanceTimersByTimeAsync(300);
+        await act(async () => vi.advanceTimersByTimeAsync(300));
         expect(modalState.show).toHaveBeenCalledTimes(1);
     });
 });

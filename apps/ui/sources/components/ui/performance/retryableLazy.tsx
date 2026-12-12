@@ -6,8 +6,9 @@ export type RetryableLazyComponent<Props extends object> = React.ComponentType<P
     /**
      * Starts the chunk without rendering. The first render consumes the same load; a rejected
      * preload is dropped so that render loads again and reports through the existing boundary.
+     * Settles with whether the chunk is here, for a caller that must not open before it can draw.
      */
-    preload: () => void;
+    preload: () => Promise<boolean>;
 }>;
 
 export function retryableLazy<Props extends object>(
@@ -62,6 +63,6 @@ export function retryableLazy<Props extends object>(
         return React.createElement(DemandBoundary, { contentProps: props });
     }, {
         // The rendered view's own load reports a failure; a preload has no surface to report on.
-        preload: () => { void loadShared().catch(() => undefined); },
+        preload: () => loadShared().then(() => true, () => false),
     });
 }

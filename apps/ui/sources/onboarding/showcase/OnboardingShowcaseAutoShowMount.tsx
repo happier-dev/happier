@@ -77,9 +77,17 @@ function ShowcaseHomeObserver({ showcase, setCompleted }: Readonly<{
     const arrivalSettled = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalSettled);
     const setupPending = usePendingSetupIntent() !== null;
     const ranRef = React.useRef(false);
+    // The tour opens by itself over a page in use, so it opens once it can be drawn: a dialog still waiting for its
+    // code is an empty layer that takes every press. A failed load leaves the tour unread for the next launch.
+    const [storyLoaded, setStoryLoaded] = React.useState(false);
+    React.useEffect(() => {
+        let mounted = true;
+        void LazyOnboardingShowcaseStorySurface.preload().then((loaded) => { if (mounted && loaded) setStoryLoaded(true); });
+        return () => { mounted = false; };
+    }, []);
 
     React.useEffect(() => {
-        if (ranRef.current) return;
+        if (ranRef.current || !storyLoaded) return;
         // A layout effect in the same commit may begin the move or withdraw Home's ready content.
         if (modalStackActive || !homeActive || !isHomeArrivalSettled() || setupPending || getPendingTerminalConnect()) return;
 
@@ -112,7 +120,7 @@ function ShowcaseHomeObserver({ showcase, setCompleted }: Readonly<{
             },
         });
         setCompleted(true);
-    }, [arrivalSettled, homeActive, modalStackActive, setCompleted, setupPending, showcase]);
+    }, [arrivalSettled, homeActive, modalStackActive, setCompleted, setupPending, showcase, storyLoaded]);
 
     return null;
 }
