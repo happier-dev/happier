@@ -1,4 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+
+import { createDesignPackageAssetV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
+import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import designPreviewBrowser from './designPreviewBrowser.js';
 
 import {
   DesignLayerTreeV1Schema,
@@ -94,6 +101,58 @@ function edited(
   edit(next.nodes, next.roots);
   return next;
 }
+
+it('only lets a standalone frozen preview contact Unsplash when its publisher selected linked photos', () => {
+  const img = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
+  const imageUrl = 'https://images.unsplash.com/frozen-preview';
+  const tree = DesignLayerTreeV1Schema.parse({
+    roots: ['photo'],
+    nodes: { photo: el('img', [], { assetId: img.assetId, attributes: {
+      [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto({
+        imageUrl, credit: { text: 'Photographer', url: 'https://unsplash.com/@photographer', providerUrl: 'https://unsplash.com/' },
+      }, img.assetId),
+    } }) },
+  });
+  const scene = DesignWorkV1Schema.parse({
+    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['desktop'],
+    nodes: { desktop: { kind: 'frame', title: 'Review', children: [] } },
+    frames: { desktop: frame(tree) }, viewports: [], assets: [img.assetId],
+    themeModes: [{ id: 'light', name: 'Light', kind: 'light', tokens: {} }],
+  });
+  const bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(scene), assets: [img], fontFaces: [] });
+  // jsdom provides the DOM. These browser-only capabilities do not run layout in the harness.
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  try {
+    for (const [mode, standalone, networkOff, linked] of [
+      [undefined, true, false, false],
+      ['embedded', true, false, false],
+      ['linked_unsplash', true, true, true],
+      ['linked_unsplash', false, false, false],
+    ] as const) {
+      const root = document.createElement('div');
+      const headerSlot = document.createElement('div');
+      const dispose = designPreviewBrowser.mount(root, {
+        title: 'Review', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, unsplashPhotoDelivery: mode },
+        body: { kind: 'binary', bytes, mime: DESIGN_PACKAGE_MIME_V1 }, signal: new AbortController().signal,
+        networkOff, ...(standalone ? { page: { headerSlot } } : {}),
+      });
+      const photo = root.querySelector('.design-preview__frame')?.shadowRoot?.querySelector('img');
+      expect(photo).not.toBeNull();
+      if (linked) {
+        expect(photo?.getAttribute('src')).toBe(imageUrl);
+        expect(photo?.getAttribute('referrerpolicy')).toBe('no-referrer');
+        expect(headerSlot.textContent).toContain('Unsplash');
+      } else {
+        expect(photo?.getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
+        expect(headerSlot.textContent).toBe('');
+      }
+      dispose?.();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 const hosts: HTMLElement[] = [];
 function mountHost(): HTMLElement {

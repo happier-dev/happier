@@ -1,6 +1,6 @@
 import {
     CloudDesignPreviewDestinationV1ProtocolSchema, CloudDesignPreviewDestinationV1Schema,
-    DESIGN_PREVIEW_ARTIFACT_KIND_V1, type CloudDesignPreviewDestinationV1,
+    DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, type CloudDesignPreviewDestinationV1,
 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -25,11 +25,14 @@ import {
     openDesignArtifact, openWork, readDesignSettings, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
 } from './designActions.js';
 
-const cloudDestination = z.optional(CloudDesignPreviewDestinationV1Schema);
+const publishOptions = {
+    cloudDestination: z.optional(CloudDesignPreviewDestinationV1Schema),
+    unsplashPhotoDelivery: z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1).optional(),
+};
 const publishInput = z.union([
-    z.strictObject({ ref: designArtifactRef, expectedRevision: designArtifactRevision, existingPreviewRef: designArtifactRef.optional(), cloudDestination }),
-    z.strictObject({ ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis, existingPreviewRef: designArtifactRef.optional(), cloudDestination }),
-    z.strictObject({ existingPreviewRef: designArtifactRef, cloudDestination }),
+    z.strictObject({ ref: designArtifactRef, expectedRevision: designArtifactRevision, existingPreviewRef: designArtifactRef.optional(), ...publishOptions }),
+    z.strictObject({ ref: designRepoWorkRef, repoSaveBasis: designRepoSaveBasis, existingPreviewRef: designArtifactRef.optional(), ...publishOptions }),
+    z.strictObject({ existingPreviewRef: designArtifactRef, ...publishOptions }),
 ]);
 
 const id = defineProtocolString({ minLength: 1 });
@@ -110,7 +113,7 @@ export const designPreviewActions = {
         }),
     [ids.previewPublish]: {
         ...defineDesignAccountAction(ids.previewPublish, 'Publish Design preview', publishInput, true, async (input, context) => {
-            const { existingPreviewRef, cloudDestination } = input;
+            const { existingPreviewRef, cloudDestination, unsplashPhotoDelivery = 'embedded' } = input;
             const serverId = context.accountScope?.serverId;
             if (!serverId) unavailableSource();
             const { signal } = context;
@@ -141,7 +144,7 @@ export const designPreviewActions = {
             if ('artifact' in basis && basis.artifact.access !== 'owner') throw new PluginError({ code: 'forbidden', message: 'Only the Design Work owner can publish a frozen public preview.' });
             const sourceHeader = 'artifact' in basis ? basis.artifact.header : basis.header;
             const title = typeof sourceHeader.title === 'string' ? sourceHeader.title : 'Design preview';
-            const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title };
+            const header = { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title, unsplashPhotoDelivery };
             const viewports = await readWorkBreakpoints(context, serverId, basis, preferences);
             const effectiveWork = designWorkWithEffectiveTokens(
                 designWorkWithEffectiveViewports(work, viewports),

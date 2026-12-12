@@ -198,6 +198,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     grantsLabel?: string;
     networkPolicyLabel?: string;
     networkConsequenceStatus?: 'loading' | 'ready' | 'unavailable';
+    defaultNetworkOff?: boolean;
     onPrepareNetworkConsequence?: () => Promise<unknown>;
     serverUrl: string | null;
     loading: boolean;
@@ -255,7 +256,7 @@ export function SessionPublicLinkCard(props: Readonly<{
     const creationDisabled = mutationsDisabled || (!networkOff && props.networkConsequenceStatus !== undefined
         && props.networkConsequenceStatus !== 'ready');
     const configure = () => {
-        setNetworkOff(publicShare?.networkOff ?? false);
+        setNetworkOff(props.defaultNetworkOff ?? publicShare?.networkOff ?? false);
         setConfiguring(true);
         void props.onPrepareNetworkConsequence?.().catch(() => {});
     };
@@ -266,7 +267,8 @@ export function SessionPublicLinkCard(props: Readonly<{
         setMutationFailure(null);
         setCreating(true);
         try {
-            await props.onCreate(readOptions(expiry, uses, consent, networkOff));
+            const options = readOptions(expiry, uses, consent, networkOff);
+            await props.onCreate(props.defaultNetworkOff === undefined ? options : { ...options, networkOff });
             if (mounted.current) setConfiguring(false);
         } catch (error) {
             if (mounted.current) setMutationFailure((props.presentFailure ?? presentSessionAccessFailure)(error));

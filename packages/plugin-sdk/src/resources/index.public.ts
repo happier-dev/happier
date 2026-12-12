@@ -21,6 +21,8 @@ export {
     CloudDesignPreviewDestinationV1Schema,
     DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_PREVIEW_PHOTO_DELIVERY_V1,
+    readDesignPreviewPhotoDeliveryV1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
     DESIGN_WORK_ARTIFACT_KIND_V1,
     PublicShareReviewOwnerOpenedCommentsV1Schema,

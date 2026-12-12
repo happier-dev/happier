@@ -40,13 +40,13 @@ function cloudDesignShareWhere(userId: string, shareId?: string) {
 }
 
 /** All Directory operations address an independently admitted publication of this exact Account. */
-export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string }) {
+export async function readCloudDesignPublicationInTx(tx: Tx, input: PublicationAddress & { shareId?: string }, includeHeader = false) {
     return await tx.publicSessionShare.findFirst({ where: {
         ...cloudDesignShareWhere(input.userId, input.shareId),
         artifactId: input.artifactId,
         artifact: { ...artifactVisibleWhere, accountId: input.userId, kind: storedDesignPreviewKind },
     }, include: {
-        artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true } },
+        artifact: { select: { headerVersion: true, bodyVersion: true, dataEncryptionKey: true, header: includeHeader } },
         reviewDiscussion: { select: { dataEncryptionKey: true } },
     } });
 }
@@ -112,10 +112,10 @@ async function discardPublicationBlob(prepared: PreparedArtifactBlobWrite | unde
 
 export async function getCloudDesignPublication(input: PublicationAddress & Readonly<{ configEnv: NodeJS.ProcessEnv }>) {
     return await inReadSnapshot(async tx => {
-        const publication = await readCloudDesignPublicationInTx(tx, input);
-        return publication?.artifact
-            ? projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv)
-            : unavailable();
+        const publication = await readCloudDesignPublicationInTx(tx, input, true);
+        if (!publication?.artifact) return unavailable();
+        const result = projectPublication(publication.artifact, publication, publication.reviewDiscussion?.dataEncryptionKey, input.configEnv);
+        return result.ok ? { ...result, value: { ...result.value, header: privacyKit.encodeBase64(publication.artifact.header) } } : result;
     });
 }
 

@@ -1,4 +1,4 @@
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { ArtifactActionInputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1, ArtifactDocumentV1Schema, projectArtifactHeaderV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -121,7 +121,20 @@ async function executeCloudArtifactPublicLink(params: Readonly<{
     }
     if (actionId === 'artifact.public_link.list') {
         const publication = await readPublication();
-        return { publicShares: publication ? [publication.publicShare] : [] };
+        if (!publication) return { publicShares: [] };
+        const { publicShare, header } = publication;
+        if (!header) return { publicShares: [publicShare] };
+        const key = await client.openDataKey(publication.dataEncryptionKey, 'artifact', signal);
+        if (!key) return { publicShares: [publicShare] };
+        try {
+            const opened = await new ArtifactEncryption(key).decryptHeaderRaw(header);
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            const unsplashPhotoDelivery = opened && readDesignPreviewPhotoDeliveryV1(opened);
+            return { publicShares: [publicShare], ...(unsplashPhotoDelivery ? { unsplashPhotoDelivery } : {}) };
+        } finally {
+            key.fill(0);
+        }
     }
 
     let retireDiscussionKey = () => {};

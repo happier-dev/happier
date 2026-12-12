@@ -1955,6 +1955,43 @@ describe('DocumentShareSheet', () => {
         expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
     });
 
+    it('shows linked photos in What guests see only after refresh and starts the next refresh with the private option', async () => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' };
+        host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const refresh = vi.fn(async () => ({ ok: true as const, result: null }));
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({
+                scope: { serverId: host.serverId, accountId: 'owner' }, artifactId: 'wf-1', enabled: true, canManage: true,
+            });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={refresh} />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        const modalScreen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        await settle();
+        expect(screen.findByTestId('document-share-public-link-unsplash')).toBeNull();
+
+        await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+        const network = modalScreen.findByTestId('session-public-link-network-off');
+        expect(network?.props.value).toBe(true);
+        await act(async () => { network?.props.onValueChange(false); });
+        expect(refresh).not.toHaveBeenCalled();
+        await modalScreen.pressByTestIdAsync('public-link-network-confirm');
+        await settle();
+        expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), 'linked_unsplash');
+        expect(screen.findByTestId('document-share-public-link-unsplash')).not.toBeNull();
+
+        await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+        expect(modalScreen.findByTestId('session-public-link-network-off')?.props.value).toBe(true);
+        await modalScreen.pressByTestIdAsync('public-link-network-confirm');
+        await settle();
+        expect(refresh).toHaveBeenLastCalledWith(expect.any(Function), 'embedded');
+        expect(screen.findByTestId('document-share-public-link-unsplash')).toBeNull();
+        expect(host.publicRequests.map(request => request.method)).toEqual(['GET']);
+        await modalScreen.unmount();
+    });
+
     it('lets the owner inspect the typed refusal when a Design preview update fails', async () => {
         host.publicShare = { id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
             expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
@@ -1971,6 +2008,9 @@ describe('DocumentShareSheet', () => {
         const screen = await renderScreen(<PreviewLink />);
         await settle();
         await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+        const confirmation = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        await confirmation.pressByTestIdAsync('public-link-network-confirm');
+        await confirmation.unmount();
         await settle();
         const choices = modal.alert.mock.lastCall?.[2];
         const details = choices?.find((choice: { text: string }) => choice.text === t('approvals.technicalDetails'));

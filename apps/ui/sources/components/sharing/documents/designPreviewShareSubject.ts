@@ -3,6 +3,7 @@ import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } fr
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { PluginUiOpenResourceIntentV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
+import type { DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { CloudDesignPreviewDestinationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -16,10 +17,12 @@ function previewActionFailure(outcome: Extract<PluginSurfaceActionDispatchOutcom
 }
 
 export async function updateDesignPreviewLink(scope: ServerAccountScope, artifactId: string, isCurrent: () => boolean,
+    unsplashPhotoDelivery: DesignPreviewPhotoDeliveryV1,
     cloud?: Readonly<{ destination: CloudDesignPreviewDestinationV1; uploadPreview: (artifactId: string) => Promise<void> }>,
 ) {
     const outcome = await runDesignPreviewAction(scope, 'previewPublish', {
         existingPreviewRef: { serverId: scope.serverId, artifactId },
+        unsplashPhotoDelivery,
         ...(cloud ? { cloudDestination: cloud.destination } : {}),
     }, isCurrent);
     if (outcome.ok && cloud && isCurrent()) {
@@ -74,8 +77,8 @@ export function designRepoPreviewShareSubject(scope: ServerAccountScope, { ref, 
     return {
         key,
         list: isCurrent => listDesignWorkPreviews(scope, ref, isCurrent, destination),
-        prepare: (_request, isCurrent) => publishDesignWorkPreview(scope, {
-            ref, repoSaveBasis, ...(destination ? { cloudDestination: destination } : {}),
+        prepare: (_request, isCurrent, unsplashPhotoDelivery) => publishDesignWorkPreview(scope, {
+            ref, repoSaveBasis, unsplashPhotoDelivery, ...(destination ? { cloudDestination: destination } : {}),
         }, isCurrent),
     } satisfies DocumentPublicLinkSubject;
 }
@@ -86,12 +89,12 @@ export function designWorkPreviewShareSubject(scope: ServerAccountScope, artifac
     const ref = { serverId: scope.serverId, artifactId };
     return {
         list: isCurrent => listDesignWorkPreviews(scope, ref, isCurrent, destination),
-        async prepare(request, isCurrent) {
+        async prepare(request, isCurrent, unsplashPhotoDelivery) {
             const expectedRevision = revision ?? ArtifactActionOutputSchemasV1['artifact.get']
                 .safeParse(await request('artifact.get', { artifactId })).data?.artifact?.revision;
             if (!expectedRevision || !isCurrent()) return null;
             return publishDesignWorkPreview(scope, {
-                ref, expectedRevision, ...(destination ? { cloudDestination: destination } : {}),
+                ref, expectedRevision, unsplashPhotoDelivery, ...(destination ? { cloudDestination: destination } : {}),
             }, isCurrent, artifactId);
         },
     };

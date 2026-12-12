@@ -20,8 +20,10 @@ export {
 export {
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
+    DESIGN_PREVIEW_PHOTO_DELIVERY_V1,
     DESIGN_SYSTEM_ARTIFACT_KIND_V1,
     DESIGN_WORK_ARTIFACT_KIND_V1,
+    readDesignPreviewPhotoDeliveryV1,
 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 export { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 export {

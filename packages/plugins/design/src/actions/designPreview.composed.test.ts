@@ -172,6 +172,25 @@ async function setup({ packaged = false, denied = false, access = 'owner', repo 
     } };
 }
 
+it('freezes the chosen photo delivery on publish and resets to embedded on refresh unless selected again', async () => {
+    const { kit, created } = await setup({ packaged: true });
+    const caller = { accountScope, surface: 'ui' } as const;
+    const publish = (input: JsonValue) => kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, input, caller);
+    await publish({ ref, expectedRevision });
+    const [existingId, embedded] = [...created.entries()][0]!;
+    expect(embedded.header).toHaveProperty('unsplashPhotoDelivery', 'embedded');
+
+    const existingPreviewRef = { serverId: accountScope.serverId, artifactId: existingId };
+    await publish({ existingPreviewRef, unsplashPhotoDelivery: 'linked_unsplash' });
+    expect(created.get(existingId)?.header).toHaveProperty('unsplashPhotoDelivery', 'linked_unsplash');
+    expect(created.size).toBe(1);
+    expect(decodeDesignPackageV1(created.get(existingId)!.body as Uint8Array).assets.has(image.assetId)).toBe(true);
+
+    await publish({ existingPreviewRef });
+    expect(created.get(existingId)?.header).toHaveProperty('unsplashPhotoDelivery', 'embedded');
+    expect(created.size).toBe(1);
+});
+
 it('adopts an exact published Design package as editable Work with private lineage', async () => {
     const { kit, created } = await setup({ packaged: true });
     const caller = { accountScope, surface: 'ui' } as const;
@@ -235,7 +254,7 @@ it('publishes the admitted checkout into the requester’s Preview and keeps its
         const [[previewId, opened]] = [...created.entries()];
         expect(result).toMatchObject({ ref: { serverId: accountScope.serverId, artifactId: previewId } });
         expect(associations.get(previewId)).toEqual({ id: previewId, repo: repoRef });
-        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review' });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: 'Review', unsplashPhotoDelivery: 'embedded' });
         for (const value of [repoRef.path, repoRef.workspaceId, repoRef.machineId]) {
             expect(JSON.stringify(opened)).not.toContain(value);
         }
@@ -422,7 +441,7 @@ it.each([false, true])('publishes the selected Work as a distinct Preview with p
         const [[previewId, opened]] = [...created.entries()];
         expect(previewId).not.toBe(ref.artifactId);
         expect(result).toMatchObject({ ref: { artifactId: previewId } });
-        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title });
+        expect(opened.header).toEqual({ kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1, title: sourceHeader.title, unsplashPhotoDelivery: 'embedded' });
         const bundle = opened.body instanceof Uint8Array ? decodeDesignPackageV1(opened.body) : undefined;
         const frozen = JSON.parse(typeof opened.body === 'string' ? opened.body : bundle!.snapshot);
         expect(frozen).not.toHaveProperty('designSystem');

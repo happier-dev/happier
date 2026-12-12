@@ -3361,6 +3361,7 @@
 | `./resources` | `DESIGN_LAYER_EDIT_BATCH_LIMIT_V1` | value | any |
 | `./resources` | `DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1` | value | any |
 | `./resources` | `DESIGN_PREVIEW_ARTIFACT_KIND_V1` | value | any |
+| `./resources` | `DESIGN_PREVIEW_PHOTO_DELIVERY_V1` | value | any |
 | `./resources` | `DESIGN_SYSTEM_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `DESIGN_WORK_ARTIFACT_KIND_V1` | value | any |
 | `./resources` | `InputTypeOptionsQueryV1` | type | any |
@@ -3408,6 +3409,7 @@
 | `./resources` | `openZipEntriesV1` | value | any |
 | `./resources` | `projectArtifactFolderTreeV1` | value | any |
 | `./resources` | `readDesignMdDocumentV1` | value | any |
+| `./resources` | `readDesignPreviewPhotoDeliveryV1` | value | any |
 | `./resources` | `readSkillFrontmatterV1` | value | any |
 | `./resources` | `writeZipEntriesV1` | value | any |
 | `./reviews` | `CreateReviewCommentFingerprintInput` | type | any |

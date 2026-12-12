@@ -27,6 +27,14 @@ export const ANALYTICS_VIEW_ARTIFACT_KIND_V1 = 'analytics-view.v1';
 export const DESIGN_WORK_ARTIFACT_KIND_V1 = 'design_work.v1';
 export const DESIGN_SYSTEM_ARTIFACT_KIND_V1 = 'design_system.v1';
 export const DESIGN_PREVIEW_ARTIFACT_KIND_V1 = 'design_preview.v1';
+export const DESIGN_PREVIEW_PHOTO_DELIVERY_V1 = ['embedded', 'linked_unsplash'] as const;
+export type DesignPreviewPhotoDeliveryV1 = (typeof DESIGN_PREVIEW_PHOTO_DELIVERY_V1)[number];
+
+/** A frozen preview delivers embedded photo bytes unless the publisher chose linked photos. */
+export function readDesignPreviewPhotoDeliveryV1(header: Readonly<Record<string, unknown>>): DesignPreviewPhotoDeliveryV1 | undefined {
+    if (header.kind !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) return undefined;
+    return header.unsplashPhotoDelivery === 'linked_unsplash' ? 'linked_unsplash' : 'embedded';
+}
 export const DESIGN_ARTIFACT_KINDS_V1 = [DESIGN_WORK_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_PREVIEW_ARTIFACT_KIND_V1] as const;
 
 export function isDesignArtifactKindV1(kind: unknown): kind is typeof DESIGN_ARTIFACT_KINDS_V1[number] {

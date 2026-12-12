@@ -58,9 +58,10 @@ export function PublicLinkNetworkChoice(props: Readonly<{
 
 export function PublicLinkNetworkConfirmation(props: Readonly<{
     label: string; available: boolean; initiallyOff: boolean;
+    defaultOff?: boolean;
     onConfirm: (networkOff: boolean) => void; onClose: () => void;
 }>) {
-    const [networkOff, setNetworkOff] = React.useState(props.initiallyOff);
+    const [networkOff, setNetworkOff] = React.useState(props.defaultOff ?? props.initiallyOff);
     return <ItemGroup title={t('session.sharing.publicLink')}>
         <PublicLinkNetworkChoice label={props.label} networkOff={networkOff} onNetworkOffChange={setNetworkOff}
             disabled={props.initiallyOff} />

@@ -26,7 +26,7 @@ import { ApprovalArtifactStateV1Schema } from '../approvals/approvalArtifactKind
 import { StoredContentPublicShareReadResponseV1Schema } from '../sharing/storedContentPublicShareV1.js';
 import { SessionDataKeyRecipientContentKeyV1Schema } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 import { ResourceCurrentAccountRecipientV1Schema, ResourceRecipientKeyEnvelopeInputV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, ArtifactTeamResourceKindV1Schema, DESIGN_WORK_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, ArtifactTeamResourceKindV1Schema, DESIGN_PREVIEW_PHOTO_DELIVERY_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from './artifactKindV1.js';
 export { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from './artifactRevisionV1.js';
 
 export const ArtifactActionIdV1Schema = lazyZodSchema(() => z.enum(ARTIFACT_ACTION_IDS_V1));
@@ -360,7 +360,9 @@ export const ArtifactActionOutputSchemasV1 = {
   [STORAGE_INVENTORY_READ_ACTION_ID_V1]: StorageInventoryResultV1Schema,
   'artifact.public_link.create': lazyZodSchema(() => z.strictObject({ publicShare: StoredContentPublicShareV1Schema, url: z.optional(z.string().check(z.url())) })),
   'artifact.public_link.update': lazyZodSchema(() => ArtifactPublicShareUpdateResponseV1Schema),
-  'artifact.public_link.list': lazyZodSchema(() => StoredContentPublicSharesListResponseV1Schema),
+  'artifact.public_link.list': lazyZodSchema(() => z.strictObject({ ...StoredContentPublicSharesListResponseV1Schema.shape,
+    unsplashPhotoDelivery: z.optional(z.enum(DESIGN_PREVIEW_PHOTO_DELIVERY_V1)),
+  })),
   'artifact.public_link.join': ArtifactSignedInLinkJoinResultV1Schema,
   'artifact.revisions.trim': ArtifactRevisionTrimResultV1Schema,
   'artifact.public_link.revoke': (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(subject, { shareId: z.string().check(z.minLength(1)), revoked: z.literal(true) })),

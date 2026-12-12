@@ -248,6 +248,7 @@ export type CloudDesignPreviewPublicationUpdateV1 = z.infer<typeof CloudDesignPr
 
 export const CloudDesignPreviewPublicationV1Schema = lazyZodSchema(() => z.strictObject({
   ...StoredContentPublicShareCreateResponseV1Schema.shape,
+  header: z.optional(cloudDesignCiphertext),
   headerVersion: cloudDesignVersion,
   bodyVersion: cloudDesignVersion,
   dataEncryptionKey: cloudDesignCiphertext,

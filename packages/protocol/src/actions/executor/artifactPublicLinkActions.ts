@@ -4,6 +4,7 @@ import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDo
   ArtifactSignedInLinkJoinCommitResultV1Schema, type ArtifactActionInputV1, type ArtifactSignedInLinkJoinReadV1 } from '../../artifacts/artifactActionsV1.js';
 import { defaultArtifactPublicShareCommentModeV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from '../../artifacts/artifactSharingV1.js';
 import type { ArtifactHtmlBundleV1 } from '../../artifacts/artifactHtmlV1.js';
+import { readDesignPreviewPhotoDeliveryV1 } from '../../artifacts/artifactKindV1.js';
 import { sealPublicShareDataKeyV1, openPublicShareDataKeyV1 } from '../../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
@@ -330,7 +331,9 @@ export function createArtifactPublicLinkActionsV1(params: OwnerReviewContent & R
       throw Object.assign(new Error('artifact_kind_not_shareable'), { code: 'artifact_kind_not_shareable' });
     }
     if (args.actionId === 'artifact.public_link.list') {
-      return readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
+      const links = await readArtifactPublicLinksV1({ ...params, artifactId: input.artifactId, audience, signal: args.signal });
+      const unsplashPhotoDelivery = readDesignPreviewPhotoDeliveryV1(resource.header);
+      return unsplashPhotoDelivery === undefined ? links : { ...links, unsplashPhotoDelivery };
     }
     if (args.actionId === 'artifact.public_link.update') {
       const { shareId, cloudDestination: _cloudDestination, ...settings } = ArtifactActionInputSchemasV1[args.actionId].parse(input);

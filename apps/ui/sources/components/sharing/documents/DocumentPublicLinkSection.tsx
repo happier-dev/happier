@@ -21,7 +21,9 @@ import { Modal } from '@/modal';
 import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
 import type { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
 import type { DocumentShareKind } from './documentShareAdapter';
-import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkConsequence, PublicLinkNetworkConfirmation } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { type DesignPreviewPhotoDeliveryV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { UNSPLASH_PHOTO_IMAGE_ORIGIN_V1 } from '@happier-dev/protocol/plugins/contributions/mediaSource';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
@@ -30,6 +32,7 @@ import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 type PublicShareCommentModeV1 = NonNullable<PublicShareCommentSettingsV1['commentMode']>;
 type PublicShareCommentVisibilityV1 = NonNullable<PublicShareCommentSettingsV1['commentVisibility']>;
 type LinkDestination = 'home' | 'cloud';
+const unsplashHost = new URL(UNSPLASH_PHOTO_IMAGE_ORIGIN_V1).host;
 
 const styles = StyleSheet.create(theme => ({
     audit: { marginTop: theme.space.s8, gap: theme.space.s8 },
@@ -40,15 +43,16 @@ const styles = StyleSheet.create(theme => ({
 /** Presentation only: bearer custody survives this row collapsing in the sheet's controller. */
 export function DocumentPublicLinkSection(props: Readonly<{
     link: ReturnType<typeof useDocumentPublicLinkController>; idPrefix: string; kind?: DocumentShareKind;
-    updatePreview?: (isCurrent: () => boolean) => Promise<PluginSurfaceActionDispatchOutcome>;
+    updatePreview?: (isCurrent: () => boolean, photoDelivery: DesignPreviewPhotoDeliveryV1) => Promise<PluginSurfaceActionDispatchOutcome>;
     destination?: Readonly<{ selection: LinkDestination; select: (value: LinkDestination) => void }>;
 }>): React.ReactElement {
     const { link, idPrefix } = props;
     const visual = props.kind === 'html' || props.kind === 'widget-definition.v1';
-    // Only a visual can reach the network; any other document has no network consequence to state or switch off.
-    const networkConsequenceStatus = !visual ? undefined : link.loading ? 'loading'
+    const draftDesignPhotos = link.canChoosePhotoDelivery && !link.publication;
+    const photoNetworkLabel = t('shareSheet.publicLink.unsplashNetwork', { host: unsplashHost });
+    const networkConsequenceStatus = draftDesignPhotos ? 'ready' : !visual ? undefined : link.loading ? 'loading'
         : link.error || !link.networkPolicy ? 'unavailable' : 'ready';
-    const networkPolicyLabel = !visual ? undefined : networkConsequenceStatus === 'ready'
+    const networkPolicyLabel = draftDesignPhotos ? photoNetworkLabel : !visual ? undefined : networkConsequenceStatus === 'ready'
         ? describePublicLinkNetworkConsequence({ visualCount: 1,
             networkVisualCount: link.networkPolicy?.network !== 'none' ? 1 : 0,
             policies: link.networkPolicy && link.networkPolicy.network !== 'none' ? [link.networkPolicy] : [] })
@@ -60,11 +64,13 @@ export function DocumentPublicLinkSection(props: Readonly<{
     const mounted = React.useRef(true);
     React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
     const [previewPending, setPreviewPending] = React.useState(false);
-    const updatePreview = async () => {
+    const updatePreview = async (photoDelivery: DesignPreviewPhotoDeliveryV1) => {
         if (!props.updatePreview || !link.publication || link.readOnly || previewPending) return;
+        const { id } = link.publication;
         setPreviewPending(true);
         try {
-            const outcome = await props.updatePreview(() => mounted.current);
+            const outcome = await props.updatePreview(() => mounted.current, photoDelivery);
+            if (mounted.current && outcome.ok) link.recordPhotoDelivery(id, photoDelivery);
             if (mounted.current && !outcome.ok && outcome.code !== 'approval_canceled') {
                 alertActionExecutionFailure({ ...outcome, errorCode: outcome.code, error: outcome.message ?? outcome.reason }, {
                     fallbackMessage: t('session.collaboration.pane.linkLoadFailed'),
@@ -78,6 +84,13 @@ export function DocumentPublicLinkSection(props: Readonly<{
         } finally {
             if (mounted.current) setPreviewPending(false);
         }
+    };
+    const configurePreview = () => {
+        Modal.show({ component: PublicLinkNetworkConfirmation,
+            props: { label: photoNetworkLabel, available: true, initiallyOff: false, defaultOff: true,
+                onConfirm: (off: boolean) => { void updatePreview(off ? 'embedded' : 'linked_unsplash'); } },
+            chrome: { kind: 'card', header: 'none', title: t('session.sharing.publicLink'), phonePresentation: 'sheet' },
+        });
     };
     const readAudit = async () => {
         if (audit.loading || link.readOnly) return;
@@ -125,13 +138,20 @@ export function DocumentPublicLinkSection(props: Readonly<{
             presentFailure={link.presentFailure} readOnly={link.readOnly}
             pendingApproval={link.pendingApproval} onRetry={link.reload} onOpenPendingApproval={link.openPendingApproval}
             networkPolicyLabel={networkPolicyLabel} networkConsequenceStatus={networkConsequenceStatus}
+            defaultNetworkOff={draftDesignPhotos ? true : undefined}
             onCreate={link.create} onDelete={link.remove} canReplace={!link.cloudHosted} canConfigureIsolation={!link.cloudHosted}
-            notice={link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
-                kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : undefined}
+            notice={<>
+                {link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
+                    kind="unavailable" title={t('shareSheet.publicLink.gone')} /> : null}
+                {link.publication && link.unsplashPhotoDelivery === 'linked_unsplash'
+                    ? <Text testID={`${idPrefix}document-share-public-link-unsplash`}>
+                        {t('shareSheet.publicLink.unsplashGuestSummary')}
+                    </Text> : null}
+            </>}
             linkControl={<>
                 {props.updatePreview && link.publication && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-update-preview`} label={t('common.update')}
-                    disabled={previewPending} busy={previewPending} onPress={() => { void updatePreview(); }} /> : null}
+                    disabled={previewPending} busy={previewPending} onPress={configurePreview} /> : null}
                 {!link.cloudHosted ? <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}
                     label={t('shareSheet.publicLink.audit')} disabled={link.readOnly || audit.loading} busy={audit.loading}
                     onPress={() => { void readAudit(); }} /> : null}

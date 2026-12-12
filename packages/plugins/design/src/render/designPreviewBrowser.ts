@@ -1,7 +1,10 @@
 import type { ArtifactReadOnlyViewerV1, ArtifactReviewAnchorV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
 
+import { readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/plugin-sdk/resources';
+
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
+import { readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { designLayerName, designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 import { designStylesheetDataUri } from '../ui/DesignStylesheet.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
@@ -199,8 +202,16 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         let playing = false;
         let zoom: number | undefined;
         let dimensions = { width: 0, height: 0 };
+        const loadsLinkedPhotos = input.page !== undefined && readDesignPreviewPhotoDeliveryV1(header) === 'linked_unsplash' && frameIds.some(id =>
+            Object.values(work.frames[id]!.layerTree.nodes).some(layer => layer.kind === 'element' && readDesignUnsplashPhoto(layer) !== undefined));
+        if (loadsLinkedPhotos) {
+            const notice = document.createElement('span');
+            notice.textContent = 'Loads images from Unsplash';
+            notice.title = 'This preview shows linked photos from Unsplash. Your browser loads them from images.unsplash.com.';
+            input.page!.headerSlot.replaceChildren(notice);
+        }
         const frameMedia = media ? designBrowserMedia(media) : undefined;
-        const renderer = attachDesignFrameRenderer(frameHost, { resolveAsset: frameMedia?.resolveAsset });
+        const renderer = attachDesignFrameRenderer(frameHost, { resolveAsset: frameMedia?.resolveAsset, useLinkedPhotoHotlinks: loadsLinkedPhotos });
 
         setOptions(framePicker, frameIds.map(id => {
             const locked = viewports.find(viewport => viewport.id === work.frames[id]!.viewportId);

@@ -1481,7 +1481,7 @@ export default {
           text: 'Open Insert on the canvas and pick icons and illustrations from the packs you installed, each with its licence attached. Device photos, repository images and SVG files come in the same way.',
           points: [
             '<b>SVGs are cleaned first.</b> Scripts and external references are removed before the file reaches the canvas.',
-            '<b>Unsplash photos keep their credit.</b> In 0.3 development builds with Unsplash configured on your Home, choose a photo from Media sources. The photo and credit are included in offline exports and frozen previews.',
+            '<b>Unsplash photos keep their credit.</b> In 0.3 development builds with Unsplash configured on your Home, choose a photo from Media sources. Offline exports and frozen previews embed the photo with its credit. When you publish or refresh a link, you can choose to let guests load linked photos from Unsplash.',
             '<b>Remove an image background.</b> In 0.3 development builds, a connected Machine makes the cutout. Undo restores the original image.',
             '<b>Finished frame, straight to Social.</b> Send it to Social and a draft opens with the image attached, ready for review.',
           ],
