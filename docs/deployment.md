@@ -6214,7 +6214,11 @@ and restart the Home.
   the private listener to bind before minting new leases. A bind failure logs a
   warning and leaves ordinary Home HTTP available. The Home API recovers expired
   leases from saved usage attestations regardless of private listener availability.
-  Both the private listener and recovery worker stop with the Home API.
+  Home holds the reservation while a recent bridge heartbeat leaves a final close
+  report pending. The recovery worker settles the last saved attestation if the
+  heartbeat expires without a close. This gives the final report time to reach
+  Home without extending the bridge's signed session deadline. Both the private
+  listener and recovery worker stop with the Home API.
   - Voice Packs (0.3 development) use the existing authenticated Polar checkout on web.
     Set `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET` and `HAPPIER_VOICE_PACKS__CONFIG` on Home.
     The versioned catalog is `{"v":1,"packs":[{"minutes":200,"polarProductId":"<Polar product UUID>","amountMinor":1200,"currency":"usd"}]}`.

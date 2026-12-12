@@ -26,7 +26,8 @@ function computeLeaseNextDeadlineMs(
         deadlineMs = Math.min(deadlineMs, lease.endedAt.getTime() + voiceReconnectWindowMs);
     } else if (lease.claimedAt instanceof Date) {
         const heartbeatAt = lease.lastHeartbeatAt instanceof Date ? lease.lastHeartbeatAt : lease.claimedAt;
-        deadlineMs = Math.min(deadlineMs, heartbeatAt.getTime() + voiceHeartbeatGraceMs);
+        // A live bridge can report its final duration just after the hard deadline.
+        deadlineMs = heartbeatAt.getTime() + voiceHeartbeatGraceMs;
     }
     return Number.isFinite(deadlineMs) ? deadlineMs : fallbackMs;
 }
@@ -81,7 +82,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         }, { accountId: null });
     }
     const ready = await db.voiceSessionLease.findMany({
-        where: { ...unsettled, ...claimed, OR: [
+        where: { ...unsettled, ...claimed, endedAt: { not: null }, OR: [
             { expiresAt: { lte: now } },
             { endedAt: { lte: new Date(now.getTime() - voiceReconnectWindowMs) } },
         ] },
@@ -117,7 +118,7 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
         return { hasRemaining: false, nextSweepAt: null };
     }
     let nextDeadlineMs = computeLeaseNextDeadlineMs(earliestByExpiry, retryAtMs);
-    const [earliestEnded, earliestHeartbeated, earliestClaimedOnly] = await Promise.all([
+    const [earliestEnded, earliestHeartbeated, earliestClaimedOnly, earliestRelevantExpiry] = await Promise.all([
         db.voiceSessionLease.findFirst({
             where: { ...unsettled, ...claimed, endedAt: { not: null } },
             orderBy: [{ endedAt: "asc" }, { id: "asc" }],
@@ -133,8 +134,14 @@ export async function sweepHostedVoiceLeasesWithNextDeadline(now = new Date()): 
             orderBy: [{ claimedAt: "asc" }, { id: "asc" }],
             select: { claimedAt: true, expiresAt: true },
         }),
+        earliestByExpiry.claimedAt && !earliestByExpiry.endedAt
+            ? db.voiceSessionLease.findFirst({
+                where: { ...unsettled, expiresAt: { gt: now }, OR: [{ claimedAt: null }, { ...claimed, endedAt: { not: null } }] },
+                orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
+                select: { expiresAt: true },
+            }) : null,
     ]);
-    for (const candidate of [earliestEnded, earliestHeartbeated, earliestClaimedOnly]) {
+    for (const candidate of [earliestEnded, earliestHeartbeated, earliestClaimedOnly, earliestRelevantExpiry]) {
         if (candidate) {
             nextDeadlineMs = Math.min(nextDeadlineMs, computeLeaseNextDeadlineMs(candidate, retryAtMs));
         }

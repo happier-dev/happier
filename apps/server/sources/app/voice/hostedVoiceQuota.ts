@@ -4,7 +4,7 @@ import { parseIntEnv } from "@/config/env";
 import type { Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/storage/storageSql";
-import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx } from './voiceMonthlyUsageSql';
+import { readVoiceMonthlyConversationTotalsInTx, readVoiceUnsettledRowsInTx, unsettledVoiceDurationSql } from './voiceMonthlyUsageSql';
 import { readVoicePackBalanceInTx } from "./voicePackLedger";
 import { isVoicePackCheckoutReady, readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
@@ -29,11 +29,10 @@ export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: s
     const [row] = await tx.$queryRaw<Array<{ used: number | bigint }>>(sql.sql`
         SELECT (SELECT COALESCE(SUM(${id('durationSeconds')}), 0)
             FROM ${id('VoiceConversation')} WHERE ${today})
-          + (SELECT COALESCE(SUM(CASE WHEN ${id('expiresAt')} > ${sqlite ? now.getTime() : now}
-                THEN ${id('reservedSeconds')} ELSE ${id('attestedDurationSeconds')} END), 0)
-            FROM ${id('VoiceSessionLease')}
+          + (SELECT COALESCE(SUM(${unsettledVoiceDurationSql(now)}), 0)
+            FROM ${id('VoiceSessionLease')} lease
             WHERE ${today} AND NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
-                WHERE completed.${id('leaseId')} = ${id('VoiceSessionLease')}.${id('id')})) AS ${id('used')}`);
+                WHERE completed.${id('leaseId')} = lease.${id('id')})) AS ${id('used')}`);
     return Number(row?.used ?? 0);
 }
 

@@ -137,7 +137,6 @@ export async function completeVoiceSession(input: Readonly<{
                     createdAt: true,
                     claimedAt: true,
                     endedAt: true,
-                    expiresAt: true,
                     conversation: { select: completedConversationSelect },
                 },
             });
@@ -246,14 +245,14 @@ export async function completeVoiceSession(input: Readonly<{
                     currentLease.claimedAt === null || currentLease.attestedDurationSeconds === null) {
                     return "not_found" as const;
                 }
-                // Crash recovery becomes eligible at the original hard deadline. Until then
-                // the same heartbeat may describe a live socket still spending its reservation.
-                if (currentLease.endedAt === null && currentLease.expiresAt > new Date()) {
+                // The bridge closes at its deadline. Crash recovery records the end
+                // once the heartbeat is stale, so expiry alone cannot settle over a final report.
+                if (currentLease.endedAt === null) {
                     return "upstream_error" as const;
                 }
                 durationSeconds = currentLease.attestedDurationSeconds;
                 startedAt = currentLease.claimedAt;
-                endedAt = currentLease.endedAt ?? new Date(Math.min(currentLease.expiresAt.getTime(), startedAt.getTime() + durationSeconds * 1000));
+                endedAt = currentLease.endedAt;
             }
 
             const bindLease = await tx.voiceSessionLease.updateMany({

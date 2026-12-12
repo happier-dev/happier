@@ -5,7 +5,7 @@ import { createConnection, type AddressInfo } from "node:net";
 import jwt from "jsonwebtoken";
 import { expect, it, vi } from "vitest";
 import { z } from "zod/mini";
-import { hostedVoiceBalanceSchema } from "@happier-dev/protocol/voice/hostedVoice";
+import { hostedVoiceBalanceSchema, voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { createVoiceRealtimeBridge, voiceHeartbeatIntervalMs } from "../../../../../../../packages/voice-realtime-bridge/src/index";
 import { createVoiceLeaseHttpCallbacks } from "../../../../../../../packages/voice-realtime-bridge/src/serve";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
@@ -14,6 +14,7 @@ import { reconcileBillingForRef } from "@/app/billing/reconcileBilling";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
 import { applyUsageGrantInTx } from "@/app/plans/usageGrants";
 import { resolveVoiceQuotaWindow } from "@/app/voice/voiceQuotaWindow";
+import { sweepHostedVoiceLeasesWithNextDeadline } from "@/app/voice/hostedVoiceLeaseSweeper";
 import { readVoicePackBalanceInTx, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -178,11 +179,17 @@ it("keeps a spent Voice Pack distinct from an Account that never had minutes", a
         });
         const startedAtMs = Date.now();
         expect((await callback("claim", {})).statusCode).toBe(200);
-        vi.setSystemTime(expiresAtMs);
-        expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds: 12 })).statusCode).toBe(200);
-        const complete = await app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
+        const complete = () => app.inject({ method: "POST", url: "/v1/voice/session/complete", headers,
             payload: { leaseId, providerConversationId: sessionId } });
-        expect(complete.json()).toEqual({ ok: true, durationSeconds: 12 });
+        vi.setSystemTime(expiresAtMs);
+        // Home sees the signed deadline before the bridge's final authenticated close arrives.
+        await sweepHostedVoiceLeasesWithNextDeadline();
+        expect((await complete()).statusCode).toBe(503);
+        expect((await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        vi.setSystemTime(expiresAtMs + 25);
+        expect((await callback("close", { startedAtMs, endedAtMs: expiresAtMs, durationSeconds: 12 })).statusCode).toBe(200);
+        await sweepHostedVoiceLeasesWithNextDeadline();
+        expect((await complete()).json()).toEqual({ ok: true, durationSeconds: 12 });
         const exhausted = await mint();
         expect(exhausted.statusCode).toBe(403);
         expect(exhausted.json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
@@ -734,10 +741,14 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         await closed;
         expect(await row()).toMatchObject({ attestedDurationSeconds: 15, endedAt: null });
         vi.setSystemTime(admission.expiresAtMs);
+        expect((await complete()).status).toBe(503);
+        expect(await (await mint()).json()).toEqual({ allowed: false, reason: "voice_balance_depleted" });
+        vi.setSystemTime(admission.expiresAtMs - voiceHeartbeatIntervalMs + voiceHeartbeatGraceMs);
+        await sweepHostedVoiceLeasesWithNextDeadline();
 
         const next = await (await mint()).json();
         expect(next).toMatchObject({ allowed: true, reservedSeconds: 15 });
-        expect(await db.voiceConversation.count({ where: { leaseId: admission.leaseId } })).toBe(0);
+        expect(await db.voiceConversation.count({ where: { leaseId: admission.leaseId } })).toBe(1);
         for (const response of [await complete(), await complete()]) {
             const body = await response.json();
             expect(response.status, JSON.stringify(body)).toBe(200);

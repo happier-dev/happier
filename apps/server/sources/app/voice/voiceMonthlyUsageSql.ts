@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { voiceHeartbeatGraceMs } from '@happier-dev/protocol/voice/hostedVoice';
 import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 
 import type { Tx } from '@/storage/inTx';
@@ -22,13 +23,28 @@ function billedSecondsSql(seconds: Prisma.Sql, purpose: Prisma.Sql): Prisma.Sql 
         ELSE ${seconds} END)`;
 }
 
+// A claim with a live heartbeat can still deliver its final attestation after expiry.
+function holdsVoiceReservationSql(now: Date): Prisma.Sql {
+    const { sql, identifier: id } = storageSql();
+    const heartbeatCutoff = storedNow(new Date(now.getTime() - voiceHeartbeatGraceMs));
+    return sql.sql`(lease.${id('expiresAt')} > ${storedNow(now)} OR (
+        lease.${id('providerId')} = ${hostedRealtimeBridgeProviderId}
+        AND lease.${id('claimedAt')} IS NOT NULL AND lease.${id('endedAt')} IS NULL
+        AND COALESCE(lease.${id('lastHeartbeatAt')}, lease.${id('claimedAt')}) > ${heartbeatCutoff}))`;
+}
+
+/** A lease holds its reservation until expiry and any live bridge's final attestation. */
+export function unsettledVoiceDurationSql(now: Date): Prisma.Sql {
+    const { sql, identifier: id } = storageSql();
+    return sql.sql`(CASE WHEN ${holdsVoiceReservationSql(now)} THEN lease.${id('reservedSeconds')}
+        ELSE COALESCE(lease.${id('attestedDurationSeconds')}, 0) END)`;
+}
+
 function unsettledChargeSql(now: Date) {
     const { sql, identifier: id } = storageSql();
-    const expiry = sql.sql`lease.${id('expiresAt')}`;
-    const attested = sql.sql`lease.${id('attestedDurationSeconds')}`;
     const reserved = sql.sql`lease.${id('reservedSeconds')}`;
     const purpose = sql.sql`lease.${id('purpose')}`;
-    const raw = sql.sql`(CASE WHEN ${expiry} > ${storedNow(now)} THEN ${reserved} ELSE COALESCE(${attested}, 0) END)`;
+    const raw = unsettledVoiceDurationSql(now);
     const billed = sql.sql`(CASE WHEN lease.${id('grantedBy')} = ${unmeteredVoiceGrant}
         THEN 0 ELSE ${billedSecondsSql(raw, purpose)} END)`;
     const monthlyReservation = sql.sql`(${billedSecondsSql(reserved, purpose)} - lease.${id('packReservedSeconds')})`;
@@ -56,14 +72,13 @@ function conversationScopeSql(accountId: Prisma.Sql | undefined, period: string)
 
 function unsettledScopeSql(accountId: Prisma.Sql | undefined, period: string, now: Date, currentPeriodOnly: boolean): Prisma.Sql {
     const { sql, identifier: id } = storageSql();
-    const instant = storedNow(now);
     return sql.sql`
         FROM ${id('VoiceSessionLease')} lease
         WHERE NOT EXISTS (SELECT 1 FROM ${id('VoiceConversation')} completed
             WHERE completed.${id('leaseId')} = lease.${id('id')})
           ${accountId === undefined ? sql.sql`` : sql.sql`AND lease.${id('accountId')} = ${accountId}`}
           ${currentPeriodOnly ? sql.sql`AND lease.${id('periodKey')} = ${period}` : sql.sql``}
-          AND (lease.${id('expiresAt')} > ${instant}
+          AND (${holdsVoiceReservationSql(now)}
             OR (lease.${id('periodKey')} = ${period} AND lease.${id('attestedDurationSeconds')} > 0)
             OR (lease.${id('packReservedSeconds')} > 0 AND lease.${id('attestedDurationSeconds')} > 0))`;
 }

@@ -217,13 +217,15 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
             { method: "POST", headers: {
                 authorization: `Bearer ${hostedVoiceBridgeTestEnv.VOICE_BRIDGE_INTERNAL_SECRET}`,
                 "content-type": "application/json",
+                connection: "close",
             }, body: JSON.stringify(payload) },
         );
         const sessionId = "fixture-remote-bridge";
         const claimed = await post("claim", { sessionId });
         expect(claimed.status).toBe(200);
         expect(await claimed.json()).toMatchObject({ ok: true, reservedSeconds: 30, attestedDurationSeconds: 0 });
-        await vi.advanceTimersByTimeAsync(0);
+        // Keep the heartbeat live beyond signed expiry to exercise the final report's ownership.
+        await vi.advanceTimersByTimeAsync(1000);
         await vi.waitFor(() => expect(leaseReads).toBe(4));
         const heartbeat = await post("heartbeat", { sessionId, durationSeconds: 9 });
         expect(heartbeat.status).toBe(200);
@@ -232,9 +234,14 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         const readsAfterClaim = leaseReads;
         await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
         expect(leaseReads).toBe(readsAfterClaim);
-        await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
+        await vi.advanceTimersByTimeAsync(lease.expiresAt.getTime() - Date.now());
+        expect(await db.voiceConversation.findUnique({ where: { leaseId: lease.id } })).toBeNull();
+        const close = await post("close", { sessionId, durationSeconds: 30,
+            startedAtMs: now.getTime(), endedAtMs: lease.expiresAt.getTime() });
+        expect(close.status).toBe(200);
+        await vi.advanceTimersByTimeAsync(1);
         await vi.waitFor(async () => expect(await db.voiceConversation.findUnique({ where: { leaseId: lease.id } }))
-            .toMatchObject({ durationSeconds: 9, providerConversationId: sessionId }));
+            .toMatchObject({ durationSeconds: 30, providerConversationId: sessionId }));
         const readsAfterSettlement = leaseReads;
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
         expect(leaseReads).toBe(readsAfterSettlement);
@@ -246,9 +253,9 @@ it("sweeps once on startup, stays idle with no leases, and wakes for committed m
         await vi.advanceTimersByTimeAsync(4 * voiceHeartbeatIntervalMs);
         expect(leaseReads).toBe(readsOnClose);
     } finally {
+        vi.useRealTimers();
         await stopApi();
         stopObserving();
-        vi.useRealTimers();
     }
 });
 
