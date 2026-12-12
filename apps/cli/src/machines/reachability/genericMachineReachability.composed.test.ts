@@ -809,15 +809,16 @@ describe('local Docker setup before profile refusal', () => {
   let fixture: Awaited<ReturnType<typeof journey>>;
   let api: Awaited<ReturnType<typeof createGenericDefaultFactoryJourney>>;
 
-  beforeEach(async () => {
-    authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, { installDockerService: true });
+  async function prepareProfileRefusal(failReadAfterProfileRefusal: boolean) {
+    authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, { installDockerService: true, failReadAfterProfileRefusal });
     selected = { ...selection, provider: { pluginId: authoredProvider.pluginId, localId: 'docker-network' } };
     fixture = await journey('external', [selected], { providerSelection: selected, authoredProvider,
       dockerUnitsAvailable: true, dockerProcessAvailable: true });
     api = await createGenericDefaultFactoryJourney(fixture);
-  }, 120_000);
+  }
 
-  it('preserves changed Docker setup evidence when the selected native profile refuses before credential acquisition', async () => {
+  it.each([false, true])('preserves the native profile refusal and changed Setup evidence with a failing final read: %s', async failReadAfterProfileRefusal => {
+    await prepareProfileRefusal(failReadAfterProfileRefusal);
     try {
       const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
         serverId: 'generic-home', machineId, change: { kind: 'privateNetwork', intent: 'join', selection: selected },
@@ -845,7 +846,7 @@ describe('local Docker setup before profile refusal', () => {
       await expect(lstat(`/run/happier-machine-credentials/${encodeURIComponent(installationId)}.setup-key`))
         .rejects.toMatchObject({ code: 'ENOENT' });
     } finally { await api.dispose(); }
-  });
+  }, 120_000);
 });
 
 describe('revoked next credential acquisition', () => {

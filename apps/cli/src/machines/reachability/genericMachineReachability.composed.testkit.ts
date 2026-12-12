@@ -1294,9 +1294,11 @@ export function createGenericHostNativeBoundary(params: Readonly<{
     }
     if (command.executable === 'docker') {
       if (args[0] === 'container' && args[1] === 'ls') {
+        expect(['label=dev.happier.machine-setup.recipe=caddy@1',
+          'label=dev.happier.machine-setup.recipe=cloudflare-connector@1']).toContain(args[5]);
         expect(args).toEqual(['container', 'ls', '--all', '--no-trunc', '--filter',
-          'label=dev.happier.machine-setup.recipe=caddy@1', '--format', '{{json .ID}}']);
-        return ok(); // This OS fixture has no owned Caddy container.
+          args[5], '--format', '{{json .ID}}']);
+        return ok(); // This OS fixture has no owned ingress containers.
       }
       if (params.dockerInventoryAvailable === false && args[0] === 'info') {
         expect(args).toEqual(['info', '--format', '{{json .}}']);
@@ -1343,6 +1345,9 @@ export function createGenericHostNativeBoundary(params: Readonly<{
       if (args[0] === '--system') {
         expect(args).toEqual(['--system', 'show', '--property=ActiveState', '--property=MainPID', '--', 'docker.service']);
         return ok('ActiveState=active\nMainPID=42\n');
+      }
+      if (args[0] === '--no-ask-password' && args[1] === 'show' && args.at(-1) === 'tailscaled.service') {
+        return ok('LoadState=not-found\nActiveState=inactive\nSubState=dead\n');
       }
       if (args[0] === 'show' && params.dockerUnitsAvailable
         && (args.includes('docker.service') || args.includes('containerd.service'))) {
@@ -2309,7 +2314,7 @@ function inspectFixtureDiagnostic(site: string, error: unknown) {
 
 export function createDockerNetworkAuthoredProvider(enabled = false, nativeJoin = false, installClient = false,
   options: Readonly<{ installDockerService?: boolean; keyless?: boolean; serviceIngress?: boolean | 'homeRelay';
-    observedMembership?: boolean; executableInstall?: 'systemTool' | 'managedDependency' }> = {}): AuthoredProvider {
+    observedMembership?: boolean; executableInstall?: 'systemTool' | 'managedDependency'; failReadAfterProfileRefusal?: boolean }> = {}): AuthoredProvider {
   const pluginId = 'com.example.docker-network';
   const membership = (role: 'join' | 'leave'): MachineRecipeV1 => ({
     id: `network-${role}`, revision: '1', title: role, inputSchema: ROLE_SCHEMAS[`${role}Input`].jsonSchema,
@@ -2380,6 +2385,7 @@ export function createDockerNetworkAuthoredProvider(enabled = false, nativeJoin 
   // registry callback. The real loader owns this exact authored module.
   const module = `export const manifest = ${JSON.stringify(authored.manifest)};
 let mutations = 0;
+${options.failReadAfterProfileRefusal ? 'let profileRefused = false;' : ''}
 ${options.serviceIngress === 'homeRelay' ? `let activeRelayRoute = null;
 const activeRelayMatches = route => route && activeRelayRoute
   && ['ownerId', 'hostname', 'httpsPort', 'path', 'upstream'].every(key => route[key] === activeRelayRoute[key]);` : ''}
@@ -2406,7 +2412,14 @@ export function activate(api) {
     stage = 'exec_run'; const result = await context.services.exec.run({executable:tool.executable,args:['status']});
     inspectDiagnostic('exec_returned', null, { stdoutKind: typeof result.stdout, stdoutBytes: result.stdout?.byteLength, decoderAvailable: typeof TextDecoder === 'function', terminationKind: result.termination?.observed?.kind });
     stage = 'decode_parse'; const observed = JSON.parse(new TextDecoder().decode(result.stdout));
-    if (observed.profileName !== input.config.profileName) return {kind:'refused',code:'profile_conflict'};
+    if (observed.profileName !== input.config.profileName) {
+      ${options.failReadAfterProfileRefusal ? `if (profileRefused) {
+        const code = 'plugin_exec_termination_incomplete';
+        throw Object.assign(new Error(code), {name:'PluginError', code, retryable:false, data:{name:'PluginError', code}});
+      }
+      profileRefused = true;` : ''}
+      return {kind:'refused',code:'profile_conflict'};
+    }
     const joined = observed.joined === true;
     const state = joined ? 'ready' : 'stopped';
     return {kind:'confirmed',facts:{state,${options.observedMembership ? `...(input.membershipIntent ? {membership:{

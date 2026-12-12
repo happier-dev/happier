@@ -835,9 +835,10 @@ export async function executeMachineReachabilityTransition(input: MachineReachab
       isCurrent: deps.isCurrent }).catch(error => {
         if (isPluginError(error) && error.code === 'plugin_exec_termination_incomplete') {
           machineNativeEffectAdmission.markUnsettled(native);
-          knownFailure = undefined;
-          status = 'outcome_unknown';
-          if (cleanupConfirmed && failureCode !== 'recoveryRequired') failureCode = error.code;
+          if (!knownFailure) {
+            status = 'outcome_unknown';
+            if (cleanupConfirmed && failureCode !== 'recoveryRequired') failureCode = error.code;
+          }
         }
         return { ...prepared.observation,
         management: { ...prepared.observation.management, providers: prepared.observation.management.providers
