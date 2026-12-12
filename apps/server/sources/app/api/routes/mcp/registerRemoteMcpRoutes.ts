@@ -517,6 +517,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                     ? execution.error
                     : "action_failed";
         return formatMcpToolError(errorCode, {
+            ...(typeof execution.error === "string" && execution.error !== errorCode
+                ? { message: execution.error }
+                : {}),
             ...(execution.details !== undefined ? { details: execution.details } : {}),
             ...(execution.failureCause !== undefined
                 ? { failureCause: execution.failureCause }

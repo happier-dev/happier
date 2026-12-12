@@ -14,6 +14,9 @@ import {
     SESSION_SUBAGENTS_LIST_ACTION_ID,
     type ActionId,
 } from "@happier-dev/protocol/actions/actionIds";
+import { BROWSER_BRIDGE_ACTION_IDS } from "@happier-dev/protocol/actions/actionIdsBrowser";
+import { BrowserBridgeStatusResultV1Schema } from "@happier-dev/protocol/actions/browserBridgeActions";
+import { SIDE_CHAT_ACTION_IDS } from "@happier-dev/protocol/actions/sideChatActionIds";
 import { isActionExecutableFromStandaloneMcp } from "@happier-dev/protocol/actions/actionToolExposure";
 import { isHomeDomainActionIdV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { WorkflowActionOutputSchemasV1 } from "@happier-dev/protocol/workflows/actionsV1";
@@ -87,6 +90,77 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
         await harness.close();
     });
 
+    it("preserves browser bridge status and its refusal message over HTTP and remote MCP", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const pat = await auth.createApiToken({
+            accountId: account.id,
+            tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Browser bridge parity"),
+        });
+        const actionId = "browser.bridge.status";
+        const result = BrowserBridgeStatusResultV1Schema.parse({ status: "not_installed", attachedTabCount: 0 });
+        const refusal = {
+            ok: false as const,
+            errorCode: "permission_denied",
+            error: "This Machine does not belong to the requesting Account.",
+        };
+        // The socket to the daemon is the boundary. Both public ingress routes,
+        // token admission and the real response projection run inside Fastify.
+        const dispatch: ExternalActionDaemonDispatcher = async request => ({
+            kind: "response",
+            prepared: prepareExternalActionResponseEnvelopeV1({
+                v: 1,
+                actionId: request.actionId,
+                requestId: request.envelope.requestId,
+                execution: request.envelope.target?.kind === "machine" && request.envelope.target.machineId === "owned-machine"
+                    ? { ok: true, result }
+                    : refusal,
+            }),
+        });
+        const app = createComposedParityApp(dispatch);
+        const headers = {
+            authorization: `Bearer ${pat.token}`,
+            "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28,
+        };
+        const toolName = getActionSpec(actionId).bindings?.mcpToolName;
+        const callMcp = async (args: object) => {
+            const response = await app.inject(remoteMcpTestRequest({
+                method: "POST", url: "/mcp", headers,
+                payload: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: toolName, arguments: args } },
+            }));
+            expect(response.statusCode, response.body).toBe(200);
+            return readRemoteMcpTestResponse(response) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+        };
+        const callHttp = (machineId: string) => app.inject({
+            method: "POST", url: `/v1/actions/${actionId}`, headers,
+            payload: { v: 1, requestId: crypto.randomUUID(), target: { kind: "machine", machineId }, input: { machineId } },
+        });
+        try {
+            const http = await callHttp("owned-machine");
+            expect(http.statusCode).toBe(200);
+            expect(BrowserBridgeStatusResultV1Schema.parse(http.json().execution.result)).toEqual(result);
+            const mcp = await callMcp({ machineId: "owned-machine" });
+            expect(mcp.result.isError).toBeUndefined();
+            expect(JSON.parse(mcp.result.content[0].text)).toEqual(result);
+
+            const deniedHttp = await callHttp("other-machine");
+            expect(deniedHttp.statusCode).toBe(200);
+            expect(deniedHttp.json().execution).toMatchObject(refusal);
+            const deniedMcp = await callMcp({ machineId: "other-machine" });
+            expect(deniedMcp.result.isError).toBe(true);
+            expect(JSON.parse(deniedMcp.result.content[0].text)).toMatchObject({
+                errorCode: refusal.errorCode,
+                message: refusal.error,
+            });
+
+            const invalidMcp = await callMcp({ machineId: 7 });
+            expect(invalidMcp.result.isError).toBe(true);
+            expect(JSON.parse(invalidMcp.result.content[0].text)).toMatchObject({ errorCode: "invalid_parameters" });
+        } finally {
+            await app.close();
+        }
+    });
+
     it("verifies canonical spec, standalone MCP tools/list, and safety annotations across all landed 0.3 feature families", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
         const pat = await auth.createApiToken({
@@ -121,12 +195,18 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 readOnlyHint: boolean;
                 destructiveHint: boolean;
             }>> = [
-                // Side Chats Anywhere
-                { actionId: "ui.side_chat.open", toolName: "side_chat_open", readOnlyHint: false, destructiveHint: false },
-                { actionId: "ui.side_chat.close", toolName: "side_chat_close", readOnlyHint: false, destructiveHint: false },
-                { actionId: "ui.side_chat.focus", toolName: "side_chat_focus", readOnlyHint: false, destructiveHint: false },
-                { actionId: "ui.side_chat.switch", toolName: "side_chat_switch", readOnlyHint: false, destructiveHint: false },
-                { actionId: "ui.side_chat.list", toolName: "side_chat_list", readOnlyHint: true, destructiveHint: false },
+                ...Object.entries(SIDE_CHAT_ACTION_IDS).map(([operation, actionId]) => ({
+                    actionId, toolName: `side_chat_${operation}`,
+                    readOnlyHint: actionId === SIDE_CHAT_ACTION_IDS.list, destructiveHint: false,
+                })),
+                ...BROWSER_BRIDGE_ACTION_IDS.map(actionId => {
+                    const spec = getActionSpec(actionId);
+                    return {
+                        actionId, toolName: actionId.replaceAll(".", "_"),
+                        readOnlyHint: spec.sideEffectClass === "read" || spec.sideEffectClass === "none",
+                        destructiveHint: spec.safety === "danger",
+                    };
+                }),
                 // Workflows v2
                 { actionId: "workflow.run.start", toolName: "workflow_run_start", readOnlyHint: false, destructiveHint: false },
                 { actionId: "workflow.definition.edit", toolName: "workflow_definition_edit", readOnlyHint: false, destructiveHint: false },
