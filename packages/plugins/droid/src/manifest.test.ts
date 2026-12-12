@@ -6,23 +6,26 @@ import { AGENT_DEFINITION } from './agent/definition.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
 describe('Factory Droid plugin manifest', () => {
-  it('ingests the Provider-capable Droid launch leaf', () => {
+  it('ingests the Droid launch leaf with Connected Accounts', () => {
     expect(ingestPluginManifestV2(PLUGIN_MANIFEST)).toMatchObject({ ok: true });
-    expect(PLUGIN_MANIFEST).toHaveProperty('entrypoints.daemon', './.happier-plugin/daemon.js');
+    expect(PLUGIN_MANIFEST).toHaveProperty('entrypoints.daemon', './.happier-plugin-build/daemon.js');
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'droid',
         runtime: { kind: 'custom', cloud: true },
-        providerRequirements: expect.objectContaining({ materialization: 'configFile', applyPolicy: 'restart_session' }),
+        connectedAccounts: expect.arrayContaining([
+          expect.objectContaining({ purpose: 'openai-api-key', materializationKinds: ['environment'] }),
+        ]),
         primary: 'sessions',
       }),
     ]);
     expect(PLUGIN_MANIFEST.contributes.agents[0]).not.toHaveProperty('factory');
+    expect(PLUGIN_MANIFEST.contributes.agents[0]).not.toHaveProperty('providerRequirements');
   });
 
   it('projects capabilities from the agent definition through the canonical owner', () => {
     const [agent] = PLUGIN_MANIFEST.contributes.agents;
-    const { skills, ...coreCapabilities } = agent.capabilities;
+    const { skills, providerStateSharing, ...coreCapabilities } = agent.capabilities;
     // The manifest must equal the canonical projection of its own definition:
     // hand-copied capability blocks (and a session-primary `executionRuns`
     // restatement) drift from the definition and fail manifest ingest.
@@ -41,6 +44,7 @@ describe('Factory Droid plugin manifest', () => {
     expect(skills).toMatchObject({
       delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported',
     });
+    expect(providerStateSharing).toMatchObject({ config: { supported: false }, state: { supported: true } });
     // Terminal hosting is derived from `localControl.attachStrategy`, and tool
     // delivery from the definition's tool facts — never restated by hand.
     expect(agent.capabilities).toMatchObject({
