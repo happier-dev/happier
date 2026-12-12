@@ -1218,6 +1218,7 @@ describe('handleMachineCommand', () => {
   });
 
   it('rejects multi-line --trusted-host-key values', async () => {
+    const start = vi.fn(async () => ({ taskId: 'task-1' }));
     await handleMachineCommand(
       [
         'enroll',
@@ -1231,7 +1232,7 @@ describe('handleMachineCommand', () => {
       ],
       {
         createRunner: () => ({
-          start: vi.fn(async () => ({ taskId: 'task-1' })),
+          start,
           poll: vi.fn(async () => ({
             events: [],
             nextCursor: 0,
@@ -1253,8 +1254,12 @@ describe('handleMachineCommand', () => {
       },
     );
 
-    expect(stdoutChunks.join('')).toContain('"ok":false');
-    expect(stdoutChunks.join('')).toContain('invalid_arguments');
+    expect(JSON.parse(stdoutChunks.join(''))).toMatchObject({
+      ok: false,
+      kind: 'machine_enroll',
+      error: { code: 'invalid_params' },
+    });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('rejects specifying a port in --ssh with actionable guidance', async () => {
