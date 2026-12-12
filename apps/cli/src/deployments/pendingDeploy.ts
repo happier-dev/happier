@@ -1,4 +1,4 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHomeStorageRefusal, refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import {
