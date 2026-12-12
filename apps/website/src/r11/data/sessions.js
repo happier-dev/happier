@@ -1558,7 +1558,7 @@ const SSC_PAGES = {
   },
 };
 const SSC_FACTS = [
-  ['Dock, float or open a sheet', 'Start a new coding session or pull an existing Session or Bot into a Side Chat without leaving the screen you are on. On desktop, dock it to the right or float several windows; on a phone, open it in a sheet that leaves the page behind it visible.'],
+  ['Float, dock or open a sheet', 'Start a new coding session or pull an existing Session or Bot into a Side Chat without leaving the screen you are on. On desktop web, move and resize floating windows or dock a chat on the right. On a phone, a sheet leaves the page behind it visible.'],
   ['Stays open as you move', 'Move from Sessions to Design, Workflows, or an Artifact and the conversation stays open. Pin a Side Chat to one record so it stays scoped to that work, or leave it unpinned so it follows as you navigate.'],
   ['Knows the screen you are on', 'Each screen publishes structured context—the open route, the selected layer, step, or document, and the commands that screen supports. Side Chat and Voice read from the same screen context, and every edit runs through your normal Action approvals.'],
   ['Your machines or Happier Cloud', 'Works on your own machines and self-hosted Home, or connected to Happier Cloud so your open sessions and devices stay in sync without running a server.'],
@@ -1860,7 +1860,7 @@ export default {
       items: [
         [
           'Can I start a session in Codex Cloud?',
-          'In 0.3 development, choose a saved Codex Cloud environment and a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
+          'In 0.3 development, use a GitHub.com checkout or enter a saved Codex environment ID. Choose a connected machine with a current Codex CLI and eligible ChatGPT sign-in. Codex hosts the workspace while Happier streams the conversation and sends your follow-ups to the same thread.',
         ],
         [
           'What happens if I send a message while the agent is busy?',

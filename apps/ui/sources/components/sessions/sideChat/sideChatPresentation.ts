@@ -28,25 +28,28 @@ export function isSideChatOverlayPresented(chats: readonly SideChat[], draftPres
 }
 
 export type SideChatPlacement = 'docked' | 'floating';
-export type SideChat = Readonly<{
-    address: SessionAddress;
-    recordRef?: CurrentUiContextRecordRef;
+export type SideChatFrame = Readonly<{
     placement: SideChatPlacement;
-    collapsed: boolean;
     rect?: FrameRect;
     stagger: number;
     /** Monotonic stacking rank: raising or closing one window never shifts a sibling's zIndex. */
     zOrder: number;
 }>;
+export type SideChat = SideChatFrame & Readonly<{
+    address: SessionAddress;
+    recordRef?: CurrentUiContextRecordRef;
+    collapsed: boolean;
+}>;
 
 export type SideChatDeviceState = Readonly<{
     recents: readonly SessionAddress[];
     placement: SideChatPlacement;
+    placementExplicit?: boolean;
     rects: Readonly<Record<string, FrameRect>>;
     dockWidth?: number;
 }>;
 
-export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], placement: 'docked', rects: {} };
+export const EMPTY_SIDE_CHAT_DEVICE: SideChatDeviceState = { recents: [], placement: 'floating', rects: {} };
 const EMPTY_CHATS: readonly SideChat[] = [];
 
 export function createSideChatPresentation(
@@ -178,6 +181,15 @@ export function createSideChatPresentation(
         save(device);
     }
 
+    function createFrame(): SideChatFrame {
+        return { placement: device.placement, stagger: nextStagger++, zOrder: nextZOrder++ };
+    }
+
+    function choosePlacement(placement: SideChatPlacement) {
+        if (device.placement === placement && device.placementExplicit) return;
+        remember({ ...device, placement, placementExplicit: true });
+    }
+
     function show(chat: SideChat) {
         const others = desktop ? chats.filter(entry => entry.address.sessionId !== chat.address.sessionId) : EMPTY_CHATS;
         update([
@@ -190,6 +202,8 @@ export function createSideChatPresentation(
     const presentation = {
         read: () => chats,
         readDevice: () => device,
+        createFrame,
+        choosePlacement,
         subscribe: (listener: () => void) => {
             listeners.add(listener);
             return () => { listeners.delete(listener); };
@@ -229,15 +243,22 @@ export function createSideChatPresentation(
             desktop = next;
             if (!desktop && chats.length > 1) update(chats.slice(-1));
         },
-        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef): boolean {
+        open(target: SessionAddress, recordRef?: CurrentUiContextRecordRef, draftFrame?: SideChatFrame): boolean {
             if (target.serverId !== serverId || !target.sessionId.trim()) return false;
             const existing = chats.find(chat => chat.address.sessionId === target.sessionId);
             const address = existing?.address ?? target;
             const pin = recordRef ?? existing?.recordRef;
             const repinned = recordRef && (existing?.recordRef?.kind !== recordRef.kind || existing.recordRef.id !== recordRef.id);
             const recentsChanged = device.recents[0]?.sessionId !== address.sessionId;
-            if (recentsChanged) {
-                remember({ ...device, recents: [address, ...device.recents.filter(recent => recent.sessionId !== address.sessionId)] });
+            if (recentsChanged || draftFrame?.rect) {
+                remember({ ...device,
+                    recents: recentsChanged ? [address, ...device.recents.filter(recent => recent.sessionId !== address.sessionId)] : device.recents,
+                    rects: draftFrame?.rect ? { ...device.rects, [address.sessionId]: draftFrame.rect } : device.rects,
+                });
+            }
+            if (draftFrame) {
+                show({ ...draftFrame, address, collapsed: false, ...(pin ? { recordRef: pin } : {}) });
+                return true;
             }
             const willShow = !existing || existing !== chats.at(-1) || existing.collapsed || repinned;
             if (willShow) {
@@ -263,10 +284,8 @@ export function createSideChatPresentation(
                 } else {
                     show(existing
                         ? { ...existing, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }), ...(pin ? { recordRef: pin } : {}) }
-                        : { address, placement: device.placement, collapsed: false,
+                        : { ...createFrame(), address, collapsed: false,
                             rect: Object.hasOwn(device.rects, address.sessionId) ? device.rects[address.sessionId] : undefined,
-                            stagger: nextStagger++,
-                            zOrder: nextZOrder++,
                             ...(pin ? { recordRef: pin } : {}) });
                 }
             } else if (recentsChanged) {
@@ -327,7 +346,7 @@ export function createSideChatPresentation(
         place(sessionId: string, placement: SideChatPlacement) {
             const existing = chats.find(chat => chat.address.sessionId === sessionId);
             if (!existing || existing.placement === placement) return;
-            remember({ ...device, placement });
+            choosePlacement(placement);
             const alreadyFront = existing === chats.at(-1);
             show({ ...existing, placement, collapsed: false, ...(alreadyFront ? {} : { zOrder: nextZOrder++ }) });
         },

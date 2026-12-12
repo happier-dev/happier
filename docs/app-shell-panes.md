@@ -4,6 +4,14 @@ This page describes the unreleased 0.3 shell contracts under integration. The sh
 side panel, details workspace and bottom pane under one scoped owner. The left navigation column
 has its own visibility owner; hiding a page's main column does not collapse navigation.
 
+## Side Chat
+
+The signed-in shell hosts Side Chat across navigation. Its open and focused windows belong to the current Home and Account. Recents, placement and geometry are device-local. A visible chat uses `SessionInPane` and the ordinary Session transcript, draft and approval owners. The Session composer seat elects the focused full Chat route ahead of the same Session's Side Chat, whose body is then withdrawn. Minimizing also withdraws the body.
+
+Desktop web defaults to a floating window. The header records an explicit Dock or Float choice on this device. A draft belongs to that same window through its first send, and opening another Session withdraws the draft until that Session closes. On a phone, the host presents one sheet at a time and retains the draft's detent while it is withdrawn.
+
+The page remains the source of Current UI Context while a Side Chat is open. A record pin qualifies reads and mounted commands against the active page. A Side Chat's owner metadata binds those Actions to the renderer that opened the chat. After that renderer disconnects, the person can reclaim the binding in the open chat. For Session calls outside a Voice Run, the CLI reverse dispatcher requires the originating requester to match the principal Account before routing either Current UI Context Action.
+
 Hosted Machines layouts inherit the selected section for every registered child.
 Preset creation and editing use their existing Settings URLs inside the
 Machines detail area; the Machines column remains the single machine list there.
@@ -384,10 +392,26 @@ resets through the owning column's default; geometry and persistence stay with t
 
 `AppShellMaterialFrame` owns the shell's planes. The rail, title strip and navigation column stand on
 one canvas plane (`appShellColumnSurface`, colour from `appShellColumnPlaneColor`); only the page is a
-lifted, rounded sheet, with no outline and no column hairline. The page's seam shadow is an inert sibling
+lifted, rounded sheet, with no column hairline. Its edge (`buildSeamCastShadow`) is the same on all four sides: a soft shadow on light,
+a one-device-pixel ring over a shadow on dark. That seam shadow is an inert sibling
 of the sheet inside the page slot, so it follows the column's drawn width (drag, rubber band, spring-back,
 collapse) through ordinary layout. A peeked column floats in a body overlay right after the rail.
 Settings and Home console columns use the same plane.
+
+The device-local `navigationPresentation` setting (`rail` default, `sidebarTop`, `sidebarBottom`; anchor
+`appearance.navigationPresentation`, set from Appearance tiles, agents via `settings.get/set`) chooses where the
+app's destinations stand on desktop and tablet; phones keep their tab bar. `SidebarNavigator` alone resolves it:
+`rail` draws `AppRail`; the two sidebar placements draw no rail and keep the navigation column standing (a
+full-page destination shows the Sessions column under the destinations, and peeks are off). Every placement draws
+the one model, `useAppRailModel`, through the one placement resolver, `useAppRailPlacement`: the same entries,
+order, pinned/More/hidden choices, badges, open entry and shortcuts. `AppSidebarNavigation` mounts the model once at
+the column's top (rows, the pinned Bots as a strip, More as a row, for `sidebarTop`) and hands it to
+`AppSidebarNavigationFoot` at the column's foot through a small store, so the column body between them keeps its
+child position and never remounts when the placement changes. The foot holds the account group (Usage, Machines,
+Updates, Settings, Account) in both sidebar placements and, for `sidebarBottom`, every destination as one icon row
+fitted to the column's width with the rest in More. Popovers open away from the edge they stand on
+(`appRailPopoverSide.ts`). Collapsing the column hides the destinations with it; the title strip's column toggle
+and `shell.column.toggle` bring it back.
 
 The device-local `rightPanelPlacement` setting (`separate` default, `line`, `shadow`; anchor
 `appearance.rightPanelPlacement`, set from Appearance tiles and the Look panel, agents via `settings.get/set`)
@@ -404,7 +428,7 @@ in-main and hidden presentations and the details drawers stay in the page. With 
 a sheet of its own: content paint, the page's corner radius, an 8 px canvas gap from the page and the window
 inset beneath it, drawn inside the column's own width so it opens, closes and resizes with it. With Line or
 Shadow the panel joins the page sheet, divided by a hairline or by the pane header's shade turned on its side
-(`JoinedPanelShade` in `MultiPaneHost`), and the page casts its seam on both edges.
+(`JoinedPanelShade` in `MultiPaneHost`), and the page sheet keeps its seam shadow all round.
 
 The rail's active action of an open docked panel is its tab (`PaneActionRailContext` `panelAttached`): the
 panel's sheet, from the rail's inner edge, rounded away from the panel, with concave fillets. `MultiPaneHost`
@@ -469,12 +493,20 @@ Session selection still opens Changes when available. A fresh Project scope star
 every width, so the page has its room first; the rail opens a companion, and that choice then persists per
 scope like any other pane state.
 
-`mobileSurfacePinning.ts` owns effective placement for the rail, overflow, customizer and preview.
+`navigationPlacement.ts` owns effective placement for the rail, overflow, customizer and preview.
 Catalog `auto` resolves to pinned only for known positive content; empty or unknown content resolves
 to overflow. An active automatic tab keeps its rail slot. Explicit pinned, overflow or hidden
 preferences win; choosing Automatic removes that item's override. Preferences never store `auto`.
 Info permits pinned or overflow, so a saved hidden value resolves to its legal catalog default.
 Reset clears only the edited surface, preserving composer and other placement preferences.
+
+The Session header is the `sessionHeader` surface of the same owner. Its catalog is the Session operations whose
+`sessionActionMetadata` entry declares a `headerPlacementId`; an operation and its opposite share one slot
+(Archive/Unarchive, Mark read/unread, Pin/Unpin). Every slot defaults to the ⋯ menu and allows only pinned or
+overflow, so nothing can be hidden from ⋯. A pinned slot leaves ⋯ and draws a header icon at every width,
+including phones; it shows the operation the menu row would show, with the row's availability, and selecting it
+runs the row's own selection in `SessionHeaderActionMenu`. While anything is pinned, the menu's row model is
+mounted at rest so the icons track the live Session; with nothing pinned the rows still mount only on first open.
 
 A rail with nothing standing on it takes no column: no pinned action, no open panel and no count or badge its
 More could carry. It reports that through `PaneActionRailContext.onVacantChange`. Only a page whose rail stands

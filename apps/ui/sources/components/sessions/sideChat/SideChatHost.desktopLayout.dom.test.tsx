@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it, vi } from 'vitest';
 
 import { DEFAULT_RIGHT_PREFERRED_PX } from '@/components/ui/panels/paneBreakpoints';
+import { t } from '@/text';
 
 vi.mock('react-native', async () => {
   const rnw =
@@ -31,14 +32,21 @@ vi.mock('@/utils/web/reactDomCjs', async () => {
   const dom = await import('react-dom');
   return { requireReactDOM: () => dom };
 });
+// Match Metro's web extension resolution while keeping Vitest's lightweight router.
+vi.mock('./SideChatFloatingFrame', async () => import('./SideChatFloatingFrame.web'));
 vi.mock('./SideChatDraft', () => ({
-  SideChatDraft: () =>
-    React.createElement(
-      'div',
-      { 'data-testid': 'mock-side-chat-draft' },
-      'Draft',
-    ),
+  SideChatDraft: ({ onCreated, route }: {
+    onCreated: (target: { sessionId: string; serverId: string }) => void;
+    route: { recordPin?: { id: string } };
+  }) => <div data-testid="mock-side-chat-draft" data-record={route.recordPin?.id}>
+    <textarea aria-label="Draft text" />
+    <button onClick={() => onCreated({ serverId: 'home', sessionId: 'created' })}>First send</button>
+  </div>,
 }));
+vi.mock('@/components/sessions/panes/SessionInPane', () => ({
+  SessionInPane: ({ sessionId }: { sessionId: string }) => <div data-testid={`transcript-${sessionId}`} />,
+}));
+vi.mock('@/components/sessions/presentation/sessionComposerPresentationTargets', () => ({ useSideChatBodyTakenOver: () => false }));
 vi.mock('@/sync/store/hooks', () => {
   const lifetime = {
     scope: { serverId: 'home', accountId: 'acct-1' },
@@ -53,14 +61,6 @@ vi.mock('@/sync/store/hooks', () => {
 vi.mock('@/components/ui/layout/useChromeSafeAreaInsets', () => ({
   useChromeSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
-vi.mock('./sideChatDeviceState', () => ({
-  readSideChatDeviceState: () => ({
-    recents: [],
-    placement: 'docked',
-    rects: {},
-  }),
-  saveSideChatDeviceState: vi.fn(),
-}));
 vi.mock('./sideChatActionOwner', () => ({
   registerSideChatActionOwner: () => () => {},
 }));
@@ -71,6 +71,23 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 import { SideChatHost } from './SideChatHost';
 import { SideChatContext } from './SideChatProvider';
 import { SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
+import { serverAccountScopedStorageKey } from '@/sync/domains/scope/serverAccountScope';
+import { getPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
+import { readSideChatDeviceState } from './sideChatDeviceState';
+
+const scope = { serverId: 'home', accountId: 'acct-1' };
+const deviceKey = serverAccountScopedStorageKey('side-chat-presentation-v1', scope);
+
+function namedButton(container: ParentNode, name: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll<HTMLButtonElement>('[role="button"], button')]
+    .find(button => button.getAttribute('aria-label') === name || button.textContent === name);
+  expect(found, name).toBeDefined();
+  return found!;
+}
+
+function floatingFrame(container: ParentNode) {
+  return namedButton(container, t('sideChat.resize')).parentElement!;
+}
 
 /**
  * The width an element pins for itself in a flex row, or null when its parent or content decides it. A set
@@ -156,20 +173,23 @@ describe('SideChatHost on a desktop window', () => {
     }
   });
 
-  it('opens New Side Chat as a visible docked column beside the page', async () => {
+  it('opens an old automatically docked device floating, preserves a covered draft, and promotes its actual frame', async () => {
     let context: React.ContextType<typeof SideChatContext> = null;
     function CaptureContext() {
       context = React.useContext(SideChatContext);
       return null;
     }
+    getPersistenceStorage().set(deviceKey, JSON.stringify({
+      recents: [{ serverId: 'home', sessionId: 'previous' }], placement: 'docked', rects: {}, dockWidth: 414,
+    }));
     const host = await renderDesktopHost(<CaptureContext />);
     try {
       expect(context).not.toBeNull();
       await act(async () => {
         expect(
           context!.openDraft(
-            { serverId: 'home', accountId: 'acct-1' },
-            { params: { draftId: 'draft-1' } },
+            scope,
+            { params: { draftId: 'draft-1' }, recordRef: { kind: 'workflow-definition', id: 'editor-1' } },
           ),
         ).toBe(true);
       });
@@ -178,22 +198,79 @@ describe('SideChatHost on a desktop window', () => {
           host.container.querySelector('[data-testid="mock-side-chat-draft"]'),
         ).not.toBeNull(),
       );
-      const page = host.container.querySelector<HTMLElement>(
-        '[data-testid="side-chat-page"]',
-      )!;
       const draft = host.container.querySelector<HTMLElement>(
         '[data-testid="mock-side-chat-draft"]',
       )!;
-      // Beside the page, not inside it, and no ancestor pins it narrower than a readable chat column.
-      expect(page.contains(draft)).toBe(false);
-      const widths = pinnedWidthsUpTo(draft, page.parentElement!);
-      expect(widths.length).toBeGreaterThan(0);
-      expect(Math.min(...widths)).toBeGreaterThanOrEqual(320);
-      // Until the person drags it, the dock takes the companion column's width, as a details pane would (lab
-      // side-chats-anywhere: the Studio's companion column), not a dialog's.
-      expect(widths).toContain(DEFAULT_RIGHT_PREFERRED_PX);
+      const frame = floatingFrame(host.container);
+      const input = draft.querySelector('textarea')!;
+      input.value = 'Unsaved wording';
+      expect(draft.dataset.record).toBe('editor-1');
+      const resize = namedButton(frame, t('sideChat.resize'));
+      const initialWidth = frame.style.width;
+      const initialHeight = frame.style.height;
+      await act(async () => {
+        resize.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }));
+      });
+      await act(async () => {
+        resize.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }));
+      });
+      expect(frame.style.width).not.toBe(initialWidth);
+      expect(frame.style.height).not.toBe(initialHeight);
+      const geometry = [frame.style.transform, frame.style.width, frame.style.height];
+
+      const previous = { serverId: 'home', sessionId: 'previous' };
+      await act(async () => { context!.presentation!.open(previous); });
+      await act(async () => { expect(await context!.open(previous)).toEqual({ status: 'applied' }); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const transcript = host.container.querySelector('[data-testid="transcript-previous"]')!;
+      expect(transcript).not.toBeNull();
+      await act(async () => { namedButton(transcript.closest('[data-testid="side-chat-window"]')!, t('common.close')).click(); });
+      expect(host.container.querySelector('textarea')).toBe(input);
+      expect(input.value).toBe('Unsaved wording');
+      expect(draft.dataset.record).toBe('editor-1');
+
+      await act(async () => { namedButton(draft, 'First send').click(); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(host.container.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
+      const after = floatingFrame(host.container);
+      expect(after).toBe(frame);
+      expect([after.style.transform, after.style.width, after.style.height]).toEqual(geometry);
+      expect(context!.presentation!.read()[0]).toMatchObject({ recordRef: { id: 'editor-1' } });
+      expect(readSideChatDeviceState(scope).rects.created).toMatchObject({ width: Number.parseFloat(geometry[1]!), height: Number.parseFloat(geometry[2]!) });
     } finally {
       await host.dispose();
     }
+  });
+
+  it('keeps the mounted draft through Dock and Float and remembers an explicit Dock on remount', async () => {
+    getPersistenceStorage().delete(deviceKey);
+    let context: React.ContextType<typeof SideChatContext> = null;
+    function CaptureContext() { context = React.useContext(SideChatContext); return null; }
+    const openDraft = () => context!.openDraft(scope, { params: {} });
+    const host = await renderDesktopHost(<CaptureContext />);
+    try {
+      await act(async () => { expect(openDraft()).toBe(true); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      const input = host.container.querySelector('textarea')!;
+      input.value = 'Still composing';
+      await act(async () => { namedButton(host.container, t('sideChat.dock')).click(); });
+      const page = host.container.querySelector<HTMLElement>('[data-testid="side-chat-page"]')!;
+      expect(pinnedWidthsUpTo(input, page.parentElement!)).toContain(DEFAULT_RIGHT_PREFERRED_PX);
+      expect(host.container.querySelector('[data-testid="side-chat-draft-docked"]')?.contains(input)).toBe(true);
+      await act(async () => { namedButton(host.container, t('sideChat.float')).click(); });
+      expect(floatingFrame(host.container).contains(input)).toBe(true);
+      expect(input.value).toBe('Still composing');
+      await act(async () => { namedButton(host.container, t('sideChat.dock')).click(); });
+    } finally { await host.dispose(); }
+    const reopened = await renderDesktopHost(<CaptureContext />);
+    try {
+      await act(async () => { expect(openDraft()).toBe(true); });
+      const dock = reopened.container.querySelector('[data-testid="side-chat-draft-docked"]')!;
+      expect(dock).not.toBeNull();
+      await act(async () => { namedButton(dock, 'First send').click(); });
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(reopened.container.querySelector('[data-testid="side-chat-docked"]')).toBe(dock);
+      expect(dock.querySelector('[data-testid="transcript-created"]')).not.toBeNull();
+    } finally { await reopened.dispose(); }
   });
 });

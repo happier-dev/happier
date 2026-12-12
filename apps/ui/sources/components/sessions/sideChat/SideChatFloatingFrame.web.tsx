@@ -141,7 +141,7 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
         top: 0,
         left: 0,
         zIndex: props.order,
-        display: 'flex',
+        display: props.withdrawn ? 'none' : 'flex',
         flexDirection: 'column',
         boxSizing: 'border-box',
         width: activeRect.width,

@@ -57,7 +57,7 @@ import type { SideChatSheetDetentChange } from './sideChatSheetDetent';
 import { registerSideChatActionOwner } from './sideChatActionOwner';
 import { createSideChatLauncherDropTarget } from './sideChatEntityDrop';
 import { readSideChatDeviceState, saveSideChatDeviceState } from './sideChatDeviceState';
-import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, type SideChat, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
+import { createSideChatPresentation, isSideChatBodyVisible, isSideChatOpenPresented, isSideChatOverlayPresented, type SideChat, type SideChatFrame, type SideChatOpenResult, type SideChatPlacement, type SideChatPresentation } from './sideChatPresentation';
 import { useSideChatSwitcherShortcut } from './useSideChatSwitcherShortcut';
 
 const EMPTY_ADDRESSES: readonly SideChatTarget[] = Object.freeze([]);
@@ -69,19 +69,19 @@ async function loadFrontDoorActionExecute(): Promise<FrontDoorActionExecute> {
     cachedFrontDoorActionExecute = mod.createFrontDoorActionExecute();
     return cachedFrontDoorActionExecute;
 }
-const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
+type SideChatWindowEntry = Readonly<{ sessionId: string; stagger: number }>;
 const EMPTY_HOST_LAYOUT = Object.freeze({
     expandedDockSessionId: null as string | null,
-    overlaySessionIds: EMPTY_SESSION_IDS,
+    windows: Object.freeze([]) as readonly SideChatWindowEntry[],
 });
 const selectSideChatWorkspaceCatalog = (value: WorkspaceNavigationContextValue | null) => value?.catalog ?? null;
 const noChanges = () => () => {};
 const noRecord = () => null;
 
-function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+function sameWindowList(a: readonly SideChatWindowEntry[], b: readonly SideChatWindowEntry[]): boolean {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i += 1) {
-        if (a[i] !== b[i]) return false;
+        if (a[i]?.stagger !== b[i]?.stagger || a[i]?.sessionId !== b[i]?.sessionId) return false;
     }
     return true;
 }
@@ -99,16 +99,14 @@ function useSideChatHostLayout(presentation: SideChatPresentation | null, deskto
             ? (chats.find(chat => chat.placement === 'docked' && !chat.collapsed)?.address.sessionId ?? null)
             : null;
         // Focus changes stacking without reordering mounted DOM nodes or a live pointer capture.
-        const overlaySessionIds = chats
-            .filter(chat => chat.address.sessionId !== expandedDockSessionId)
-            .sort((a, b) => a.stagger - b.stagger)
-            .map(chat => chat.address.sessionId);
+        const windows = chats.map(chat => ({ sessionId: chat.address.sessionId, stagger: chat.stagger }))
+            .sort((a, b) => a.stagger - b.stagger);
         const previous = cache.current;
         if (previous.expandedDockSessionId === expandedDockSessionId
-            && sameStringList(previous.overlaySessionIds, overlaySessionIds)) {
+            && sameWindowList(previous.windows, windows)) {
             return previous;
         }
-        const next = Object.freeze({ expandedDockSessionId, overlaySessionIds });
+        const next = Object.freeze({ expandedDockSessionId, windows });
         cache.current = next;
         return next;
     }, [desktop, presentation]);
@@ -121,7 +119,6 @@ function useSideChatHostLayout(presentation: SideChatPresentation | null, deskto
 
 type SideChatWindowSlice = Readonly<{
     chat: SideChat;
-    zOrder: number;
     collapsedStackIndex: number;
     focused: boolean;
     dockWidth: number | undefined;
@@ -129,16 +126,16 @@ type SideChatWindowSlice = Readonly<{
 
 function useSideChatWindowSlice(
     presentation: SideChatPresentation,
-    sessionId: string,
+    sessionId: string | null,
     docked: boolean,
 ): SideChatWindowSlice | null {
     const cache = React.useRef<SideChatWindowSlice | null>(null);
     const getSnapshot = React.useCallback((): SideChatWindowSlice | null => {
+        if (sessionId === null) return null;
         const chats = presentation.read();
         const index = chats.findIndex(entry => entry.address.sessionId === sessionId);
         if (index < 0) return null;
         const chat = chats[index]!;
-        const zOrder = chat.zOrder;
         const focused = index === chats.length - 1;
         // Only docked collapsed bars stack vertically by sibling index; floating windows stay
         // strictly on monotonic zOrder so focusing or closing a sibling emits 0 re-renders.
@@ -150,17 +147,17 @@ function useSideChatWindowSlice(
         }
         const dockWidth = docked ? presentation.readDevice().dockWidth : undefined;
         const previous = cache.current;
-        if (previous && previous.chat === chat && previous.zOrder === zOrder
+        if (previous && previous.chat === chat
             && previous.collapsedStackIndex === collapsedStackIndex
             && previous.focused === focused && previous.dockWidth === dockWidth) {
             return previous;
         }
-        const next: SideChatWindowSlice = { chat, zOrder, collapsedStackIndex, focused, dockWidth };
+        const next: SideChatWindowSlice = { chat, collapsedStackIndex, focused, dockWidth };
         cache.current = next;
         return next;
     }, [docked, presentation, sessionId]);
     const subscribe = React.useCallback(
-        (listener: () => void) => presentation.subscribeWindow
+        (listener: () => void) => sessionId === null ? noChanges() : presentation.subscribeWindow
             ? presentation.subscribeWindow(sessionId, listener)
             : presentation.subscribe(listener),
         [presentation, sessionId],
@@ -264,6 +261,13 @@ function useSideChatPresentationHost(enabled: boolean, desktop: boolean) {
 
 type SwitcherAnchor = React.RefObject<unknown>;
 type SeededDraft = Parameters<NonNullable<React.ContextType<typeof SideChatContext>>['openDraft']>[1];
+type ActiveSideChatDraft = Readonly<{
+    owner: SideChatPresentation;
+    route: SideChatCurrentUiRouteV1;
+    seed?: SeededDraft;
+    frame: SideChatFrame;
+    coveredBy?: string;
+}>;
 
 export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ enabled: boolean }>): React.ReactElement {
     const desktopStore = React.useMemo(() => {
@@ -276,6 +280,8 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const { lifetime, presentation } = useSideChatPresentationHost(enabled, desktop);
     const layout = useSideChatHostLayout(presentation, desktop);
     const launcher = React.useRef<View>(null);
+    const [dockHost, setDockHost] = React.useState<HTMLElement | null>(null);
+    const attachDockHost = React.useCallback((node: unknown) => setDockHost(node as HTMLElement | null), []);
     // A desktop window's title strip offers the launcher a place in its trailing controls, before Voice.
     const [launcherSlot, setLauncherSlot] = React.useState<HTMLElement | null>(null);
     const attachLauncherSlot = React.useCallback((node: unknown) => setLauncherSlot(node as HTMLElement | null), []);
@@ -284,7 +290,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     const focusOrigin = React.useRef<FocusReturnTarget>(null);
     const switcherOrigin = React.useRef<{ owner: SideChatPresentation; target: FocusReturnTarget } | null>(null);
     const [switcher, setSwitcher] = React.useState<{ owner: SideChatPresentation; anchor: SwitcherAnchor } | null>(null);
-    const [draft, setDraft] = React.useState<{ owner: SideChatPresentation; route: SideChatCurrentUiRouteV1; seed?: SeededDraft } | null>(null);
+    const [draft, setDraft] = React.useState<ActiveSideChatDraft | null>(null);
     const draftPresented = React.useRef<typeof draft>(null);
     const activeSwitcher = switcher && switcher.owner === presentation ? switcher : null;
     const activeDraft = draft?.owner === presentation ? draft : null;
@@ -292,10 +298,11 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
     // OF-5: one expanded transient overlay on a phone. While the switcher's sheet is up, the chat or draft sheet
     // steps aside, still mounted, and comes back at the same detent when it closes.
     const phoneSwitcherOpen = !desktop && activeSwitcher !== null;
-    const showWindows = !activeDraft || desktop;
-    const showExpandedDock = !activeDraft;
+    const draftCovered = activeDraft?.coveredBy !== undefined && layout.windows.some(window => window.sessionId === activeDraft.coveredBy);
+    const draftVisible = activeDraft !== null && !draftCovered;
+    const draftDocked = draftVisible && desktop && activeDraft.frame.placement === 'docked';
     const isWindowPresented = useEventCallback((chat: SideChat) =>
-        showWindows && !phoneSwitcherOpen && (showExpandedDock || chat.placement !== 'docked' || chat.collapsed));
+        !phoneSwitcherOpen && (desktop ? !draftDocked || chat.placement !== 'docked' || chat.collapsed : !draftVisible));
 
     const closeSwitcher = React.useCallback(() => {
         switcherOrigin.current = null;
@@ -346,23 +353,20 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         });
         if (isSideChatOpenPresented(result)) {
             if (fromOutsideOverlay) focusOrigin.current = origin;
-            // Give the selected chat the seat if the draft hides it. Floating chats can sit beside the draft.
             if (openingDraft) {
-                const chat = presentation.read().find(entry => entry.address.sessionId === address.sessionId);
-                if (chat && !isWindowPresented(chat)) {
-                    setDraft(current => current === openingDraft ? null : current);
-                }
+                setDraft(current => current?.owner === presentation && current.frame.stagger === openingDraft.frame.stagger
+                    ? { ...current, coveredBy: address.sessionId } : current);
             }
             closeSwitcher();
         }
         return result;
-    }, [closeSwitcher, isWindowPresented, lifetime, presentation]);
+    }, [closeSwitcher, lifetime, presentation]);
     const openNew = React.useCallback((recordRef?: CurrentUiContextRecordRef) => {
         if (!presentation || !lifetime?.isCurrent()) return;
         if (!isSideChatOverlayPresented(presentation.read(), draftPresented.current !== null)) {
             focusOrigin.current = switcherOrigin.current?.target ?? null;
         }
-        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef) });
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(recordRef), frame: presentation.createFrame() });
         closeSwitcher();
     }, [closeSwitcher, lifetime, presentation]);
     const openDraft = React.useCallback((scope: ServerAccountScope, seed: SeededDraft) => {
@@ -371,7 +375,7 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
             focusOrigin.current = typeof document === 'undefined'
                 ? TextInput.State?.currentlyFocusedInput?.() ?? null : readDocumentFocusReturnTarget(document);
         }
-        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed });
+        setDraft({ owner: presentation, route: captureSideChatCurrentUiRoute(seed.recordRef), seed, frame: presentation.createFrame() });
         closeSwitcher();
         return true;
     }, [closeSwitcher, lifetime, presentation]);
@@ -379,12 +383,23 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         setDraft(null);
         restoreFocusToBestTarget({ current: focusOrigin.current }, launcherControl);
     }, []);
+    const draftWindowId = activeDraft?.frame.stagger;
     const handoffNew = React.useCallback((target: SideChatTarget) => {
-        if (!draft || draft.owner !== presentation || !lifetime?.isCurrent()
-            || !presentation.open(target, draft.route.recordPin)) return;
+        const current = draftPresented.current;
+        if (!current || current.owner !== presentation || current.frame.stagger !== draftWindowId || !lifetime?.isCurrent()
+            || !presentation.open(target, current.route.recordPin, current.frame)) return;
         setDraft(null);
-        draft.seed?.onCreated?.(target);
-    }, [draft, lifetime, presentation]);
+        current.seed?.onCreated?.(target);
+    }, [draftWindowId, lifetime, presentation]);
+    const placeDraft = React.useCallback((placement: SideChatPlacement) => {
+        presentation?.choosePlacement(placement);
+        setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
+            ? { ...current, frame: { ...current.frame, placement } } : current);
+    }, [draftWindowId, presentation]);
+    const commitDraftRect = React.useCallback((rect: FrameRect) => {
+        setDraft(current => current?.owner === presentation && current.frame.stagger === draftWindowId
+            ? { ...current, frame: { ...current.frame, rect } } : current);
+    }, [draftWindowId, presentation]);
     const reclaim = React.useCallback(async (chat: SideChat) => {
         if (!lifetime?.isCurrent()) return;
         const result = await claimSideChatCurrentUiRoute({
@@ -422,13 +437,12 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         (event: Parameters<typeof readPressFocusReturnTarget>[0]) => toggleSwitcher(launcher, readPressFocusReturnTarget(event)),
         [toggleSwitcher],
     );
+    const draftWithdrawn = draftCovered || phoneSwitcherOpen;
     const draftContent = activeDraft && lifetime ? <React.Suspense fallback={null}>
-        <SideChatDraft key={String(activeDraft.seed?.params.draftId ?? '')} scope={lifetime.scope}
-            params={activeDraft.seed?.params} route={activeDraft.route} onCreated={handoffNew} onClose={closeNew} />
+        <SideChatDraft scope={lifetime.scope} params={activeDraft.seed?.params} route={activeDraft.route}
+            onCreated={handoffNew} withdrawn={draftWithdrawn} />
     </React.Suspense> : null;
-
-    const hasOverlayContent = (showWindows && layout.overlaySessionIds.length > 0) || Boolean(activeDraft && !desktop);
-    const sideChatDocked = Boolean((presentation && layout.expandedDockSessionId && showExpandedDock) || (activeDraft && desktop));
+    const sideChatDocked = draftDocked || layout.expandedDockSessionId !== null;
 
     return <SideChatContext.Provider value={value}>
         <SideChatDesktopBreakpointSync store={desktopStore} presentation={presentation} />
@@ -456,26 +470,26 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                         />
                     </AppShellTailSlot> : null}
                 </View>
-                {presentation && layout.expandedDockSessionId && showExpandedDock ? <SideChatWindow
-                    key={layout.expandedDockSessionId}
-                    sessionId={layout.expandedDockSessionId} presentation={presentation}
-                    desktop docked toggleSwitcher={toggleSwitcher} restoreOpener={restoreOpener}
-                    closeChat={close} reclaim={reclaim}
-                /> : null}
-                {activeDraft && desktop ? <SideChatDraftDock presentation={activeDraft.owner}>{draftContent}</SideChatDraftDock> : null}
+                {desktop ? <View ref={attachDockHost} /> : null}
             </View>
             {presentation && lifetime ? <>
                 <View pointerEvents={pointer.nativePointerEvents} style={[styles.floatLayer, pointer.webStyle]} testID="side-chat-overlay">
-                    {hasOverlayContent ? <SideChatActiveOverlay
+                    {layout.windows.length > 0 || activeDraft ? <SideChatActiveOverlay
                         presentation={presentation}
-                        overlaySessionIds={showWindows ? layout.overlaySessionIds : EMPTY_SESSION_IDS}
+                        layout={layout}
+                        dockHost={dockHost}
                         desktop={desktop}
                         toggleSwitcher={toggleSwitcher}
                         restoreOpener={restoreOpener}
                         closeChat={close}
                         reclaim={reclaim}
-                        phoneSwitcherOpen={phoneSwitcherOpen}
-                        phoneDraft={activeDraft && !desktop ? draftContent : null}
+                        withdrawPhoneSession={phoneSwitcherOpen || draftVisible}
+                        draftDocked={draftDocked}
+                        draftFrame={activeDraft?.frame}
+                        draftContent={draftContent}
+                        draftWithdrawn={draftWithdrawn}
+                        placeDraft={placeDraft}
+                        commitDraftRect={commitDraftRect}
                         closeNew={closeNew}
                     /> : null}
                 </View>
@@ -598,6 +612,7 @@ const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonl
     onCommitDockWidth: (widthPx: number) => void;
     onStartShouldSetResponderCapture?: () => boolean;
     testID: string;
+    withdrawn?: boolean;
     children: React.ReactNode;
 }>) {
     const viewport = useSideChatDockedViewport();
@@ -606,7 +621,7 @@ const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonl
     // the companion's width until dragged, never narrower than a Session column.
     const minWidth = Math.min(DEFAULT_SESSION_MIN_PX, limit);
     const width = Math.min(limit, Math.max(minWidth, props.dockWidth ?? DEFAULT_RIGHT_PREFERRED_PX));
-    return <View style={styles.dock} onStartShouldSetResponderCapture={props.onStartShouldSetResponderCapture}>
+    return <View style={[styles.dock, props.withdrawn ? styles.withdrawn : null]} onStartShouldSetResponderCapture={props.onStartShouldSetResponderCapture}>
         <ResizableDockedPane widthPx={width} minWidthPx={minWidth} maxWidthPx={limit}
             testID={props.testID} onCommitWidthPx={props.onCommitDockWidth}>
             <View style={styles.dockedSheet}>{props.children}</View>
@@ -616,30 +631,6 @@ const SideChatDockColumn = React.memo(function SideChatDockColumn(props: Readonl
 
 const readNoDockWidth = () => undefined;
 
-/** New Side Chat on a desktop window: the draft stands in the docked column a chat it becomes will keep. */
-const SideChatDraftDock = React.memo(function SideChatDraftDock(props: Readonly<{
-    presentation: SideChatPresentation;
-    children: React.ReactNode;
-}>) {
-    const { presentation } = props;
-    const readDockWidth = React.useCallback(() => presentation.readDevice().dockWidth, [presentation]);
-    const dockWidth = React.useSyncExternalStore(presentation.subscribe, readDockWidth, readNoDockWidth);
-    return <SideChatDockColumn dockWidth={dockWidth} onCommitDockWidth={presentation.commitDockWidth} testID="side-chat-draft-docked">
-        {props.children}
-    </SideChatDockColumn>;
-});
-
-const SideChatPhoneDraftOverlay = React.memo(function SideChatPhoneDraftOverlay(props: Readonly<{
-    withdrawn: boolean;
-    onBack: () => void;
-    children: React.ReactNode;
-}>) {
-    const viewport = useSideChatViewport();
-    return <SideChatPhoneFrame height={viewport.height} withdrawn={props.withdrawn} onBack={props.onBack}>
-        {props.children}
-    </SideChatPhoneFrame>;
-});
-
 const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFrame(props: Readonly<{
     chatRect: FrameRect | undefined;
     staggerSlot: number;
@@ -647,6 +638,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
     order: number;
     collapsed: boolean;
     focused: boolean;
+    withdrawn?: boolean;
     dragRegionRef: React.RefObject<React.ComponentRef<typeof View> | null>;
     onFocus: () => void;
     onCommit: (rect: FrameRect) => void;
@@ -665,7 +657,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
             height: viewport.height * SHEET_MEDIUM,
         };
     }, [headerHeight, staggerSlot, theme.space.s12, theme.space.s16, theme.space.s24, theme.space.s48, viewport.height, viewport.width, viewport.x, viewport.y]);
-    return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} collapsed={props.collapsed}
+    return <SideChatFloatingFrame rect={chatRect ?? defaultRect} viewport={viewport} order={props.order} collapsed={props.collapsed} withdrawn={props.withdrawn}
         minWidth={CHAT_MIN_WIDTH} minHeight={headerHeight * 4} headerHeight={headerHeight}
         dragRegionRef={props.dragRegionRef} onFocus={props.onFocus} onCommit={props.onCommit}>
         <SideChatWindowSurface shape={props.collapsed ? 'bar' : 'window'} focused={props.focused} testID="side-chat-window">
@@ -676,7 +668,7 @@ const SideChatFloatingWindowFrame = React.memo(function SideChatFloatingWindowFr
 
 const SideChatPhoneWindowFrame = React.memo(function SideChatPhoneWindowFrame(props: Readonly<{
     withdrawn?: boolean;
-    onMinimize: () => void;
+    onMinimize?: () => void;
     onBack: () => void;
     children: React.ReactNode;
 }>) {
@@ -688,26 +680,41 @@ const SideChatPhoneWindowFrame = React.memo(function SideChatPhoneWindowFrame(pr
 
 const SideChatActiveOverlay = React.memo(function SideChatActiveOverlay(props: Readonly<{
     presentation: SideChatPresentation;
-    overlaySessionIds: readonly string[];
+    layout: typeof EMPTY_HOST_LAYOUT;
+    dockHost: HTMLElement | null;
     desktop: boolean;
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
     restoreOpener: () => void;
     closeChat: (sessionId: string) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
-    phoneSwitcherOpen: boolean;
-    phoneDraft: React.ReactNode;
+    withdrawPhoneSession: boolean;
+    draftDocked: boolean;
+    draftFrame?: SideChatFrame;
+    draftContent: React.ReactNode;
+    draftWithdrawn: boolean;
+    placeDraft: (placement: SideChatPlacement) => void;
+    commitDraftRect: (rect: FrameRect) => void;
     closeNew: () => void;
 }>) {
-    return <>
-        {props.overlaySessionIds.map((sessionId) =>
-            <SideChatWindow key={sessionId} sessionId={sessionId} presentation={props.presentation}
+    const { draftFrame, layout } = props;
+    const windows = layout.windows.map(({ sessionId, stagger }) => {
+        const docked = sessionId === layout.expandedDockSessionId;
+        return <SideChatWindow key={stagger} sessionId={sessionId} presentation={props.presentation}
                 desktop={props.desktop}
+                docked={docked} dockHost={props.dockHost}
                 toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
-                closeChat={props.closeChat} reclaim={props.reclaim} withdrawn={props.phoneSwitcherOpen} />)}
-        {props.phoneDraft ? <SideChatPhoneDraftOverlay withdrawn={props.phoneSwitcherOpen} onBack={props.closeNew}>
-            {props.phoneDraft}
-        </SideChatPhoneDraftOverlay> : null}
-    </>;
+                closeChat={props.closeChat} reclaim={props.reclaim}
+                withdrawn={props.desktop ? docked && props.draftDocked : props.withdrawPhoneSession} />;
+    });
+    // Both the draft and the Session it creates use the window identity assigned when it opened.
+    if (draftFrame && !layout.windows.some(window => window.stagger === draftFrame.stagger)) {
+        windows.push(<SideChatWindow key={draftFrame.stagger} sessionId={null} presentation={props.presentation}
+            desktop={props.desktop} docked={props.desktop && draftFrame.placement === 'docked'} dockHost={props.dockHost}
+            toggleSwitcher={props.toggleSwitcher} restoreOpener={props.restoreOpener}
+            closeChat={props.closeChat} reclaim={props.reclaim} withdrawn={props.draftWithdrawn}
+            draft={{ frame: draftFrame, content: props.draftContent, place: props.placeDraft, commit: props.commitDraftRect, close: props.closeNew }} />);
+    }
+    return <>{windows}</>;
 });
 
 type SwitcherSnapshot = Readonly<{
@@ -774,7 +781,7 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
     headerRef: React.RefObject<React.ComponentRef<typeof View> | null>;
     headerHeight: number;
     floating: boolean;
-    address: SideChatTarget;
+    address: SideChatTarget | null;
     pageTookSeat: boolean;
     collapsed: boolean;
     desktop: boolean;
@@ -786,17 +793,19 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
     reclaim: () => void | Promise<void>;
     close: () => void;
 }>) {
-    return <View ref={props.headerRef} style={[styles.header, { height: props.headerHeight }, props.floating ? GRAB_CURSOR_STYLE : null]}>
-        <SideChatWindowTitle address={props.address} note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} />
+    return <View ref={props.headerRef} style={[styles.header, { height: props.headerHeight }, props.floating ? GRAB_CURSOR_STYLE : null]}
+        testID="side-chat-window-header">
+        {props.address ? <SideChatWindowTitle address={props.address} note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} />
+            : <Text variant="label" emphasis="semiBold" numberOfLines={1} style={styles.draftTitle}>{t('sideChat.new')}</Text>}
         {!props.collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
             hasPopup="dialog" testID="side-chat-window-switcher"
             onPress={props.openWindowSwitcher} /> : null}
         {props.desktop && !props.collapsed ? <IconButton iconName={props.placement === 'floating' ? 'sidebar-right-open' : 'arrow-square-out'}
             variant="plain" accessibilityLabel={t(props.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
             onPress={props.changePlacement} /> : null}
-        {!props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} variant="plain"
+        {props.address && !props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} variant="plain"
             accessibilityLabel={t(props.collapsed ? 'sideChat.restore' : 'sideChat.minimize')} onPress={props.collapsed ? props.restore : props.collapse} /> : null}
-        {!props.collapsed ? <SideChatReclaimButton address={props.address} reclaim={props.reclaim} /> : null}
+        {props.address && !props.collapsed ? <SideChatReclaimButton address={props.address} reclaim={props.reclaim} /> : null}
         <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.close} />
     </View>;
 });
@@ -820,15 +829,23 @@ const SideChatWindowBody = React.memo(function SideChatWindowBody(props: Readonl
 });
 
 const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
-    sessionId: string;
+    sessionId: string | null;
     presentation: SideChatPresentation;
     desktop: boolean;
-    docked?: boolean;
+    docked: boolean;
+    dockHost: HTMLElement | null;
     toggleSwitcher: (anchor: SwitcherAnchor, origin?: FocusReturnTarget) => void;
     restoreOpener: () => void;
     closeChat: (sessionId: string) => void;
     reclaim: (chat: SideChat) => Promise<void> | undefined;
     withdrawn?: boolean;
+    draft?: Readonly<{
+        frame: SideChatFrame;
+        content: React.ReactNode;
+        place: (placement: SideChatPlacement) => void;
+        commit: (rect: FrameRect) => void;
+        close: () => void;
+    }>;
 }>) {
     const { theme } = useUnistyles();
     const { sessionId, presentation, desktop, toggleSwitcher, restoreOpener, closeChat, reclaim: reclaimProp } = props;
@@ -836,31 +853,45 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
     const chat = slice?.chat ?? null;
     const chatRef = React.useRef(chat);
     chatRef.current = chat;
-    const zOrder = slice?.zOrder ?? 0;
+    const frame = chat ?? props.draft?.frame;
+    const isDraft = sessionId === null;
     const collapsedStackIndex = slice?.collapsedStackIndex ?? 0;
-    const focused = slice?.focused ?? false;
+    const focused = slice?.focused ?? isDraft;
     const serverId = chat?.address.serverId ?? '';
     const pageTookSeat = useSideChatBodyTakenOver(chat?.address ?? null);
-    const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : true;
+    const collapsed = chat ? !isSideChatBodyVisible(chat, pageTookSeat) : false;
     const anchor = React.useRef<React.ComponentRef<typeof View>>(null);
     const headerHeight = HAPPIER_ICON_BUTTON_SIZE + theme.space.s16;
-    const focus = React.useCallback(() => presentation.focus(sessionId), [presentation, sessionId]);
+    const focus = React.useCallback(() => { if (sessionId !== null) presentation.focus(sessionId); }, [presentation, sessionId]);
     const collapse = React.useCallback(() => {
+        if (sessionId === null) return;
         presentation.collapse(sessionId);
         if (!desktop) Keyboard.dismiss();
         restoreOpener();
     }, [desktop, presentation, restoreOpener, sessionId]);
-    const close = React.useCallback(() => closeChat(sessionId), [closeChat, sessionId]);
+    const closeDraft = props.draft?.close;
+    const close = React.useCallback(() => {
+        if (sessionId === null) closeDraft?.();
+        else closeChat(sessionId);
+    }, [closeChat, closeDraft, sessionId]);
     const restore = React.useCallback(() => {
         const current = chatRef.current;
         if (current) presentation.open(current.address);
     }, [presentation]);
+    const placeDraft = props.draft?.place;
+    const draftPlacement = props.draft?.frame.placement;
     const changePlacement = React.useCallback(() => {
-        const current = chatRef.current;
-        if (!current) return;
-        presentation.place(sessionId, current.placement === 'floating' ? 'docked' : 'floating');
-    }, [presentation, sessionId]);
-    const commit = React.useCallback((rect: FrameRect) => presentation.commitGeometry(sessionId, rect), [presentation, sessionId]);
+        const placement = chatRef.current?.placement ?? draftPlacement;
+        if (!placement) return;
+        const next = placement === 'floating' ? 'docked' : 'floating';
+        if (sessionId === null) placeDraft?.(next);
+        else presentation.place(sessionId, next);
+    }, [draftPlacement, placeDraft, presentation, sessionId]);
+    const commitDraftRect = props.draft?.commit;
+    const commit = React.useCallback((rect: FrameRect) => {
+        if (sessionId === null) commitDraftRect?.(rect);
+        else presentation.commitGeometry(sessionId, rect);
+    }, [commitDraftRect, presentation, sessionId]);
     const reclaim = React.useCallback(() => {
         const current = chatRef.current;
         return current ? reclaimProp(current) : undefined;
@@ -873,18 +904,24 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         focus();
         return false;
     }, [focus]);
-    if (!chat) return null;
-    const floating = desktop && chat.placement === 'floating';
+    const [draftBodyHost, setDraftBodyHost] = React.useState<HTMLElement | null>(null);
+    const attachDraftBody = React.useCallback((node: unknown) => setDraftBodyHost(node as HTMLElement | null), []);
+    const portalDraft = isDraft && Platform.OS === 'web' && typeof document !== 'undefined';
+    const readDraftDockWidth = React.useCallback(() => presentation.readDevice().dockWidth, [presentation]);
+    const draftDockWidth = React.useSyncExternalStore(isDraft && props.docked ? presentation.subscribe : noChanges,
+        isDraft && props.docked ? readDraftDockWidth : readNoDockWidth, readNoDockWidth);
+    if (!frame) return null;
+    const floating = desktop && frame.placement === 'floating';
 
     const header = <SideChatWindowHeader
         headerRef={anchor}
         headerHeight={headerHeight}
         floating={floating}
-        address={chat.address}
+        address={chat?.address ?? null}
         pageTookSeat={pageTookSeat}
         collapsed={collapsed}
         desktop={desktop}
-        placement={chat.placement}
+        placement={frame.placement}
         openWindowSwitcher={openWindowSwitcher}
         changePlacement={changePlacement}
         restore={restore}
@@ -893,31 +930,41 @@ const SideChatWindow = React.memo(function SideChatWindow(props: Readonly<{
         close={close}
     />;
 
-    const body = collapsed ? null : <SideChatWindowBody
-        sessionId={sessionId} serverId={serverId} focused={focused}
-        withdrawn={Boolean(props.withdrawn)} desktop={desktop} />;
+    const body = isDraft ? <View ref={portalDraft ? attachDraftBody : undefined} style={styles.body}>
+        {portalDraft ? null : props.draft?.content}
+    </View>
+        : (collapsed ? null : <SideChatWindowBody sessionId={sessionId} serverId={serverId} focused={focused}
+            withdrawn={Boolean(props.withdrawn)} desktop={desktop} />);
 
-    if (!desktop) return collapsed
-        ? <SideChatPhoneBar header={header} />
-        : <SideChatPhoneWindowFrame withdrawn={props.withdrawn} onMinimize={collapse} onBack={collapse}>
+    let window: React.ReactNode;
+    if (!desktop) {
+        window = collapsed ? (props.withdrawn ? null : <SideChatPhoneBar header={header} />)
+            : <SideChatPhoneWindowFrame withdrawn={props.withdrawn} onMinimize={isDraft ? undefined : collapse} onBack={isDraft ? close : collapse}>
             {header}{body}
         </SideChatPhoneWindowFrame>;
-
-    if (chat.placement === 'floating') {
-        return <SideChatFloatingWindowFrame chatRect={chat.rect} staggerSlot={chat.stagger}
-            headerHeight={headerHeight} order={zOrder} collapsed={collapsed} focused={focused}
-            dragRegionRef={anchor} onFocus={focus} onCommit={commit}>
+    } else if (floating) {
+        window = <SideChatFloatingWindowFrame chatRect={frame.rect} staggerSlot={frame.stagger}
+            headerHeight={headerHeight} order={frame.zOrder} collapsed={collapsed} focused={focused}
+            dragRegionRef={anchor} onFocus={focus} onCommit={commit} withdrawn={props.withdrawn}>
             {header}{body}
         </SideChatFloatingWindowFrame>;
+    } else if (!props.docked || collapsed) {
+        window = <View style={[
+            styles.dockedCollapsed, { right: theme.space.s12, bottom: theme.space.s12 + collapsedStackIndex * (headerHeight + theme.space.s8) },
+        ]}><SideChatWindowSurface shape="bar" focused={focused}>{header}</SideChatWindowSurface></View>;
+    } else {
+        window = <AppShellTailSlot host={props.dockHost}>
+            <SideChatDockColumn dockWidth={isDraft ? draftDockWidth : slice?.dockWidth} onCommitDockWidth={presentation.commitDockWidth}
+                onStartShouldSetResponderCapture={focusOnDockCapture} testID={isDraft ? 'side-chat-draft-docked' : 'side-chat-docked'}
+                withdrawn={props.withdrawn}>
+                {header}{body}
+            </SideChatDockColumn>
+        </AppShellTailSlot>;
     }
-    if (!props.docked || collapsed) return <View style={[
-        styles.dockedCollapsed, { right: theme.space.s12, bottom: theme.space.s12 + collapsedStackIndex * (headerHeight + theme.space.s8) },
-    ]}><SideChatWindowSurface shape="bar" focused={focused}>{header}</SideChatWindowSurface></View>;
-
-    return <SideChatDockColumn dockWidth={slice?.dockWidth} onCommitDockWidth={presentation.commitDockWidth}
-        onStartShouldSetResponderCapture={focusOnDockCapture} testID="side-chat-docked">
-        {header}{body}
-    </SideChatDockColumn>;
+    return <>
+        {window}
+        {portalDraft ? <AppShellTailSlot host={draftBodyHost}>{props.draft?.content}</AppShellTailSlot> : null}
+    </>;
 });
 
 const SideChatReclaimButton = React.memo(function SideChatReclaimButton({ address, reclaim }: { address: SideChatTarget; reclaim: () => void | Promise<void> }) {
@@ -992,6 +1039,7 @@ const styles = StyleSheet.create(theme => ({
         flex: 1, minHeight: 0, minWidth: 0,
         borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.divider,
     },
+    draftTitle: { flex: 1, color: theme.colors.text.primary },
     dockedSheet: {
         flex: 1, minHeight: 0, minWidth: 0, backgroundColor: theme.colors.surface.base,
         borderLeftWidth: StyleSheet.hairlineWidth, borderLeftColor: theme.colors.border.subtle,

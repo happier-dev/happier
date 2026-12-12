@@ -1448,6 +1448,7 @@ describe('CurrentUiContextProvider', () => {
         const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
         const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
         const { StyleSheet, useWindowDimensions } = await import('react-native');
+        const { t } = await import('@/text');
         const home = currentUiHome!.homes.context!.id;
         let sideChat: ReturnType<typeof useSideChat> = null;
         let height = 0;
@@ -1463,14 +1464,18 @@ describe('CurrentUiContextProvider', () => {
                 React.createElement(SideChatHost, { enabled: true }, React.createElement(Controls)))) }));
         const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
         if (!controls) throw new Error('Expected authenticated Side Chat controls');
-        const readSheet = () => StyleSheet.flatten(screen.findHostByTestId('side-chat-sheet')?.props.style);
+        const visibleSheets = () => screen.findAllHostsByTestId('side-chat-sheet')
+            .filter(sheet => StyleSheet.flatten(sheet.props.style).display !== 'none');
+        const readSheet = () => StyleSheet.flatten((visibleSheets()[0] ?? screen.findHostByTestId('side-chat-sheet'))?.props.style);
         const pressable = (testID: string) => screen.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function');
+        const expandVisibleSheet = () => visibleSheets()[0]?.findAll(node => node.props.testID === 'side-chat-sheet-grabber')
+            .find(node => typeof node.props.onPress === 'function')?.props.onPress();
         try {
             // Admission is the host's open owner (covered above); this case starts from an already presented chat.
             await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-b' })).toBe(true); });
             await act(async () => { await vi.dynamicImportSettled(); });
             // The switcher's sheet and the chat sheet are never expanded together; the chat keeps its body and detent.
-            await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
+            await act(async () => { await expandVisibleSheet(); });
             expect(readSheet()).toMatchObject({ height: height * 0.74 });
             await act(async () => { await pressable('side-chat-launcher')?.props.onPress(); });
             await act(async () => { await vi.dynamicImportSettled(); });
@@ -1484,9 +1489,9 @@ describe('CurrentUiContextProvider', () => {
             const lifetime = captureActiveServerAccountScopeLifetime();
             if (!lifetime) throw new Error('Expected an active Account scope');
             await act(async () => { expect(controls.openDraft(lifetime.scope, { params: {} })).toBe(true); });
-            expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+            expect(visibleSheets()).toHaveLength(1);
             expect(readSheet()).toMatchObject({ height: height * 0.56 });
-            await act(async () => { await pressable('side-chat-sheet-grabber')?.props.onPress(); });
+            await act(async () => { await expandVisibleSheet(); });
             expect(readSheet()).toMatchObject({ height: height * 0.74 });
             await act(async () => {
                 expect([...nativeAppState.backListeners].reverse().some(handle => handle())).toBe(true);
@@ -1499,12 +1504,21 @@ describe('CurrentUiContextProvider', () => {
                     .toMatchObject({ status: 'unavailable' });
             });
             expect(screen.findHostByTestId('side-chat-new')).not.toBeNull();
+            const draftBody = screen.findHostByTestId('side-chat-new');
+            await act(async () => { await expandVisibleSheet(); });
             await act(async () => {
                 expect(await controls.open({ serverId: home, sessionId: 'session-b' })).toEqual({ status: 'applied' });
             });
             expect(screen.findHostByTestId('session-in-pane:session-b')).not.toBeNull();
-            expect(screen.findHostByTestId('side-chat-new')).toBeNull();
-            expect(screen.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
+            expect(screen.findHostByTestId('side-chat-new')).toBe(draftBody);
+            expect(visibleSheets()).toHaveLength(1);
+            const closeSession = visibleSheets()[0]!.findAll(node => node.props.accessibilityLabel === t('common.close'))
+                .find(node => typeof node.props.onPress === 'function');
+            expect(closeSession).toBeDefined();
+            await act(async () => { await closeSession?.props.onPress(); });
+            expect(screen.findHostByTestId('side-chat-new')).toBe(draftBody);
+            expect(visibleSheets()).toHaveLength(1);
+            expect(StyleSheet.flatten(visibleSheets()[0]!.props.style)).toMatchObject({ height: height * 0.74 });
         } finally {
             await act(async () => screen.unmount());
         }
@@ -1528,7 +1542,10 @@ describe('CurrentUiContextProvider', () => {
         const controls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
         if (!controls) throw new Error('Expected authenticated Side Chat controls');
         try {
-            await act(async () => { expect(controls.presentation?.open({ serverId: home, sessionId: 'session-a' })).toBe(true); });
+            await act(async () => {
+                expect(controls.presentation?.open({ serverId: home, sessionId: 'session-a' })).toBe(true);
+                controls.presentation?.place('session-a', 'docked');
+            });
             await act(async () => { await vi.dynamicImportSettled(); });
             // Real Chromium hit-tested the docked header's Close to the launcher that floated over the shell's corner.
             const dock = screen.findHostByTestId('side-chat-docked');

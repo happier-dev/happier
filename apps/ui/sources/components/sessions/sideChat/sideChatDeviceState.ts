@@ -8,6 +8,7 @@ const localKey = (scope: ServerAccountScope) => serverAccountScopedStorageKey('s
 const savedStateSchema = z.object({
     recents: z.array(z.object({ serverId: z.string(), sessionId: z.string().min(1) })),
     placement: z.enum(['docked', 'floating']),
+    placementExplicit: z.boolean().optional(),
     rects: z.record(z.string(), z.object({
         x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive(),
     })),
@@ -19,7 +20,11 @@ export function readSideChatDeviceState(scope: ServerAccountScope): SideChatDevi
         const value = getPersistenceStorage().getString(localKey(scope));
         if (!value) return EMPTY_SIDE_CHAT_DEVICE;
         const parsed = savedStateSchema.safeParse(JSON.parse(value));
-        return parsed.success ? parsed.data : EMPTY_SIDE_CHAT_DEVICE;
+        if (!parsed.success) return EMPTY_SIDE_CHAT_DEVICE;
+        // Opening a Session used to persist the automatic default alongside recents. Old
+        // records cannot distinguish that write from an explicit Dock selection.
+        return parsed.data.placementExplicit ? parsed.data
+            : { ...parsed.data, placement: EMPTY_SIDE_CHAT_DEVICE.placement };
     } catch {
         return EMPTY_SIDE_CHAT_DEVICE;
     }

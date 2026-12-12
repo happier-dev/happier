@@ -65,6 +65,7 @@ describe('Side Chat presentation', () => {
     it('keeps only one docked chat expanded and mounts one sheet on a narrow viewport', () => {
         const presentation = createSideChatPresentation(home, true);
         presentation.open(a);
+        presentation.place(a.sessionId, 'docked');
         presentation.open(b);
         expect(presentation.read().map(chat => chat.collapsed)).toEqual([true, false]);
         presentation.setDesktop(false);
