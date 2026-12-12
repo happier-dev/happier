@@ -50,6 +50,7 @@ import {
 import { readDeploymentReadAuthorizationInTx } from './deploymentReadAuthorization';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
@@ -107,6 +108,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             return response.json();
         };
         return () => prepareOwedArtifactRecipientKeysV1({
+            homeId: serverId,
             randomBytes: tweetnacl.randomBytes,
             readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
             openKeys: async census => {
@@ -1799,7 +1801,8 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
 
     it('N-2 preview-filter regression (L-1): Link-only Guest cannot probe preview filters when granted a Link other than previewTargetLinkId', async () => {
         const owner = await e2eeAccount();
-        const guest = await e2eeAccount();
+        // The owner repairs historical Artifact keys through the current recipient's enrolled binding.
+        const { accountId: guestId } = await createRotatedE2eeAccount();
         const ownerTeam = await db.team.create({ data: { name: 'Preview Filter Owners' } });
         await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
         const machine = await createMachine(owner.id, `inst-preview-filter-${crypto.randomUUID()}`);
@@ -1889,7 +1892,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             data: {
                 principalKind: 'account',
                 artifactId: linkAContent.id,
-                accountId: guest.id,
+                accountId: guestId,
                 accessLevel: 'view',
                 createdByAccountId: owner.id,
             },
@@ -1902,7 +1905,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             await createWake(app, owner)();
 
             // Control (N1): unfiltered list returns previewEnv with its preview relation redacted for Link-A-only Guest.
-            const unfiltered = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+            const unfiltered = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guestId, {
                 serverId,
                 includeTotal: true,
             }));
@@ -1919,7 +1922,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(unfiltered.items[0]!.previewTargetLinkId).toBeUndefined();
 
             // Guest granted Link A (not previewTargetLinkId Link B): omitted from preview-filtered list AND excluded from includeTotal!
-            const byTemplate = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+            const byTemplate = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guestId, {
                 serverId,
                 previewTemplateEnvironmentId: templateEnv.id,
                 includeTotal: true,
@@ -1928,7 +1931,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(byTemplate.items).toEqual([]);
             expect(byTemplate.totalCount).toBe(0);
 
-            const byRepoAndPr = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+            const byRepoAndPr = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guestId, {
                 serverId,
                 previewRepositoryId,
                 previewPullRequestIds: [previewPullRequestId],
@@ -1943,7 +1946,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
                 data: {
                     principalKind: 'account',
                     artifactId: linkBContent.id,
-                    accountId: guest.id,
+                    accountId: guestId,
                     accessLevel: 'view',
                     createdByAccountId: owner.id,
                 },
@@ -1951,7 +1954,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             await createWake(app, owner)();
 
             // Same Guest granted Link B now sees the preview Environment in both filters and includeTotal.
-            const byTemplateAfter = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+            const byTemplateAfter = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guestId, {
                 serverId,
                 previewTemplateEnvironmentId: templateEnv.id,
                 includeTotal: true,
@@ -1960,7 +1963,7 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
             expect(byTemplateAfter.items.map(item => item.id)).toEqual([previewEnv.id]);
             expect(byTemplateAfter.totalCount).toBe(1);
 
-            const byRepoAndPrAfter = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guest.id, {
+            const byRepoAndPrAfter = await inTx(tx => listDeploymentEnvironmentsInTx(tx, guestId, {
                 serverId,
                 previewRepositoryId,
                 previewPullRequestIds: [previewPullRequestId],

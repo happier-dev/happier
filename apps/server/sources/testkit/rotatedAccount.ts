@@ -38,8 +38,8 @@ export async function createRotatedE2eeAccount(options: Readonly<{
     existingAccountId?: string;
     beforeRotation?: (accountId: string, retainedContentPublicKey: Uint8Array) => Promise<void>;
 }> = {}): Promise<RotatedE2eeAccountFixture> {
-    const seed = options.seed ?? 17;
-    const recoverySecret = new Uint8Array(32).fill(seed);
+    const seed = options.seed;
+    const recoverySecret = seed === undefined ? randomBytes(32) : new Uint8Array(32).fill(seed);
     const incumbent = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
     const retiredContent = tweetnacl.box.keyPair();
     const keys = {
@@ -70,7 +70,7 @@ export async function createRotatedE2eeAccount(options: Readonly<{
     if (enrolled.status !== "enrolled") throw new Error("Expected the outgoing Account binding");
     await options.beforeRotation?.(account.id, retiredContent.publicKey);
 
-    const rotatedSecret = new Uint8Array(32).fill((seed + 12) % 256);
+    const rotatedSecret = seed === undefined ? randomBytes(32) : new Uint8Array(32).fill((seed + 12) % 256);
     const rotatedRoot = deriveAccountContentRootV2(rotatedSecret);
     const rotatedSigningSeed = deriveAccountSigningSeedV2(rotatedSecret);
     const rotatedSigningKey = await deriveAccountMlDsa65PublicKey(rotatedSigningSeed);
