@@ -1,7 +1,7 @@
 {
   "v": 1,
   "contributionKey": "happier.provider.openrouter/openrouter",
-  "reviewedAt": "2026-12-06",
+  "reviewedAt": "2026-12-12",
   "sources": [
     { "id": "api-overview", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/reference/overview", "accessedAt": "2026-07-12", "revision": "current-2026-07-12" },
     { "id": "responses", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/reference/responses/overview", "accessedAt": "2026-07-12", "revision": "beta-current-2026-07-12" },
@@ -10,10 +10,13 @@
     { "id": "credits-api", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/credits/get-credits", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
     { "id": "usage-accounting", "kind": "official-doc", "url": "https://openrouter.ai/docs/use-cases/usage-accounting", "accessedAt": "2026-10-28", "revision": "current-2026-10-28" },
     { "id": "claude-code", "kind": "official-doc", "url": "https://openrouter.ai/docs/guides/coding-agents/claude-code-integration", "accessedAt": "2026-12-06", "revision": "current-2026-12-06" },
-    { "id": "anthropic-messages", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages", "accessedAt": "2026-12-06", "revision": "current-2026-12-06" }
+    { "id": "anthropic-messages", "kind": "official-doc", "url": "https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-messages", "accessedAt": "2026-12-06", "revision": "current-2026-12-06" },
+    { "id": "models-for-user", "kind": "official-doc", "url": "https://openrouter.ai/docs/client-sdks/typescript/api-reference/models/models#listforuser", "accessedAt": "2026-12-12", "revision": "current-2026-12-12" },
+    { "id": "preset-list", "kind": "official-doc", "url": "https://openrouter.ai/docs/client-sdks/typescript/api-reference/presets#list", "accessedAt": "2026-12-12", "revision": "current-2026-12-12" }
   ],
   "facts": [
-    { "path": "catalog.probes.openrouter-openai-responses.openai-models", "sourceIds": ["models"], "status": "verified" },
+    { "path": "catalog.probes.openrouter-openai-responses.openrouter-models", "sourceIds": ["models-for-user"], "status": "verified" },
+    { "path": "catalog.probes.openrouter-openai-responses.openrouter-presets", "sourceIds": ["preset-list"], "status": "verified" },
     { "path": "catalog.source", "sourceIds": ["models"], "status": "verified" },
     { "path": "credential.keyUrl", "sourceIds": ["api-overview"], "status": "verified" },
     { "path": "credential.kind", "sourceIds": ["api-overview"], "status": "verified" },
