@@ -1,6 +1,6 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { z } from 'zod';
-import type { Prisma } from '@prisma/client';
+import type { AutomationRun, Prisma } from '@prisma/client';
 import type { AdmittedManagedPresetTarget } from '@/app/machines/managed/managedWake';
 
 const presetPlacement = z.object({
@@ -33,12 +33,13 @@ export function readAdmittedTriggerDefinition(document: unknown): string | undef
 }
 
 export function updateAdmittedTriggerDefinition(
-    document: Prisma.JsonValue,
+    document: AutomationRun['admittedPresetPlacement'],
     triggerDefinitionEnvelope: string | undefined,
 ): Prisma.InputJsonObject | undefined {
     if (triggerDefinitionEnvelope === undefined || document === null
         || typeof document !== 'object' || Array.isArray(document)) return undefined;
-    return withAdmittedTriggerDefinition(document, triggerDefinitionEnvelope);
+    // Prisma generates unknown for this column, whose persisted contents are JSON.
+    return withAdmittedTriggerDefinition(document as Prisma.JsonObject, triggerDefinitionEnvelope);
 }
 
 export function projectAdmittedAutomationPresetPlacement(target: AdmittedManagedPresetTarget, templateVersion: number) {
