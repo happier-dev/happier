@@ -9,25 +9,24 @@ import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type Dra
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionSessionAddressV1 } from '@happier-dev/plugin-sdk/sessions';
 import { SessionListActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
-import type { QualifiedProjectKeyV1, WorkspaceAddressV1 } from '@happier-dev/plugin-sdk/actions';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/plugin-sdk/actions';
 import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/plugin-sdk/sessions';
 import { DesignSystemV1Schema, type DesignSystemV1 } from '../../artifacts/designSystemV1.js';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { DesignEvidenceV1Schema, type DesignAspectV1, type DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
-import { designProjectLabel, readDesignProjectRows } from '../designProjects.js';
 import { errorMessage } from '../designMessages.js';
 import { DesignIcon } from '../editor/designIcons.js';
+import { DesignCheckoutPicker, type DesignCheckout, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { SourceMark, SOURCE_GLYPH } from './SourceMark.js';
 import { DesignRegistryQueryFeedback, DesignRegistrySearch, useDesignRegistryQuery, type DesignRegistryItem } from './designRegistryQuery.js';
 import {
     checklistRows, routeDesignDrop, websiteReference, readWebsiteUrl,
-    type DesignDrop, type DesignReadState, type DesignReference, type DesignSourceKind,
+    type DesignDrop, type DesignExtractInput, type DesignReadState, type DesignReference, type DesignSourceKind,
 } from './designSystemsModel.js';
 
 export type ExecuteDesignAction = (actionId: string, input: JsonValue, options: {
     signal: AbortSignal; sessionAddress?: ActionSessionAddressV1;
 }) => Promise<unknown>;
-type DesignCheckout = Readonly<{ projectKey: string; workspace: WorkspaceAddressV1 }>;
 type SourceSession = Readonly<{ address: ActionSessionAddressV1; title: string }>;
 
 export type DesignBlendResult = Readonly<{
@@ -51,6 +50,28 @@ export function readBlendResult(value: unknown): DesignBlendResult {
     if (!system.success) throw new Error('The proposed design system could not be read.');
     const choices = plan.choices && typeof plan.choices === 'object' ? plan.choices as Partial<Record<DesignAspectV1, string>> : {};
     return { choices, system: system.data, designMarkdown: typeof record.designMarkdown === 'string' ? record.designMarkdown : system.data.designMarkdown };
+}
+
+export async function readDesignSourceEvidence(executeAction: ExecuteDesignAction, input: DesignExtractInput,
+    options: Parameters<ExecuteDesignAction>[2]) {
+    const actionId = input.kind === 'repo' ? DESIGN_ACTION_IDS.extractCheckout : DESIGN_ACTION_IDS.extract;
+    const result = await executeAction(actionId, input as JsonValue, options) as { evidence?: unknown };
+    const parsed = DesignEvidenceV1Schema.safeParse(result?.evidence);
+    if (!parsed.success) throw new Error('The source returned evidence this version cannot read.');
+    return parsed.data;
+}
+
+export async function blendDesignReferences(executeAction: ExecuteDesignAction,
+    sources: readonly Readonly<{ reference: DesignReference; evidence: DesignEvidenceV1 }>[],
+    signal: AbortSignal): Promise<DesignBlendOutcome> {
+    const evidence = sources.map(item => item.evidence);
+    const result = readBlendResult(await executeAction(DESIGN_ACTION_IDS.blend, { evidence: evidence as unknown as JsonValue }, { signal }));
+    return {
+        result,
+        evidence,
+        references: sources.map(item => item.reference),
+        evidenceOf: Object.fromEntries(sources.map(item => [item.reference.id, item.evidence.id])),
+    };
 }
 
 const SOURCE_CARDS: readonly Readonly<{ kind: DesignSourceKind; title: string; short: string; line: string; see?: boolean }>[] = [
@@ -126,9 +147,8 @@ function Drawer({ kind, props, onAdd, onFiles }: {
     const { executeAction, signal, phone } = props;
     const [url, setUrl] = useState('');
     const [message, setMessage] = useState<string>();
-    const [checkouts, setCheckouts] = useState<readonly { label: string; checkout: DesignCheckout }[]>();
+    const [checkout, setCheckout] = useState<DesignCheckoutChoice>();
     const needsCheckout = kind === 'repo' && !props.checkout;
-    const projectKey = props.project?.projectKey;
     const [windows, setWindows] = useState<readonly WindowTarget[] | null>(null);
     const registry = useDesignRegistryQuery({ executeAction, signal, enabled: kind === 'registry' });
     const [picked, setPicked] = useState<string>();
@@ -147,23 +167,6 @@ function Drawer({ kind, props, onAdd, onFiles }: {
         }
     }, [kind, executeAction, signal, props.machineId]);
 
-    useEffect(() => {
-        if (!needsCheckout) return;
-        const request = new AbortController();
-        const lifetime = AbortSignal.any([signal, request.signal]);
-        void readDesignProjectRows(executeAction, props.serverId, lifetime).then(page => {
-            if (lifetime.aborted) return;
-            setCheckouts(page.items.flatMap(row => row.workspaceAddress.kind === 'managed' || (projectKey && row.project.projectKey !== projectKey) ? [] : [{
-                label: designProjectLabel(row.label ?? row.rootPath),
-                checkout: { projectKey: row.project.projectKey, workspace: row.workspaceAddress },
-            }]));
-            if (page.coverage !== 'complete' || page.truncated) setMessage('Some checkouts could not be listed.');
-        }, error => {
-            if (!lifetime.aborted) setMessage(errorMessage(error, 'The Project checkouts could not be listed.'));
-        });
-        return () => request.abort();
-    }, [executeAction, needsCheckout, projectKey, props.serverId, signal]);
-
     const addWebsite = () => {
         const parsed = readWebsiteUrl(url);
         if (!parsed) { setMessage('Enter a website address, like example.studio.'); return; }
@@ -180,9 +183,8 @@ function Drawer({ kind, props, onAdd, onFiles }: {
         if (kind === 'website') return addWebsite();
         if (kind === 'repo') {
             if (props.checkout) return onAdd([repoReference(props.projectName ?? 'This Project', props.checkout)]);
-            const selected = checkouts?.find(row => row.checkout.workspace.workspaceId === picked);
-            if (!selected) return;
-            return onAdd([repoReference(selected.label, selected.checkout)]);
+            if (!checkout) return;
+            return onAdd([repoReference(checkout.label, checkout.checkout)]);
         }
         if (kind === 'window') {
             const window = windows?.find(entry => `${entry.pid}:${entry.windowId}` === picked);
@@ -212,15 +214,8 @@ function Drawer({ kind, props, onAdd, onFiles }: {
                 </div>
             ) : null}
             {needsCheckout ? (
-                <div className="dss-opt" role="group" aria-label="Project checkouts">
-                    {checkouts?.map(({ label, checkout }) => (
-                        <button key={checkout.workspace.workspaceId} type="button" aria-pressed={picked === checkout.workspace.workspaceId}
-                            onClick={() => setPicked(checkout.workspace.workspaceId)}>
-                            <DesignIcon name="repo" /><span>{label}</span><em>{checkout.workspace.rootPath}</em>
-                        </button>
-                    ))}
-                    {checkouts && !checkouts.length ? <p className="dss-dim">Open a Project checkout to read its Design files.</p> : null}
-                </div>
+                <DesignCheckoutPicker executeAction={executeAction} serverId={props.serverId} projectKey={props.project?.projectKey}
+                    signal={signal} selected={checkout} onSelect={setCheckout} />
             ) : null}
             {kind === 'window' && windows ? (
                 <div className="dss-opt" role="group" aria-label="Open windows">
@@ -257,7 +252,7 @@ function Drawer({ kind, props, onAdd, onFiles }: {
             <p className="ft"><DesignIcon name={SOURCE_GLYPH[kind]} /><span>{footnote}</span></p>
             {message ? <p className="dss-err" role="alert">{message}</p> : null}
             {kind !== 'website' || phone ? (
-                <button type="button" className={`dce-btn secondary${phone ? ' wide' : ''}`} style={phone ? undefined : { alignSelf: 'flex-start' }} onClick={add} disabled={needsCheckout && !picked}>
+                <button type="button" className={`dce-btn secondary${phone ? ' wide' : ''}`} style={phone ? undefined : { alignSelf: 'flex-start' }} onClick={add} disabled={needsCheckout && !checkout}>
                     <DesignIcon name="plus" />{kind === 'screenshot' ? 'Choose files' : 'Add'}
                 </button>
             ) : null}
@@ -362,13 +357,10 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         publishSynthesis(active, 'running');
         setBlendError(undefined);
         try {
-            const items = read.map(item => item.evidence);
-            const response = await executeAction(DESIGN_ACTION_IDS.blend, { evidence: items as unknown as JsonValue }, { signal: active.signal });
+            const outcome = await blendDesignReferences(executeAction, read, active.signal);
             if (active.signal.aborted) return;
-            const result = readBlendResult(response);
             publishSynthesis(active, 'done');
-            props.onBlended({ result, evidence: items, references: read.map(item => item.reference),
-                evidenceOf: Object.fromEntries(read.map(item => [item.reference.id, item.evidence.id])) });
+            props.onBlended(outcome);
         } catch (error) {
             if (active.signal.aborted) return;
             publishSynthesis(active, 'blocked');
@@ -400,13 +392,11 @@ export function DesignSystemCreate(props: DesignSystemCreateProps) {
         try {
             const address = reference.kind === 'website' || reference.kind === 'window' ? active.sessionAddress : undefined;
             const input = address ? { ...reference.input, sessionId: address.sessionId } : reference.input;
-            const result = await executeAction(DESIGN_ACTION_IDS.extract, input as JsonValue, {
+            const evidence = await readDesignSourceEvidence(executeAction, input, {
                 signal: active.signal, ...(address ? { sessionAddress: address } : {}),
-            }) as { evidence?: unknown };
+            });
             if (active.signal.aborted) return;
-            const parsed = DesignEvidenceV1Schema.safeParse(result?.evidence);
-            if (!parsed.success) throw new Error('The source returned evidence this version cannot read.');
-            publish({ status: 'done', evidence: parsed.data, order: ++active.order });
+            publish({ status: 'done', evidence, order: ++active.order });
         } catch (error) {
             if (active.signal.aborted) return;
             publish({ status: 'failed', message: errorMessage(error, 'This reference could not be read.') });

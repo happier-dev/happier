@@ -172,8 +172,8 @@ describe('Design system sources and the run', () => {
         const executeAction = async (actionId: string, input: unknown) => {
             calls.push({ actionId, input });
             if (actionId === 'session.list') return homeSessions;
-            if (actionId === DESIGN_ACTION_IDS.extract) {
-                if ((input as { kind: string }).kind === 'website') throw new Error('ledgerline.app asked for sign-in at phone width.');
+            if (actionId === DESIGN_ACTION_IDS.extract) throw new Error('ledgerline.app asked for sign-in at phone width.');
+            if (actionId === DESIGN_ACTION_IDS.extractCheckout) {
                 return { evidenceRef: repoEvidence.id, completeness: repoEvidence.completeness, evidence: repoEvidence };
             }
             if (actionId === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
@@ -184,7 +184,7 @@ describe('Design system sources and the run', () => {
         await view.render();
         await act(async () => view.button('Extract & blend').click());
         await flush();
-        expect(calls.filter(call => call.actionId === DESIGN_ACTION_IDS.extract)).toHaveLength(2);
+        expect(calls.filter(call => call.actionId === DESIGN_ACTION_IDS.extract || call.actionId === DESIGN_ACTION_IDS.extractCheckout)).toHaveLength(2);
         const rows = [...view.container.querySelectorAll('.dss-ck')];
         expect(rows.map(row => row.className.replace('dss-ck ', ''))).toEqual(['done', 'warn', 'todo']);
         expect(rows[1]?.querySelector('[role=alert]')?.textContent).toBe('ledgerline.app asked for sign-in at phone width.');
@@ -216,7 +216,8 @@ describe('Design system sources and the run', () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             if (id === 'session.list') return homeSessions;
             if (id === DESIGN_ACTION_IDS.blend) { blendInputs.push(input); return blendDesignSystem(input as never); }
-            if (id !== DESIGN_ACTION_IDS.extract || !input || typeof input !== 'object' || Array.isArray(input) || typeof input.kind !== 'string') throw new Error(id);
+            if ((id !== DESIGN_ACTION_IDS.extract && id !== DESIGN_ACTION_IDS.extractCheckout)
+                || !input || typeof input !== 'object' || Array.isArray(input) || typeof input.kind !== 'string') throw new Error(id);
             const kind = input.kind;
             const attempt = (attempts.get(kind) ?? 0) + 1;
             attempts.set(kind, attempt);
@@ -250,7 +251,7 @@ describe('Design system sources and the run', () => {
         const blendCalls = vi.fn();
         const executeAction: ExecuteDesignAction = (id, input, { signal }) => {
             if (id === DESIGN_ACTION_IDS.blend) { blendCalls(); return Promise.resolve(blendDesignSystem(input as never)); }
-            if (id !== DESIGN_ACTION_IDS.extract) return Promise.reject(new Error(id));
+            if (id !== DESIGN_ACTION_IDS.extractCheckout) return Promise.reject(new Error(id));
             const result = Promise.withResolvers<unknown>();
             reads.push({ signal, result });
             return result.promise;
@@ -371,7 +372,7 @@ describe('ProjectDesignSystemFlow', () => {
                 if (!allowSourceRead) throw new Error('Source temporarily unavailable');
                 return { ok: true, source: { id: 'src-1', revision: 7, attachments: [] } };
             }
-            if (id === DESIGN_ACTION_IDS.extract) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             if (id === 'artifact.create') return { artifactId: 'sys-1', revision: { headerVersion: 1, bodyVersion: 2 } };
             if (id === DESIGN_ACTION_IDS.attach) return { source: { id: 'src-1', revision: 8, attachments: [] } };
@@ -408,7 +409,7 @@ describe('ProjectDesignSystemFlow', () => {
             expect(sourceReadAttempts).toBe(3);
             expect(calls.filter(id => id === 'artifact.create')).toHaveLength(1);
             expect(calls.filter(id => id === DESIGN_ACTION_IDS.attach)).toHaveLength(1);
-            expect(onSaved).toHaveBeenCalledWith('sys-1');
+            expect(onSaved.mock.calls.map(([artifactId]) => artifactId)).toEqual(['sys-1']);
         } finally {
             await view.unmount();
         }
@@ -423,7 +424,7 @@ describe('ProjectDesignSystemFlow', () => {
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) {
                 return new Promise(resolve => { resolveSource = resolve; });
             }
-            if (id === DESIGN_ACTION_IDS.extract) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             if (id === 'artifact.create') return { artifactId: 'sys-2', revision: { headerVersion: 1, bodyVersion: 1 } };
             if (id === DESIGN_ACTION_IDS.attach) return { source: { id: 'src-1', revision: 2, attachments: [] } };
@@ -457,7 +458,7 @@ describe('ProjectDesignSystemFlow', () => {
             expect(calls.filter(id => id === PROJECT_SOURCE_READ_ACTION_ID_V1)).toHaveLength(1);
             expect(calls.filter(id => id === 'artifact.create')).toHaveLength(1);
             expect(calls.filter(id => id === DESIGN_ACTION_IDS.attach)).toHaveLength(1);
-            expect(onSaved).toHaveBeenCalledWith('sys-2');
+            expect(onSaved.mock.calls.map(([artifactId]) => artifactId)).toEqual(['sys-2']);
         } finally {
             await view.unmount();
         }
@@ -468,7 +469,7 @@ describe('ProjectDesignSystemFlow', () => {
         const executeAction: ExecuteDesignAction = async (id, input) => {
             calls.push(id);
             if (id === PROJECT_SOURCE_READ_ACTION_ID_V1) return { ok: true, source: { id: 'src-1', revision: 1, attachments: [] } };
-            if (id === DESIGN_ACTION_IDS.extract) return { evidence: repoEvidence };
+            if (id === DESIGN_ACTION_IDS.extractCheckout) return { evidence: repoEvidence };
             if (id === DESIGN_ACTION_IDS.blend) return blendDesignSystem(input as never);
             throw new Error(`unexpected action: ${id}`);
         };
@@ -489,7 +490,7 @@ describe('ProjectDesignSystemFlow', () => {
         try {
             await view.render();
             await flush();
-            expect(calls.filter(id => id === DESIGN_ACTION_IDS.extract)).toHaveLength(0);
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.extractCheckout)).toHaveLength(0);
             expect(calls.filter(id => id === DESIGN_ACTION_IDS.blend)).toHaveLength(1);
             expect(view.button('Save to Landing')).toBeTruthy();
 
@@ -497,7 +498,7 @@ describe('ProjectDesignSystemFlow', () => {
             await flush();
             await act(async () => view.button('Extract').click());
             await flush();
-            expect(calls.filter(id => id === DESIGN_ACTION_IDS.extract)).toHaveLength(1);
+            expect(calls.filter(id => id === DESIGN_ACTION_IDS.extractCheckout)).toHaveLength(1);
         } finally {
             await view.unmount();
         }

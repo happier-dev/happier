@@ -715,7 +715,7 @@ export async function mountDesignPage(context: RenderContext) {
                 onImported: id => { void open(id, { followLocation: true }).catch(unavailable); },
             });
         } else {
-            showStudioView({ kind: 'import', onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
+            showStudioView({ kind: 'import', serverId, onBack: goHome, onSaved: id => { void openSavedSystem(id).catch(unavailable); } });
         }
     } else if (route?.kind === 'systems') {
         showStudioView({

@@ -13,12 +13,12 @@ import {
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, type ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
 import type { HostedWebArtifactBinaryClient } from '@happier-dev/plugin-sdk/ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { prepareDesignImageWork } from '../../artifacts/designWorkCreation.js';
-import { createHostedDesignWork } from '../designArtifactWrites.js';
+import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
 import { DESIGN_IMAGE_MIME_TYPES } from '../../artifacts/designMediaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
 import { extractDesignEvidence } from '../../sources/extractDesignEvidence.js';
@@ -38,9 +38,11 @@ import type {
 } from '../designStudioRoutes.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DESIGN_EDITOR_CSS } from '../editor/designEditorCss.js';
+import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
 import {
-  readBlendResult,
+  blendDesignReferences,
+  readDesignSourceEvidence,
   type DesignBlendOutcome,
   type ExecuteDesignAction,
 } from './DesignSystemCreate.js';
@@ -186,41 +188,34 @@ function ImportDesign({
   executeAction,
   signal,
   appearance,
+  serverId,
   onBack,
   onSaved,
-}: StudioViewBase & Readonly<{ onSaved(artifactId: string): void }>) {
+}: StudioViewBase & Readonly<{ serverId: string; onSaved(artifactId: string): void }>) {
   const { phone, mode } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
+  const [choosingCheckout, setChoosingCheckout] = useState(false);
+  const [checkout, setCheckout] = useState<DesignCheckoutChoice>();
   const [imported, setImported] = useState<{
     title: string;
     outcome: DesignBlendOutcome;
   }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  async function read(selected: File) {
+  async function read(name: string, readEvidence: () => Promise<DesignEvidenceV1>) {
     setBusy(true);
     setError(undefined);
     try {
-      const markdown = await selected.text();
-      const evidence = extractDesignEvidence({
-        source: 'repo',
-        locator: selected.name,
-        revision: computeSha256HexDigest(markdown),
-        designMarkdown: markdown,
-      });
-      const result = readBlendResult(
-        await executeAction(
-          DESIGN_ACTION_IDS.blend,
-          { evidence: [evidence] as unknown as JsonValue },
-          { signal },
-        ),
-      );
+      const evidence = await readEvidence();
+      if (signal.aborted) return;
+      const outcome = await blendDesignReferences(executeAction, [{
+        reference: { id: evidence.id, kind: 'repo', name, detail: 'DESIGN.md' },
+        evidence,
+      }], signal);
       if (signal.aborted) return;
       setImported({
-        title:
-          designMarkdownSections(result.designMarkdown)[0]?.title ??
-          selected.name,
-        outcome: savedDesignSystemOutcome(result.system, selected.name),
+        title: designMarkdownSections(outcome.result.designMarkdown)[0]?.title ?? name,
+        outcome,
       });
     } catch (reason) {
       if (!signal.aborted)
@@ -241,23 +236,7 @@ function ImportDesign({
           saveLabel="Save design system"
           onBack={() => setImported(undefined)}
           onSave={async (outcome) => {
-            const created = await executeAction(
-              'artifact.create',
-              {
-                header: {
-                  kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1,
-                  title: imported.title,
-                },
-                body: JSON.stringify(outcome.result.system),
-              },
-              { signal },
-            );
-            if (isPluginActionApprovalRequestCreated(created))
-              throw new Error(
-                'Approve the request to finish saving the design system.',
-              );
-            if (!isRecord(created) || typeof created.artifactId !== 'string')
-              throw new Error('The design system could not be saved.');
+            const created = await createDesignSystemArtifact(executeAction, imported.title, outcome.result.system, signal);
             onSaved(created.artifactId);
           }}
         />
@@ -283,7 +262,15 @@ function ImportDesign({
           onChange={(event) => {
             const selected = event.currentTarget.files?.[0];
             event.currentTarget.value = '';
-            if (selected) void read(selected);
+            if (selected) void read(selected.name, async () => {
+              const markdown = await selected.text();
+              return extractDesignEvidence({
+                source: 'repo',
+                locator: selected.name,
+                revision: computeSha256HexDigest(markdown),
+                designMarkdown: markdown,
+              });
+            });
           }}
         />
         <button
@@ -293,8 +280,28 @@ function ImportDesign({
           aria-busy={busy}
           onClick={() => file.current?.click()}
         >
-          {busy ? 'Reading…' : 'Choose DESIGN.md'}
+          Choose DESIGN.md
         </button>
+        <button type="button" className="dce-btn secondary" disabled={busy} aria-expanded={choosingCheckout}
+          onClick={() => {
+            setCheckout(undefined);
+            setChoosingCheckout(!choosingCheckout);
+          }}>
+          Choose Project checkout
+        </button>
+        {choosingCheckout ? <>
+          <DesignCheckoutPicker executeAction={executeAction} serverId={serverId} signal={signal}
+            selected={checkout} disabled={busy} onSelect={setCheckout} />
+          <button type="button" className="dce-btn primary" disabled={!checkout || busy} aria-busy={busy}
+            onClick={() => {
+              if (!checkout) return;
+              void read(checkout.label, () => readDesignSourceEvidence(executeAction,
+                { kind: 'repo', checkout: checkout.checkout, file: 'DESIGN.md' }, { signal }));
+            }}>
+            Read DESIGN.md
+          </button>
+        </> : null}
+        {busy ? <p role="status">Reading DESIGN.md…</p> : null}
         {error ? <p role="alert">{error}</p> : null}
       </div>
     </Shell>
@@ -509,6 +516,7 @@ export type DesignStudioView =
     }> & SavedSystemActions
   | Readonly<{
       kind: 'import';
+      serverId: string;
       onBack(): void;
       onSaved(artifactId: string): void;
     }>

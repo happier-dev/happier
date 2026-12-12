@@ -15,7 +15,7 @@ import { blendDesignSystem } from '../sources/blendDesignSystem.js';
 import { DesignAspectV1Schema, DesignEvidenceV1Schema } from '../sources/designEvidenceV1.js';
 import { extractDesignEvidence, sampleDesignPalette } from '../sources/extractDesignEvidence.js';
 import { defineDesignAccountAction } from './designActions.js';
-import { DESIGN_ACTION_IDS } from './designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from './designActionIds.js';
 
 const checkoutAccessId = 'design-checkout';
 export const designCheckoutAccess = {
@@ -28,9 +28,13 @@ export const designSessionImageAccess = {
 } as const;
 
 const sessionOperand = { sessionId: z.optional(designId) };
+const repoExtractInput = z.strictObject({
+    ...sessionOperand, kind: z.literal('repo'), themeCssPath: z.string().min(1).optional(),
+    file: z.literal('DESIGN.md').optional(),
+    checkout: z.strictObject({ projectKey: designId, workspace: WorkspaceAddressV1Schema }),
+});
 const extractInput = z.union([
-    z.strictObject({ ...sessionOperand, kind: z.literal('repo'), themeCssPath: z.string().min(1).optional(),
-        checkout: z.strictObject({ projectKey: designId, workspace: WorkspaceAddressV1Schema }) }),
+    repoExtractInput,
     z.strictObject({ ...sessionOperand, kind: z.literal('registry'), sourceId: designId, itemId: z.string(), version: z.string().regex(/^[a-f0-9]{40}$/i) }),
     z.strictObject({ ...sessionOperand, kind: z.literal('website'), url: z.url(), browserSessionId: z.optional(designId), viewId: designId }),
     z.strictObject({ ...sessionOperand, kind: z.literal('window'), machineId: designId, displayId: designId, pid: z.number().int().positive(),
@@ -79,14 +83,18 @@ function readReadyNavigation(events: readonly BrowserEventV1[], browserSessionId
 async function extract(input: z.infer<typeof extractInput>, context: PluginInvocationContext) {
     const options = { signal: context.signal };
     if (input.kind === 'repo') {
-        const { checkout, themeCssPath } = input;
-        const paths = ['DESIGN.md', 'tokens.css', 'tailwind.config.json'];
+        const { checkout, file } = input;
+        const themeCssPath = file ? undefined : input.themeCssPath;
+        const paths = file ? [file] : ['DESIGN.md', 'tokens.css', 'tailwind.config.json'];
         if (themeCssPath && !paths.includes(themeCssPath)) paths.push(themeCssPath);
         const files = await context.services.worktreeEnvironment?.readFiles?.({ ...checkout, paths });
         if (!files) unavailable('design_source_unavailable', 'Open this Project on a Machine with the selected checkout.');
         const decoder = new TextDecoder('utf-8', { fatal: true });
         const contents = files.map(file => file === undefined ? undefined : decoder.decode(file));
         const [designMarkdown, tokensCss, tailwindConfig] = contents;
+        if (file && designMarkdown === undefined) {
+            unavailable('design_evidence_unavailable', 'The selected checkout has no DESIGN.md.');
+        }
         const tailwindTheme = themeCssPath === undefined ? undefined : contents[paths.indexOf(themeCssPath)];
         if (designMarkdown === undefined && tokensCss === undefined && tailwindTheme === undefined && tailwindConfig === undefined) {
             unavailable('design_evidence_unavailable', 'The checkout contains no selected Design or theme files.');
@@ -196,6 +204,14 @@ async function extract(input: z.infer<typeof extractInput>, context: PluginInvoc
 }
 
 export const designSourceActions = {
+    [DESIGN_ACTION_IDS.extractCheckout]: defineDesignAccountAction(DESIGN_ACTION_IDS.extractCheckout, 'Read Design from a Project checkout',
+        repoExtractInput.omit({ sessionId: true }), false, async (input, context) => {
+            const result = completed(await context.services.actions.execute(
+                { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.extract }, input,
+                { signal: context.signal, machineId: input.checkout.workspace.machineId, machineAvailability: 'current' },
+            ));
+            return result ?? unavailable('design_evidence_unavailable', 'The selected checkout did not return Design evidence.');
+        }, { surfaces: ['ui'] }),
     [DESIGN_ACTION_IDS.extract]: {
         title: 'Extract Design evidence', execution: { target: 'daemon' },
         scopes: ['global', 'session'], surfaces: ['ui', 'cli', 'mcp', 'agent', 'plugin'],

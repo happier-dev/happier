@@ -19,7 +19,7 @@ import type { PluginHostedWebArtifactBinaryOperationV1, PluginUiHostApi } from '
 import { OS_USER_FILESYSTEM_ACCESS_POLICY } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/accessPolicy/filesystemAccessPolicy';
 import { openLocalWorktreeCheckout } from '../../../../../apps/cli/src/rpc/handlers/fileSystem/worktreeCheckout';
 import { EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES } from '../../../../protocol/src/actions/externalActionLimits.js';
-import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
 import { copyDesignWorkToRepo } from '../actions/designRepoWork.js';
 import { decodeDesignRepoActionMedia, DesignRepoActionMediaSchema, encodeDesignRepoActionMedia } from '../actions/designRepoContracts.js';
 import { exportDesignCode } from '../artifacts/designExport.js';
@@ -1058,6 +1058,62 @@ it('imports a DESIGN.md through the Soul preview, saves it, and shows the saved 
   expect(root.querySelectorAll('.dss-pv')).toHaveLength(1);
 });
 
+it('imports the selected Project checkout’s DESIGN.md through the Home starter and saves only from its preview', async () => {
+  const primary = { serverId: 'home', workspaceId: 'landing-primary', machineId: 'primary', rootPath: '/work/primary' };
+  const alternate = { serverId: 'home', workspaceId: 'landing-alternate', machineId: 'remote', rootPath: '/work/alternate' };
+  const makeProject = (workspaceAddress: typeof primary, label: string) => ({
+    serverId: 'home', rootPath: workspaceAddress.rootPath, label, machineId: workspaceAddress.machineId,
+    workspaceAddress, projectKey: { serverId: 'home', id: workspaceAddress.workspaceId },
+    project: { serverId: 'home', projectKey: 'landing' }, hidden: false, pinned: false, listed: true,
+    reachable: true, worktrees: [],
+  });
+  const daemon = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
+    worktreeEnvironment: {
+      readDotenv: async () => undefined,
+      listDotenv: async () => undefined,
+      async readFiles({ paths, ...scope }) {
+        expect(scope).toEqual({ projectKey: 'landing', workspace: alternate });
+        expect(paths).toEqual(['DESIGN.md']);
+        return paths.map(path => path === 'DESIGN.md'
+          ? new TextEncoder().encode('# Alternate Soul\n\n## Voice\nSpeak with warmth.')
+          : undefined);
+      },
+    },
+  } });
+  const actions = { async execute(id: string | { localId: string }, value: JsonValue, options?: ActionExecutionOptions) {
+    expect(id).toEqual({ pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.extract });
+    expect(options?.machineId).toBe(alternate.machineId);
+    return daemon.invokeAction(DESIGN_ACTION_IDS.extract, value, { surface: 'plugin' });
+  } } as ActionsService;
+  const account = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions } });
+  onTestFinished(async () => { await account.dispose(); await daemon.dispose(); });
+  const { root, executeAction, replacePageLocation } = await mountStudio({
+    subPath: 'import',
+    projects: [makeProject(primary, 'Landing primary'), makeProject(alternate, 'Landing alternate')],
+    workAction: (id, value) => account.invokeAction(id, value as JsonValue, { surface: 'ui', accountScope: { serverId: 'home', accountId: 'designer' } }),
+  });
+
+  await act(async () => button(root, 'Choose Project checkout').click());
+  const choice = [...root.querySelectorAll('button')].find(row => row.textContent?.includes('Landing alternate'));
+  expect(choice).toBeDefined();
+  await act(async () => choice!.click());
+  await act(async () => button(root, 'Read DESIGN.md').click());
+
+  expect(root.querySelector('h1')?.textContent).toBe('Alternate Soul');
+  expect(root.textContent).toContain('Speak with warmth.');
+  expect(executeAction.mock.calls.some(([id]) => id === 'artifact.create')).toBe(false);
+  await act(async () => button(root, 'Save design system').click());
+  expect(executeAction).toHaveBeenCalledWith(
+    'artifact.create',
+    {
+      header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title: 'Alternate Soul' },
+      body: expect.stringContaining('Speak with warmth.'),
+    },
+    expect.anything(),
+  );
+  expect(replacePageLocation).toHaveBeenCalledWith('system/imported', expect.anything());
+});
+
 it('says how to reopen a Project flow whose Project facts a restored page no longer has', async () => {
   const { root, executeAction } = await mountStudio({
     subPath: 'project/registry',
@@ -1206,7 +1262,7 @@ it('extracts repository evidence from the checkout selected in the Home starter'
   await act(async () => button(root, 'Add').click());
   await act(async () => button(root, 'Extract').click());
   expect(executeAction).toHaveBeenCalledWith(
-    DESIGN_ACTION_IDS.extract, { kind: 'repo', checkout: { projectKey: 'landing', workspace: checkout } }, expect.anything(),
+    DESIGN_ACTION_IDS.extractCheckout, { kind: 'repo', checkout: { projectKey: 'landing', workspace: checkout } }, expect.anything(),
   );
 });
 

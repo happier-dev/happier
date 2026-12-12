@@ -4,17 +4,16 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import type { JsonValue } from '@happier-dev/plugin-sdk';
 import {
   isPluginActionApprovalRequestCreated,
   PROJECT_SOURCE_READ_ACTION_ID_V1,
   SESSION_INPUT_HANDOFF_ACTION_ID_V1,
   type ProjectSourceV1,
 } from '@happier-dev/plugin-sdk/actions';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
+import { createDesignSystemArtifact } from '../designArtifactWrites.js';
 import { designHandoffOutcome, errorMessage } from '../designMessages.js';
 import type {
   DesignProjectSystemFlow,
@@ -26,7 +25,7 @@ import { DesignRegistryBrowser } from './DesignRegistryBrowser.js';
 import { DesignSoulPreview } from './DesignSoulPreview.js';
 import {
   DesignSystemCreate,
-  readBlendResult,
+  blendDesignReferences,
   repoReference,
   type DesignBlendOutcome,
   type ExecuteDesignAction,
@@ -135,20 +134,7 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   const title = projectName ? `${projectName} design system` : 'New design system';
   const save = async (outcome: DesignBlendOutcome) => {
     const targetSource = await readProjectSource();
-    const created = (await executeAction(
-      'artifact.create',
-      {
-        header: { kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, title },
-        body: JSON.stringify(outcome.result.system),
-      },
-      options,
-    )) as { artifactId?: string; revision?: { bodyVersion?: number } };
-    if (isPluginActionApprovalRequestCreated(created))
-      throw new Error(
-        'Approve the request to finish saving the design system.',
-      );
-    if (!created.artifactId || !created.revision?.bodyVersion)
-      throw new Error('The design system could not be saved.');
+    const created = await createDesignSystemArtifact(executeAction, title, outcome.result.system, signal);
     if (targetSource) {
       const attached = await executeAction(
         DESIGN_ACTION_IDS.attach,
@@ -175,25 +161,11 @@ export function ProjectDesignSystemFlow(props: ProjectDesignSystemFlowProps) {
   };
   const blendOne = useCallback(
     async (reference: DesignReference, evidence: DesignEvidenceV1) => {
-      const result = readBlendResult(
-        await executeAction(
-          DESIGN_ACTION_IDS.blend,
-          { evidence: [evidence] as unknown as JsonValue },
-          options,
-        ),
-      );
+      const outcome = await blendDesignReferences(executeAction, [{ reference, evidence }], signal);
       if (signal.aborted) return;
-      setView({
-        kind: 'preview',
-        outcome: {
-          result,
-          evidence: [evidence],
-          references: [reference],
-          evidenceOf: { [reference.id]: evidence.id },
-        },
-      });
+      setView({ kind: 'preview', outcome });
     },
-    [executeAction, options, signal],
+    [executeAction, signal],
   );
 
   const blendCarriedRepo = useCallback(() => {
