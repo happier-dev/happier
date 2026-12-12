@@ -105,25 +105,36 @@ describe('preset collection and history through Actions', () => {
         const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
         const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
         const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+        const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { deriveAccountXWingDraft11PublicKey } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const credentials = (accountId: string, seed: number) => ({ token: createAccountTokenForTests(accountId, { currentAccount: true }),
             secret: encodeBase64(new Uint8Array(32).fill(seed), 'base64url') });
-        const ownerCredentials = credentials('owner', 24);
+        const ownerSeed = 24;
+        const ownerCredentials = credentials('owner', ownerSeed);
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example', serverIdentityId: preset.homeId,
             accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials: ownerCredentials });
-        const make = async (id: string, recipientId: string, recipientCredentials: ReturnType<typeof credentials>) => {
-            const { contentDataKey } = await createEncryptionFromAuthCredentials(recipientCredentials);
-            const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+            secret: new Uint8Array(32).fill(ownerSeed), homeId: preset.homeId, accountId: 'owner' }) });
+        // Current writers seal to each recipient's signed X-Wing key; the Account authoring the fixture is the owner.
+        const make = async (id: string, recipientId: string, seed: number) => {
+            const { contentDataKey } = await createEncryptionFromAuthCredentials(credentials(recipientId, seed));
+            const { projection } = await makeSignedAccountResourceRecipient({ homeId: preset.homeId, accountId: recipientId,
+                recoverySecret: new Uint8Array(32).fill(seed) });
+            const sealed = await sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', homeId: preset.homeId,
+                actor: { accountId: 'owner', readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(
+                    deriveAccountContentRootV2(new Uint8Array(32).fill(ownerSeed))) },
                 content: { v: 1, name: preset.name, launch: preset.launch }, recipientCensus: [{
                     account: { kind: 'account', accountId: recipientId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
                     readiness: { status: 'available', contentPublicKey: encodeBase64(contentDataKey, 'base64'),
                         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentDataKey) }, envelopeStatus: 'missing',
+                    ...projection,
                 }], randomBytes: length => new Uint8Array(length).fill(23) });
             return { id, homeId: preset.homeId, revision: preset.revision, owner: { kind: 'team', teamId: 'team' },
                 contentEncryptionMode: 'e2ee', controller: preset.controller, ...sealed };
         };
-        const [opened, locked] = await Promise.all([
-            make('opened', 'owner', ownerCredentials), make('locked', 'teammate', credentials('teammate', 37)),
-        ]);
+        const [opened, locked] = await Promise.all([make('opened', 'owner', ownerSeed), make('locked', 'teammate', 37)]);
         harness.answer(serverId, '/v1/machines/presets/get', { select: input => ({ body: { kind: 'found',
             preset: (input as { id: string }).id === opened.id ? opened : locked } }) });
         const configured = await renderHook(() => useMachinePresets([serverId], undefined, { presetIds: [opened.id, locked.id] }));
@@ -880,11 +891,19 @@ describe('preset collection and history through Actions', () => {
             const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
             const encryption = await createEncryptionFromAuthCredentials({ token: createAccountTokenForTests('owner', { currentAccount: true }),
                 secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') });
+            const ownerSecret = new Uint8Array(32).fill(24);
+            const { createSealingLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+            const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+            // Current writers seal to the Account's signed X-Wing recipient, which the Home reports in currentness and in the census.
+            harness.answer(serverId, '/v1/account/encryption/currentness', { body: await createSealingLegacyAccountEncryptionCurrentnessFixture({
+                secret: ownerSecret, homeId: preset.homeId, accountId: 'owner' }) });
+            const { projection } = await makeSignedAccountResourceRecipient({ homeId: preset.homeId, accountId: 'owner', recoverySecret: ownerSecret });
             harness.answer(serverId, '/v1/machines/presets/recipient-census', { select: value => ({ body: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [{
                 account: { kind: 'account', accountId: 'owner', name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
                 readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey, 'base64'),
                     contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
                 envelopeStatus: ManagedMachinePresetRecipientCensusInputV1Schema.parse(value).presetId ? 'prepared' : 'missing',
+                ...projection,
             }] } }) });
         }
         let stored: import('@happier-dev/protocol/machines/managed/managedMachinePresetV1').ManagedMachinePresetV1 | undefined;
