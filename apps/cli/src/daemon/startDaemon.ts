@@ -119,6 +119,7 @@ import { resolveDaemonOwnershipConflictExitCode } from '@/daemon/ownership/resol
 import { resolveDaemonServiceCliRuntimeFromEnv } from '@/daemon/service/cli';
 
 import { daemonInspectionMatchesInstalledHappyVersion, forceStopKnownDaemonPid, inspectDaemonRunningStateAndCleanupStaleState, resolveDaemonSpawnSessionByNonce, stopDaemon } from './controlClient';
+import { acquireDaemonStartupLock, getDaemonStartupOwnerVerificationFailure } from './startup/acquireDaemonStartupLock';
 import { createRuntimeAuthFailureReportIntake, startDaemonControlServer } from './controlServer';
 import { readBuiltInCatalogAgentIdFromBackendTarget, resolveTrackedSessionCatalogAgentId } from './sessions/resolveTrackedSessionCatalogAgentId';
 import { extractResumeIdFromCommand } from './sessions/extractResumeIdFromCommand';
@@ -261,7 +262,6 @@ import { serializeDaemonInitialGoalForEnv, HAPPIER_DAEMON_INITIAL_GOAL_ENV_KEY }
 import { resolveExistingSessionAttachContext } from './sessionEncryption/resolveExistingSessionAttachContext';
 import { resolveWaitForAuthConfig } from './startup/waitForAuthConfig';
 import { ensureSessionDirectory } from './startup/ensureSessionDirectory';
-import { acquireDaemonStartupLock, getDaemonStartupOwnerVerificationFailure } from './startup/acquireDaemonStartupLock';
 import { waitForInitialCredentials } from './startup/waitForInitialCredentials';
 import { resolveDaemonDiagnosticSubsystemGates } from './startup/diagnosticSubsystemGates';
 import { createDaemonEventLoopStallMonitor } from './diagnostics/daemonEventLoopStallMonitor';
