@@ -170,11 +170,11 @@ export function presentProjectSourceAddressRefusal(
 
 /**
  * Why a failed check failed, in the shared Action failure copy; null when the code has no words of its own, so a
- * machine code is never shown in its place.
+ * machine code is never shown in its place. The check is a read that changes nothing, so a lost answer is safe to retry.
  */
 export function presentProjectSourceAddressRefusalCause(resolution: ProjectSourceAddressResolution): string | null {
   if (resolution.kind !== 'unavailable' || !resolution.errorCode) return null;
-  return resolveActionExecutionErrorMessage({ code: resolution.errorCode }, '', { closedCodesOnly: true }) || null;
+  return resolveActionExecutionErrorMessage({ code: resolution.errorCode }, '', { closedCodesOnly: true, safeToRetry: true }) || null;
 }
 
 /** The refusal and its cause as one sentence, for a surface with a single message slot. */

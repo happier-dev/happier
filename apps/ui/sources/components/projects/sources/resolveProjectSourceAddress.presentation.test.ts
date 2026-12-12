@@ -16,6 +16,15 @@ describe('a Machine that could not check an address', () => {
         expect(cause).toBe(t('errors.daemonUnavailableBody'));
         expect(`${title} ${cause}`).not.toContain(code);
     });
+    // The check changes nothing, so a lost answer is a read to repeat, never an effect to "refresh and check" (NR-1).
+    it.each(['action_outcome_unknown', 'outcome_unknown'])('says %s as a read to try again, never as an unconfirmed effect', code => {
+        const resolution = unavailable(code);
+        const cause = presentProjectSourceAddressRefusalCause(resolution);
+        expect(cause).toBe(t('errors.tryAgain'));
+        expect(cause).not.toBe(t('errors.scmOutcomeUnknown'));
+        expect(presentProjectSourceAddressRefusalText(resolution, 'projects.sources.addressCheckFailed', () => 'Build box'))
+            .not.toContain(t('errors.scmOutcomeUnknown'));
+    });
     it('says no cause, and no code, when the failure has no words of its own', () => {
         const resolution = unavailable('some_unworded_code');
         expect(presentProjectSourceAddressRefusal(resolution, 'projects.sources.addressCheckFailed', () => 'Build box'))

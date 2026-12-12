@@ -703,6 +703,10 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
             title={t('projects.sources.address')}
             value={addressText}
             placeholder={t('projects.sources.addressPlaceholder')}
+            // A repository address is a long mono link: the field spans the row, and a refusal reads under it at the
+            // row's width (Open's Repository field is mono too).
+            monospace
+            accessoryLayout="stacked"
             autoCapitalize="none"
             autoComplete="off"
             autoFocus={props.creating}

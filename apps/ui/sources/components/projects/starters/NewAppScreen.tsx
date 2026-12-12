@@ -248,9 +248,14 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
     { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
   React.useEffect(() => registrySearch.cancel, [registrySearch]);
+  // Your code → a pasted link to a repository that is not a Project here yet (owner ruling 20:50Z).
+  const [pastedRepository, setPastedRepository] = React.useState<Readonly<{ selector: ProjectSourceRepositorySelectorV1;
+    save: () => Promise<ProjectSourceV1 | undefined> }> | null>(null);
   const changeQuery = React.useCallback((next: string) => {
     userInteractedRef.current = true;
     setQuery(next);
+    // The pasted repository is the field's own reading: other text withdraws it until that text is read in turn.
+    setPastedRepository(null);
     const term = isRepositoryAddressCandidate(next) ? '' : next.trim();
     if (term) registrySearch.debounced(term);
     else {
@@ -295,9 +300,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   );
   // Already built and From the catalog (lab f1src): a way that continues outside this dialog, chosen like the others.
   const [door, setDoor] = React.useState<Door | null>(initialSessionDraft?.door ?? null);
-  // Your code → a pasted link to a repository that is not a Project here yet (owner ruling 20:50Z).
-  const [pastedRepository, setPastedRepository] = React.useState<Readonly<{ selector: ProjectSourceRepositorySelectorV1;
-    save: () => Promise<ProjectSourceV1 | undefined> }> | null>(null);
   // Saving the pasted repository as this Home's Source, on Continue; the step stays until it is kept.
   const [savingSource, setSavingSource] = React.useState(false);
   // What the deploy steps deploy, once the source step is answered; the draft frames each of its steps here.
