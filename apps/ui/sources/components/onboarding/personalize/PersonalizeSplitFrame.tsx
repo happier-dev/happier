@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { ScrollView, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { personalizeLayoutTokens } from './personalizeLayoutTokens';
 
@@ -20,15 +20,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         minHeight: 0,
         justifyContent: 'flex-start',
         position: 'relative',
-        backgroundColor: theme.dark ? 'rgba(5,5,8,.94)' : 'rgba(250,249,247,.96)',
     },
+    // The column sits on the frame's own surface; its seam is the divider ink. Both are theme tokens, so a live theme
+    // switch repaints them (a `theme.dark` branch inside a stylesheet is read once and stays on the first theme).
     narrationPaneLeft: {
         borderRightWidth: 1,
-        borderRightColor: theme.dark ? personalizeLayoutTokens.narration.dividerColor.dark : personalizeLayoutTokens.narration.dividerColor.light,
+        borderRightColor: theme.colors.border.divider,
     },
     narrationPaneRight: {
         borderLeftWidth: 1,
-        borderLeftColor: theme.dark ? personalizeLayoutTokens.narration.dividerColor.dark : personalizeLayoutTokens.narration.dividerColor.light,
+        borderLeftColor: theme.colors.border.divider,
     },
     scrollFill: {
         flex: 1,
@@ -61,7 +62,6 @@ export function PersonalizeSplitFrame(props: Readonly<{
     stage: React.ReactNode;
 }>): React.ReactElement {
     const styles = stylesheet;
-    useUnistyles();
     const narrationPane = (
         <View
             key="narration"
