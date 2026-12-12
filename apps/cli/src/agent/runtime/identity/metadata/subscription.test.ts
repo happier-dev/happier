@@ -5,6 +5,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { Metadata } from '@/api/types';
 import type { NormalizedRuntimeIdentityPublicationV1 } from '@/agent/runtime/events/createNormalizedRuntimeEventWriter';
 import { createSessionOwnerMetadataV1, SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { readRuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtimeDescriptorV1';
 import { readSessionCapabilityAgentFactsV1 } from '@happier-dev/protocol/reach/capabilityApplyTimingV1';
 import { createCliRuntimeSessionStateBridge } from '@/agent/runtime/state/bridge';
 import { createAgentSessionRuntimeEventStream } from '@/agent/runtime/session/events/agentSessionRuntimeEventStream';
@@ -802,6 +803,40 @@ describe('subscribeSessionRuntimePublicationToMetadata — matched native resume
     expect(harness.sessionState.writeHappierField).toHaveBeenLastCalledWith(expect.objectContaining({
       value: { metadataKey: 'claudeSessionId', value: 'claude-1', nativeSessionLogPath: null },
     }));
+  });
+
+  it('clears a recorded transcript address when the same native log is retracted', async () => {
+    const { session, runtime } = createHarness();
+    let metadata = createTestMetadata({
+      flavor: 'claude', machineId: 'owner-machine',
+      runtimeDescriptorV1: { v: 1, agentId: 'claude', provider: {} },
+    });
+    const state = createCliRuntimeSessionStateBridge({
+      session, credentials: { token: 'test-home', encryption: null },
+      metadataPort: { update: async (_sessionId, updater) => {
+        metadata = createTestMetadata(updater(metadata));
+        return { ok: true, version: 1 };
+      } },
+    });
+    const source = { kind: 'claudeConfig' as const, configDir: '/home/u/.claude', projectId: 'project' };
+    const publication = subscribeSessionRuntimePublicationToMetadata({
+      session, sessionState: state.engine, providerSessionMetadataKey: 'claudeSessionId',
+      runtime: { ...runtime, describeExternalTranscriptSource: ({ nativeSessionLogPath }) => nativeSessionLogPath ? source : undefined },
+    });
+    const identity = { kind: 'provider-session-id' as const, providerSessionId: 'claude-1',
+      sequence: 1, sessionId: session.sessionId, emittedAtMs: 1 };
+    const { signal } = new AbortController();
+    try {
+      publication.observeRuntimeEvent({ ...identity, nativeSessionLogPath: '/home/u/.claude/projects/project/claude-1.jsonl' });
+      await publication.waitForProviderSessionIdPublication(identity.providerSessionId, signal);
+      expect(readRuntimeDescriptorV1(metadata.runtimeDescriptorV1)?.nativeExternalTranscriptSource?.source).toEqual(source);
+      publication.observeRuntimeEvent({ ...identity, sequence: 2 });
+      await publication.waitForProviderSessionIdPublication(identity.providerSessionId, signal);
+      expect(metadata.claudeSessionId).toBe(identity.providerSessionId);
+      expect(readRuntimeDescriptorV1(metadata.runtimeDescriptorV1)?.nativeExternalTranscriptSource).toBeUndefined();
+    } finally {
+      publication();
+    }
   });
 
   it('ignores a non-string log path rather than trusting it', () => {

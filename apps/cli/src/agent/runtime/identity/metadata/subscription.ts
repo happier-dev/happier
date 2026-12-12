@@ -55,7 +55,7 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
   let lastPublishedNativeIdentity: Readonly<{
     providerSessionId: string;
     nativeSessionLogPath: string | null;
-    nativeExternalTranscriptSource: ReturnType<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>> | undefined;
+    nativeExternalTranscriptSource: ReturnType<NonNullable<RuntimeTurnOperations['describeExternalTranscriptSource']>>;
   }> | null = null;
   let nativeIdentityPublication: Readonly<{
     providerSessionId: string;
@@ -113,11 +113,16 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
       return;
     }
     const nativeSessionLogPath = (typeof rawNativeSessionLogPath === 'string' && rawNativeSessionLogPath.trim()) || null;
-    const nativeExternalTranscriptSource = params.publishOwnerMetadata === false ? undefined
+    const previousNativeIdentity = lastPublishedNativeIdentity;
+    const observedSource = params.publishOwnerMetadata === false ? undefined
       : params.runtime.describeExternalTranscriptSource?.({ providerSessionId, nativeSessionLogPath });
+    const retractsSource = params.publishOwnerMetadata !== false && nativeSessionLogPath === null
+      && previousNativeIdentity?.providerSessionId === providerSessionId
+      && (previousNativeIdentity.nativeExternalTranscriptSource === null
+        || (previousNativeIdentity.nativeSessionLogPath !== null && previousNativeIdentity.nativeExternalTranscriptSource !== undefined));
+    const nativeExternalTranscriptSource = observedSource === undefined && retractsSource ? null : observedSource;
     const nativeIdentityKey = { providerSessionId, nativeSessionLogPath, nativeExternalTranscriptSource };
     if (isDeepStrictEqual(lastPublishedNativeIdentity, nativeIdentityKey)) return;
-    const previousNativeIdentity = lastPublishedNativeIdentity;
     lastPublishedNativeIdentity = nativeIdentityKey;
     const result = params.sessionState.writeHappierField({
       sessionId: params.session.sessionId,
