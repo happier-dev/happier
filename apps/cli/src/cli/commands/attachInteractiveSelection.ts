@@ -116,13 +116,14 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
   }
 >): Promise<AttachSelectionModel> {
   const sessionHostBridge = getSessionHostBridge();
-  const tmuxAvailable = await params.isTmuxAvailableFn();
-  const rows: SessionActionSelectorRow[] = [];
-  const ineligibilityExplanations: AttachIneligibilityExplanation[] = [];
-  const remoteProviderMetadataBySessionId = new Map<string, {
-    backendId: string;
-    metadata: AttachSessionMetadataV1;
-  }>();
+  const insideTmux = Boolean(process.env.TMUX);
+  const currentTmuxSocketPath = typeof process.env.TMUX === 'string'
+    ? process.env.TMUX.split(',')[0]?.trim() || null
+    : null;
+  const candidates: Array<Readonly<{
+    rawSession: RawSessionListRow;
+    rowModel: ReturnType<typeof buildCliSessionRowModel>;
+  }>> = [];
   for (const rawSession of params.sessions) {
     const rowModel = buildCliSessionRowModel({
       credentials: params.credentials,
@@ -130,22 +131,48 @@ export async function buildAttachSelectionModelFromSessions(params: Readonly<
       accountEncryptionMode: params.accountEncryptionMode,
     });
     if (rowModel.isSystem) continue;
+    candidates.push({ rawSession, rowModel });
+  }
 
-    const localInfo = await params.readTerminalAttachmentInfoFn({
-      happyHomeDir: configuration.happyHomeDir,
-      sessionId: rawSession.id,
-    });
-    const eligibility = sessionHostBridge.evaluateAttachEligibility({
-      credentials: params.credentials,
-      rawSession,
-      accountEncryptionMode: params.accountEncryptionMode,
-      currentMachineId: params.currentMachineId,
-      currentMachineHost: params.currentMachineHost,
-      localAttachmentInfo: localInfo,
-      insideTmux: Boolean(process.env.TMUX),
-      currentTmuxSocketPath: typeof process.env.TMUX === 'string' ? process.env.TMUX.split(',')[0]?.trim() || null : null,
-    });
-    const resolvedEligibility = await eligibility;
+  const [tmuxSettledList, probeSettledList] = await Promise.all([
+    Promise.allSettled([(async () => await params.isTmuxAvailableFn())()]),
+    Promise.allSettled(candidates.map(async ({ rawSession, rowModel }) => {
+      const localInfo = await params.readTerminalAttachmentInfoFn({
+        happyHomeDir: configuration.happyHomeDir,
+        sessionId: rawSession.id,
+      });
+      const resolvedEligibility = await sessionHostBridge.evaluateAttachEligibility({
+        credentials: params.credentials,
+        rawSession,
+        accountEncryptionMode: params.accountEncryptionMode,
+        currentMachineId: params.currentMachineId,
+        currentMachineHost: params.currentMachineHost,
+        localAttachmentInfo: localInfo,
+        insideTmux,
+        currentTmuxSocketPath,
+      });
+      return { rowModel, localInfo, resolvedEligibility };
+    })),
+  ]);
+  const tmuxSettled = tmuxSettledList[0]!;
+  if (tmuxSettled.status === 'rejected') throw tmuxSettled.reason;
+  const tmuxAvailable = tmuxSettled.value;
+  for (const settled of probeSettledList) {
+    if (settled.status === 'rejected') throw settled.reason;
+  }
+
+  const rows: SessionActionSelectorRow[] = [];
+  const ineligibilityExplanations: AttachIneligibilityExplanation[] = [];
+  const remoteProviderMetadataBySessionId = new Map<string, {
+    backendId: string;
+    metadata: AttachSessionMetadataV1;
+  }>();
+  for (const settled of probeSettledList) {
+    const { rowModel, localInfo, resolvedEligibility } = (settled as PromiseFulfilledResult<{
+      rowModel: ReturnType<typeof buildCliSessionRowModel>;
+      localInfo: TerminalAttachmentInfo | null;
+      resolvedEligibility: Awaited<ReturnType<ReturnType<typeof getSessionHostBridge>['evaluateAttachEligibility']>>;
+    }>).value;
 
     const metadata = resolvedEligibility.metadata ?? null;
     const metadataMachineId = readMetadataString(metadata, 'machineId');

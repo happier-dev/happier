@@ -220,10 +220,17 @@ async function discoverWithTimeout(
   }
 }
 
+function hasExactDiscoveredEndpointKeys(endpoint: object): boolean {
+  let keyCount = 0;
+  for (const key in endpoint) {
+    if (!Object.prototype.hasOwnProperty.call(endpoint, key)) continue;
+    if (key !== 'id' && key !== 'kind' && key !== 'name' && key !== 'url') return false;
+    keyCount += 1;
+  }
+  return keyCount === 4;
+}
+
 function assertDiscoveredMcpEndpointSafeForDetection(endpoint: PluginMcpDiscoveredEndpoint): void {
-  const keys = typeof endpoint === 'object' && endpoint !== null && !Array.isArray(endpoint)
-    ? Object.keys(endpoint).sort()
-    : [];
   if (
     typeof endpoint !== 'object'
     || endpoint === null
@@ -234,11 +241,7 @@ function assertDiscoveredMcpEndpointSafeForDetection(endpoint: PluginMcpDiscover
     || endpoint.name.trim().length === 0
     || (endpoint.kind !== 'http' && endpoint.kind !== 'sse')
     || typeof endpoint.url !== 'string'
-    || keys.length !== 4
-    || keys[0] !== 'id'
-    || keys[1] !== 'kind'
-    || keys[2] !== 'name'
-    || keys[3] !== 'url'
+    || !hasExactDiscoveredEndpointKeys(endpoint)
     || !PluginMcpServerTransportV1Schema.safeParse({
       kind: 'http',
       url: endpoint.url,
@@ -253,12 +256,13 @@ function normalizeDiscoveredEndpoint(params: Readonly<{
   loadedInHappierSessions: boolean;
   registrationId: string;
   directory: string | null;
+  workspaceRoot: string | undefined;
   endpoint: PluginMcpDiscoveredEndpoint;
 }>): DetectedMcpServerV1 {
   const source = Object.freeze({
     kind: params.directory ? 'project' as const : 'user' as const,
     path: `plugin:${params.registrationId}`,
-    ...(params.directory && isAbsolute(params.directory) ? { workspaceRoot: canonicalizePathSync(params.directory) } : {}),
+    ...(params.workspaceRoot !== undefined ? { workspaceRoot: params.workspaceRoot } : {}),
   });
 
   return {
@@ -333,6 +337,16 @@ export async function detectProviderMcpServers(params: Readonly<{
   const discoverySources = await acquireDiscoverySources(providers, params.runtimeRegistry);
   warnings.push(...discoverySources.warnings);
 
+  let cachedWorkspaceRoot: string | undefined;
+  let hasCachedWorkspaceRoot = false;
+  const resolveWorkspaceRoot = (): string | undefined => {
+    if (!hasCachedWorkspaceRoot) {
+      hasCachedWorkspaceRoot = true;
+      cachedWorkspaceRoot = directory && isAbsolute(directory) ? canonicalizePathSync(directory) : undefined;
+    }
+    return cachedWorkspaceRoot;
+  };
+
   try {
     params.signal?.throwIfAborted();
     const outcomes = await Promise.all(discoverySources.entries.map(async (entry) => {
@@ -377,6 +391,7 @@ export async function detectProviderMcpServers(params: Readonly<{
             loadedInHappierSessions: entry.loadedInHappierSessions,
             registrationId: entry.sourceId,
             directory,
+            workspaceRoot: resolveWorkspaceRoot(),
             endpoint,
           }));
         }

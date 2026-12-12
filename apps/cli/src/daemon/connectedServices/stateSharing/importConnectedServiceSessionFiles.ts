@@ -59,12 +59,25 @@ export async function importConnectedServiceSessionFiles(params: Readonly<{
         relativePath,
       });
     }
+    const ensuredDirs = new Map<string, Promise<void>>();
+    const ensureDir = (dir: string): Promise<void> => {
+      let pending = ensuredDirs.get(dir);
+      if (!pending) {
+        pending = mkdir(dir, { recursive: true }).then(() => undefined, (error) => {
+          ensuredDirs.delete(dir);
+          throw error;
+        });
+        ensuredDirs.set(dir, pending);
+      }
+      return pending;
+    };
     const importedDetails = await mapWithConcurrency(eligible, IMPORT_SESSION_FILE_CONCURRENCY, async (entry) => (
       await importSessionFile({
         sourcePath: entry.sourcePath,
         destinationPath: entry.destinationPath,
         relativePath: entry.relativePath,
         mergeSharedStateFile: root.mergeSharedStateFile,
+        ensureDir,
       })
     ));
     for (const detail of importedDetails) {
@@ -102,40 +115,57 @@ async function listImportableFiles(root: string, includePaths?: Iterable<string>
     }
     return true;
   }) : null;
-  if (!roots) queue.push(root);
-  for (const selectedPath of roots ?? []) {
-    const segments = selectedPath.split('/');
-    let path = root;
-    // Selecting a deep file must retain enumeration's refusal to follow a
-    // symlinked root or ancestor into another store.
-    for (let index = 0; index < segments.length; index++) {
-      path = join(path, segments[index]!);
-      let entryStat;
-      try {
-        entryStat = await lstat(path);
-      } catch (error) {
-        if (isEnoentError(error)) break;
-        throw error;
-      }
-      if (index < segments.length - 1) {
-        if (!entryStat.isDirectory()) break;
-      } else if (entryStat.isDirectory()) {
-        queue.push(path);
-      } else if (entryStat.isFile()) {
-        files.push(path);
-      }
+  if (!roots) {
+    queue.push(root);
+  } else {
+    const resolvedRoots = await mapWithConcurrency(
+      roots,
+      IMPORT_SESSION_FILE_CONCURRENCY,
+      async (selectedPath): Promise<Readonly<{ dir?: string; file?: string }>> => {
+        const segments = selectedPath.split('/');
+        let path = root;
+        // Selecting a deep file must retain enumeration's refusal to follow a
+        // symlinked root or ancestor into another store.
+        for (let index = 0; index < segments.length; index++) {
+          path = join(path, segments[index]!);
+          let entryStat;
+          try {
+            entryStat = await lstat(path);
+          } catch (error) {
+            if (isEnoentError(error)) return {};
+            throw error;
+          }
+          if (index < segments.length - 1) {
+            if (!entryStat.isDirectory()) return {};
+          } else if (entryStat.isDirectory()) {
+            return { dir: path };
+          } else if (entryStat.isFile()) {
+            return { file: path };
+          }
+        }
+        return {};
+      },
+    );
+    for (const resolved of resolvedRoots) {
+      if (resolved.dir) queue.push(resolved.dir);
+      else if (resolved.file) files.push(resolved.file);
     }
   }
-  for (let queueIndex = 0; queueIndex < queue.length; queueIndex += 1) {
-    const dir = queue[queueIndex];
-    if (!dir) break;
-    const entries = await readdir(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        queue.push(path);
-      } else if (entry.isFile()) {
-        files.push(path);
+  while (queue.length > 0) {
+    const batch = queue.splice(0, queue.length);
+    const dirEntriesList = await mapWithConcurrency(
+      batch,
+      IMPORT_SESSION_FILE_CONCURRENCY,
+      async (dir) => ({ dir, entries: await readdir(dir, { withFileTypes: true }) }),
+    );
+    for (const { dir, entries } of dirEntriesList) {
+      for (const entry of entries) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          queue.push(path);
+        } else if (entry.isFile()) {
+          files.push(path);
+        }
       }
     }
   }
@@ -188,6 +218,7 @@ async function importSessionFile(params: Readonly<{
   destinationPath: string;
   relativePath: string;
   mergeSharedStateFile?: AgentConnectedAccountSharedStateFileMergeV1;
+  ensureDir: (dir: string) => Promise<void>;
 }>): Promise<ConnectedServiceSessionFileImportDetail | null> {
   let incomingContents: Buffer;
   try {
@@ -215,7 +246,7 @@ async function importSessionFile(params: Readonly<{
     });
     if (merge) {
       if (merge.appendText.length > 0) {
-        await mkdir(dirname(params.destinationPath), { recursive: true });
+        await params.ensureDir(dirname(params.destinationPath));
         await appendFile(params.destinationPath, merge.appendText, { encoding: 'utf8', mode: 0o600 });
       }
       return {
@@ -226,10 +257,12 @@ async function importSessionFile(params: Readonly<{
       };
     }
   }
-  const identical = params.mergeSharedStateFile
-    ? currentContents !== null && createHash('sha256').update(currentContents).digest('hex') === sourceHash
-    : await filesHaveSameHash(params.destinationPath, sourceHash);
-  if (identical) {
+  const destinationState: 'same' | 'different' | 'missing' = params.mergeSharedStateFile
+    ? (currentContents === null
+        ? 'missing'
+        : (createHash('sha256').update(currentContents).digest('hex') === sourceHash ? 'same' : 'different'))
+    : await compareFileHash(params.destinationPath, sourceHash);
+  if (destinationState === 'same') {
     return {
       sourcePath: params.sourcePath,
       destinationPath: params.destinationPath,
@@ -238,7 +271,9 @@ async function importSessionFile(params: Readonly<{
     };
   }
 
-  const destination = await resolveWritableDestinationPath(params.destinationPath, sourceHash);
+  const destination = destinationState === 'missing'
+    ? { path: params.destinationPath, alreadyImported: false }
+    : await resolveConflictDestinationPath(params.destinationPath, sourceHash);
   if (destination.alreadyImported) {
     return {
       sourcePath: params.sourcePath,
@@ -248,7 +283,7 @@ async function importSessionFile(params: Readonly<{
     };
   }
   try {
-    await copyFileAtomically(params.sourcePath, destination.path);
+    await copyFileAtomically(params.sourcePath, destination.path, params.ensureDir);
   } catch (error) {
     if (isEnoentError(error)) {
       return null;
@@ -263,29 +298,20 @@ async function importSessionFile(params: Readonly<{
   };
 }
 
-async function filesHaveSameHash(path: string, expectedHash: string): Promise<boolean> {
+async function compareFileHash(path: string, expectedHash: string): Promise<'same' | 'different' | 'missing'> {
   try {
     const actualHash = await hashFile(path);
-    return actualHash === expectedHash;
+    return actualHash === expectedHash ? 'same' : 'different';
   } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err?.code === 'ENOENT') return false;
+    if (isEnoentError(error)) return 'missing';
     throw error;
   }
 }
 
-async function resolveWritableDestinationPath(destinationPath: string, sourceHash: string): Promise<Readonly<{
+async function resolveConflictDestinationPath(destinationPath: string, sourceHash: string): Promise<Readonly<{
   path: string;
   alreadyImported: boolean;
 }>> {
-  try {
-    await lstat(destinationPath);
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException;
-    if (err?.code === 'ENOENT') return { path: destinationPath, alreadyImported: false };
-    throw error;
-  }
-
   const dir = dirname(destinationPath);
   const ext = extname(destinationPath);
   const stem = basename(destinationPath, ext);
@@ -293,19 +319,18 @@ async function resolveWritableDestinationPath(destinationPath: string, sourceHas
   for (let attempt = 0; ; attempt += 1) {
     const suffix = attempt === 0 ? '' : `-${attempt}`;
     const candidate = join(dir, `${stem}.happier-import-${hashPrefix}${suffix}${ext}`);
-    if (await filesHaveSameHash(candidate, sourceHash)) return { path: candidate, alreadyImported: true };
-    try {
-      await lstat(candidate);
-    } catch (error) {
-      const err = error as NodeJS.ErrnoException;
-      if (err?.code === 'ENOENT') return { path: candidate, alreadyImported: false };
-      throw error;
-    }
+    const candidateState = await compareFileHash(candidate, sourceHash);
+    if (candidateState === 'same') return { path: candidate, alreadyImported: true };
+    if (candidateState === 'missing') return { path: candidate, alreadyImported: false };
   }
 }
 
-async function copyFileAtomically(sourcePath: string, destinationPath: string): Promise<void> {
-  await mkdir(dirname(destinationPath), { recursive: true });
+async function copyFileAtomically(
+  sourcePath: string,
+  destinationPath: string,
+  ensureDir: (dir: string) => Promise<void>,
+): Promise<void> {
+  await ensureDir(dirname(destinationPath));
   const tempPath = `${destinationPath}.happier-import-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   try {
     await copyFile(sourcePath, tempPath);

@@ -29,11 +29,24 @@ export type PluginCommandProjection = Readonly<{
 
 /** Longest available command prefix, shared by field compilation and admitted reads. */
 export function findPluginCommandCompletionCommand(projection: PluginCommandProjection, committed: readonly string[]): PluginCommandProjectionEntry | null {
-  return projection.commands.filter((candidate) => (
-    candidate.status === 'available'
-    && candidate.path.length <= committed.length
-    && candidate.path.every((segment, index) => committed[index] === segment)
-  )).sort((left, right) => right.path.length - left.path.length)[0] ?? null;
+  let best: PluginCommandProjectionEntry | null = null;
+  const committedLen = committed.length;
+  for (let i = 0; i < projection.commands.length; i += 1) {
+    const candidate = projection.commands[i]!;
+    if (candidate.status !== 'available') continue;
+    const path = candidate.path;
+    if (path.length > committedLen) continue;
+    if (best !== null && path.length <= best.path.length) continue;
+    let matches = true;
+    for (let j = 0; j < path.length; j += 1) {
+      if (committed[j] !== path[j]) {
+        matches = false;
+        break;
+      }
+    }
+    if (matches) best = candidate;
+  }
+  return best;
 }
 
 const COMMAND_PATH_SEGMENT = /^[a-z][a-z0-9-]*$/;
@@ -98,6 +111,8 @@ export function resolvePluginCommandMetadata<T extends PluginCommandActionMetada
     const qualifiedId = qualifiedCommandId(command);
     if (!qualifiedId) continue;
     const availability = params.resolveAvailability(command);
+    const title = readLocalizedText(declaration.title) ?? declaration.id;
+    const description = readLocalizedText(declaration.description);
     const paths = [declaration.cli.path, ...(declaration.cli.aliases ?? [])];
     const seenPaths = new Set<string>();
     for (const declaredPath of paths) {
@@ -119,10 +134,8 @@ export function resolvePluginCommandMetadata<T extends PluginCommandActionMetada
         qualifiedId,
         qualifiedActionId: qualifiedId,
         path: Object.freeze(path),
-        title: readLocalizedText(declaration.title) ?? declaration.id,
-        ...(readLocalizedText(declaration.description)
-          ? { description: readLocalizedText(declaration.description)! }
-          : {}),
+        title,
+        ...(description ? { description } : {}),
         visibility: declaration.cli.visibility ?? 'default',
         tmux: declaration.cli.tmux ?? 'inherit',
         status: availability.outcome === 'visible' ? 'available' : 'unavailable',
@@ -160,29 +173,49 @@ export function resolvePluginCommandMetadata<T extends PluginCommandActionMetada
     });
   }).sort(compareCommands);
 
-  const roots = [...new Set(commands.map((command) => command.path[0]!))].sort();
-  const rootHelpEntries = roots.flatMap((root): CliCommandSurfaceEntry[] => {
-    const visibleCommands = commands.filter((command) => (
-      command.path[0] === root
-      && command.status === 'available'
-      && command.visibility === 'default'
-    ));
-    if (visibleCommands.length === 0) return [];
+  const rootSet = new Set<string>();
+  const visibleByRoot = new Map<string, PluginCommandProjectionEntry[]>();
+  for (let i = 0; i < commands.length; i += 1) {
+    const command = commands[i]!;
+    const root = command.path[0]!;
+    rootSet.add(root);
+    if (command.status === 'available' && command.visibility === 'default') {
+      let bucket = visibleByRoot.get(root);
+      if (bucket === undefined) {
+        bucket = [];
+        visibleByRoot.set(root, bucket);
+      }
+      bucket.push(command);
+    }
+  }
+  const roots = [...rootSet].sort();
+  const rootHelpEntries: CliCommandSurfaceEntry[] = [];
+  for (let i = 0; i < roots.length; i += 1) {
+    const root = roots[i]!;
+    const visibleCommands = visibleByRoot.get(root);
+    if (!visibleCommands || visibleCommands.length === 0) continue;
     const description = visibleCommands.length === 1
       ? visibleCommands[0]!.description ?? visibleCommands[0]!.title
       : 'Plugin commands';
-    return [{
+    let allowTmux = false;
+    for (let j = 0; j < visibleCommands.length; j += 1) {
+      if (visibleCommands[j]!.tmux !== 'forbidden') {
+        allowTmux = true;
+        break;
+      }
+    }
+    rootHelpEntries.push(Object.freeze({
       command: root,
       rootHelpLabel: 'happier ' + root,
       rootHelpDescription: description,
-      allowTmux: visibleCommands.some((command) => command.tmux !== 'forbidden'),
-    }];
-  });
+      allowTmux,
+    }));
+  }
 
   return Object.freeze({
     roots: Object.freeze(roots),
     commands: Object.freeze(commands),
-    rootHelpEntries: Object.freeze(rootHelpEntries.map((entry) => Object.freeze(entry))),
+    rootHelpEntries: Object.freeze(rootHelpEntries),
     diagnostics: Object.freeze(diagnostics),
   });
 }

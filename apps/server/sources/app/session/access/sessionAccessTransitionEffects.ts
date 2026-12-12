@@ -153,6 +153,29 @@ export async function applySessionAccessTransitionsEffectsInTx(tx: Tx, transitio
         await acquireSessionAccessTransitionCursorLocksInTx(tx, unfencedSessionIds, [...unfencedAccountIds]);
     }
     const publications: AccountChangePublication[] = [];
+    const grantedSessionIds: string[] = [];
+    for (const transition of transitions) {
+        const { sessionId } = transition;
+        const { grantedAccountIds } = effectsBySession.get(sessionId)!;
+        if (grantedAccountIds.length === 0) continue;
+        grantedSessionIds.push(sessionId);
+    }
+    const candidateOwnerBySessionId = new Map<string, string>();
+    if (grantedSessionIds.length > 0) {
+        const uniqueGrantedSessionIds = [...new Set(grantedSessionIds)];
+        for (const chunk of portableQueryChunks({ values: uniqueGrantedSessionIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            const candidates = await tx.session.findMany({
+                where: {
+                    id: { in: [...chunk] },
+                    OR: [SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE, { encryptionMode: "e2ee" }],
+                },
+                select: { id: true, accountId: true },
+            });
+            for (const candidate of candidates) {
+                candidateOwnerBySessionId.set(candidate.id, candidate.accountId);
+            }
+        }
+    }
     for (const transition of transitions) {
         const { sessionId } = transition;
         const { grantedAccountIds } = effectsBySession.get(sessionId)!;
@@ -162,14 +185,11 @@ export async function applySessionAccessTransitionsEffectsInTx(tx: Tx, transitio
         // work this creates: a retained layout-0 upgrade, or recipient keys for an
         // E2EE Session. The wake names no recipient; the audience census decides.
         // The existing Session audience fence already includes that owner.
-        const candidate = await tx.session.findFirst({
-            where: { id: sessionId, OR: [SESSION_METADATA_PRIVACY_UPGRADE_SOURCE_WHERE, { encryptionMode: "e2ee" }] },
-            select: { accountId: true },
-        });
-        if (candidate && grantedAccountIds.some(accountId => accountId !== candidate.accountId)
-            && !transition.additionalPublicationAccountIds?.includes(candidate.accountId)) {
+        const candidateAccountId = candidateOwnerBySessionId.get(sessionId);
+        if (candidateAccountId && grantedAccountIds.some(accountId => accountId !== candidateAccountId)
+            && !transition.additionalPublicationAccountIds?.includes(candidateAccountId)) {
             publications.push(...await markAccountsChanged(tx, {
-                accountIds: [candidate.accountId], kind: "share", entityId: sessionId,
+                accountIds: [candidateAccountId], kind: "share", entityId: sessionId,
             }));
         }
     }

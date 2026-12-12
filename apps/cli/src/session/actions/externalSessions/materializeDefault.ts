@@ -308,7 +308,7 @@ type MaterializeCaptureStart = ExternalSessionMaterializeSourceAdmission & Reado
   capturedTailCursor: string | null;
 }>;
 
-async function stageRequiredHistoricalItems(input: Readonly<{
+export async function stageRequiredHistoricalItems(input: Readonly<{
   transcriptItems: readonly ExternalSessionTranscriptRawMessageV1[];
   workingDirectory: string | null;
   sourceReadRoots: readonly string[];
@@ -318,6 +318,13 @@ async function stageRequiredHistoricalItems(input: Readonly<{
   items: readonly unknown[];
   requiredItemFailures: ExternalSessionRequiredItemFailuresV1;
 }>> {
+  const settled = await Promise.allSettled(
+    input.transcriptItems.map(async (transcriptItem) => await stageExternalSessionHistoricalImportItem({
+      item: transcriptItem,
+      workingDirectory: input.workingDirectory,
+      sourceReadRoots: input.sourceReadRoots,
+    })),
+  );
   const items: unknown[] = [];
   const requiredItemFailures = {
     total: 0,
@@ -327,31 +334,29 @@ async function stageRequiredHistoricalItems(input: Readonly<{
     diagnosticsTruncated: false,
     diagnostics: [] as ExternalSessionRequiredItemDiagnosticV1[],
   };
-  for (const [sourceItemIndex, transcriptItem] of input.transcriptItems.entries()) {
-    try {
-      items.push(await stageExternalSessionHistoricalImportItem({
-        item: transcriptItem,
-        workingDirectory: input.workingDirectory,
-        sourceReadRoots: input.sourceReadRoots,
-      }));
-    } catch (error) {
-      if (!(error instanceof ExternalSessionHistoricalImportRequiredItemError)) throw error;
-      requiredItemFailures.total += 1;
-      requiredItemFailures[error.category] += 1;
-      if (
-        requiredItemFailures.diagnostics
-        && requiredItemFailures.diagnostics.length
-          < EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1
-      ) {
-        requiredItemFailures.diagnostics.push({
-          category: error.category,
-          sourceGeneration: input.sourceGeneration,
-          sourcePageIndex: input.sourcePageIndex,
-          sourceItemIndex,
-        });
-      } else {
-        requiredItemFailures.diagnosticsTruncated = true;
-      }
+  for (let sourceItemIndex = 0; sourceItemIndex < settled.length; sourceItemIndex += 1) {
+    const outcome = settled[sourceItemIndex]!;
+    if (outcome.status === 'fulfilled') {
+      items.push(outcome.value);
+      continue;
+    }
+    const error = outcome.reason;
+    if (!(error instanceof ExternalSessionHistoricalImportRequiredItemError)) throw error;
+    requiredItemFailures.total += 1;
+    requiredItemFailures[error.category] += 1;
+    if (
+      requiredItemFailures.diagnostics
+      && requiredItemFailures.diagnostics.length
+        < EXTERNAL_SESSION_REQUIRED_ITEM_DIAGNOSTIC_CAP_V1
+    ) {
+      requiredItemFailures.diagnostics.push({
+        category: error.category,
+        sourceGeneration: input.sourceGeneration,
+        sourcePageIndex: input.sourcePageIndex,
+        sourceItemIndex,
+      });
+    } else {
+      requiredItemFailures.diagnosticsTruncated = true;
     }
   }
   return {

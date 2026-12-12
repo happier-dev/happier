@@ -105,10 +105,16 @@ function acceptedSpellings(field: ActionCliField): readonly string[] {
     : [flag, ...field.aliases, `${flag}-json`];
 }
 
-function buildFieldSpellingIndex(fields: readonly ActionCliField[]): Readonly<{
+type FieldSpellingIndex = Readonly<{
   spellingsByField: ReadonlyMap<ActionCliField, readonly string[]>;
   fieldBySpelling: ReadonlyMap<string, ActionCliField>;
-}> {
+}>;
+
+const cachedFieldSpellingIndexes = new WeakMap<readonly ActionCliField[], FieldSpellingIndex>();
+
+function buildFieldSpellingIndex(fields: readonly ActionCliField[]): FieldSpellingIndex {
+  const cached = cachedFieldSpellingIndexes.get(fields);
+  if (cached !== undefined) return cached;
   const spellingsByField = new Map<ActionCliField, readonly string[]>();
   const fieldBySpelling = new Map<string, ActionCliField>();
   for (const field of fields) {
@@ -118,7 +124,35 @@ function buildFieldSpellingIndex(fields: readonly ActionCliField[]): Readonly<{
       if (!fieldBySpelling.has(spelling)) fieldBySpelling.set(spelling, field);
     }
   }
-  return { spellingsByField, fieldBySpelling };
+  const index: FieldSpellingIndex = { spellingsByField, fieldBySpelling };
+  cachedFieldSpellingIndexes.set(fields, index);
+  return index;
+}
+
+type PatternCompletionEntry = Readonly<{
+  visibility: CompiledActionCliCommand['visibility'];
+  pattern: readonly (string | ActionCliField)[];
+}>;
+
+const cachedPatternCompletionEntries = new WeakMap<
+  readonly CompiledActionCliCommand[],
+  readonly PatternCompletionEntry[]
+>();
+
+function getPatternCompletionEntries(
+  commands: readonly CompiledActionCliCommand[],
+): readonly PatternCompletionEntry[] {
+  let cached = cachedPatternCompletionEntries.get(commands);
+  if (cached === undefined) {
+    const entries = new Array<PatternCompletionEntry>(commands.length);
+    for (let i = 0; i < commands.length; i += 1) {
+      const command = commands[i]!;
+      entries[i] = { visibility: command.visibility, pattern: actionCliCommandPattern(command) };
+    }
+    cached = entries;
+    cachedPatternCompletionEntries.set(commands, cached);
+  }
+  return cached;
 }
 
 function collectUsedFlagsAndFieldStates(
@@ -175,20 +209,27 @@ function readDraftInput(
     : Object.freeze({});
 }
 
-/**
- * Completion for the Action-input part of either a bundled friendly command or
- * a contributed command. `committed` starts after the command path. Keeping
- * this path-agnostic lets both callers share flag/alias/enum semantics without
- * creating another command registry.
- */
-export function resolveActionCliInputCompletionCandidates(params: Readonly<{
+function hasCliOwnedFlagsToStrip(policy: ActionCliOwnedFlagPolicy | undefined): boolean {
+  return Boolean((policy?.booleanFlags?.length ?? 0) > 0 || (policy?.valueFlags?.length ?? 0) > 0);
+}
+
+function collectStaticActionCliInputCompletion(params: Readonly<{
   target: ActionCliParseTarget;
   committed: readonly string[];
   prefix: string;
-}>): readonly string[] {
-  if (params.committed.includes('--')) return Object.freeze([]);
-
+}>): Readonly<{
+  candidates: Set<string>;
+  terminated: boolean;
+  inline: ReturnType<typeof inlineValueCompletion>;
+  valueField: ActionCliField | null;
+  draftInput: Readonly<Record<string, unknown>> | null;
+  valueFieldState: ReturnType<typeof resolveActionCliFieldState> | null;
+}> {
   const candidates = new Set<string>();
+  if (params.committed.includes('--')) {
+    return { candidates, terminated: true, inline: null, valueField: null, draftInput: null, valueFieldState: null };
+  }
+
   const inline = inlineValueCompletion(params.target, params.prefix);
   const valueField = inline?.field ?? fieldForValuePosition(params.target, params.committed);
   const draftInput = readDraftInput(
@@ -199,7 +240,9 @@ export function resolveActionCliInputCompletionCandidates(params: Readonly<{
     const state = resolveActionCliFieldState(valueField, draftInput);
     if (!state.visible || state.disabled || (
       valueField.maxSelections !== null && state.selectionCount >= valueField.maxSelections
-    )) return Object.freeze([]);
+    )) {
+      return { candidates, terminated: false, inline, valueField, draftInput, valueFieldState: state };
+    }
     const completion = fieldValueCompletion(
       valueField,
       inline?.query ?? params.prefix,
@@ -208,7 +251,7 @@ export function resolveActionCliInputCompletionCandidates(params: Readonly<{
     for (const choice of valueField.choices ?? []) {
       if (choice.startsWith(completion.query)) candidates.add(completion.decorate(choice));
     }
-    return Object.freeze([...candidates].sort());
+    return { candidates, terminated: false, inline, valueField, draftInput, valueFieldState: state };
   }
 
   if (params.prefix === '' || params.prefix.startsWith('-')) {
@@ -228,6 +271,70 @@ export function resolveActionCliInputCompletionCandidates(params: Readonly<{
       if (!used.has(flag) && flag.startsWith(params.prefix)) candidates.add(flag);
     }
   }
+  return { candidates, terminated: false, inline, valueField: null, draftInput, valueFieldState: null };
+}
+
+async function appendDynamicActionCliInputCompletion(params: Readonly<{
+  target: ActionCliParseTarget;
+  actionId: string;
+  committed: readonly string[];
+  prefix: string;
+  resolveDynamicOptions: ActionCliDynamicOptionsResolver;
+  cliOwnedFlags?: ActionCliOwnedFlagPolicy;
+  staticState: ReturnType<typeof collectStaticActionCliInputCompletion>;
+  candidates: Set<string>;
+}>): Promise<void> {
+  const { staticState, candidates } = params;
+  if (staticState.terminated) return;
+  const field = staticState.valueField;
+  if (!field?.optionsSourceId) return;
+  const inline = staticState.inline;
+  let draftInput: Readonly<Record<string, unknown>>;
+  let fieldState: ReturnType<typeof resolveActionCliFieldState>;
+  if (!hasCliOwnedFlagsToStrip(params.cliOwnedFlags) && staticState.draftInput !== null && staticState.valueFieldState !== null) {
+    draftInput = staticState.draftInput;
+    fieldState = staticState.valueFieldState;
+  } else {
+    const draftTokens = stripCliOwnedFlags(
+      inline ? params.committed : params.committed.slice(0, -1),
+      params.cliOwnedFlags ?? {},
+    );
+    draftInput = readDraftInput(params.target, draftTokens);
+    fieldState = resolveActionCliFieldState(field, draftInput);
+  }
+  if (!fieldState.visible || fieldState.disabled || (
+    field.maxSelections !== null && fieldState.selectionCount >= field.maxSelections
+  )) return;
+  const completion = fieldValueCompletion(
+    field,
+    inline?.query ?? params.prefix,
+    inline?.decorate ?? ((value) => value),
+  );
+  for (const value of await params.resolveDynamicOptions({
+    actionId: params.actionId,
+    fieldPath: field.path,
+    optionsSourceId: field.optionsSourceId,
+    draftInput,
+    query: completion.query,
+    committedArgv: params.committed,
+    acceptsServerId: Boolean(params.cliOwnedFlags?.valueFlags?.includes(ACTION_CLI_SERVER_ID_FLAG)),
+  })) {
+    if (value.startsWith(completion.query)) candidates.add(completion.decorate(value));
+  }
+}
+
+/**
+ * Completion for the Action-input part of either a bundled friendly command or
+ * a contributed command. `committed` starts after the command path. Keeping
+ * this path-agnostic lets both callers share flag/alias/enum semantics without
+ * creating another command registry.
+ */
+export function resolveActionCliInputCompletionCandidates(params: Readonly<{
+  target: ActionCliParseTarget;
+  committed: readonly string[];
+  prefix: string;
+}>): readonly string[] {
+  const { candidates } = collectStaticActionCliInputCompletion(params);
   return Object.freeze([...candidates].sort());
 }
 
@@ -245,41 +352,60 @@ export async function resolveActionCliInputCompletionCandidatesWithDynamicOption
   resolveDynamicOptions: ActionCliDynamicOptionsResolver;
   cliOwnedFlags?: ActionCliOwnedFlagPolicy;
 }>): Promise<readonly string[]> {
-  const candidates = new Set(resolveActionCliInputCompletionCandidates(params));
-  if (params.committed.includes('--')) return Object.freeze([...candidates].sort());
+  const staticState = collectStaticActionCliInputCompletion(params);
+  await appendDynamicActionCliInputCompletion({
+    ...params,
+    staticState,
+    candidates: staticState.candidates,
+  });
+  return Object.freeze([...staticState.candidates].sort());
+}
 
-  const inline = inlineValueCompletion(params.target, params.prefix);
-  const field = inline?.field ?? fieldForValuePosition(params.target, params.committed);
-  if (!field?.optionsSourceId) return Object.freeze([...candidates].sort());
-  const draftTokens = stripCliOwnedFlags(
-    inline ? params.committed : params.committed.slice(0, -1),
-    params.cliOwnedFlags ?? {},
-  );
-  const draft = parseActionCliInput(params.target, draftTokens, { validateHints: false });
-  const draftInput = draft.ok
-    ? Object.freeze({ ...(draft.canonicalBase ?? {}), ...draft.callerOverlay })
-    : Object.freeze({});
-  const fieldState = resolveActionCliFieldState(field, draftInput);
-  if (!fieldState.visible || fieldState.disabled || (
-    field.maxSelections !== null && fieldState.selectionCount >= field.maxSelections
-  )) return Object.freeze([...candidates].sort());
-  const completion = fieldValueCompletion(
-    field,
-    inline?.query ?? params.prefix,
-    inline?.decorate ?? ((value) => value),
-  );
-  for (const value of await params.resolveDynamicOptions({
-    actionId: params.actionId,
-    fieldPath: field.path,
-    optionsSourceId: field.optionsSourceId,
-    draftInput,
-    query: completion.query,
-    committedArgv: params.committed,
-    acceptsServerId: Boolean(params.cliOwnedFlags?.valueFlags?.includes(ACTION_CLI_SERVER_ID_FLAG)),
+function collectCompiledActionCliCompletion(context: ActionCliCompletionContext): Readonly<{
+  candidates: Set<string>;
+  exact: CompiledActionCliCommand | null;
+  inputWords: readonly string[] | null;
+  staticState: ReturnType<typeof collectStaticActionCliInputCompletion> | null;
+}> {
+  const commands = context.commands ?? listCompiledActionCliCommands();
+  const candidates = new Set<string>();
+
+  for (const candidate of resolveActionCliCommandPathCompletionCandidates({
+    ...context,
+    commands: getPatternCompletionEntries(commands),
   })) {
-    if (value.startsWith(completion.query)) candidates.add(completion.decorate(value));
+    candidates.add(candidate);
   }
-  return Object.freeze([...candidates].sort());
+
+  const exact = findCompiledActionCliCommand(context.committed, commands);
+  let inputWords: readonly string[] | null = null;
+  let staticState: ReturnType<typeof collectStaticActionCliInputCompletion> | null = null;
+  if (exact && exact.path.length <= context.committed.length) {
+    inputWords = actionCliCommandInputArgv(exact, context.committed);
+    staticState = collectStaticActionCliInputCompletion({
+      target: exact,
+      committed: inputWords,
+      prefix: context.prefix,
+    });
+    for (const candidate of staticState.candidates) {
+      candidates.add(candidate);
+    }
+    // Transport flags are options, not values. Suppress them while completing
+    // the value of an Action field just as the shared input helper suppresses
+    // every ordinary flag in that position.
+    if (!staticState.terminated && !fieldForValuePosition(exact, inputWords)) {
+      for (const flag of exact.transportMachineIdFlags) {
+        if (flag.startsWith(context.prefix)) candidates.add(flag);
+      }
+      for (const flag of exact.transportProjectTargetFlags) {
+        if (flag.startsWith(context.prefix)) candidates.add(flag);
+      }
+      if (exact.acceptsServerId && ACTION_CLI_SERVER_ID_FLAG.startsWith(context.prefix)) {
+        candidates.add(ACTION_CLI_SERVER_ID_FLAG);
+      }
+    }
+  }
+  return { candidates, exact, inputWords, staticState };
 }
 
 /**
@@ -291,36 +417,7 @@ export async function resolveActionCliInputCompletionCandidatesWithDynamicOption
 export function resolveCompiledActionCliCompletionCandidates(
   context: ActionCliCompletionContext,
 ): readonly string[] {
-  const commands = context.commands ?? listCompiledActionCliCommands();
-  const candidates = new Set<string>();
-
-  for (const candidate of resolveActionCliCommandPathCompletionCandidates({
-    ...context, commands: commands.map((command) => ({ visibility: command.visibility, pattern: actionCliCommandPattern(command) })),
-  })) candidates.add(candidate);
-
-  const exact = findCompiledActionCliCommand(context.committed, commands);
-  if (exact && exact.path.length <= context.committed.length) {
-    const inputWords = actionCliCommandInputArgv(exact, context.committed);
-    for (const candidate of resolveActionCliInputCompletionCandidates({
-      target: exact,
-      committed: inputWords,
-      prefix: context.prefix,
-    })) {
-      candidates.add(candidate);
-    }
-    // Transport flags are options, not values. Suppress them while completing
-    // the value of an Action field just as the shared input helper suppresses
-    // every ordinary flag in that position.
-    if (!inputWords.includes('--') && !fieldForValuePosition(exact, inputWords)) {
-      for (const flag of [...exact.transportMachineIdFlags, ...exact.transportProjectTargetFlags]) {
-        if (flag.startsWith(context.prefix)) candidates.add(flag);
-      }
-      if (exact.acceptsServerId && ACTION_CLI_SERVER_ID_FLAG.startsWith(context.prefix)) {
-        candidates.add(ACTION_CLI_SERVER_ID_FLAG);
-      }
-    }
-  }
-
+  const { candidates } = collectCompiledActionCliCompletion(context);
   return Object.freeze([...candidates].sort());
 }
 
@@ -335,28 +432,31 @@ export async function resolveCompiledActionCliCompletionCandidatesWithDynamicOpt
     resolveDynamicOptions: ActionCliDynamicOptionsResolver;
   }>,
 ): Promise<readonly string[]> {
-  const candidates = new Set(resolveCompiledActionCliCompletionCandidates(context));
-  if (context.committed.includes('--')) return Object.freeze([...candidates].sort());
-
-  const commands = context.commands ?? listCompiledActionCliCommands();
-  const command = findCompiledActionCliCommand(context.committed, commands);
-  if (!command) return Object.freeze([...candidates].sort());
-  const inputWords = actionCliCommandInputArgv(command, context.committed);
-  for (const value of await resolveActionCliInputCompletionCandidatesWithDynamicOptions({
-    target: command,
-    actionId: command.actionId,
-    committed: inputWords,
+  const { candidates, exact, inputWords, staticState } = collectCompiledActionCliCompletion(context);
+  if (context.committed.includes('--') || !exact) {
+    return Object.freeze([...candidates].sort());
+  }
+  const effectiveInputWords = inputWords ?? actionCliCommandInputArgv(exact, context.committed);
+  const effectiveStaticState = staticState ?? collectStaticActionCliInputCompletion({
+    target: exact,
+    committed: effectiveInputWords,
+    prefix: context.prefix,
+  });
+  await appendDynamicActionCliInputCompletion({
+    target: exact,
+    actionId: exact.actionId,
+    committed: effectiveInputWords,
     prefix: context.prefix,
     resolveDynamicOptions: context.resolveDynamicOptions,
     cliOwnedFlags: {
       valueFlags: [
-        ...command.transportMachineIdFlags,
-        ...command.transportProjectTargetFlags,
-        ...(command.acceptsServerId ? [ACTION_CLI_SERVER_ID_FLAG] : []),
+        ...exact.transportMachineIdFlags,
+        ...exact.transportProjectTargetFlags,
+        ...(exact.acceptsServerId ? [ACTION_CLI_SERVER_ID_FLAG] : []),
       ],
     },
-  })) {
-    candidates.add(value);
-  }
+    staticState: effectiveStaticState,
+    candidates,
+  });
   return Object.freeze([...candidates].sort());
 }
