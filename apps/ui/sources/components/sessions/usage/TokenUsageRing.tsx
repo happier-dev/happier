@@ -42,13 +42,13 @@ export function TokenUsageRing(props: TokenUsageRingProps) {
         () => resolveTokenUsageToneColor({
             tone: props.tone ?? 'neutral',
             neutralColor: theme.colors.text.secondary,
-            warningColor: theme.colors.state.neutral.foreground,
+            warningColor: theme.colors.state.warning.foreground,
             criticalColor: theme.colors.state.danger.foreground,
         }),
         [
             props.tone,
             theme.colors.state.danger.foreground,
-            theme.colors.state.neutral.foreground,
+            theme.colors.state.warning.foreground,
             theme.colors.text.secondary,
         ],
     );

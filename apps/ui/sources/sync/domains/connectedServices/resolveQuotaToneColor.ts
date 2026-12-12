@@ -16,7 +16,6 @@ export type QuotaToneColorTheme = Readonly<{
  * Resolve the themed color for a quota tone.
  *
  * success = green, warning = amber, danger = red, neutral = grey (no data).
- * `TokenUsageRing` keeps its own amber-as-neutral mapping — do NOT fold it here.
  */
 export function resolveQuotaToneColor(theme: QuotaToneColorTheme, tone: MeterTone): string {
     return theme.colors.state[tone].foreground;

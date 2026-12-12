@@ -54,7 +54,8 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
     const { mode, toggle, close, hoverProps, popoverLayer } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' });
 
     const { viewModel } = props;
-    // Keep the drawn windows independent of the chosen headline number.
+    // Keep the drawn windows independent of the chosen headline number: a lone ring may carry the number chosen for
+    // another window, but rings side by side each carry their own window's name and number.
     const rings = !viewModel ? [] : viewModel.usageRings.length > 0
         ? viewModel.usageRings
         : [{
@@ -99,7 +100,7 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                                                 style={instrumentStripStyles.instrumentLabelText}
                                                 numberOfLines={1}
                                             >
-                                                {isPrimary ? viewModel.ringValueWindowLabel : ring.label}
+                                                {rings.length === 1 ? viewModel.ringValueWindowLabel : ring.label}
                                             </Text>
                                         ) : null}
                                         <TokenUsageRing
@@ -116,7 +117,7 @@ export const QuotaRingInstrument = React.memo(function QuotaRingInstrument(props
                                             style={instrumentStripStyles.instrumentValueText}
                                             numberOfLines={1}
                                         >
-                                            {isPrimary ? viewModel.ringValueText : ring.valueLabel}
+                                            {rings.length === 1 ? viewModel.ringValueText : ring.valueLabel}
                                         </Text>
                                     </View>
                                 );

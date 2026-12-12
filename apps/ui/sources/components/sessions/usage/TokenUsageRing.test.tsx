@@ -2,6 +2,8 @@ import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
+import { lightTheme } from '@/theme';
+
 import { TokenUsageRing } from './TokenUsageRing';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -41,6 +43,15 @@ describe('TokenUsageRing', () => {
 
         expect(tree.root.findByProps({ accessibilityLabel: 'Goal budget' })).toBeTruthy();
         expect(tree.root.findByProps({ testID: 'goal-budget-token-usage-value' }).props.children).toBe('125k / 500k');
+    });
+
+    it('draws a warning in the warning colour, never in the grey of a healthy ring', () => {
+        const strokeOf = (tone: 'neutral' | 'warning') => renderRing(
+            <TokenUsageRing used={82} limit={100} label="Weekly" tone={tone} progressTestID="ring-progress" />,
+        ).root.findByProps({ testID: 'ring-progress' }).props.stroke;
+
+        expect(strokeOf('warning')).toBe(lightTheme.colors.state.warning.foreground);
+        expect(strokeOf('neutral')).not.toBe(strokeOf('warning'));
     });
 
     it('clamps visual progress to the ring circumference', () => {

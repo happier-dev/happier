@@ -127,6 +127,21 @@ describe('QuotaRingInstrument', () => {
         expect(text('session-instrument-quota-meter-label:seven_day')).toBe('Weekly');
     });
 
+    it('names each ring by its own window when the chosen number belongs to another one', async () => {
+        // The longest window is drawn first; the headline number is the 5-hour's.
+        const viewModel: ViewModel = {
+            ...VIEW_MODEL,
+            usageRings: [
+                { meterId: 'seven_day', label: 'Weekly', usedPct: 82, ringValueLabel: '18', valueLabel: '18% left', tone: 'warning' },
+                { meterId: 'five_hour', label: '5-hour', usedPct: 40, ringValueLabel: '60', valueLabel: '60% left', tone: 'neutral' },
+            ],
+        };
+        const trigger = await renderRing({ viewModel });
+        const texts = (prefix: string) => [...trigger.querySelectorAll(`[data-testid^="${prefix}"]`)].map(node => node.textContent);
+        expect(texts('session-instrument-quota-meter-label')).toEqual(['Weekly', '5-hour']);
+        expect(texts('session-instrument-quota-ring-value')).toEqual(['18% left', '60% left']);
+    });
+
     it('shows the chosen Weekly number when only the Session window is drawn', async () => {
         const viewModel: ViewModel = {
             ...VIEW_MODEL,
