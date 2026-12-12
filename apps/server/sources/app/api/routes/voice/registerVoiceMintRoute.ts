@@ -11,7 +11,6 @@ import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { parseIntEnv } from "@/config/env";
 import { createHostedRealtimeBridge, hostedRealtimeBridgeProviderId } from "@/voice/providers/hostedRealtimeBridge";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
-import { pruneExpiredVoiceSessionLeases } from "@/app/voice/pruneExpiredVoiceSessionLeases";
 import type { ServerRoleVoiceMint } from "@/app/workers/serverRoleWork";
 import type { VoiceMintRateLimitHandler } from "./voiceMintRateLimit";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
@@ -153,11 +152,6 @@ export function registerVoiceMintRoute(
         const globalCapSeconds = Math.min(globalMaxMinutesPerDay > 0 ? globalMaxMinutesPerDay * 60 : Infinity,
             providerDollarCapSeconds ?? Infinity);
         const isPostgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres";
-
-        // Best-effort cleanup stays off the mint critical path.
-        const now = new Date();
-        const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-        void pruneExpiredVoiceSessionLeases({ accountId: userId, cutoff, now }).catch(() => {});
 
         try {
             const result = await inHostedVoiceWrite(async (tx) => {

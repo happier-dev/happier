@@ -94,11 +94,10 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
                 expect(mint.json()).toMatchObject({ allowed: true, reservedSeconds: 45 });
             }
             expect(await db.voiceSessionLease.findUnique({ where: { id: current.id } })).not.toBeNull();
-            await vi.waitFor(async () => {
-                expect(await db.voiceSessionLease.findUnique({ where: { id: previous.id } })).toBeNull();
-            });
         }
-        await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-14T12:00:00.000Z") })).resolves.toBe(0);
+        // Retention owns deletion, even for an expired lease from a prior quota period.
+        await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-14T12:00:00.000Z") })).resolves.toBe(1);
+        expect(await db.voiceSessionLease.findUnique({ where: { id: previous.id } })).toBeNull();
         expect(await db.voiceConversation.count({ where: { accountId: user.id } })).toBe(0);
         vi.setSystemTime(new Date("2026-11-01T00:00:00.000Z"));
         await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-10-31T00:00:00.000Z") })).resolves.toBe(2);
@@ -149,7 +148,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         expect(complete.statusCode).toBe(200);
         expect(await db.voiceConversation.count({ where: { accountId: user.id } })).toBe(1);
 
-        // 2) Simulate the 24h opportunistic cleanup / retention rule pruning the
+        // 2) Simulate the retention rule pruning the
         //    expired lease. The lease row is gone; only the conversation remains.
         await db.voiceSessionLease.deleteMany({ where: { accountId: user.id } });
         expect(await db.voiceSessionLease.count({ where: { accountId: user.id } })).toBe(0);
@@ -292,7 +291,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
         expect(freeMint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
     });
 
-    it("does not prune an older writer's only exact free-grant provenance before quota accounting", async () => {
+    it("keeps historical grants for mint and transfers their provenance when retention prunes the lease", async () => {
         harness.resetEnv({ VOICE_FREE_MINUTES_PER_MONTH: "2" });
         vi.useFakeTimers({ toFake: ["Date"] });
         vi.setSystemTime(new Date("2026-07-29T12:00:00.000Z"));
@@ -336,6 +335,7 @@ describe("voiceRoutes (free-session quota is cleanup-independent, sqlite)", () =
 
         expect(freeMint.statusCode).toBe(403);
         expect(freeMint.json()).toMatchObject({ allowed: false, reason: "quota_exceeded" });
+        await expect(pruneExpiredVoiceSessionLeases({ cutoff: new Date("2026-07-28T12:00:00.000Z") })).resolves.toBe(1);
         const retained = await db.voiceConversation.findUnique({
             where: { id: conversation.id },
             select: { grantedBy: true, leaseId: true },
