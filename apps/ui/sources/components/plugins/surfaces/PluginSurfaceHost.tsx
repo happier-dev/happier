@@ -208,6 +208,7 @@ import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n
 import { bindMountedPluginUiActivity, type PluginSurfaceHostApiV1 } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceManagedMachineConfigurationHandler } from './pluginSurfaceManagedMachineConfiguration';
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
+import { readMountedWorkspaceFileViewerLaunch, readPluginSurfaceFileViewerHostPurpose } from './pluginSurfaceOpenableContent';
 import {
     readRequiredPluginSurfaceHostMethods,
     useBoundPluginSurfaceController,
@@ -1992,16 +1993,6 @@ function PluginSurfaceHostMount(props: Readonly<(
             : ephemeralBinding
                 ? `ephemeral:${ephemeralBinding.surface.contribution.pluginId}:${ephemeralBinding.surface.contribution.localId}`
             : props.mountInstanceKey;
-    // Ordinary configured copies have the same host-owned instance/input pair
-    // as targeted children. Rendering and surface Resources read one frozen
-    // snapshot; neither a plugin nor a sibling copy can rewrite that context.
-    const rawLaunchInput = props.launch === undefined ? props.launchInput : props.launch.input;
-    const ordinaryLaunchInput = React.useMemo(() => rawLaunchInput === undefined ? undefined
-        : cloneStrictPluginJsonValue(rawLaunchInput, 'surface.launchInput') as PluginUiLaunchInputV1,
-    [rawLaunchInput]);
-    const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
-        : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
-    [ordinaryLaunchInput, props.launch]);
     const accountExecutionOrigin = React.useMemo(() => targetedBinding?.mount.accountExecutionOrigin
         ?? (!hasEmbeddedRendererMount ? readPluginUiAccountExecutableOrigin(descriptor) : null),
     [hasEmbeddedRendererMount, descriptor, targetedBinding]);
@@ -2523,6 +2514,26 @@ function PluginSurfaceHostMount(props: Readonly<(
             : ephemeralMount
                 ? Object.freeze({ resolved: true as const, target: ephemeralMount.physicalTarget })
         : surfaceTargetResolution;
+    // Both rendering and Resources consume one frozen launch snapshot. A File
+    // selection names its mounted checkout through the host's resolved target.
+    const rawLaunchInput = props.launch === undefined ? props.launchInput : props.launch.input;
+    const stagedWorkspaceFile = props.binding?.openableWorkspaceFile;
+    const stagedWorkspaceFileTarget = stagedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
+    const stagedWorkspaceFileAccount = stagedWorkspaceFile ? accountLifetime?.scope : undefined;
+    const ordinaryLaunchInput = React.useMemo(() => {
+        if (stagedWorkspaceFile) {
+            return readMountedWorkspaceFileViewerLaunch({
+                target: stagedWorkspaceFileTarget,
+                account: stagedWorkspaceFileAccount,
+                file: stagedWorkspaceFile,
+            });
+        }
+        return rawLaunchInput === undefined ? undefined
+            : cloneStrictPluginJsonValue(rawLaunchInput, 'surface.launchInput') as PluginUiLaunchInputV1;
+    }, [rawLaunchInput, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
+    const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
+        : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
+    [ordinaryLaunchInput, props.launch]);
     const surfacePlatform = props.platform ?? 'web';
     const surfaceEnvironment = usePluginSurfaceEnvironment(surfacePlatform);
     const reviewContext = props.reviewContext ?? surfaceEnvironment.openedFrom?.review;
@@ -2603,7 +2614,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             binding: selectedSurfaceBinding,
             platform: surfacePlatform,
             formFactor: runtimeFormFactor,
-            hostPurpose: props.binding?.openableContent ? 'openableContentViewer' : undefined,
+            hostPurpose: readPluginSurfaceFileViewerHostPurpose(props.binding),
         })
         : false;
     // Resource admission is a fact of the exact selected surface member. Do not

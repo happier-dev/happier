@@ -1,5 +1,5 @@
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { compareOpenableContentViewerMatchesV1, matchOpenableContentViewerV1, normalizeOpenableContentPreferenceSelectorV1, serializeOpenableContentPreferenceSelectorV1 } from '@happier-dev/protocol/plugins/openableContentViewerV1';
 import type {
     OpenableContentMetadataV1,
@@ -42,7 +42,8 @@ export type WorkspaceFileViewerCandidate = Readonly<{
 
 export function isWorkspaceFileViewerExtensionDefault(candidate: WorkspaceFileViewerCandidate, extension: string | undefined): boolean {
     const viewer = candidate.entry.viewer;
-    return extension !== undefined && viewer.defaultForExtensions === true && viewer.extensions?.includes(extension) === true;
+    return viewer.relativePathPattern === undefined && extension !== undefined
+        && viewer.defaultForExtensions === true && viewer.extensions?.includes(extension) === true;
 }
 
 export type WorkspaceFileViewerMatch = Readonly<{
@@ -50,6 +51,24 @@ export type WorkspaceFileViewerMatch = Readonly<{
     identity: PluginContributionIdentityV1;
     match: OpenableContentViewerMatchV1;
 }>;
+
+function matchWorkspaceFileViewer(candidate: WorkspaceFileViewerCandidate, metadata: OpenableContentMetadataV1): WorkspaceFileViewerMatch[] {
+    const match = matchOpenableContentViewerV1({
+        id: candidate.entry.identity.localId,
+        destination: candidate.entry.destination.localId,
+        ...candidate.entry.viewer,
+    }, metadata);
+    return match === null ? [] : [{ candidate, identity: candidate.entry.identity, match }];
+}
+
+/** Path matches settle from filename facts before either viewer reads the file. */
+export function resolveWorkspaceFilePathViewerMatches(
+    candidates: readonly WorkspaceFileViewerCandidate[],
+    metadata: OpenableContentMetadataV1,
+): readonly WorkspaceFileViewerMatch[] {
+    return candidates.flatMap(candidate => candidate.entry.viewer.relativePathPattern === undefined
+        ? [] : matchWorkspaceFileViewer(candidate, metadata)).sort(compareOpenableContentViewerMatchesV1);
+}
 
 export type WorkspaceFileViewerSelection = Readonly<{ kind: 'builtin' }> | Readonly<{ kind: 'text' }> | Readonly<{
     kind: 'plugin';
@@ -161,18 +180,17 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
     metadataSource?: 'filename' | 'snapshot';
     preferences: WorkspaceFileViewerPreferencesV1;
     availablePluginViewers: readonly WorkspaceFileViewerCandidate[];
+    /** Includes declarations for other targets so a saved viewer follows the same plugin's selector. */
     projection?: PluginUiProjectionModel | null;
+    pathMatches?: readonly WorkspaceFileViewerMatch[];
     builtinViewer?: 'default' | 'text';
 }>): WorkspaceFileViewerChoiceModel {
-    const matchingCandidates = input.availablePluginViewers
+    const pathMatches = input.pathMatches ?? resolveWorkspaceFilePathViewerMatches(input.availablePluginViewers, input.metadata);
+    const matchingCandidates = pathMatches.length > 0 ? pathMatches : input.availablePluginViewers
         .flatMap<WorkspaceFileViewerMatch>((candidate) => {
+            if (candidate.entry.viewer.relativePathPattern !== undefined) return [];
             if (input.metadataSource === 'filename' && !isWorkspaceFileViewerExtensionDefault(candidate, input.metadata.extension)) return [];
-            const match = matchOpenableContentViewerV1({
-                id: candidate.entry.identity.localId,
-                destination: candidate.entry.destination.localId,
-                ...candidate.entry.viewer,
-            }, input.metadata);
-            return match === null ? [] : [{ candidate, identity: candidate.entry.identity, match }];
+            return matchWorkspaceFileViewer(candidate, input.metadata);
         })
         .sort(compareOpenableContentViewerMatchesV1);
     const preferenceSelectors = derivePreferenceSelectors(input.metadata);
@@ -199,6 +217,10 @@ export function resolveWorkspaceFileViewerChoiceModel(input: Readonly<{
     });
 
     if (input.builtinViewer === 'text') return createModel({ kind: 'text' });
+    const [pathViewer] = pathMatches;
+    if (pathViewer) return createModel(input.builtinViewer === 'default'
+        ? { kind: 'builtin' }
+        : { kind: 'plugin', candidate: pathViewer });
 
     for (const selector of preferenceSelectors) {
         const preferred = input.preferences.selections[serializeOpenableContentPreferenceSelectorV1(selector)];

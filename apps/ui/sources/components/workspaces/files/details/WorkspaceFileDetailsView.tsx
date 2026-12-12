@@ -162,6 +162,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import {
     resolveWorkspaceFileViewerCandidates,
     resolveWorkspaceFileViewerChoiceModel,
+    resolveWorkspaceFilePathViewerMatches,
     isWorkspaceFileViewerExtensionDefault,
     isWorkspaceFileOpenableContentViewerEligible,
     type WorkspaceFileViewerCandidate,
@@ -175,6 +176,7 @@ import { usePhoneAskSheet } from '@/components/sessions/composer/phoneAsk/phoneA
 /** How long a jump target stays highlighted (a deep link, or Track's scroll to the agent's region). */
 const executeFileViewerPreferenceAction = createFrontDoorActionExecute();
 const EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES: readonly WorkspaceFileViewerCandidate[] = [];
+const EMPTY_WORKSPACE_FILE_VIEWER_MATCHES: readonly WorkspaceFileViewerMatch[] = [];
 export type WorkspaceFileDeepLinkAnchor = Readonly<{
     source: ReviewCommentSource;
     anchor: ReviewCommentAnchor;
@@ -339,7 +341,9 @@ function createWorkspaceFileViewerChoiceChromeModel(input: Readonly<{
 function stageWorkspaceFilePluginViewer(input: Readonly<{
     stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging>;
     host: WorkspaceFileOpenableContentViewerHost;
-    binding: PluginSurfaceOpenableContentBinding;
+    binding: PluginSurfaceOpenableContentBinding | null;
+    scope: WorkspaceScopeBase;
+    filePath: string;
     selected: WorkspaceFileViewerMatch;
     model: WorkspaceFileViewerChoiceModel;
     currentDetails: DetailsSurfaceRenderInputV1;
@@ -352,13 +356,17 @@ function stageWorkspaceFilePluginViewer(input: Readonly<{
 }>): boolean {
     const replaceTab = input.currentDetails.callbacks.replaceTab;
     if (!replaceTab) return false;
+    const pathSelected = input.selected.match.selector === 'relativePath';
+    if (!pathSelected && !input.binding) return false;
     const selectedPluginViewerId = input.selected.candidate.entry.id;
     const receipt = input.stage({
         placement: input.selected.candidate.placement,
         targetKind: input.host.targetKind,
         scopedLaunchFacts: input.host.scopedLaunchFacts,
-        input: input.binding.ref,
-        binding: Object.freeze({ openableContent: input.binding }),
+        input: pathSelected ? undefined : input.binding?.ref,
+        binding: pathSelected ? Object.freeze({ openableWorkspaceFile: Object.freeze({
+            target: workspaceFileSystemTargetFromScope(input.scope), path: input.filePath.replaceAll('\\', '/'),
+        }) }) : Object.freeze({ openableContent: input.binding ?? undefined }),
         viewerChoice: (context) => createWorkspaceFileViewerChoiceChromeModel({
             model: input.model,
             projection: input.host.projection,
@@ -408,6 +416,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     requestEdit?: () => void;
     builtinViewer?: 'default' | 'text';
     isBinaryContent?: boolean;
+    candidates: readonly WorkspaceFileViewerCandidate[];
+    pathMatches: readonly WorkspaceFileViewerMatch[];
+    onPathViewerUnavailable: () => void;
     selectBuiltinViewer: (viewer: 'default' | 'text') => void;
     onRevealInFilesTree?: (path: string) => void;
 }>): React.ReactElement | null {
@@ -421,33 +432,21 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
             projection: host?.projection,
             locale: pluginLocale,
     });
-    const deviceType = useDeviceType();
-    const runtimeFormFactor = host
-        ? resolvePluginUiRuntimeFormFactor({ deviceType })
-        : 'tablet';
-    const candidates = React.useMemo(() => (
-        host?.projection
-            ? resolveWorkspaceFileViewerCandidates({
-                projection: host.projection,
-                targetKind: host.targetKind,
-                platform: host.platform,
-                formFactor: runtimeFormFactor,
-            })
-            : EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES
-    ), [host?.platform, host?.projection, host?.targetKind, runtimeFormFactor]);
+    const { candidates, pathMatches, onPathViewerUnavailable } = props;
+    const pathSelected = pathMatches.length > 0;
     const preferences = React.useMemo(() => (
         readWorkspaceFileViewerPreferences(viewerPreferences)
     ), [viewerPreferences]);
     const filenameMetadata = React.useMemo(() => deriveWorkspaceFileOpenableContentKind(props.filePath, undefined, props.isBinaryContent),
         [props.filePath, props.isBinaryContent]);
     const extension = filenameMetadata.extension;
-    const hasExtensionDefault = candidates.some(candidate => isWorkspaceFileViewerExtensionDefault(candidate, extension));
-    const hasSnapshotDemand = candidates.some(candidate => {
+    const hasExtensionDefault = !pathSelected && candidates.some(candidate => isWorkspaceFileViewerExtensionDefault(candidate, extension));
+    const hasSnapshotDemand = !pathSelected && (candidates.some(candidate => {
         const viewer = candidate.entry.viewer;
-        return !isWorkspaceFileViewerExtensionDefault(candidate, extension)
+        return viewer.relativePathPattern === undefined && !isWorkspaceFileViewerExtensionDefault(candidate, extension)
             && (viewer.mimeTypes !== undefined || viewer.extensions === undefined
                 || (extension !== undefined && viewer.extensions.includes(extension)));
-    }) || (!hasExtensionDefault && Object.keys(preferences.selections).length > 0);
+    }) || (!hasExtensionDefault && Object.keys(preferences.selections).length > 0));
     const hasViewerDemand = hasExtensionDefault || hasSnapshotDemand;
     const binding = React.useMemo(() => (
         props.scope && host && hasViewerDemand
@@ -482,9 +481,10 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                 preferences,
                 availablePluginViewers: viewerCandidates,
                 projection: host?.projection,
+                pathMatches,
                 builtinViewer: props.builtinViewer,
             })
-    ), [host?.projection, metadataSource, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
+    ), [host?.projection, metadataSource, pathMatches, preferences, props.builtinViewer, viewerCandidates, viewerMetadata]);
     const originalBuiltinTabState = host?.details.tab ?? null;
     const originalBuiltinTab = React.useMemo(() => (
         originalBuiltinTabState ? toBuiltinDetailsTab(originalBuiltinTabState) : null
@@ -515,11 +515,25 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
                     { intent: detailsTabIntent(originalBuiltinTabState) });
             return;
         }
+        if (pathSelected) {
+            const choice = findWorkspaceFileViewerChoice(choiceModel, candidateId);
+            if (!host || !scope || !originalBuiltinTab || !originalBuiltinTabState || !choice) return;
+            if (choice.kind === 'builtin') {
+                props.selectBuiltinViewer('default');
+                currentDetails.callbacks.replaceTab?.(currentDetails.tab.key, originalBuiltinTab,
+                    { intent: detailsTabIntent(originalBuiltinTabState) });
+            } else if (choice.kind === 'plugin') {
+                if (!stageWorkspaceFilePluginViewer({ stage, host, binding: null, scope, filePath, selected: choice.candidate,
+                    model: choiceModel, currentDetails, originalBuiltinTab, originalBuiltinTabState, canSelect: true,
+                    selectCandidate, localizePluginText, header })) onPathViewerUnavailable();
+            }
+            return;
+        }
         if (candidateId === 'builtin' && !hasViewerDemand) {
             props.selectBuiltinViewer('default');
             return;
         }
-        if (!host || !binding || !originalBuiltinTab || !originalBuiltinTabState) return;
+        if (!host || !scope || !binding || !originalBuiltinTab || !originalBuiltinTabState) return;
         const currentSettingsState = storage.getState();
         if (currentSettingsState.settingsVersion === null || !accountScope
             || !areAccountSettingsScopesEqual(currentSettingsState.settingsScope, accountScope)) return;
@@ -568,7 +582,7 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         stageWorkspaceFilePluginViewer({
             stage,
             host,
-            binding,
+            binding, scope, filePath,
             selected: choice.candidate,
             model: currentChoiceModel,
             currentDetails,
@@ -582,6 +596,8 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     }, [
         accountScope,
         binding,
+        choiceModel,
+        filePath,
         host,
         header,
         localizePluginText,
@@ -589,6 +605,9 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
         originalBuiltinTabState,
         stage,
         metadataSource,
+        onPathViewerUnavailable,
+        pathSelected,
+        scope,
         viewerCandidates,
         viewerMetadata,
         hasViewerDemand,
@@ -598,39 +617,44 @@ function WorkspaceFileOpenableContentViewerControls(props: Readonly<{
     React.useEffect(() => {
         if (
             !host
-            || !settingsReady
+            || (!pathSelected && !settingsReady)
             || props.builtinBodyRequired === true
-            || !binding
-            || !choiceModel
+            || (!pathSelected && !binding)
+            || !scope
             || choiceModel.selected.kind !== 'plugin'
             || !originalBuiltinTab
             || !originalBuiltinTabState
         ) {
             return;
         }
-        stageWorkspaceFilePluginViewer({
+        const staged = stageWorkspaceFilePluginViewer({
             stage,
             host,
-            binding,
+            binding, scope, filePath,
             selected: choiceModel.selected.candidate,
             model: choiceModel,
             currentDetails: host.details,
             originalBuiltinTab,
             originalBuiltinTabState,
-            canSelect: settingsReady,
+            canSelect: pathSelected || settingsReady,
             selectCandidate,
             localizePluginText,
             header,
         });
+        if (pathSelected && !staged) onPathViewerUnavailable();
     }, [
         header,
         binding,
         choiceModel,
+        filePath,
         host,
         localizePluginText,
+        onPathViewerUnavailable,
         originalBuiltinTab,
         originalBuiltinTabState,
         props.builtinBodyRequired,
+        pathSelected,
+        scope,
         selectCandidate,
         settingsReady,
         stage,
@@ -845,6 +869,27 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         () => buildFileLineSelectionFingerprint(fileEntry),
         [fileEntry]
     );
+    const viewerHost = props.openableContentViewer;
+    const formFactor = resolvePluginUiRuntimeFormFactor({ deviceType: useDeviceType() });
+    const viewerCandidates = React.useMemo(() => isActive && viewerHost?.projection
+        ? resolveWorkspaceFileViewerCandidates({
+            projection: viewerHost.projection, platform: viewerHost.platform, targetKind: viewerHost.targetKind, formFactor,
+        })
+        : EMPTY_WORKSPACE_FILE_VIEWER_CANDIDATES,
+    [formFactor, isActive, viewerHost?.platform, viewerHost?.projection, viewerHost?.targetKind]);
+    const [unavailablePathViewer, setUnavailablePathViewer] = React.useState<string | null>(null);
+    const onPathViewerUnavailable = React.useCallback(() => setUnavailablePathViewer(filePath), [filePath]);
+    const requestedView = props.initialView?.view;
+    const canOpenPathViewer = scope !== null && !evidenceOnly && unavailablePathViewer !== filePath
+        && !persistedDraft?.isEditingFile && fileView.startEditing !== true
+        && requestedView !== 'changes' && requestedView !== 'edit' && fileView.mode !== 'diff' && fileView.mode !== 'edit';
+    const pathMatches = React.useMemo(() => canOpenPathViewer && viewerCandidates.length > 0
+        ? resolveWorkspaceFilePathViewerMatches(viewerCandidates, {
+            ...deriveWorkspaceFileOpenableContentKind(filePath, undefined, fileEntry?.stats.isBinary),
+            relativePath: filePath.replaceAll('\\', '/'),
+        })
+        : EMPTY_WORKSPACE_FILE_VIEWER_MATCHES,
+    [canOpenPathViewer, fileEntry?.stats.isBinary, filePath, viewerCandidates]);
     const { fileContent, diffContent, setDiffContent, isLoading, isDiffLoading, error, fileWriteSupported, setFileWriteSupported, staleSince, lastOwnWriteHash, tooLarge, refreshAll, readFileForSave, publishSavedFile } = useWorkspaceFileDetailsLoading({
         scope, filePath, diffMode,
         accountId: editorAccountScope?.accountId ?? null,
@@ -860,7 +905,7 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
         includeDiff: (displayMode === 'diff' && (scmSnapshot == null || fileEntry != null)) || (diffWhileEditing && fileEntry != null),
         includeFile: displayMode !== 'diff',
         snapshotSignature,
-        isActive: isActive && !evidenceOnly,
+        isActive: isActive && !evidenceOnly && (fileView.viewer !== undefined || pathMatches.length === 0),
         refreshFingerprint: `${lineSelectionFingerprint ?? 'none'}:${scmSnapshot?.fetchedAt ?? 'none'}`,
     });
     const recentActivation = React.useRef<string | null>(null);
@@ -1895,6 +1940,9 @@ function WorkspaceFileDetailsPage(props: WorkspaceFileDetailsViewProps & Readonl
                         host={props.openableContentViewer}
                         builtinViewer={fileView.viewer}
                         isBinaryContent={fileContent?.isBinary ?? fileEntry?.stats.isBinary}
+                        candidates={viewerCandidates}
+                        pathMatches={pathMatches}
+                        onPathViewerUnavailable={onPathViewerUnavailable}
                         selectBuiltinViewer={selectBuiltinViewer}
                         builtinBodyRequired={isEditingFile || fileView.startEditing === true}
                         requestEdit={requestEditFromViewer}

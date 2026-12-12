@@ -205,10 +205,13 @@ function createDetailsRenderInput(): DetailsSurfaceRenderInputV1 {
 }
 
 describe('pluginDetailsDestination', () => {
-    it('keeps a Session file binding when desktop Details remounts in the phone layout and returns', async () => {
+    it.each(['private reader', 'selected checkout path'] as const)('keeps a Session File %s across Details presenters', async kind => {
         const { placement, projection } = createDetailsTabProjection();
         const details = createDetailsRenderInput();
-        const binding = createPrivateBinding();
+        const binding: BoundPluginSurfaceBinding = kind === 'selected checkout path'
+            ? { openableWorkspaceFile: { target: { machineId: 'machine-1', serverId: runtime.serverId, rootPath: '/workspace' },
+                path: '.happier/designs/hero/work.json' } }
+            : createPrivateBinding();
         let stage: ReturnType<typeof usePluginDetailsDestinationLaunchStaging>;
         function Launcher() { stage = usePluginDetailsDestinationLaunchStaging(); return null; }
         const renderer = createPluginDetailsDestinationSurfaceRenderer({ targetKind: 'session', projection,
@@ -227,7 +230,12 @@ describe('pluginDetailsDestination', () => {
         for (const layout of ['desktop-1280', 'phone-390', 'desktop-1280']) {
             await screen.update(view(layout));
             const host = screen.findByType(PluginSurfacePlacementHost);
-            const content = (host.props.binding as BoundPluginSurfaceBinding).openableContent;
+            const received = host.props.binding as BoundPluginSurfaceBinding;
+            if (binding.openableWorkspaceFile) {
+                expect(received.openableWorkspaceFile, layout).toBe(binding.openableWorkspaceFile);
+                continue;
+            }
+            const content = received.openableContent;
             expect(content, layout).toBe(binding.openableContent);
             expect(await content?.stat()).toMatchObject({ status: 'ready' });
             expect(await content?.read({ ref: content.ref, expectedRevision: 'revision-1', maxBytes: 22 })).toMatchObject({ status: 'ready' });

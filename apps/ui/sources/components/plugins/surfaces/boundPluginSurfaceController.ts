@@ -129,7 +129,7 @@ import {
 } from './openPluginConnectedAccounts';
 import { createPluginContextualResourceReadClient, type PluginSurfaceResourceReadTransport } from './pluginSurfaceResourceRead';
 import { createPluginContextualResourceWatchClient, type PluginSurfaceResourceWatchTransport } from './pluginSurfaceResourceWatch';
-import { readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
+import { readMountedDatabaseWorkbenchOpenableTarget, type PluginSurfaceOpenableContentBinding, type PluginSurfaceOpenableWorkspaceFile } from './pluginSurfaceOpenableContent';
 import {
     createPluginActionInputSelectionHostApiHandler,
 } from './pluginActionInputSelectionHostApi';
@@ -448,6 +448,8 @@ export type BoundPluginSurfaceBinding = Readonly<{
     watchResource?: Partial<PluginSurfaceResourceWatchTransport>;
     /** The selected workspace-file viewer's exact opaque host binding. */
     openableContent?: PluginSurfaceOpenableContentBinding;
+    /** The selected path viewer's private file handoff for Action-backed editing. */
+    openableWorkspaceFile?: PluginSurfaceOpenableWorkspaceFile;
     /** Exact semantic handlers supplied by this physical mount's canonical owner. */
     mountedHostApiHandlers?: PluginSurfaceHostApiHandlers;
     /** Retires the mounted semantic handlers with this controller's lifecycle. */

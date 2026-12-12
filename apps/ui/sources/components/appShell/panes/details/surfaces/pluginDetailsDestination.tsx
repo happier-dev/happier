@@ -28,6 +28,7 @@ import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { PluginPageColumnEdges, pluginPageContentFrameStyle } from '@/components/plugins/shared/PluginPageIdentityHeader';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
+import { readPluginSurfaceFileViewerHostPurpose } from '@/components/plugins/surfaces/pluginSurfaceOpenableContent';
 import {
     isSamePluginSurfaceLaunchAuthority,
     resolvePluginSurfaceLaunchAuthority,
@@ -1358,7 +1359,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     // mount's handlers (and its single settlement) survive re-renders.
     const closeTab = props.details.callbacks.closeTab;
     const launchBinding = launch?.binding;
-    const launched = launch?.input !== undefined;
+    const launched = launch?.input !== undefined || launchBinding?.openableWorkspaceFile !== undefined;
     const surfaceBinding = React.useMemo(() => bindPluginDetailsDestinationOpenSurface({
         binding: launchBinding,
         openSurface,
@@ -1372,7 +1373,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
             binding: props.resolution.placement.binding,
             platform: props.mount.platform ?? 'web',
             formFactor: props.mount.formFactor ?? resolvePluginUiRuntimeFormFactor({ deviceType }),
-            hostPurpose: launch?.binding?.openableContent ? 'openableContentViewer' : undefined,
+            hostPurpose: readPluginSurfaceFileViewerHostPurpose(launch?.binding),
         })
         ? { kind: 'unavailable', resource, reason: 'details_destination_platform_unavailable' }
         : props.resolution;
@@ -1412,7 +1413,7 @@ function PluginDetailsDestinationSurfaceMount(props: Readonly<{
     }, [authority, props.mount.projectionPhase, scope, tabKey]);
     React.useEffect(() => {
         if (staged && scope) {
-            if (fileLaunchField && staged.binding?.openableContent) {
+            if (fileLaunchField && readPluginSurfaceFileViewerHostPurpose(staged.binding)) {
                 fileLaunchField.setValue(staged);
                 setDelivered(null);
             } else {

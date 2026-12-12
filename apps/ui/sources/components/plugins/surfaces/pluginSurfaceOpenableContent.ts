@@ -45,13 +45,52 @@ import { createPluginSurfaceHostApiError } from './createPluginSurfaceHostApi';
  */
 export type PluginSurfaceOpenableContentBinding = Readonly<{
     ref: OpenableContentRefV1;
-    workspaceFile?: Readonly<{ target: WorkspaceFileSystemTarget; path: string }>;
+    workspaceFile?: PluginSurfaceOpenableWorkspaceFile;
     stat: (options?: PluginSurfaceHostApiRequestOptions) => Promise<OpenableContentStatResultV1>;
     read: (
         request: OpenableContentReadRequestV1,
         options?: PluginSurfaceHostApiRequestOptions,
     ) => Promise<OpenableContentReadResultV1>;
 }>;
+
+export type PluginSurfaceOpenableWorkspaceFile = Readonly<{ target: WorkspaceFileSystemTarget; path: string }>;
+
+/** Phone Details admission uses the private, current File handoff for both host types. */
+export function readPluginSurfaceFileViewerHostPurpose(binding: Readonly<{
+    openableContent?: PluginSurfaceOpenableContentBinding;
+    openableWorkspaceFile?: PluginSurfaceOpenableWorkspaceFile;
+}> | undefined): 'openableContentViewer' | undefined {
+    return binding?.openableContent || binding?.openableWorkspaceFile ? 'openableContentViewer' : undefined;
+}
+
+function readMountedWorkspaceFileCheckout(input: Readonly<{
+    target?: PluginUiHostApiSurfaceTargetV1;
+    account?: ServerAccountScope;
+    file?: PluginSurfaceOpenableWorkspaceFile;
+}>) {
+    const { file, account, target } = input;
+    if (!file || !account || (target?.kind !== 'project' && target?.kind !== 'session')) return undefined;
+    const project = target.kind === 'project' ? target : target.project;
+    const checkout = project?.checkout;
+    if (!project || !checkout) return undefined;
+    const workspace = workspaceAddressFromRefV2(checkout);
+    const fileTarget = file.target;
+    if (workspace.kind === 'managed' || fileTarget.kind === 'managed'
+        || workspace.machineId !== fileTarget.machineId
+        || !areServerProfileIdentifiersEquivalent(workspace.serverId, account.serverId)
+        || (fileTarget.serverId && !areServerProfileIdentifiersEquivalent(workspace.serverId, fileTarget.serverId))
+        || normalizeWorkspaceRootPathV1(workspace.rootPath) !== normalizeWorkspaceRootPathV1(fileTarget.rootPath)) return undefined;
+    return { project, workspace, path: file.path, accountId: account.accountId,
+        installationId: target.installationId ?? project.installationId };
+}
+
+/** Path-selected viewers receive the exact checkout operand for their own admitted Actions. */
+export function readMountedWorkspaceFileViewerLaunch(input: Parameters<typeof readMountedWorkspaceFileCheckout>[0]) {
+    const selected = readMountedWorkspaceFileCheckout(input);
+    if (!selected) return undefined;
+    const { workspaceId, machineId } = selected.workspace;
+    return Object.freeze({ workspaceFile: Object.freeze({ workspaceId, machineId, path: selected.path }) });
+}
 
 /** Project the exact staged Worktree file to the incumbent Database Workbench mount. */
 export function readMountedDatabaseWorkbenchOpenableTarget(input: Readonly<{
@@ -60,25 +99,13 @@ export function readMountedDatabaseWorkbenchOpenableTarget(input: Readonly<{
     account?: ServerAccountScope;
     binding?: PluginSurfaceOpenableContentBinding;
 }>): DatabaseWorktreeTargetV1 | undefined {
-    const file = input.binding?.workspaceFile;
-    const account = input.account;
-    const target = input.target;
-    if (input.pluginId !== DATABASE_PLUGIN_ID_V1 || !file || !account
-        || (target?.kind !== 'project' && target?.kind !== 'session')) return undefined;
-    const project = target.kind === 'project' ? target : target.project;
-    const checkout = project?.checkout;
-    const installationId = target.installationId ?? project?.installationId;
-    if (!project || !checkout || !installationId) return undefined;
-    const workspace = workspaceAddressFromRefV2(checkout);
-    const fileTarget = file.target;
-    if (workspace.kind === 'managed' || fileTarget.kind === 'managed'
-        || workspace.machineId !== fileTarget.machineId
-        || !areServerProfileIdentifiersEquivalent(workspace.serverId, account.serverId)
-        || (fileTarget.serverId && !areServerProfileIdentifiersEquivalent(workspace.serverId, fileTarget.serverId))
-        || normalizeWorkspaceRootPathV1(workspace.rootPath) !== normalizeWorkspaceRootPathV1(fileTarget.rootPath)) return undefined;
+    if (input.pluginId !== DATABASE_PLUGIN_ID_V1) return undefined;
+    const selected = readMountedWorkspaceFileCheckout({ ...input, file: input.binding?.workspaceFile });
+    if (!selected?.installationId) return undefined;
     return {
-        kind: 'worktree', accountId: account.accountId, projectKey: project.projectKey, installationId, workspace,
-        source: { kind: 'sqlite_file', path: file.path, readOnly: true },
+        kind: 'worktree', accountId: selected.accountId, projectKey: selected.project.projectKey,
+        installationId: selected.installationId, workspace: selected.workspace,
+        source: { kind: 'sqlite_file', path: selected.path, readOnly: true },
     };
 }
 

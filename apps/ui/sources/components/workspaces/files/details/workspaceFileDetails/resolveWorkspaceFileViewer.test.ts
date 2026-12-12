@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import type {
     OpenableContentMetadataV1,
-    PluginOpenableContentViewerContributionV1} from '@happier-dev/protocol/plugins/openableContentViewerV1';
+    PluginOpenableContentViewerContributionV1,
+} from '@happier-dev/protocol/plugins/openableContentViewerV1';
 import type {
     WorkspaceFileViewerPreferencesV1,
 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
@@ -19,6 +20,7 @@ import { createPluginUiProjectionUnionPublication, mergeInstalledPluginUiProject
 
 import {
     isWorkspaceFileOpenableContentViewerEligible,
+    isWorkspaceFileViewerExtensionDefault,
     resolveWorkspaceFileViewer,
     resolveWorkspaceFileViewerCandidates,
     resolveWorkspaceFileViewerChoiceModel,
@@ -31,11 +33,13 @@ const markdownMetadata: OpenableContentMetadataV1 = {
     extension: '.md',
 };
 
+type WorkspaceFileViewerDeclaration = Extract<PluginOpenableContentViewerContributionV1, { destination: string }>;
+
 function viewer(input: Readonly<{
     id: string;
     mimeTypes?: readonly string[];
     extensions?: readonly string[];
-}>): PluginOpenableContentViewerContributionV1 {
+}>): WorkspaceFileViewerDeclaration {
     return {
         id: input.id,
         destination: `${input.id}-view`,
@@ -47,43 +51,39 @@ function viewer(input: Readonly<{
 
 function candidate(input: Readonly<{
     pluginId: string;
-    viewer: PluginOpenableContentViewerContributionV1;
+    viewer: WorkspaceFileViewerDeclaration;
     targetKind?: 'project' | 'session';
     instancePolicy?: 'singleton' | 'multiple';
 }>): WorkspaceFileViewerCandidate {
+    const { id, destination, ...selector } = input.viewer;
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId: input.pluginId,
-        destinationId: input.viewer.destination,
-        rendererId: `${input.viewer.id}-renderer`,
+        destinationId: destination,
+        rendererId: `${id}-renderer`,
         container: 'detailsTab',
         target: { kind: input.targetKind ?? 'session' },
         instancePolicy: input.instancePolicy,
     });
     if (!binding) throw new Error('test viewer destination binding must be admitted');
     const entry = {
-        id: `openableContentViewer:${input.pluginId}:${input.viewer.id}`,
+        id: `openableContentViewer:${input.pluginId}:${id}`,
         pluginId: input.pluginId,
         contributionKind: 'openableContentViewer',
-        descriptorId: input.viewer.id,
-        identity: { pluginId: input.pluginId, localId: input.viewer.id },
-        viewer: {
-            contentClasses: input.viewer.contentClasses,
-            ...(input.viewer.mimeTypes === undefined ? {} : { mimeTypes: input.viewer.mimeTypes }),
-            ...(input.viewer.extensions === undefined ? {} : { extensions: input.viewer.extensions }),
-            ...(input.viewer.defaultForExtensions ? { defaultForExtensions: true as const } : {}),
-        },
-        destination: { pluginId: input.pluginId, localId: input.viewer.destination },
+        descriptorId: id,
+        identity: { pluginId: input.pluginId, localId: id },
+        viewer: selector,
+        destination: { pluginId: input.pluginId, localId: destination },
     } satisfies PluginUiOpenableContentViewerProjection;
     const placement = {
-        id: `surfacePlacement:${input.pluginId}:${input.viewer.destination}`,
+        id: `surfacePlacement:${input.pluginId}:${destination}`,
         pluginId: input.pluginId,
         occurrenceId: `${input.pluginId}-occurrence`,
         contributionKind: 'surfacePlacement',
-        descriptorId: input.viewer.destination,
+        descriptorId: destination,
         binding,
         target: binding.target,
-        renderer: { kind: 'declarative', contributionId: `${input.viewer.id}-renderer` },
-        display: { developerFallback: input.viewer.id },
+        renderer: { kind: 'declarative', contributionId: `${id}-renderer` },
+        display: { developerFallback: id },
         availability: { state: 'available', reason: 'available', diagnostics: [] },
         headerActions: [],
     } satisfies PluginUiSurfacePlacementProjection;
@@ -136,6 +136,14 @@ describe('resolveWorkspaceFileViewer', () => {
             projection, availablePluginViewers: [current] });
         expect(model.selected).toEqual({ kind: 'builtin' });
         expect(model.unavailablePreference).toEqual({ pluginId: 'happier.asciinema', contributionLocalId: 'preferred' });
+    });
+
+    it('never classifies a path-scoped declaration as a generic JSON extension default', () => {
+        const design = candidate({ pluginId: 'happier.design', targetKind: 'project', viewer: {
+            id: 'design', destination: 'design-view', contentClasses: ['text'],
+            extensions: ['.json'], defaultForExtensions: true, relativePathPattern: '.happier/designs/*/work.json',
+        } });
+        expect(isWorkspaceFileViewerExtensionDefault(design, '.json')).toBe(false);
     });
 
     it('opens the declared SQLite viewer when the Account destination carries the same Machine supply', () => {
