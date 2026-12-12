@@ -5049,6 +5049,7 @@
 | `./voice/client` | `describeActionInputFieldForVoice` | value | client |
 | `./voice/client` | `describeVoiceToolJsonArguments` | value | client |
 | `./voice/client` | `encodeOpenAiRealtimeTruncate` | value | client |
+| `./voice/client` | `isHostedVoiceStopCause` | value | client |
 | `./voice/client` | `isVoiceSdkSafeActionSpec` | value | client |
 | `./voice/client` | `listVoiceSdkSafeToolActionSpecs` | value | client |
 | `./voice/client` | `normalizeOpenAiRealtimeEventType` | value | client |

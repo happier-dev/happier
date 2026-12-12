@@ -1,13 +1,13 @@
 import {
   HAPPIER_VOICE_BINDING_NONCE_DYNAMIC_VARIABLE,
   HAPPIER_VOICE_LEASE_ID_DYNAMIC_VARIABLE,
+  isHostedVoiceStopCause,
   VoiceRealtimeJsonValueSchema,
   type VoiceRealtimeJsonValue,
   type VoiceHostedConversationService,
   type VoiceRuntimePlatform,
   type VoiceRealtimeAttemptPolicy,
 } from '@happier-dev/plugin-sdk/voice/client';
-import { isHostedVoiceStopCause } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
   VoiceCredentialAccess,
 } from '@happier-dev/plugin-sdk/voice';
