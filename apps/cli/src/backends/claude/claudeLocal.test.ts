@@ -172,6 +172,9 @@ describe('claudeLocal --continue handling', () => {
         expect(spawnArgs).toContain('--resume');
         expect(spawnArgs).toContain('123e4567-e89b-12d3-a456-426614174000');
         expect(spawnArgs.slice(-2)).toEqual(['--', 'fix the tests --continue']);
+        const debugMessages = JSON.stringify(vi.mocked(logger.debug).mock.calls);
+        expect(debugMessages).not.toContain('fix the tests');
+        expect(debugMessages).not.toContain('--continue');
         expect(onSessionFound).toHaveBeenCalledWith('123e4567-e89b-12d3-a456-426614174000');
     });
 

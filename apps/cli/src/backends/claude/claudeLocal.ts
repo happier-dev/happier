@@ -418,7 +418,10 @@ export async function claudeLocal(opts: {
             logger.debug(
                 `[ClaudeLocal] Spawning ${shouldUseNodeLauncher ? 'node launcher' : 'Claude'}: ${shouldUseNodeLauncher ? claudeCliPath : resolvedClaudeCliPath}`,
             );
-            logger.debug(`[ClaudeLocal] Args: ${JSON.stringify(redactClaudeArgsForLog(args))}`);
+            const logArgs = explicitLaunch && positionalArgs.length > 0
+                ? [...args.slice(0, -positionalArgs.length), '[redacted-prompt]']
+                : args;
+            logger.debug(`[ClaudeLocal] Args: ${JSON.stringify(redactClaudeArgsForLog(logArgs))}`);
 
             // Fail closed if node launcher is required but no JavaScript runtime is available
             if (shouldUseNodeLauncher && !nodeExecutable) {
