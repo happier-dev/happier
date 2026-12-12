@@ -61,6 +61,7 @@ export {
 } from './appliedActiveServerRuntime';
 
 let activeSwitchPromise: Promise<AuthCredentials | null> | null = null;
+let switchAdmission: ReturnType<typeof observeRestoreAdmission> | null = null;
 // The cold restore's transport phase. Boot paints once restore's local phase has
 // run, so the UI can ask for a switch, retry or disconnect while the carrier is
 // still pending; those wait here instead of racing a second bootstrap.
@@ -476,6 +477,8 @@ async function ensureIrohHomeTunnelForActiveSwitch(
  */
 export async function retryActiveServerConnection(): Promise<void> {
     if (activeRecovery && capturePublicationTargetForSnapshot(activeRecovery.snapshot)) {
+        // Asking again ends the read the earlier Retry still waits on; its attempt starts over.
+        switchAdmission?.supersede();
         return await activeRecovery.promise;
     }
     const snapshot = getActiveServerSnapshot();
@@ -542,6 +545,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
         if (!publicationTarget) continue;
         const admission = credentials && hasPendingHomeAdmission() && !isAppliedActiveServerRuntimeAvailable()
             ? observeRestoreAdmission(snapshot, credentials) : null;
+        switchAdmission = admission;
         let syncTarget: NonNullable<ReturnType<typeof capturePreparedSyncTarget>>;
         let handoffLease: ServerReachabilityLease | null = null;
         const captureHandoffLease = (lease: ServerReachabilityLease) => {
@@ -560,6 +564,8 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             publishApplyingActiveServerId(snapshot.serverId, targetGeneration);
             await syncSwitchServer(credentials, { ...syncTarget, onHomeAdmission: admission?.read });
         } catch (error) {
+            // A person's Retry replaced this attempt and its held read.
+            if (admission?.superseded()) continue;
             // A newer staged target superseded this bootstrap while Sync was
             // awaiting its own target-bound setup. Keep the singleton fenced
             // and continue the serialized owner with that newer target.
@@ -574,6 +580,7 @@ async function applyPendingServerSwitches(): Promise<AuthCredentials | null> {
             handoffLease = null;
             if (lease) await lease.release().catch(() => {});
             admission?.dispose();
+            if (switchAdmission === admission) switchAdmission = null;
         }
         lastAppliedGeneration = targetGeneration;
         appliedCredentialScopeKey = readCredentialScopeKey(credentials);
@@ -660,6 +667,7 @@ function observeRestoreAdmission(
     credentials: AuthCredentials,
 ) {
     let retired = false;
+    let superseded = false;
     const controller = new AbortController();
     const scopeKey = readCredentialScopeKey(credentials);
     const accountId = homeAccountCredentialScope(target.serverId, credentials.token)?.accountId;
@@ -685,7 +693,13 @@ function observeRestoreAdmission(
             publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, accountId);
         }
     });
-    return { dispose, signal: controller.signal, retired: () => retired, read: { isCurrent: attemptIsCurrent, publish },
+    return { dispose, signal: controller.signal, retired: () => retired, superseded: () => superseded,
+        supersede: () => {
+            superseded = true;
+            retired = true;
+            controller.abort();
+        },
+        read: { isCurrent: attemptIsCurrent, publish, signal: controller.signal },
         onCarrier: (selection: AcquiredHomeCarrier) => publish(homeAdmissionCarrierVerdict(selection)),
     };
 }

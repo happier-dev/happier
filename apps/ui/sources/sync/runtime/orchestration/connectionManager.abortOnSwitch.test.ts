@@ -491,6 +491,32 @@ describe('switchConnectionToActiveServer', () => {
         ]));
     });
 
+    it('ends the held admission read when Retry is pressed again and starts a fresh one', async () => {
+        const home = await addHomeWithFailedAdmission('retry-asked-again');
+        await expect(restoreHome(home)).rejects.toThrow('Failed to fetch');
+        const reads = [createDeferred<AbortSignal | null>(), createDeferred<AbortSignal | null>()];
+        let issued = 0;
+        const release = createDeferred<void>();
+        releases.add(() => release.resolve());
+        homes.answer(home.serverId, '/v1/account/encryption/currentness', {
+            select: async (_input, request) => {
+                reads[issued++]?.resolve(request.signal ?? null);
+                await release.promise;
+                return { dispatchThenFail: true };
+            },
+        });
+
+        const first = Promise.allSettled([connection.retryActiveServerConnection()]);
+        const held = await reads[0]!.promise;
+        const second = Promise.allSettled([connection.retryActiveServerConnection()]);
+        // Asking again ends the earlier attempt's own read at once.
+        expect(held?.aborted).toBe(true);
+        const fresh = await reads[1]!.promise;
+        expect(fresh?.aborted).toBe(false);
+        release.resolve();
+        await Promise.all([first, second]);
+    });
+
     it('sends no recovery bearer after a fail-closed carrier and leaves the visible Retry to re-admit once', async () => {
         const home = await addHome('failed-apply-signal');
         const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');

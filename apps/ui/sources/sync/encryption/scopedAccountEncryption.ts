@@ -220,7 +220,8 @@ export async function resolveScopedAccountEncryption(params: Readonly<{
                         return copy;
                     }), observation);
                 try {
-                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity' });
+                    const identity = await fetchAccountEncryptionIdentity(credentials, { request, usage: 'identity',
+                        ...(onAdmission?.signal ? { signal: onAdmission.signal } : {}) });
                     onAdmission?.publish({ kind: 'ready' });
                     return identity;
                 } catch (error) {

@@ -40,6 +40,8 @@ type HomeAdmissionFailure = Extract<HomeAdmissionVerdict, { retryable: boolean }
 export type HomeAdmissionReadObservation = Readonly<{
     publish: (verdict: HomeAdmissionVerdict) => void;
     isCurrent: () => boolean;
+    /** Ends this attempt's reads when the attempt is retired or replaced. */
+    signal?: AbortSignal;
 }>;
 
 export function homeAdmissionCarrierVerdict(selection: AcquiredHomeCarrier): HomeAdmissionVerdict {
