@@ -2,6 +2,7 @@ import { argvBeforeOptionTerminator, argvOptionIndices } from '@/cli/commands/sh
 import { countClaudeCliOptionValues } from './cli/flagArity';
 import { logger } from "@/ui/logger";
 import { delayUnrefAbortable } from '@/utils/time';
+import { writeConsoleErrorBestEffort } from '@/utils/writeConsoleBestEffort';
 import { claudeLocal, ExitCodeError } from "./claudeLocal";
 import { Session, type SessionFoundInfo } from "./session";
 import { withClaudeSessionModelArgs } from './cli/terminalOptions';
@@ -114,6 +115,11 @@ export async function claudeLocalLauncher(
         const remoteSwitchingEnabled = opts?.remoteSwitchingEnabled !== false;
         let firstPromptHandoff = remoteSwitchingEnabled && session.initialPrompt !== undefined ? new Future<void>() : null;
         let firstPromptTurnStarted = false;
+        const getFirstPromptUnconfirmedNotice = (): string | null => (
+            firstPromptHandoff !== null && session.initialPrompt === undefined && !firstPromptTurnStarted
+                ? 'Could not confirm Claude started the first prompt. Check the conversation before resending it.'
+                : null
+        );
         const releaseFirstPromptHandoff = () => {
             firstPromptHandoff?.resolve(undefined);
             firstPromptHandoff = null;
@@ -584,12 +590,6 @@ export async function claudeLocalLauncher(
                 // For example we don't want to pass --resume flag after first spawn
                 session.consumeOneTimeFlags();
                 errorCount = 0;
-
-                // Normal exit
-                if (!exitReason) {
-                    exitReason = { type: 'exit', code: 0 };
-                    break;
-                }
             } catch (e) {
                 logger.debug('[local]: launch error', e);
                 const requiresVerifiedProviderExit = abortingForModeSwitch || terminationRequested || (!exitReason && !(e instanceof ExitCodeError));
@@ -603,11 +603,7 @@ export async function claudeLocalLauncher(
                     exitReason = { type: 'exit', code: 1 };
                     break;
                 }
-                const firstPromptUnconfirmed = firstPromptHandoff !== null
-                    && session.initialPrompt === undefined && !firstPromptTurnStarted;
-                const firstPromptNotice = firstPromptUnconfirmed
-                    ? 'Could not confirm Claude started the first prompt. Check the conversation before resending it.'
-                    : null;
+                const firstPromptNotice = getFirstPromptUnconfirmedNotice();
                 // If Claude exited with non-zero exit code, propagate it
                 if (e instanceof ExitCodeError) {
                     // When switching modes, we abort the local Claude process (SIGTERM → exit code 143).
@@ -656,6 +652,15 @@ export async function claudeLocalLauncher(
                 } else {
                     break;
                 }
+            }
+            if (!exitReason) {
+                const firstPromptNotice = getFirstPromptUnconfirmedNotice();
+                if (firstPromptNotice) {
+                    if (session.startedBy === 'terminal') writeConsoleErrorBestEffort(firstPromptNotice);
+                    session.client.sendSessionEvent({ type: 'message', message: firstPromptNotice });
+                }
+                exitReason = { type: 'exit', code: 0 };
+                break;
             }
             logger.debug('[local]: launch done');
         }
