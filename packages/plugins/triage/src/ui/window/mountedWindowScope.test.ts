@@ -15,11 +15,14 @@ import {
   type TriageListEntriesResultV1,
 } from '../../actions/listEntriesProtocol.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
+import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
 import { testkitLocator, testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
 import { TRIAGE_LIST_DEFAULT_LENS_V1, MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../../projection/listWindow.js';
 import { createTriageListWindowStore, type TriageListWindowStoreV1 } from '../../projection/listWindowStore.js';
 import {
   acquireTriageListWindow,
+  hasConfiguredSourceRosterChanged,
   loadMoreTriageListWindow,
   projectTriageListWindow,
   readTriageListWindowSnapshot,
@@ -1114,4 +1117,61 @@ it('ignores unchanged source-instances catch-up when snapshot includes a setup-f
   } finally {
     lease.release();
   }
+});
+
+it('does not treat built-in Reviews as a removed source before targetedContributions hydrates, while still detecting stored source changes', async () => {
+  const taskInstanceId = '469228ab-360b-45c2-8b89-9b7ce0505797';
+  const snapshotSources: TriageListEntriesResultV1['configuredSources'] = [
+    {
+      sourceInstanceId: taskInstanceId,
+      configurationRowId: 'happier-personal-tasks',
+      configurationRevision: 1,
+      source: INTERNAL_TASK_SOURCE_V1,
+      available: true,
+    },
+    {
+      sourceInstanceId: REVIEW_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId,
+      configurationRowId: REVIEW_ACCOUNT_DATA_INSTANCE_V1.configurationRowId,
+      configurationRevision: 1,
+      source: REVIEW_TRIAGE_SOURCE_V1,
+      available: true,
+    },
+  ];
+  const durableBeforeTargetedContributions = [
+    {
+      sourceInstanceId: taskInstanceId,
+      configurationRowId: 'happier-personal-tasks',
+      configurationRevision: 1,
+      source: INTERNAL_TASK_SOURCE_V1,
+      removable: false,
+    },
+  ];
+
+  // Cold-1st triage: Pass 1 already scanned built-in Reviews on the Account host,
+  // while UI targetedContributions has not hydrated yet. Must NOT trigger Pass 2.
+  expect(hasConfiguredSourceRosterChanged(snapshotSources, durableBeforeTargetedContributions)).toBe(false);
+
+  // Adding a stored source row MUST still trigger a refresh.
+  expect(hasConfiguredSourceRosterChanged(snapshotSources, [
+    ...durableBeforeTargetedContributions,
+    {
+      sourceInstanceId: INSTANCE_A,
+      configurationRowId: 'stored-row-a',
+      configurationRevision: 1,
+      source: SOURCE,
+      removable: true,
+    },
+  ])).toBe(true);
+
+  // Removing a stored source row MUST still trigger a refresh.
+  expect(hasConfiguredSourceRosterChanged([
+    ...snapshotSources,
+    {
+      sourceInstanceId: INSTANCE_A,
+      configurationRowId: 'stored-row-a',
+      configurationRevision: 1,
+      source: SOURCE,
+      available: true,
+    },
+  ], durableBeforeTargetedContributions)).toBe(true);
 });

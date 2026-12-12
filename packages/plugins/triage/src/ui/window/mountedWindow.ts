@@ -20,6 +20,7 @@ import type { TriageListLensV1 } from '../../projection/listWindow.js';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import {
   createTriageListWindowStore,
+  isTriageBuiltinAccountDataSourceV1,
   type TriageListWindowSnapshotV1,
   type TriageListWindowChangeV1,
   type TriageListWindowStoreV1,
@@ -75,8 +76,8 @@ export type TriageDurableSourceRosterEntryV1 = Readonly<{
 
 /**
  * Compare the mounted list window's configured-source roster against durable
- * `source-instances` rows. Ignores the built-in internal-tasks source, which
- * has its own `internalTasks` watch and is never stored in `source-instances`.
+ * `source-instances` rows. Ignores Triage's built-in Account-data sources
+ * (Personal Tasks and Reviews), which are never stored in `source-instances`.
  */
 export function hasConfiguredSourceRosterChanged(
   snapshotSources: TriageListEntriesResultV1['configuredSources'],
@@ -88,7 +89,7 @@ export function hasConfiguredSourceRosterChanged(
   );
   const snapshotIds = new Set(snapshotSources.map(source => source.sourceInstanceId));
   const removedOrChanged = snapshotSources.some(source => {
-    if (sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)) return false;
+    if (isTriageBuiltinAccountDataSourceV1(source.source)) return false;
     const durable = durableById.get(source.sourceInstanceId);
     if (durable === undefined) return true;
     if (durable.configurationRowId !== source.configurationRowId) return true;
@@ -105,7 +106,7 @@ export function hasConfiguredSourceRosterChanged(
   if (options?.taskScoped === true) return false;
   return durableSources.some(source =>
     source.removable !== false
-    && !sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1)
+    && !isTriageBuiltinAccountDataSourceV1(source.source)
     && !snapshotIds.has(source.sourceInstanceId),
   );
 }

@@ -1,4 +1,6 @@
 import {
+    INTERNAL_TASK_SOURCE_V1,
+    REVIEW_TRIAGE_SOURCE_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
     TriageConfiguredSourceInstanceV1Schema,
@@ -774,6 +776,80 @@ describe('the mounted PRs & Issues window store', () => {
             store.setSourceMachineReadiness({ pending: false, ready: true });
             await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
             expect(harness.scanCalls.count).toBe(2);
+        } finally { store.dispose(); }
+    });
+
+    it('does not trigger a deferred machine recovery cycle for built-in Account sources (Personal Tasks and Reviews)', async () => {
+        const taskSourceId = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId;
+        const reviewSourceId = 'f2494c84-85b6-4c0c-a99a-9a36765ed07e';
+        let enumerateCalls = 0;
+        let scanCalls = 0;
+        const readEntries: typeof createTriageListWindowStore extends (d: { readEntries: infer R }) => unknown ? R : never = async (input) => {
+            if (input.limit === 0) {
+                enumerateCalls += 1;
+                return TriageListEntriesResultV1Schema.parse({
+                    v: 1,
+                    configuredSources: [
+                        {
+                            sourceInstanceId: taskSourceId,
+                            configurationRowId: 'happier-personal-tasks',
+                            configurationRevision: 1,
+                            source: INTERNAL_TASK_SOURCE_V1,
+                            available: true,
+                        },
+                        {
+                            sourceInstanceId: reviewSourceId,
+                            configurationRowId: 'happier-reviews',
+                            configurationRevision: 1,
+                            source: REVIEW_TRIAGE_SOURCE_V1,
+                            available: false,
+                        },
+                    ],
+                    configuredSourcesStatus: 'complete',
+                    window: { v: 1, coverage: 'complete', assembledAtMs: 1, rows: [], lanes: [] },
+                });
+            }
+            scanCalls += 1;
+            return TriageListEntriesResultV1Schema.parse({
+                v: 1,
+                configuredSources: [
+                    {
+                        sourceInstanceId: taskSourceId,
+                        configurationRowId: 'happier-personal-tasks',
+                        configurationRevision: 1,
+                        source: INTERNAL_TASK_SOURCE_V1,
+                        available: true,
+                    },
+                ],
+                configuredSourcesStatus: 'complete',
+                window: {
+                    v: 1,
+                    coverage: 'complete',
+                    assembledAtMs: 1,
+                    rows: [],
+                    lanes: [{
+                        sourceInstanceId: taskSourceId,
+                        source: INTERNAL_TASK_SOURCE_V1,
+                        health: { kind: 'walkFinished' },
+                        exhausted: true,
+                    }],
+                },
+            });
+        };
+        const store = createTriageListWindowStore({ readEntries, nowMs: () => 1 });
+        try {
+            store.setSourceMachineReadiness({ pending: true, ready: false });
+            await store.refresh('view');
+            expect(enumerateCalls).toBe(1);
+            expect(scanCalls).toBe(1);
+            expect(store.getSnapshot().sourceAdmissionPending).toBeUndefined();
+
+            store.setSourceMachineReadiness({ pending: false, ready: true });
+            await vi.waitFor(() => expect(store.getSnapshot().pending).toBe('idle'));
+            await Promise.resolve();
+            expect(enumerateCalls).toBe(1);
+            expect(scanCalls).toBe(1);
+            expect(store.getSnapshot().passes).toBe(1);
         } finally { store.dispose(); }
     });
 

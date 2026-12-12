@@ -39,8 +39,17 @@ import {
 } from './listWindow.js';
 import { retainTriageObservation, retainTriageProjectionArray, retainTriageProjectionValue } from './listWindowReconciliation.js';
 import { projectTriageEntrySearchText } from './entrySearch.js';
+import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/identity.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
+
+/** Built-in Account-data sources owned by Triage itself (never stored in `source-instances` or bound to a Machine). */
+export function isTriageBuiltinAccountDataSourceV1(
+    source: Readonly<{ pluginId: string; localId: string }>,
+): boolean {
+    return sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1)
+        || sameTriageSourceIdentity(source, REVIEW_TRIAGE_SOURCE_V1);
+}
 
 /**
  * The one mounted PRs & Issues window store.
@@ -594,9 +603,9 @@ export function createTriageListWindowStore(deps: Readonly<{
     }
 
     function hasUnavailableMachineSources(): boolean {
-        // Personal Tasks has a built-in Account row even when its descriptor
-        // is absent. Machine admission cannot restore that Account source.
-        return configuredSources.some(source => !source.available && !sameTriageSourceIdentity(source.source, INTERNAL_TASK_SOURCE_V1));
+        // Built-in Account sources (Personal Tasks and Reviews) never live on a
+        // Machine. Machine admission cannot restore either Account source.
+        return configuredSources.some(source => !source.available && !isTriageBuiltinAccountDataSourceV1(source.source));
     }
 
     function publish(): void {
