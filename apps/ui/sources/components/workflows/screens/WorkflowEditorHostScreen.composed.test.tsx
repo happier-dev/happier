@@ -5897,7 +5897,9 @@ describe('WorkflowEditorHostScreen composition', () => {
                 '      document: { text: "Pasted from YAML", references: [], attachments: [] }',
             ].join('\n'));
             await act(async () => { await readBodyProps()!.menuActions?.find(action => action.id === 'paste')?.onSelect(); });
-            // Paste reads the platform clipboard, then the import Action: wait for the review draft to open.
+            await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+            expect(readBodyProps()!.draftStore.get()).toBe(original);
+            await pressConfirmation(true);
             await vi.waitFor(async () => {
                 await act(async () => {});
                 expect(readBodyProps()!.draftStore.get().draftId).not.toBe(original.draftId);
@@ -5932,6 +5934,44 @@ describe('WorkflowEditorHostScreen composition', () => {
                 await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: route.params.definitionDraftSeedId }} />);
                 expect(readBodyProps()?.draftStore.get()).toMatchObject({ blocks: [expect.objectContaining({ id: 'pasted' })] });
                 expect(readBodyProps()?.currentWorkflowRef).toBeNull();
+                expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
+                expect(boundary.creates).toHaveLength(0);
+                expect(boundary.updates).toHaveLength(0);
+            } finally {
+                await screen.unmount();
+            }
+        });
+
+        it('keeps edited work until the person confirms clipboard replacement', async () => {
+            const boundary = await serveMountedDraftActionHome();
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+            const original = readBodyProps()!.draftStore.get();
+            await act(async () => readBodyProps()!.onChange({ ...original, name: 'Keep my edits' }, 'Rename'));
+            const edited = readBodyProps()!.draftStore.get();
+            const { setStringAsync } = await import('expo-clipboard');
+            await setStringAsync(JSON.stringify({ kind: 'happier.workflow', version: 1,
+                definition: createWorkflowDefinitionFixture({ blocks: [{
+                    kind: 'wait', id: 'pasted', document: { text: 'Replace only after review', references: [], attachments: [] },
+                }] }) }));
+            const paste = async () => {
+                const action = readBodyProps()?.menuActions?.find(item => item.id === 'paste');
+                expect(action).toBeDefined();
+                await act(async () => { action?.onSelect(); });
+                await waitForHomeGovernance(() => expect(readConfirmation()?.type).toBe('confirm'));
+            };
+            try {
+                await paste();
+                expect(readBodyProps()?.draftStore.get()).toBe(edited);
+                await pressConfirmation(false);
+                expect(readBodyProps()?.draftStore.get()).toBe(edited);
+                expect(readBodyProps()?.history?.undoLabel).toBe('Rename');
+
+                await paste();
+                await pressConfirmation(true);
+                await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get()).toMatchObject({
+                    blocks: [expect.objectContaining({ id: 'pasted' })],
+                }));
+                expect(readBodyProps()?.history?.undoLabel).toBeNull();
                 expect(readBodyProps()?.saveStatus?.kind).toBe('unsaved');
                 expect(boundary.creates).toHaveLength(0);
                 expect(boundary.updates).toHaveLength(0);

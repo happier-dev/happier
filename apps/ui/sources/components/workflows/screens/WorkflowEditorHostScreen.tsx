@@ -1847,7 +1847,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // A picked file and a pasted document open through the one import flow (Plan D UD3): the same codec,
     // the same typed failures, and a repair draft only for canonical issues.
     const openImportedWorkflowSource = React.useCallback(async (source: string, draft: WorkflowEditorDraft,
-        sourceIsCurrent: () => boolean) => {
+        sourceIsCurrent: () => boolean, options?: Readonly<{ confirmReplacement: boolean }>) => {
         const openReviewDraft = (review: WorkflowEditorDraft) => {
             if (!sourceIsCurrent()) return;
             if (sourceKind === 'saved') {
@@ -1858,6 +1858,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 } } as never);
                 return;
             }
+            if (options?.confirmReplacement && draftStore.get() !== draft) return;
             savedDraftRef.current = null;
             setSaved(null);
             setSelection(EMPTY_WORKFLOW_EDITOR_VIEW_STATE);
@@ -1899,8 +1900,15 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             });
             return;
         }
+        if (options?.confirmReplacement && sourceKind !== 'saved') {
+            if (draftStore.get() !== draft) return;
+            const replace = await Modal.confirm(t('workflows.interchange.replaceDraft'), t('workflows.interchange.replaceDraftBody'), {
+                confirmText: t('workflows.interchange.replaceDraft'), cancelText: t('common.cancel'),
+            });
+            if (!replace) return;
+        }
         openReviewDraft(imported.draft);
-    }, [accountLifetime, persistSnapshot, router, sourceKind]);
+    }, [accountLifetime, draftStore, persistSnapshot, router, sourceKind]);
 
     const handleImportJson = React.useCallback(() => {
         const draft = draftStore.get();
@@ -1926,16 +1934,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
 
-    const handlePasteWorkflow = React.useCallback(() => {
+    const openWorkflowText = React.useCallback((read: () => Promise<string | null>, options?: Readonly<{ confirmReplacement: boolean }>) => {
         const draft = draftStore.get();
         if (!canEditDefinition || draft === null) return;
         const sourceIsCurrent = captureSourceGeneration();
         void (async () => {
-            const pasted = await getClipboardStringSafe();
-            if (pasted === null || pasted.trim() === '' || !sourceIsCurrent()) return;
-            await openImportedWorkflowSource(pasted, draft, sourceIsCurrent);
+            const text = await read();
+            if (text === null || text.trim() === '' || !sourceIsCurrent()) return;
+            await openImportedWorkflowSource(text, draft, sourceIsCurrent, options);
         })();
     }, [canEditDefinition, captureSourceGeneration, draftStore, openImportedWorkflowSource]);
+    const handlePasteWorkflow = React.useCallback(() => openWorkflowText(getClipboardStringSafe, { confirmReplacement: true }), [openWorkflowText]);
 
     const writeClipboard = useClipboardWrite();
     const handleCopyDocument = React.useCallback((format: 'yaml' | 'json') => {

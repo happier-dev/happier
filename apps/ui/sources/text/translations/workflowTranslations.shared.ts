@@ -1182,6 +1182,8 @@ export const en = {
         importIssuesTitle: 'Review this workflow',
         importIssuesBody: 'Some settings need your attention before this workflow can be used.',
         openRepairDraft: 'Open repair draft',
+        replaceDraft: 'Replace draft',
+        replaceDraftBody: 'Replace your current draft with the pasted Workflow?',
         importFailedTitle: 'Could not read that file',
         importFailedInvalidJson: 'That file is not valid JSON.',
         importFailedInvalidYaml: "That file is not valid YAML.",
