@@ -58,7 +58,7 @@ function outcomeLine(
   outcome: WorkbenchApplyOutcome | undefined,
   translate: PluginTranslate,
 ): Readonly<{ text: string; tone: 'success' | 'danger' | 'attention' }> | null {
-  if (!outcome) return null;
+  if (!outcome || 'execution' in outcome) return null;
   switch (outcome.kind) {
     case 'applied':
       return {
@@ -85,7 +85,6 @@ function outcomeLine(
         tone: 'attention',
       };
     case 'refused':
-      if ('execution' in outcome) return null;
       return {
         text:
           ('reason' in outcome.failure ? outcome.failure.reason : undefined) ??
@@ -307,8 +306,8 @@ export function StagedReview(
   const outcome = outcomeLine(draft.outcome, translate);
   const rowConflict = draft.outcome?.kind === 'conflict' && draft.outcome.why !== 'relation_changed' ? draft.outcome : undefined;
   const refusal = draft.outcome?.kind === 'refused' ? draft.outcome : undefined;
-  const execution = refusal && 'execution' in refusal ? refusal.execution : undefined;
-  const refusalCode = refusal && 'failure' in refusal ? refusal.failure.code : execution?.code;
+  const refusalCode = refusal && ('failure' in refusal ? refusal.failure.code : refusal.execution.code);
+  const execution = draft.outcome && 'execution' in draft.outcome ? draft.outcome.execution : undefined;
   // The host reports when this refusal has been resolved.
   const [recoveredFor, setRecoveredFor] = React.useState<typeof refusal>(undefined);
   const refusalRef = React.useRef(refusal);

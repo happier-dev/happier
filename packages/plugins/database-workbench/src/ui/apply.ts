@@ -46,7 +46,7 @@ export function createApplyControl(host: ApplyHost, targetKey: string, relation:
                     host.onOutcome({ kind: 'unknown', failure: result });
                 } else if (!result.ok) host.onOutcome({ kind: 'refused', failure: result });
             } else if (settled.status === 'outcomeUnknown') {
-                host.onOutcome({ kind: 'unknown', code: settled.code, message: settled.message });
+                host.onOutcome({ kind: 'unknown', execution: settled });
             } else if (settled.status === 'error') {
                 host.onOutcome({ kind: 'refused', execution: settled });
             }

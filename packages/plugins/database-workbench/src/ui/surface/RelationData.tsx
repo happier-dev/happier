@@ -153,6 +153,7 @@ function RowDetail(
       const held = instance.drafts.get(instance.draftKey(base));
       const previous = held?.change.kind === 'update' ? held.change : undefined;
       const original =
+        previous?.original.find((item) => item.column === column)?.value ??
         props.row.cells[
           props.columns.findIndex((candidate) => candidate.name === column)
         ];

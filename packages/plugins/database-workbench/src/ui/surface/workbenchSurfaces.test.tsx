@@ -3444,6 +3444,7 @@ describe('Database workbench surfaces', () => {
   it('stages typed NULL over text, empty text over NULL, and a short field on leaving it (U3)', async () => {
     const writable = { ...descriptor, access: { canRead: true, canWrite: true } };
     const daemon = daemonAnswers([writable], true);
+    let storedNote = 'Net 30';
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'null-empty', mountNonce: 'null-empty' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
@@ -3461,7 +3462,7 @@ describe('Database workbench surfaces', () => {
           ],
           rows: [{ identity: { key: [{ column: 'id', value: { type: 'integer', value: '48212' } }] }, cells: [
             { type: 'integer', value: '48212' }, { type: 'text', value: 'INV-2026-04812' },
-            { type: 'null' }, { type: 'text', value: 'Net 30' },
+            { type: 'null' }, { type: 'text', value: storedNote },
           ] }],
           estimate: '1', completeness: { complete: true },
         } });
@@ -3495,8 +3496,63 @@ describe('Database workbench surfaces', () => {
       // The stored text is kept exactly, its trailing space included (the spoken label normalizes spaces).
       expect([...document.querySelectorAll('[data-testid="database-workbench-review-change"]')].map(node => node.textContent))
         .toContain('numberINV-2026-04812→INV-2026-04813 ');
+
+      await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
+      storedNote = 'Net 45';
+      await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
+      await settle(20);
+      if (!document.querySelector('input[aria-label="note"]')) {
+        await fixture.press(await fixture.getByRole('button', { name: '48212' }));
+      }
+      const note = await vi.waitFor(() => {
+        const field = document.querySelector<HTMLInputElement>('input[aria-label="note"]');
+        if (!field) throw new Error('The refreshed row detail did not open its short note field');
+        return field;
+      });
+      await act(async () => {
+        note.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, 'Revised draft');
+        note.dispatchEvent(new Event('input', { bubbles: true }));
+        note.blur();
+      });
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      expect(document.querySelector('[aria-label="note changed from Net 30 to Revised draft"]')).toBeTruthy();
     } finally { await fixture.dispose(); }
   });
+  it('keeps the staged row and shows the transport cause when Apply cannot confirm settlement', async () => {
+    const connected = { ...descriptor, access: { canRead: true, canWrite: true } };
+    const failureCause = { phase: 'action.routing.dispatch', errorClass: 'Error', errorCode: 'timeout', httpStatus: null } as const;
+    const errorCode = 'outcome_unknown';
+    const requestId = 'staged-apply-request';
+    const control = createPluginUiActionControlTestHost(async () => ({
+      ok: false, errorCode, error: 'The database did not acknowledge Apply.', effectAttempted: true, requestId, failureCause,
+    }));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'staged-apply-uncertain', mountNonce: 'staged-apply-uncertain' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor: connected }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      handlers: { ...connectionResourceHandlers(connected), executeAction: daemonAnswers([connected], true), actionControl: control.handler,
+        async presentActionFailure({ failure }) {
+          expect(failure).toMatchObject({ errorCode, requestId, failureCause, effectAttempted: true });
+          return { reason: 'The database did not acknowledge Apply.', nextStep: 'Reload the table to inspect the row.', technicalDetails: [] };
+        },
+      },
+    });
+    try {
+      await fixture.press(await fixture.findByRole('button', { name: 'New row' }));
+      await fixture.press(await fixture.getByRole('button', { name: 'Stage row' }));
+      await fixture.press(await fixture.findByRole('button', { name: 'Review' }));
+      await act(async () => control.press('Apply 1 change'));
+      expect(await fixture.getByRole('heading', { name: 'Review 1 change' })).toBeTruthy();
+      expect(await fixture.getByRole('button', { name: 'Take back New row' })).toBeTruthy();
+      await vi.waitFor(() => expect(document.body.textContent).toContain('The database did not acknowledge Apply.'));
+      expect(await fixture.getByText('Reload the table to inspect the row.')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it('names the tables that point at an open row and opens their rows filtered to it', async () => {
     const replacePageLocation = vi.fn(async ({ subPath }: { subPath: string }) => subPath);
     const fixture = await createPluginUiTestkit({
