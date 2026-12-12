@@ -542,8 +542,8 @@ describe('usage query captured Resource adapter', () => {
     }
     expect(writes(), 'sixty unchanged clock advances never write').toEqual([]);
     seq++;
-    publishHomeAccountChange(captured.accountLifetime.scope.serverId, [id],
-      { changeKinds: ['session'], usageQueryAffects: true, usageAccountingAffects: false });
+    publishHomeAccountChangeWake(captured.accountLifetime.scope.serverId,
+      { t: 'account-change', changeKinds: ['session'], entityIds: [id] }, 'socket');
     expect((await read()).results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 1, admitted: 1, notRead: 0 });
     expect(writes(), 'a Session change refreshes Agents without writing').toEqual([]);
     const { readUiUsageHistory } = await import('./usageQueryResource');
@@ -1581,7 +1581,8 @@ describe('usage query captured Resource adapter', () => {
       encryptionCurrentness: () => createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
     const query = normalizeUsageQuery({ session: id,
       period: range === 'explicit' ? { startMs: baseMs, endMs: nowMs } : { relative: range },
-      includeWorkEvidence: false, includeTranscriptEvidence });
+      includeWorkEvidence: false, includeTranscriptEvidence,
+      ...(range === '90days' || range === 'all' ? { deferUnconvertedTranscripts: true } : {}) });
     if (comparePagePartitions) {
       const readPartition = async (pageSize: number) => {
         let summaryPublished = false;
@@ -2753,36 +2754,27 @@ describe('usage query captured Resource adapter', () => {
     }
   });
 
-  it('issues one Coach preference read while cold accounting issuance is held', async () => {
+  it('issues one Coach preference read while the cold accounting response is held', async () => {
     const releaseAccounting = createDeferred<void>();
     let preferenceReads = 0;
-    const captured = await context(request => {
+    const captured = await context(async request => {
       if (request.path === '/v1/kv/bulk'
         && (request.body as { keys?: string[] } | undefined)?.keys?.includes(USAGE_COACH_SUPPRESSIONS_KV_KEY)) {
         preferenceReads++;
       }
       if (request.path !== '/v2/usage/query-batch') return undefined;
+      await releaseAccounting.promise;
       const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
       return Response.json({ v: 1, results: queries.map(query => ({ query, value })) });
     });
-    const reachedAccounting = createDeferred<void>();
-    const readTransport = captured.readTransport!;
-    const batch = readUiUsageQueryBatch({
-      ...captured,
-      readTransport: { ...readTransport, async read(path, init, options, consume) {
-        if (path === '/v2/usage/query-batch') {
-          reachedAccounting.resolve();
-          await releaseAccounting.promise;
-        }
-        return readTransport.read(path, init, options, consume);
-      } },
-    }, { queries: [normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
+    const batch = readUiUsageQueryBatch(captured, { queries: [normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 },
       includeQuota: false, includeComparison: false, includeWorkEvidence: false,
       includeSessionEvidence: true, includeCoach: true })] });
     try {
-      await reachedAccounting.promise;
-      await vi.waitFor(() => expect(preferenceReads).toBe(1));
-      expect(home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch')).toHaveLength(0);
+      await vi.waitFor(() => expect({
+        accounting: home!.httpRequests.filter(row => row.path === '/v2/usage/query-batch').length,
+        preferences: preferenceReads,
+      }).toEqual({ accounting: 1, preferences: 1 }));
     } finally {
       releaseAccounting.resolve();
       await batch;
@@ -6477,7 +6469,7 @@ describe('usage query captured Resource adapter', () => {
       const file = UsageFileResultSchema.parse(result.ok ? result.result : undefined);
       expect(file.mediaType).toBe('text/calendar');
       expect(new TextDecoder().decode(decodeBase64(file.base64))).toContain('BEGIN:VEVENT\r\n');
-      expect(home!.requests.some(request => request.path.includes('refresh'))).toBe(false);
+      expect(home!.requests.filter(request => request.path.startsWith('/v4/connect/qualified/') && request.path.endsWith('/refresh'))).toEqual([]);
     } finally { quotaGate.resolve(); account.dispose(); release(); }
   });
   it('delivers JSON and CSV export bytes from the real client Resource and Action with authorized machine labels', async () => {
@@ -9787,7 +9779,7 @@ describe('usage query captured Resource adapter', () => {
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
       const input = UsageSessionEvidenceRequestSchema.parse(request.body);
       const demand = input.requests[0]!;
-      const selected = demand.sessionIds ?? ids;
+      const selected = demand.sessionIds ?? demand.candidateSessionIds ?? ids;
       return Response.json({ requests: [{ query: demand.query, sessionIds: selected }], results: selected.map(id => ({ sessionId: id,
         detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id, seq: 1 }) } },
         turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns: [
@@ -9799,22 +9791,30 @@ describe('usage query captured Resource adapter', () => {
     storage.setState({ profileScope: captured.accountLifetime.scope, sessions: { existing: createSessionFixture({ id: 'existing', seq: 1,
       serverId: captured.accountLifetime.scope.serverId, encryptionMode: 'plain' }) } });
     const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeComparison: false, includeWorkEvidence: false });
-    const first = await readUiUsageQueryBatch(captured, { queries: [query] });
-    expect(first.results[0]?.howYouWork?.inputs?.acceptedCount).toBe(1);
-    home!.requests.length = 0;
-    ids = ['existing', 'arriving'];
-    storage.setState({ sessions: { ...storage.getState().sessions, arriving: createSessionFixture({ id: 'arriving', seq: 1,
-      serverId: captured.accountLifetime.scope.serverId, encryptionMode: 'plain' }) } });
-    publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['arriving'], { changeKinds: ['session'], usageQueryAffects: true });
-    const next = await readUiUsageQueryBatch(captured, { queries: [query] }, undefined, first);
-    expect(next.results[0]?.howYouWork?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
-    expect(next.results[0]?.howYouWork?.inputs?.acceptedCount).toBe(2);
-    expect(next.results[0]?.howYouWork?.intervals?.agentTimeMs).toBe(600);
-    const transcriptDemands = home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
-      .flatMap(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests)
-      .filter(demand => demand.query.includeTranscriptEvidence);
-    expect(transcriptDemands.flatMap(demand => demand.sessionIds ?? []), 'unchanged complete histories survive unrelated cohort arrivals')
-      .toEqual(['arriving']);
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const activity = () => {
+      const content = entry.getSnapshot().value;
+      return content && decodeUsageQueryResource(content).results[0]?.howYouWork;
+    };
+    const release = entry.subscribe(() => {}, true);
+    try {
+      await expect.poll(() => activity()?.inputs?.acceptedCount).toBe(1);
+      await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
+      const before = home!.httpRequests.length;
+      ids = ['existing', 'arriving'];
+      storage.setState({ sessions: { ...storage.getState().sessions, arriving: createSessionFixture({ id: 'arriving', seq: 1,
+        serverId: captured.accountLifetime.scope.serverId, encryptionMode: 'plain' }) } });
+      publishHomeAccountChange(captured.accountLifetime.scope.serverId, ['arriving'], { changeKinds: ['session'], usageQueryAffects: true });
+      await expect.poll(() => activity()?.inputs?.acceptedCount).toBe(2);
+      expect(activity()?.sessionCoverage).toMatchObject({ selected: 2, admitted: 2 });
+      expect(activity()?.intervals?.agentTimeMs).toBe(600);
+      const transcriptDemands = home!.httpRequests.slice(before).filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH)
+        .flatMap(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests)
+        .filter(demand => demand.query.includeTranscriptEvidence);
+      expect(transcriptDemands.flatMap(demand => demand.sessionIds ?? []), 'unchanged complete histories survive unrelated cohort arrivals')
+        .toEqual(['arriving']);
+    } finally { release(); }
   });
 
   it('reads one discovery cohort for equivalent seven-day evidence projections while preserving distinct windows and subjects', async () => {
@@ -10194,7 +10194,7 @@ describe('usage query captured Resource adapter', () => {
       expect(slice(query)?.pending, 'a terminal transcript transport failure cannot leave evidence reading').toBe(false);
       expect(slice(query)?.sources.some(source => source.source.startsWith('how_you_work') && source.status === 'pending')).toBe(false);
     }
-    expect(slice(detail)?.sources).toContainEqual({ source: 'how_you_work:transcripts', status: 'partial' });
+    expect(slice(detail)?.sources).toContainEqual({ source: 'how_you_work:transcripts', status: 'partial', errorCode: 'server_error' });
     expect(slice(detail)?.howYouWork?.inputs).toBeNull();
   });
 

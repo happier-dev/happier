@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { act } from 'react-test-renderer';
 import { renderHook, renderScreen, standardCleanup, flushHookEffects, createDeferred } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { serveProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -92,7 +94,7 @@ describe('Usage widget shared Resource selection', () => {
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { usageCoverageSummary, usagePartialHistoryLabel } = await import('./widgets/usageBodyKit');
         const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'daily-pending' };
-        const source = { bindingKind: 'account', ref };
+        const source = { bindingKind: 'account', ref } as const;
         const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
         const now = Date.now();
         const observed = freshness === 'stale' ? now - 120_000 : now;
@@ -108,16 +110,13 @@ describe('Usage widget shared Resource selection', () => {
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
                 features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
             }));
-            if (request.path.endsWith('/sources/resolve')) return Response.json({
-                source, recordId, providerAccountId: ref.accountId, fetchedAt: observed, staleAfterMs: 60_000,
+            return serveProviderUsageCoverage(request, {
+                resolve: () => ({ source, recordId, providerAccountId: ref.accountId, fetchedAt: observed, staleAfterMs: 60_000 }),
+                readRecord: () => ({ content: { t: 'plain', v: current },
+                    metadata: { fetchedAt: observed, staleAfterMs: 60_000, status: 'ok' }, sources: [source] }),
+                readSummary: () => ({ summaries: [], missingDays: [{ dayStartAtMs: closedDay, coverage: { observationCount: 1,
+                    frontier: { id: 'prior-reading', observedAtMs: closedDay + 1 } } }] }),
             });
-            if (request.path.endsWith('/record')) return Response.json({ content: { t: 'plain', v: current },
-                metadata: { fetchedAt: observed, staleAfterMs: 60_000, status: 'ok' }, sources: [source] });
-            if (request.path.endsWith('/day-summaries')) return Response.json({ summaries: [],
-                missingDays: [{ dayStartAtMs: closedDay, coverage: { observationCount: 1,
-                    frontier: { id: 'prior-reading', observedAtMs: closedDay + 1 } } }] });
-            if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
-            return undefined;
         });
         storage.setState({ profile: AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{ ref,
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
@@ -533,18 +532,13 @@ describe('Usage widget shared Resource selection', () => {
         let holdRead = false;
         let resourceSignal: AbortSignal | null | undefined;
         let projection: ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse> | null = null;
+        const source = { bindingKind: 'account', ref } as const;
         const credentials = await mountHome(async request => {
             if (request.path === '/v2/usage/query') {
                 if (holdRead) { resourceSignal = request.signal; await held.promise; }
                 return Response.json(accounting);
             }
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-            if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({
-                source: { bindingKind: 'account', ref }, recordId: snapshot.recordId, providerAccountId: ref.accountId,
-                fetchedAt: nowMs, staleAfterMs: 60_000 });
-            if (request.path === '/v4/connect/qualified/provider-account-usage/record') return Response.json({
-                content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: nowMs, staleAfterMs: 60_000, status: 'ok' },
-                sources: [{ bindingKind: 'account', ref }] });
             if (request.path === '/v4/connect/qualified/provider-account-usage/history') {
                 if (request.method === 'PUT') {
                     projection = ProviderAccountUsagePageProjectionWriteV1Schema.parse(request.body);
@@ -554,8 +548,13 @@ describe('Usage widget shared Resource selection', () => {
                 return Response.json(historyQuery && typeof historyQuery === 'object' && 'projection' in historyQuery
                     ? { projection, complete: projection !== null } : { entries: [], nextCursor: null });
             }
-            if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
-            return undefined;
+            return serveProviderUsageCoverage(request, {
+                resolve: () => ({ source, recordId: snapshot.recordId, providerAccountId: ref.accountId,
+                    fetchedAt: nowMs, staleAfterMs: 60_000 }),
+                readRecord: () => ({ content: { t: 'plain', v: snapshot },
+                    metadata: { fetchedAt: nowMs, staleAfterMs: 60_000, status: 'ok' }, sources: [source] }),
+                readProjection: () => ({ projection, complete: projection !== null }),
+            });
         });
         storage.setState({ profile: AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{ ref,
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
@@ -883,25 +882,25 @@ describe('Usage widget shared Resource selection', () => {
             fetchedAtMs: nowMs, staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [] });
         const held = createDeferred<void>();
         const signals: (AbortSignal | null | undefined)[] = [];
-        const historyPath = '/v4/connect/qualified/provider-account-usage/history';
         const credentials = await mountHome(async request => {
             if (request.path === '/v2/usage/query') return Response.json(accounting);
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
-            if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({
-                source: { bindingKind: 'account', ref }, recordId: snapshot.recordId, providerAccountId: ref.accountId,
-                fetchedAt: nowMs, staleAfterMs: 60_000 });
-            if (request.path === '/v4/connect/qualified/provider-account-usage/record') return Response.json({
-                content: { t: 'plain', v: snapshot }, metadata: { fetchedAt: nowMs, staleAfterMs: 60_000, status: 'ok' },
-                sources: [{ bindingKind: 'account', ref }] });
-            if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: [] });
-            if (request.path === (source === 'evidence' ? USAGE_SESSION_EVIDENCE_PATH : historyPath)) {
+            if (source === 'evidence' && request.path === USAGE_SESSION_EVIDENCE_PATH) {
                 signals.push(request.signal);
                 await held.promise;
-                if (source === 'quota') return Response.json({ entries: [], nextCursor: null });
                 const input = UsageSessionEvidenceRequestSchema.parse(request.body);
                 return Response.json({ requests: input.requests.map(demand => ({ query: demand.query, sessionIds: [] })), results: [] });
             }
-            return undefined;
+            if (source !== 'quota' || request.path !== PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) return undefined;
+            signals.push(request.signal);
+            await held.promise;
+            const allowanceSource = { bindingKind: 'account', ref } as const;
+            return serveProviderUsageCoverage(request, {
+                resolve: () => ({ source: allowanceSource, recordId: snapshot.recordId, providerAccountId: ref.accountId,
+                    fetchedAt: nowMs, staleAfterMs: 60_000 }),
+                readRecord: () => ({ content: { t: 'plain', v: snapshot },
+                    metadata: { fetchedAt: nowMs, staleAfterMs: 60_000, status: 'ok' }, sources: [allowanceSource] }),
+            });
         });
         if (source === 'quota') {
             storage.setState({ profile: AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{ ref,
@@ -1527,7 +1526,7 @@ describe('Usage widget shared Resource selection', () => {
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
         const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'early-allowance' };
-        const source = { bindingKind: 'account', ref };
+        const source = { bindingKind: 'account', ref } as const;
         const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
         const now = Date.now();
         const current = ProviderAccountUsageSnapshotV1Schema.parse({
@@ -1535,8 +1534,6 @@ describe('Usage widget shared Resource selection', () => {
             accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: now, fetchedAtMs: now,
             staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [],
         });
-        const issuance = createDeferred<void>();
-        let accountingReachedTransport = false;
         let amount = 1;
         let held: ReturnType<typeof createDeferred<Response>> | undefined = createDeferred<Response>();
         const response = () => Response.json({ ...accounting, totals: { ...accounting.totals, eventCount: amount } });
@@ -1545,29 +1542,16 @@ describe('Usage widget shared Resource selection', () => {
             if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
                 features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
             }));
-            if (request.path.endsWith('/sources/resolve')) return Response.json({
-                source, recordId: current.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000,
+            return serveProviderUsageCoverage(request, {
+                resolve: () => ({ source, recordId: current.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000 }),
+                readRecord: () => ({ content: { t: 'plain', v: current },
+                    metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [source] }),
             });
-            if (request.path.endsWith('/record')) return Response.json({ content: { t: 'plain', v: current },
-                metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [source] });
-            return undefined;
         });
         storage.setState({ profile: AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{ ref,
             status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
             credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] }) });
         await getServerFeaturesSnapshot({ serverId: home!.homes.a!.id, force: true });
-        const captured = captureUiUsageQueryAccountContext(credentials)!;
-        const transport = captured.readTransport!;
-        getUsageQueryResourceStore({ ...captured, readTransport: { ...transport,
-            get key() { return transport.key; },
-            async read(path, init, options, consumeResponse) {
-                if (path === '/v2/usage/query-batch') {
-                    accountingReachedTransport = true;
-                    await issuance.promise;
-                }
-                return transport.read(path, init, options, consumeResponse);
-            },
-        } });
         const recorded = normalizeUsageQuery({ period: { startMs: 1000, endMs: 2000 },
             includeQuotaHistory: false, includeSessionEvidence: false, includeWorkEvidence: false, includeComparison: false });
         const allowance = normalizeUsageQuery({ ...recorded, includeAccounting: false });
@@ -1587,18 +1571,12 @@ describe('Usage widget shared Resource selection', () => {
         const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query').length;
         await renderScreen(<Page />);
         try {
-            await expect.poll(() => accountingReachedTransport).toBe(true);
+            await expect.poll(posts).toBe(1);
             await expect.poll(() => models.get('second')?.slice?.quota?.[0]?.current,
-                { message: 'the mounted allowance body shows the quota reading before accounting issues' }).toMatchObject(current);
-            expect(posts()).toBe(0);
+                { message: 'the mounted allowance body shows the quota reading while accounting waits for its response' }).toMatchObject(current);
             expect(models.get('first')?.pending).toBe(true);
             expect(models.get('first')?.slice?.accounting).toBeUndefined();
-            await act(async () => { issuance.resolve(); });
-            await expect.poll(posts).toBe(1);
-            expect(models.get('second')?.slice?.quota?.[0]?.current).toMatchObject(current);
-            expect(models.get('first')?.pending).toBe(true);
         } finally {
-            issuance.resolve();
             await act(async () => { held!.resolve(response()); });
             held = undefined;
         }

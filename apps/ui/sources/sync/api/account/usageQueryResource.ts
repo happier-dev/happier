@@ -2996,7 +2996,8 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         workInput?: UsageWorkMachineInput; activitySessions?: UsageActivityAdmission }>>();
     const sessionInputs = createUsageQuerySessionInputs({ lifetime, signal: evidenceAbort.signal,
         assertCurrent: () => requireCurrent(sharedContext, evidenceAbort.signal),
-        onRefusal: replaceRefusedEvidence });
+        onRefusal: replaceRefusedEvidence,
+        onRetentionChanged: syncRetainedHomeObserver });
     const listeners = new Map<(event: ResourceSubscriptionEvent, change?: UsageQueryInvalidation, quotaRecordIds?: readonly string[], quotaSourceKeys?: readonly string[]) => void, Readonly<{
         reference: Parameters<PluginUiResourceStore['getEntry']>[0];
         takeReadDemand(): UsageQueryReadDemand;
@@ -4433,9 +4434,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     syncQualifiedSubscriptions();
     let unwatchRetainedHome: (() => void) | undefined;
     function syncRetainedHomeObserver() {
-        // Closed Resource entries keep admitted slices for this Account. Keep
-        // hearing their exact Home changes until the last slice is withdrawn.
-        if (slicesByQuery.size > 0) {
+        // The Account also retains private evidence from finite reads, including
+        // History reads that never publish a displayed Resource slice.
+        if (slicesByQuery.size > 0 || sessionInputs.hasRetainedInputs()) {
             unwatchRetainedHome ??= subscribeHomeAccountChange(onRetainedHomeChange, {
                 reconnect: { readNotCurrent: () => [...listeners.values()].some(({ reference }) => readNeedsRecovery(reference)) },
             });

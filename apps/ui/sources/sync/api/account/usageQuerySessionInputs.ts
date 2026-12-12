@@ -121,7 +121,9 @@ export function createUsageQuerySessionInputs(input: Readonly<{
     signal: AbortSignal;
     assertCurrent(): void;
     onRefusal?(sessionId: string, kind: UsageSessionEvidenceKind, origin?: string): void;
+    onRetentionChanged?(): void;
 }>): Readonly<{
+    hasRetainedInputs(): boolean;
     read: SessionInputReader;
     beginDetailAdmission(origin?: string): (sessionId: string, outcome: true | UsageSessionDetailRefusal) => void;
     beginWorkAdmission(origin?: string): Readonly<{
@@ -153,6 +155,18 @@ export function createUsageQuerySessionInputs(input: Readonly<{
     type Selection = { needsAdmission: boolean; sessionIds?: readonly string[]; sessionIdSet?: ReadonlySet<string>;
         changedDuringRead: Set<string>; candidates: Set<string>; read: Promise<SessionInputSelection>; shared?: SharedRead };
     const selections = new Map<string, Selection>();
+    const hasRetainedInputs = () => entries.size > 0 || selections.size > 0;
+    function removeInput(sessionId: string, group: Map<string, InputEntry>, key: string) {
+        group.delete(key);
+        if (group.size > 0 || entries.get(sessionId) !== group) return;
+        entries.delete(sessionId);
+        if (!hasRetainedInputs()) input.onRetentionChanged?.();
+    }
+    function withdrawSelection(demandKey: string, selection: Selection) {
+        if (selections.get(demandKey) !== selection) return;
+        selections.delete(demandKey);
+        if (!hasRetainedInputs()) input.onRetentionChanged?.();
+    }
     // The opened selection owns its aggregate too. Widget output flags do not
     // change its facts; rebuilding those arrays defeats the interval owner's
     // existing reuse even when no Session was read or opened again.
@@ -307,8 +321,13 @@ export function createUsageQuerySessionInputs(input: Readonly<{
         // Summary admission cannot satisfy later private transcript demand,
         // and a held transcript must not hold an interval-only consumer.
         const key = JSON.stringify([sessionId, readTranscript, demandKey ?? null]);
-        const group = entries.get(sessionId) ?? new Map<string, InputEntry>();
-        entries.set(sessionId, group);
+        const existing = entries.get(sessionId);
+        const group = existing ?? new Map<string, InputEntry>();
+        if (!existing) {
+            const first = !hasRetainedInputs();
+            entries.set(sessionId, group);
+            if (first) input.onRetentionChanged?.();
+        }
         const retained = group.get(key);
         const observe = (entry: InputEntry) => {
             if (sourceReferenceKey) entry.sourceReferenceKeys.add(sourceReferenceKey);
@@ -325,7 +344,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                 const lastGood = entry.lastGood;
                 if (lastGood) group.set(key, { sessionId, readTranscript, demandKey, sourceReferenceKeys: entry.sourceReferenceKeys, basis: entry.basis,
                     needsAdmission: true, value: lastGood, read: lastGood, listeners: new Set() });
-                else group.delete(key);
+                else removeInput(sessionId, group, key);
             });
             if (!onProgress) return read;
             entry.listeners.add(onProgress);
@@ -397,7 +416,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             // Partial evidence remains visible, but its next transcript demand
             // needs fresh admission even at the same Session version.
             if ((!value || readTranscript && !value.messageEvidence && !value.completeMessageCoverage)
-                && group.get(key) === entry) group.delete(key);
+                && group.get(key) === entry) removeInput(sessionId, group, key);
             // Only the completed admission becomes synchronous. Physical I/O
             // settling alone does not admit a value to later borrowers.
             entry.read = value;
@@ -423,7 +442,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
                         // prior readable inputs need the replacement.
                         entry.needsAdmission = false;
                     }
-                } else group.delete(key);
+                } else removeInput(sessionId, group, key);
             }
             throw error;
         });
@@ -492,7 +511,7 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             // after a Session outside the read's result changed asks about that Session
             // next; a change after joining invalidates the owner, which reads again itself.
             const changedBeforeJoin = [...retained.changedDuringRead];
-            return borrow(retained, () => { if (selections.get(demandKey) === retained) selections.delete(demandKey); })
+            return borrow(retained, () => withdrawSelection(demandKey, retained))
                 .then(answer => {
                     if (changedBeforeJoin.length === 0) return answer;
                     const answerIds = new Set(answer.ids);
@@ -502,17 +521,20 @@ export function createUsageQuerySessionInputs(input: Readonly<{
         const selection: Selection = {
             needsAdmission: false, changedDuringRead: new Set(), candidates: new Set(), read: Promise.resolve({ ids: [] }),
         };
+        const first = !hasRetainedInputs();
         selections.set(demandKey, selection);
+        if (first) input.onRetentionChanged?.();
         selection.read = start(selection).then(answer => {
             settle(selection, answer.ids);
             return answer;
         }).catch(error => {
-            if (selections.get(demandKey) === selection) selections.delete(demandKey);
+            withdrawSelection(demandKey, selection);
             throw error;
         });
-        return borrow(selection, () => { if (selections.get(demandKey) === selection) selections.delete(demandKey); });
+        return borrow(selection, () => withdrawSelection(demandKey, selection));
     };
     return {
+        hasRetainedInputs,
         read,
         readSelection,
         projectSelection,
@@ -533,8 +555,10 @@ export function createUsageQuerySessionInputs(input: Readonly<{
             return value !== undefined && value !== true;
         },
         retryFailures(sourceReferenceKeys) {
-            for (const group of entries.values()) for (const [key, entry] of group) if (entry.failure && readUsageHistoryFailure(entry.failure).retryable
-                && [...entry.sourceReferenceKeys].some(reference => sourceReferenceKeys.has(reference))) group.delete(key);
+            for (const [sessionId, group] of entries) for (const [key, entry] of group) {
+                if (entry.failure && readUsageHistoryFailure(entry.failure).retryable
+                    && [...entry.sourceReferenceKeys].some(reference => sourceReferenceKeys.has(reference))) removeInput(sessionId, group, key);
+            }
         },
         invalidateForHomeChange(event) {
             const workFactSessionIds = event.sessionSystemRecords?.filter(record => record.address === undefined
