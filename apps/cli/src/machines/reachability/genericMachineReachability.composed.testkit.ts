@@ -1059,8 +1059,12 @@ export function installGenericDefaultHostProcessBoundary(params: Readonly<{
   elevation: ReturnType<typeof createElevationProcessBoundary>;
   os: Awaited<ReturnType<typeof installGenericOsBoundary>>;
 }>) {
-  const originalExecFile = childProcess.execFile;
-  const originalSpawn = childProcess.spawn;
+  // Vitest reuses a property's spy object. Keep the prior OS routing function
+  // so falling through to exact identity calls cannot recurse into this layer.
+  const priorExecFile = vi.isMockFunction(childProcess.execFile) ? childProcess.execFile.getMockImplementation() : undefined;
+  const priorSpawn = vi.isMockFunction(childProcess.spawn) ? childProcess.spawn.getMockImplementation() : undefined;
+  const originalExecFile = priorExecFile ?? childProcess.execFile;
+  const originalSpawn = priorSpawn ?? childProcess.spawn;
   const failures: unknown[] = [];
   const probeLaunches: ('systemctl' | 'docker')[] = [];
   const probeDispatchFailures: ('native_process_refused' | 'range' | 'other')[] = [];
@@ -1162,7 +1166,10 @@ export function installGenericDefaultHostProcessBoundary(params: Readonly<{
     return child;
   });
   return { failures, timing, probeLaunches, probeDispatchFailures, probeTerminals, probePreparation,
-    administratorPrompt: administratorPrompt.promise, dispose() { spawn.mockRestore(); execFile.mockRestore(); } };
+    administratorPrompt: administratorPrompt.promise, dispose() {
+      if (priorSpawn) spawn.mockImplementation(priorSpawn); else spawn.mockRestore();
+      if (priorExecFile) execFile.mockImplementation(priorExecFile); else execFile.mockRestore();
+    } };
 }
 
 export function createGenericHostNativeBoundary(params: Readonly<{
@@ -1391,7 +1398,8 @@ export async function installGenericNativeIdentityBoundary() {
   const agentUid = daemon.uid + 10_000;
   let agentGroupIds = [agentUid];
   const timing = { launched: 0, completed: 0, totalMs: 0, maxMs: 0 };
-  const original = childProcess.execFile;
+  const priorExecFile = vi.isMockFunction(childProcess.execFile) ? childProcess.execFile.getMockImplementation() : undefined;
+  const original = priorExecFile ?? childProcess.execFile;
   const execFile = vi.spyOn(childProcess, 'execFile').mockImplementation((...args: Parameters<typeof childProcess.execFile>) => {
     const [command, nativeArgs] = args;
     if (!Array.isArray(nativeArgs)) { const refusal = Object.assign(new Error('Unapproved fixture identity process'), { code: 'generic_fixture_os_refused' }); inspectFixtureDiagnostic('identity_execFile_refused', refusal); throw refusal; }
@@ -1428,7 +1436,7 @@ export async function installGenericNativeIdentityBoundary() {
   return { daemon, daemonPrimaryGroup, agentUid, nativeDependencies, timing,
     setAgentGroupIds(value: number[]) { agentGroupIds = value; },
     observe: () => observeMachineAdminAccess(nativeDependencies),
-    dispose() { execFile.mockRestore(); },
+    dispose() { if (priorExecFile) execFile.mockImplementation(priorExecFile); else execFile.mockRestore(); },
   };
 }
 
