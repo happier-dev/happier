@@ -208,6 +208,8 @@ async function fixture(encryptionMode: 'plain' | 'e2ee' = 'plain', contentCreden
             : [{ kind: 'session' }] : [] };
       } else if (actionId === 'transcript.unfollow') {
         result = { ok: true, released: true };
+      } else if (actionId === 'session.turn.cancel') {
+        result = { requested: true };
       } else if (actionId === 'session.status.get') {
         result = { session: projectSessionSummaryV1({ row: { id: 'session-1', active, createdAt: 1, updatedAt: 1, activeAt: 1 },
           metadata: null, encryption: null }) };
