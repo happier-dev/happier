@@ -8,6 +8,7 @@ import { isWebLatencyTraceEnabled, timeWebLatencyPhase } from '@/utils/webLatenc
 import { readAuthDiagnosticsLogsEnabled } from '@/app/home/settings/authDiagnosticsFlag';
 import { captureAccountStoredContentCompatibilityForHttpRequest } from "@/app/clientCompatibility/accountStoredContentCompatibility";
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { TEAM_LEGACY_CREDENTIAL_REFUSAL_DETAILS_V1 } from '@happier-dev/protocol/teams';
 import { parseAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -119,6 +120,7 @@ function sendInvalidConnectionCredentialFailure(request: FastifyRequest, reply: 
 }
 
 export type AdmittedInternalMcpDispatchContext = Readonly<{
+    actionId: ActionId;
     sourceRequest: FastifyRequest;
     targetMethod: string;
     targetUrl: string;
@@ -221,9 +223,10 @@ export function enableAuthentication(app: Fastify) {
                     allowOAuthMcpToken: true as const,
                 },
             };
+            const allowedAction = request.routeOptions.config.allowAdmittedRemoteMcpAction;
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,
-                externalActionExecutionAuthorized: request.routeOptions.config.allowAdmittedRemoteMcpAction === true,
+                externalActionExecutionAuthorized: allowedAction === true || allowedAction === internalMcpDispatch.actionId,
                 routeOptions: routeOptionsWithInternalMcp,
             })) {
                 const error = request.routeOptions?.config?.allowAccountDirectoryToken === true

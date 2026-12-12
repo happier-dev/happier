@@ -6,7 +6,7 @@ import { ACCOUNT_PLAN_GET_ACTION_ID, type ActionId } from '@happier-dev/protocol
 import { bindHomeDomainActionHttpRequestV1, type HomeDomainActionIdV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { HOME_BILLING_QUEUE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/identity/githubApps';
 import type { Server } from 'socket.io';
@@ -15,6 +15,7 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { registerHostedAnalyticsRoutes } from '@/app/api/routes/deployments/hostedAnalyticsRoutes';
 import { registerHomeBillingRoutes } from '@/app/api/routes/home/homeBillingRoutes';
 import { registerRemoteMcpRoutes } from '@/app/api/routes/mcp/registerRemoteMcpRoutes';
+import { readRemoteMcpTestResponse, remoteMcpTestRequest } from '@/app/api/routes/mcp/remoteMcpTestWire';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { auth } from '@/app/auth/auth';
@@ -35,11 +36,11 @@ const casesWithStrictRefusals = [
 ] as const;
 const otherReads = [
     { actionId: 'home.plans.editor.read', input: {} },
-    { actionId: DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, input: {
-        operation: 'funnel', input: { serverId: 'srv_test', environmentId: 'env_test', since: 1000, until: 2000,
-            steps: [{ event: '$pageview' }, { event: 'signup' }] },
-    } },
 ] as const;
+const analyticsCase = { actionId: DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, input: {
+    operation: 'funnel', input: { serverId: 'srv_test', environmentId: 'env_test', since: 1000, until: 2000,
+        steps: [{ event: '$pageview' }, { event: 'signup' }] },
+} } as const;
 
 // Real route registration and Zod serialization reproduce the live transport boundary.
 describe('External Home-domain reads on an encrypted Account', () => {
@@ -65,20 +66,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
         return app.inject({ url: request.path, method: request.method as 'GET' | 'POST', payload: request.body, headers: bearer });
     };
     const mcp = async (actionId: ActionId, input: object) => {
-        const response = await app.inject({ method: 'POST', url: '/mcp', headers: bearer, payload: {
+        const response = await app.inject(remoteMcpTestRequest({ method: 'POST', url: '/mcp', headers: bearer, payload: {
             jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
                 name: getActionSpec(actionId).bindings?.mcpToolName, arguments: input,
             },
-        } });
+        } }));
         expect(response.statusCode, response.body).toBe(200);
-        return JSON.parse(response.json().result.content[0].text);
+        const frame = readRemoteMcpTestResponse(response) as { result: { content: { text: string }[] } };
+        return JSON.parse(frame.result.content[0].text);
     };
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-home-domain-reads-', initAuth: true, initEncrypt: true,
             env: { HAPPIER_PLANS__CONFIG: 'cloud', HAPPIER_FEATURE_PLANS__ENABLED: '1' } });
         ({ accountId } = await createRotatedE2eeAccount({ seed: 56 }));
-        bearer = await issue([planCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
+        bearer = await issue([planCase, analyticsCase, ...casesWithStrictRefusals, ...otherReads].map(({ actionId }) => actionId));
         const server = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         server.setSerializerCompiler(serializerCompiler);
         server.setValidatorCompiler(validatorCompiler);
@@ -91,7 +93,7 @@ describe('External Home-domain reads on an encrypted Account', () => {
         registerHomeBillingRoutes(app);
         registerGitHubAppCloneSourcesRoute(app);
         registerHomePlanEditorRoutes(app);
-        registerHostedAnalyticsRoutes(app);
+        registerHostedAnalyticsRoutes(app, {});
         await app.ready();
     }, 120_000);
 
@@ -120,6 +122,30 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const external = await invoke(actionId, input);
         expect(external.statusCode, external.body).toBe(200);
         expect(external.json()).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
+    });
+
+    it('passes the admitted Hosted Analytics query to Home over Action HTTP and MCP while refusing direct PAT access', async () => {
+        const { actionId, input } = analyticsCase;
+        const native = await direct(actionId, input);
+        expect(native.statusCode, native.body).toBe(403);
+        expect(native.json()).toEqual({ error: 'present_user_required' });
+
+        const external = await invoke(actionId, input);
+        expect(external.statusCode, external.body).toBe(200);
+        const failure = { errorCode: 'hosted_analytics_not_configured' };
+        expect(external.json()).toMatchObject({ execution: { ok: false, ...failure } });
+        await expect(mcp(actionId, input)).resolves.toMatchObject(failure);
+    });
+
+    it('does not admit a PAT raw event export through the same native endpoint', async () => {
+        const actionId = DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1;
+        const grant = await issue([actionId]);
+        const { serverId, environmentId, since, until } = analyticsCase.input.input;
+        const response = await invoke(actionId, { operation: 'export', input: {
+            serverId, environmentId, since, until, limit: 1,
+        } }, grant);
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ execution: { ok: false, errorCode: 'present_user_required' } });
     });
 
     it('refuses another Action on the same origin when the scoped credential only grants Account Plan', async () => {
