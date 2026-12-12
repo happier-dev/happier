@@ -51,8 +51,19 @@ import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ProtocolSchemaInput } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sdk/storage';
 import { compareProductRegression, productAnalyticsBreakdownLimit, projectCapturedLogBody, regressionCompareResultSchema, resolveDeploymentRegression, resolveFunnelPatch } from '@happier-dev/plugins-telemetry/capture-views';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { HostedAnalyticsQueryResultV1Schema, type HostedAnalyticsQueryOperationV1 } from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
+import {
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+  DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1,
+  DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import {
+  HostedAnalyticsDeleteActorResultV1Schema,
+  HostedAnalyticsExportResultV1Schema,
+  HostedAnalyticsQueryResultV1Schema,
+  type HostedAnalyticsQueryOperationV1,
+} from '@happier-dev/protocol/deployments/hostedAnalyticsQueryV1';
 import { HostedAnalyticsOverviewInputV1Schema, HostedAnalyticsOverviewResultV1Schema } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { resolveDeploymentTelemetryFunnelsV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { decodeDeploymentReceiptHistoryPageV1, DeploymentReceiptGetResultV1Schema, type DeploymentReceiptListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -380,6 +391,7 @@ export function createTelemetryCaptureReads(
   const window = (since: number, until: number) => ({ since, until });
   return {
     targetMachineId: environment.collectorMachineId,
+    supportsProductPrivacyActions: !environment.worktree,
     analyticsLiveReference(): PluginUiTelemetryCaptureReadReferenceV1 | null {
       if (environment.worktree) return null;
       return {
@@ -671,11 +683,12 @@ export function createHostedAnalyticsReads(
     );
     return result.ok ? result.result : result;
   });
+  const address = { serverId: environment.serverIdentityId, environmentId: environment.environmentId };
   function executeQuery(operation: HostedAnalyticsQueryOperationV1, input: object, signal?: AbortSignal) {
     return query({
       scope: environment.scope,
       operation,
-      input: { ...input, serverId: environment.serverIdentityId, environmentId: environment.environmentId },
+      input: { ...input, ...address },
       signal,
     });
   }
@@ -694,6 +707,7 @@ export function createHostedAnalyticsReads(
   }
   return {
     targetMachineId: '',
+    supportsProductPrivacyActions: true,
     statusReference: () => null,
     listReference: () => null,
     costsReference: () => null,
@@ -755,6 +769,18 @@ export function createHostedAnalyticsReads(
       input: TelemetryAnalyticsInput<K>,
       signal?: AbortSignal,
     ): Promise<TelemetryAnalyticsResult<K>> {
+      if (kind === 'export' || kind === 'deleteActor') {
+        const actionId = kind === 'export'
+          ? DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1
+          : DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1;
+        const result = await scopedHomeActionExecutor(environment.scope)(
+          actionId, { operation: kind, input: { ...input, ...address } },
+          { surface: 'ui', authority: 'present_user', signal },
+        );
+        requireActionSuccess(result, actionId);
+        const schema = kind === 'export' ? HostedAnalyticsExportResultV1Schema : HostedAnalyticsDeleteActorResultV1Schema;
+        return schema.parse(result.result).result as TelemetryAnalyticsResult<K>;
+      }
       if (kind === 'funnelSet' && options?.writeFunnel) {
         try {
           const patch = resolveFunnelPatch(input as TelemetryAnalyticsInput<'funnelSet'>, environment.telemetryFunnel ?? null);

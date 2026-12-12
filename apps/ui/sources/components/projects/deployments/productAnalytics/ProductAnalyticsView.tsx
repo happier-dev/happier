@@ -8,6 +8,7 @@ import {
   type CollectionConditionEdit,
   type CollectionFilter,
 } from '@happier-dev/plugin-ui/components';
+import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -172,10 +173,10 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
               : t('deploymentTelemetry.product.actions.exportComplete', { count: result.count }),
           );
         } catch (error) {
-          Modal.alert(
-            t('deploymentTelemetry.product.actions.exportFailed'),
-            telemetryCaptureFailure(error).code,
-          );
+          const { code } = telemetryCaptureFailure(error);
+          if (!isActionApprovalDeclinedErrorCode(code)) {
+            Modal.alert(t('deploymentTelemetry.product.actions.exportFailed'), code);
+          }
         } finally {
           actionBusyRef.current = false;
           setActionBusy(false);
@@ -203,10 +204,10 @@ export function ProductAnalyticsView(props: ProductAnalyticsViewProps) {
             t('deploymentTelemetry.product.actions.deleteActorComplete', { count: result.deleted, actorId }),
           );
         } catch (error) {
-          Modal.alert(
-            t('deploymentTelemetry.product.actions.deleteActorFailed'),
-            telemetryCaptureFailure(error).code,
-          );
+          const { code } = telemetryCaptureFailure(error);
+          if (!isActionApprovalDeclinedErrorCode(code)) {
+            Modal.alert(t('deploymentTelemetry.product.actions.deleteActorFailed'), code);
+          }
         } finally {
           actionBusyRef.current = false;
           setActionBusy(false);

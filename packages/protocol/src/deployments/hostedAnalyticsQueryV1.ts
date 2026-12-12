@@ -30,7 +30,7 @@ export const HostedAnalyticsChangedV1Schema = lazyZodSchema(() => z.strictObject
 }));
 
 // These are the reads offered by the Environment's Product Analytics tab.
-// The legacy HTTP endpoint also accepts export and deletion requests.
+// Export and deletion have their own Action grammar and approval policies.
 function asQuerySchemas<TInput, TOutput, TResultInput, TResultOutput>(schema: Readonly<{
   input: Parameters<typeof asProtocolZod<TInput, TOutput>>[0];
   result: Parameters<typeof asProtocolZod<TResultInput, TResultOutput>>[0];
@@ -67,6 +67,23 @@ export type HostedAnalyticsQueryInputV1 = z.infer<typeof HostedAnalyticsQueryInp
 export const HostedAnalyticsQueryResultV1Schema = lazyZodSchema(() => z.strictObject({
   ok: z.literal(true),
   result: z.union(Object.values(querySchemas).map(query => query.result)),
+}));
+
+export const HostedAnalyticsExportInputV1Schema = lazyZodSchema(() => z.strictObject({
+  operation: z.literal('export'),
+  input: asProtocolZod(analytics.export.input),
+}));
+export const HostedAnalyticsExportResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  result: asProtocolZod(analytics.export.result),
+}));
+export const HostedAnalyticsDeleteActorInputV1Schema = lazyZodSchema(() => z.strictObject({
+  operation: z.literal('deleteActor'),
+  input: asProtocolZod(analytics.deleteActor.input),
+}));
+export const HostedAnalyticsDeleteActorResultV1Schema = lazyZodSchema(() => z.strictObject({
+  ok: z.literal(true),
+  result: asProtocolZod(analytics.deleteActor.result),
 }));
 
 export const HostedAnalyticsQueryFailureV1Schema = lazyZodSchema(() => z.strictObject({

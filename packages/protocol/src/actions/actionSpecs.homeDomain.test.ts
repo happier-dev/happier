@@ -11,7 +11,10 @@ import {
   type HomeDomainActionErrorCodeV1,
 } from './homeDomainActionFamily.js';
 import { TEAM_POLICY_SET_ACTION_ID_V1 } from '../teams/actionIdsV1.js';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import {
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1,
+  DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1,
+} from '../deployments/deploymentActionIdsV1.js';
 import { HOSTED_ANALYTICS_QUERY_PATH_V1 } from '../deployments/hostedAnalyticsQueryV1.js';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
 import { serializeActionSpec } from './actionCatalog.js';
@@ -20,6 +23,7 @@ import { getActionSpec, listActionSpecMcpToolBindings, listActionSpecs, PublicAc
 import { PluginInvocableActionIdSchema } from './pluginActionSurface.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { createActionExecutor } from './actionExecutor.js';
 import { resolveActionSurfaceAvailability } from './actionSurfaceAvailability.js';
 import { HOME_GOVERNANCE_ACTION_SPECS } from './specs/home.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
@@ -48,6 +52,51 @@ describe('Home runtime Action parity', () => {
     for (const id of ['home.plans.editor.apply', 'home.billing.plan.cancel', 'home.billing.reset.grant', 'home.economics.rates.apply'] as const) {
       expect(isActionDiscoverableOnToolSurface(getActionSpec(id), 'mcp'), id).toBe(false);
     }
+  });
+
+  it('separates Hosted Analytics export and single-actor erasure from the query Action', () => {
+    const address = { serverId: 'home', environmentId: 'environment' };
+    const exporter = HomeDomainActionIdV1Schema.parse('deployments.environments.analytics.export');
+    const eraser = HomeDomainActionIdV1Schema.parse('deployments.environments.analytics.deleteActor');
+    const exportInput = { operation: 'export', input: { ...address, since: 0, until: 100, limit: 25, format: 'ndjson' } };
+    const eraseInput = { operation: 'deleteActor', input: { ...address, actorId: 'test-actor' } };
+
+    expect(bindHomeDomainActionHttpRequestV1(exporter, exportInput)).toEqual({
+      method: 'POST', path: HOSTED_ANALYTICS_QUERY_PATH_V1, body: exportInput,
+    });
+    expect(bindHomeDomainActionHttpRequestV1(eraser, eraseInput)).toEqual({
+      method: 'POST', path: HOSTED_ANALYTICS_QUERY_PATH_V1, body: eraseInput,
+    });
+    expect(homeDomainActionInputSchemaV1(exporter).safeParse(eraseInput).success).toBe(false);
+    expect(homeDomainActionInputSchemaV1(eraser).safeParse({ ...eraseInput, input: address }).success).toBe(false);
+    expect(homeDomainActionInputSchemaV1(DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1)
+      .safeParse(eraseInput).success).toBe(false);
+    expect(homeDomainActionOutputSchemaV1(eraser).safeParse({ ok: true, result: { deleted: 2 } }).success).toBe(true);
+    expect(resolveActionApprovalRouting({ actionId: eraser, spec: getActionSpec(eraser),
+      context: { surface: 'agent', authority: 'account_automation' } }).required).toBe(true);
+  });
+
+  it('only dispatches Hosted Analytics erasure after the person confirms the exact actor and Environment', async () => {
+    const actionId = HomeDomainActionIdV1Schema.parse('deployments.environments.analytics.deleteActor');
+    const input = { operation: 'deleteActor', input: { serverId: 'home', environmentId: 'prod', actorId: 'actor-to-erase' } };
+    const context = { surface: 'ui', authority: 'present_user' } as const;
+    let accepted = false;
+    const reviews: unknown[] = [];
+    const effects: unknown[] = [];
+    const executor = createActionExecutor({
+      presentUserActionConfirmation: async review => { reviews.push(review.input); return accepted; },
+      homeDomainAction: async request => {
+        effects.push(bindHomeDomainActionHttpRequestV1(request.actionId, request.input));
+        return { ok: true, result: { deleted: 2 } };
+      },
+    });
+    expect(await executor.execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(reviews).toEqual([input]);
+    expect(effects).toEqual([]);
+
+    accepted = true;
+    expect(await executor.execute(actionId, input, context)).toEqual({ ok: true, result: { ok: true, result: { deleted: 2 } } });
+    expect(effects).toEqual([{ method: 'POST', path: HOSTED_ANALYTICS_QUERY_PATH_V1, body: input }]);
   });
 
   it('projects Hosted Analytics through the selected Home and preserves typed refusals', () => {
@@ -529,7 +578,7 @@ describe('Home and Teams Action family', () => {
     expect(new Set(addresses).size).toBe(addresses.length);
   });
 
-  it('shares method and path only for the Session organization snapshot, upserts and batch', () => {
+  it('shares method and path for addressed Session organization and Hosted Analytics operations', () => {
     const byAddress = new Map<string, string[]>();
     for (const actionId of HOME_DOMAIN_ACTION_IDS_V1) {
       const transport = homeDomainActionTransportV1(actionId);
@@ -540,6 +589,7 @@ describe('Home and Teams Action family', () => {
     }
     expect(Object.fromEntries([...byAddress].filter(([, ids]) => ids.length > 1))).toEqual({
       'GET /v2/session-organization': ['session.sections.list', 'session.sections.archive', 'session.tags.list'],
+      [`POST ${HOSTED_ANALYTICS_QUERY_PATH_V1}`]: DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1,
       'POST /v2/session-organization/batch': ['session.section.set', 'session.tags.set'],
       'POST /v2/session-organization/folders': ['session.sections.create', 'session.sections.update', 'session.sections.reorder'],
       'POST /v2/session-organization/tags': ['session.tags.create', 'session.tags.rename'],

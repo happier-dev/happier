@@ -305,6 +305,7 @@ function HostedProductAnalyticsPanel(
             collectorReadiness={null}
             endpoint={props.eventsEndpoint}
             canEditFunnel={environment.capabilities.manage}
+            canDeleteActor={environment.capabilities.manage || environment.capabilities.editData}
           />
         </CoreCollectionScope>
       </View>

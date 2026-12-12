@@ -492,6 +492,26 @@ export type DeploymentsActionInputById = {
         operation: 'webVitals';
         input: ActionDtoShape_4b24477adcab9ba5;
     };
+    readonly "deployments.environments.analytics.export": {
+        operation: 'export';
+        input: {
+            limit: number;
+            since: number;
+            until: number;
+            serverId: string;
+            environmentId: string;
+            format?: 'json' | 'ndjson' | undefined;
+            offset?: number | undefined;
+        };
+    };
+    readonly "deployments.environments.analytics.deleteActor": {
+        operation: 'deleteActor';
+        input: {
+            actorId: string;
+            serverId: string;
+            environmentId: string;
+        };
+    };
     readonly "deployments.environments.controller.set": {
         controllerMachineId: string;
         environmentId: string;
@@ -1627,6 +1647,48 @@ export type DeploymentsActionResultById = {
         } & {
             readonly [key: string]: JsonValue;
         });
+    };
+    readonly "deployments.environments.analytics.export": {
+        ok: true;
+        result: ({
+            format: 'json';
+            events: {
+                id: string;
+                at: number;
+                name: string;
+                path?: null | string | undefined;
+                referrer?: null | string | undefined;
+                actorId?: null | string | undefined;
+                utm_source?: null | string | undefined;
+                utm_medium?: null | string | undefined;
+                utm_campaign?: null | string | undefined;
+                serviceName?: null | string | undefined;
+                serviceVersion?: null | string | undefined;
+                properties?: Record<string, boolean | number | string> | undefined;
+                device?: null | string | undefined;
+                browser?: null | string | undefined;
+                os?: null | string | undefined;
+            }[];
+            hasMore: boolean;
+            nextOffset: null | number;
+        } & {
+            readonly [key: string]: JsonValue;
+        }) | ({
+            format: 'ndjson';
+            ndjson: string;
+            hasMore: boolean;
+            nextOffset: null | number;
+        } & {
+            readonly [key: string]: JsonValue;
+        });
+    };
+    readonly "deployments.environments.analytics.deleteActor": {
+        ok: true;
+        result: {
+            deleted: number;
+        } & {
+            readonly [key: string]: JsonValue;
+        };
     };
     readonly "deployments.environments.controller.set": ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_016da42fc1c0e751 | ActionDtoShape_6189e0784319daff | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | ActionDtoShape_161149bebddbf059 | ActionDtoShape_8296fafb5979a7ed | ActionDtoShape_26c499c3697e0474 | ActionDtoShape_53866ae0f698ec0e | ActionDtoShape_35e22b83c2757cae;
     readonly "deployments.targets.link": ActionDtoShape_69b7fa1372cc79a9 | ActionDtoShape_016da42fc1c0e751 | ActionDtoShape_6189e0784319daff | ActionDtoShape_fcb9352548c6e468 | ActionDtoShape_bc7f07146091ab32 | {

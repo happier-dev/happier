@@ -61,7 +61,7 @@ afterEach(() => {
 
 const { ProductAnalyticsView } = await import('./ProductAnalyticsView');
 const { ProductAnalyticsTab } = await import('./ProductAnalyticsTab');
-const { createTelemetryCaptureReads } = await import('../telemetryCaptureReads');
+const { createHostedAnalyticsReads, createTelemetryCaptureReads } = await import('../telemetryCaptureReads');
 const database = await import('@happier-dev/database-protocol');
 const { applyProductConditionEdit, buildProductConditionModel } =
   await import('./productFilters');
@@ -818,6 +818,36 @@ describe('ProductAnalyticsView', () => {
       cache.module.Paths.cache = cachePath;
       cache.files.clear();
       now.mockRestore();
+    }
+  });
+
+  it.each([true, false])('offers Hosted Analytics privacy tools without a collector (can manage: %s)', async (canManage) => {
+    const trend = { totalEvents: 1, uniqueActors: 1, buckets: [{ at: DAY_START, events: 1, uniqueActors: 1 }] };
+    const breakdown = { rows: [], hasMore: false };
+    const reads = createHostedAnalyticsReads({
+      scope: { serverId: 'server-profile', accountId: 'account' },
+      serverIdentityId: 'hosted-home', environmentId: 'env', telemetryFunnel: null,
+    }, {
+      queryHostedAnalytics: async ({ operation }) => {
+        if (operation === 'overview') return { trend, previous: trend, pageviews: trend, breakdowns: {
+          device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
+        } };
+        if (operation === 'retention') return {
+          cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
+        };
+        throw new Error(`Unexpected hosted analytics operation: ${operation}`);
+      },
+      readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+    });
+    const screen = await renderScreen(productTab(reads, null, canManage));
+    const root = 'project-deployments.telemetry.product';
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.trend`)).not.toBeNull());
+      await screen.pressByTestIdAsync(`${root}.more`);
+      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(canManage);
+    } finally {
+      await screen.unmount();
     }
   });
 

@@ -1,9 +1,12 @@
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
 import * as deploymentActionIds from '../../deployments/deploymentActionIdsV1.js';
-import { HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsQueryInputV1Schema,
-  HostedAnalyticsQueryResultV1Schema } from '../../deployments/hostedAnalyticsQueryV1.js';
+import {
+  HOSTED_ANALYTICS_QUERY_PATH_V1, HostedAnalyticsDeleteActorInputV1Schema, HostedAnalyticsDeleteActorResultV1Schema,
+  HostedAnalyticsExportInputV1Schema, HostedAnalyticsExportResultV1Schema, HostedAnalyticsQueryInputV1Schema,
+  HostedAnalyticsQueryResultV1Schema,
+} from '../../deployments/hostedAnalyticsQueryV1.js';
 import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1 } from '../../deployments/deploymentTelemetryV1.js';
-import { homeDomainActionRow } from './homeDomainRow.js';
+import { homeDomainActionRow, type HomeDomainActionRow } from './homeDomainRow.js';
 import { summarizeDeploymentRestoreReviewV1 } from '../../deployments/deploymentBackupRestoreV1.js';
 import { projectAutomationDatabaseFindingSubjectV1 } from '../../automations/automationSubjectV1.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
@@ -554,6 +557,14 @@ export type DeploymentActionSpecsV1 = ReadonlyArray<
   { [TId in DeploymentActionIdV1]: DeploymentActionSpec<TId> }[DeploymentActionIdV1]
   | DeploymentTargetCheckActionSpec
   | DeploymentHostedAnalyticsQueryActionSpec
+  | HomeDomainActionRow<
+    typeof deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
+    typeof HostedAnalyticsExportInputV1Schema, typeof HostedAnalyticsExportResultV1Schema, 'account_automation'
+  >
+  | HomeDomainActionRow<
+    typeof deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1,
+    typeof HostedAnalyticsDeleteActorInputV1Schema, typeof HostedAnalyticsDeleteActorResultV1Schema, 'account_automation'
+  >
   | (typeof deploymentBrokerCredentialSpecs[number] & typeof deploymentBrokerCredentialApproval)
   | (Omit<DeploymentActionSpec<typeof deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1>, 'approval'>
     & { approval: { result: 'none' } })
@@ -629,6 +640,42 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
       { path: 'input.environmentId', title: 'Environment id', widget: 'text', required: true },
     ] },
   }), bindings: { mcpToolName: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_QUERY_ACTION_ID_V1.replaceAll('.', '_') } },
+  homeDomainActionRow({
+    id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_EXPORT_ACTION_ID_V1,
+    title: 'Export Hosted Analytics events',
+    description: 'Download event records in the selected time window from a saved Environment.',
+    safety: 'safe', sideEffectClass: 'read',
+    approval: { result: 'required' }, approvalResultCustody: 'live_only',
+    agent: false, mcp: false,
+    path: HOSTED_ANALYTICS_QUERY_PATH_V1,
+    cliPath: ['deployments', 'environments', 'analytics', 'export'],
+    inputSchema: HostedAnalyticsExportInputV1Schema,
+    outputSchema: HostedAnalyticsExportResultV1Schema,
+    projectObservationOutput: redactObservationInputPaths('result.events', 'result.ndjson'),
+  }),
+  homeDomainActionRow({
+    id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1,
+    title: 'Erase one person’s Hosted Analytics events',
+    description: 'Permanently erase the events for one actor ID in the selected Environment.',
+    safety: 'danger', sideEffectClass: 'danger',
+    approval: { result: 'required' }, irreversible: true,
+    confirmVerb: { key: 'common.delete', fallback: 'Delete' },
+    path: HOSTED_ANALYTICS_QUERY_PATH_V1,
+    cliPath: ['deployments', 'environments', 'analytics', 'delete-actor'],
+    inputSchema: HostedAnalyticsDeleteActorInputV1Schema,
+    outputSchema: HostedAnalyticsDeleteActorResultV1Schema,
+    projectObservationInput: redactObservationInputPaths('input.actorId'),
+    approvalPresentation: { summary: input => {
+      const { actorId, environmentId } = readRecord(readRecord(input).input);
+      return typeof actorId === 'string' && typeof environmentId === 'string'
+        ? `Permanently erase all events for ${actorId} in Environment ${environmentId}.`
+        : 'Permanently erase the events for one actor in the selected Environment.';
+    } },
+    inputHints: { fields: [
+      { path: 'input.environmentId', title: 'Environment', widget: 'text', required: true },
+      { path: 'input.actorId', title: 'Actor ID', widget: 'text', required: true },
+    ] },
+  }),
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1, 'Change environment controller', '/v1/deployments/environments/:environmentId/controller', 'Move coordination of Environment jobs and checks to the selected controller Machine. The running workload stays on its existing target.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, 'Link deployment target', '/v1/deployments/environments/:environmentId/targets', 'Link a reviewed runtime or data target to an Environment at its expected revision. Use the target catalog to obtain the target’s supported placement and operands.'),
     deploymentPreparationScope: declareDeploymentPreparationScopeV1('link'),

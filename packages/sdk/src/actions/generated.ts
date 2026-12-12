@@ -231,6 +231,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "deployments.domains.add",
   "deployments.domains.dns.create",
   "deployments.domains.remove",
+  "deployments.environments.analytics.deleteActor",
   "deployments.environments.controller.set",
   "deployments.environments.create",
   "deployments.environments.delete",
@@ -1785,6 +1786,8 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly environments: Readonly<{
       readonly analytics: Readonly<{
+        readonly deleteActor: (input: PublicActionInputById["deployments.environments.analytics.deleteActor"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.analytics.deleteActor">>;
+        readonly export: (input: PublicActionInputById["deployments.environments.analytics.export"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.analytics.export">>;
         readonly query: (input: PublicActionInputById["deployments.environments.analytics.query"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.environments.analytics.query">>;
       }> ;
       readonly controller: Readonly<{
@@ -2091,6 +2094,9 @@ export type GeneratedActions = Readonly<{
       readonly resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.billing.resync">>;
     }> ;
     readonly economics: Readonly<{
+      readonly analysis: Readonly<{
+        readonly read: (input: PublicActionInputById["home.economics.analysis.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.analysis.read">>;
+      }> ;
       readonly csv: Readonly<{
         readonly export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"home.economics.csv.export">>;
       }> ;
@@ -3906,6 +3912,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly listing: Readonly<{
       readonly appeal: (input: PublicActionInputById["store.listing.appeal"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.appeal">>;
+      readonly engagement: Readonly<{
+        readonly read: (input: PublicActionInputById["store.listing.engagement.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.engagement.read">>;
+      }> ;
       readonly like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.like">>;
       readonly publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.publish_version">>;
       readonly updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"store.listing.update_metadata">>;
@@ -5198,6 +5207,8 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         environments: {
           analytics: {
+            deleteActor: (input: PublicActionInputById["deployments.environments.analytics.deleteActor"], options?: ActionExecutionOptions) => execute("deployments.environments.analytics.deleteActor", input, options),
+            export: (input: PublicActionInputById["deployments.environments.analytics.export"], options?: ActionExecutionOptions) => execute("deployments.environments.analytics.export", input, options),
             query: (input: PublicActionInputById["deployments.environments.analytics.query"], options?: ActionExecutionOptions) => execute("deployments.environments.analytics.query", input, options),
           },
           controller: {
@@ -5528,6 +5539,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           resync: (input: PublicActionInputById["home.billing.resync"], options?: ActionExecutionOptions) => execute("home.billing.resync", input, options),
         },
         economics: {
+          analysis: {
+            read: (input: PublicActionInputById["home.economics.analysis.read"], options?: ActionExecutionOptions) => execute("home.economics.analysis.read", input, options),
+          },
           csv: {
             export: (input: PublicActionInputById["home.economics.csv.export"], options?: ActionExecutionOptions) => execute("home.economics.csv.export", input, options),
           },
@@ -7433,6 +7447,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         listing: {
           appeal: (input: PublicActionInputById["store.listing.appeal"], options?: ActionExecutionOptions) => execute("store.listing.appeal", input, options),
+          engagement: {
+            read: (input: PublicActionInputById["store.listing.engagement.read"], options?: ActionExecutionOptions) => execute("store.listing.engagement.read", input, options),
+          },
           like: (input: PublicActionInputById["store.listing.like"], options?: ActionExecutionOptions) => execute("store.listing.like", input, options),
           publishVersion: (input: PublicActionInputById["store.listing.publish_version"], options?: ActionExecutionOptions) => execute("store.listing.publish_version", input, options),
           updateMetadata: (input: PublicActionInputById["store.listing.update_metadata"], options?: ActionExecutionOptions) => execute("store.listing.update_metadata", input, options),

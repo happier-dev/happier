@@ -700,6 +700,8 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"deployments.environments.update","path":["deployments","environments","update"],"visibility":"canonical","pattern":["deployments","environments","update"]},
   {"actionId":"deployments.environments.telemetry.set","path":["deployments","environments","telemetry","set"],"visibility":"canonical","pattern":["deployments","environments","telemetry","set"]},
   {"actionId":"deployments.environments.analytics.query","path":["deployments","environments","analytics","query"],"visibility":"canonical","pattern":["deployments","environments","analytics","query"]},
+  {"actionId":"deployments.environments.analytics.export","path":["deployments","environments","analytics","export"],"visibility":"canonical","pattern":["deployments","environments","analytics","export"]},
+  {"actionId":"deployments.environments.analytics.deleteActor","path":["deployments","environments","analytics","delete-actor"],"visibility":"canonical","pattern":["deployments","environments","analytics","delete-actor"]},
   {"actionId":"deployments.environments.controller.set","path":["deployments","environments","controller","set"],"visibility":"canonical","pattern":["deployments","environments","controller","set"]},
   {"actionId":"deployments.targets.link","path":["deployments","targets","link"],"visibility":"canonical","pattern":["deployments","targets","link"]},
   {"actionId":"deployments.targets.unlink","path":["deployments","targets","unlink"],"visibility":"canonical","pattern":["deployments","targets","unlink"]},
