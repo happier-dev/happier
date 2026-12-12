@@ -458,6 +458,8 @@ describe('claudeLocalLauncher', () => {
       '--mcp-config', 'existing.json', inlineConfig,
       '--allowedTools', 'Read', 'Bash(git *)',
       '--add-dir', 'src', 'tests',
+      '-d', 'hooks,mcp',
+      '-w', 'test-worktree',
       '--', 'more details', '--literal tail',
     ];
     const actualLocal = await vi.importActual<typeof import('./claudeLocal')>('./claudeLocal');
@@ -519,6 +521,10 @@ describe('claudeLocalLauncher', () => {
       if (failure === 'spawn failed') {
         expect(launches[1]).toContain(firstPrompt);
       } else {
+        expect(launches[1]).toContain('--debug=hooks,mcp');
+        expect(launches[1]).toContain('--worktree=test-worktree');
+        expect(launches[1]).not.toContain('hooks,mcp');
+        expect(launches[1]).not.toContain('test-worktree');
         expect(launches[1]).not.toContain(firstPrompt);
         expect(launches[1]).not.toContain('more details');
         expect(launches[1]).not.toContain('--literal tail');

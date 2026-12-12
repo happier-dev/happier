@@ -28,18 +28,20 @@ const flagsWithRequiredValue = new Set<string>([
 ]);
 
 const legacyFlagsWithOptionalValue = new Set<string>(['--resume', '-r']);
+const nativeOptionalAliases = new Map<string, string>([
+    ['-d', '--debug'],
+    ['-w', '--worktree'],
+]);
 
 const flagsWithOptionalValue = new Set<string>([
     ...legacyFlagsWithOptionalValue,
+    ...nativeOptionalAliases.keys(),
+    ...nativeOptionalAliases.values(),
     '--cloud',
-    '--debug',
-    '-d',
     '--from-pr',
     '--prompt-suggestions',
     '--remote-control',
     '--teleport',
-    '--worktree',
-    '-w',
 ]);
 
 const toolListFlags = new Set([
@@ -104,6 +106,12 @@ export function countClaudeTerminalOptionValues(argv: readonly string[], optionI
     const option = argv[optionIndex];
     if (claudeCliFlagHasOptionalValue(option) && !legacyFlagsWithOptionalValue.has(option)) return 0;
     return Math.min(1, countClaudeCliOptionValues(argv, optionIndex));
+}
+
+/** Keep a native optional operand attached when a later launch returns to legacy arity. */
+export function formatClaudeOptionalValueForRelaunch(flag: string, value: string): string | null {
+    if (!claudeCliFlagHasOptionalValue(flag) || legacyFlagsWithOptionalValue.has(flag)) return null;
+    return `${nativeOptionalAliases.get(flag) ?? flag}=${value}`;
 }
 
 /** Includes Happier's Claude wrapper options while parsing the original session invocation. */

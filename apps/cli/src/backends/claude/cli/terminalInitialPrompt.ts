@@ -1,6 +1,7 @@
 import {
   countClaudeCliOptionValues,
   countClaudeTerminalOptionValues,
+  formatClaudeOptionalValueForRelaunch,
   isClaudeCliToolListOption,
   isClaudePrintFlag,
 } from './flagArity';
@@ -53,7 +54,12 @@ export function extractClaudeTerminalInitialPrompt(
       const countOptionValues = initialPrompt === undefined ? countClaudeTerminalOptionValues : countClaudeCliOptionValues;
       const valueCount = countOptionValues(args, index);
       const end = index + 1 + valueCount;
-      if (valueCount > 1 && isClaudeCliToolListOption(arg)) {
+      const inlineOptionalValue = initialPrompt !== undefined && valueCount === 1
+        ? formatClaudeOptionalValueForRelaunch(arg, args[index + 1])
+        : null;
+      if (inlineOptionalValue) {
+        passthroughArgs.push(inlineOptionalValue);
+      } else if (valueCount > 1 && isClaudeCliToolListOption(arg)) {
         // Claude accepts a comma-separated tool list.
         passthroughArgs.push(arg, args.slice(index + 1, end).join(','));
       } else if (valueCount > 1) {
